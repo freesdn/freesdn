@@ -23,7 +23,7 @@
       "utility": "Utilidad"
     },
     "sort": {
-      "downloads": "Más descargados",
+      "downloads": "Más instalados aquí",
       "rating": "Mejor valorados",
       "newest": "Más recientes",
       "name": "Nombre A-Z"
@@ -46,6 +46,11 @@
       "description": "Intenta ajustar la búsqueda o el filtro de categoría"
     },
     "card": {
+      "disabled": "Instalado, desactivado",
+      "notRunning": "Instalado, no se ejecuta",
+      "enableToUpdate": "La versión {{version}} está disponible. Activa antes el complemento en la página Complementos de los ajustes.",
+      "installCount": "Instalado {{count}} veces en este FreeSDN",
+      "installCount_one": "Instalado una vez en este FreeSDN",
       "verifiedTooltip": "Complemento verificado",
       "byAuthor": "por {{author}}",
       "installed": "Instalado",
@@ -54,16 +59,18 @@
     },
     "restartRequired": {
       "title": "Instalado. Reinicia la API para terminar.",
-      "body": "Esta versión cambio sus endpoints HTTP. Todo lo demas ya esta en la nueva versión, pero esos endpoints seguiran sirviendo la anterior hasta que se reinicie la API."
+      "body": "Esta versión cambió sus endpoints HTTP. Todo lo demás ya está en la nueva versión, pero esos endpoints seguirán sirviendo la anterior hasta que se reinicie la API."
     },
     "updateDialog": {
       "title": "¿Actualizar este complemento?",
-      "body": "{{name}} se actualizara de v{{from}} a v{{to}}.",
+      "body": "{{name}} se actualizará de v{{from}} a v{{to}}.",
       "warning": "La nueva versión es código de terceros y se ejecuta con todos los privilegios del backend, igual que la versión que ya tienes. Se detiene, se reemplaza y se reinicia; se conservan sus ajustes y programaciones.",
       "confirm": "Actualizar"
     }
   },
   "PluginDetailPage": {
+    "disabledWithVersion": "Instalado ({{version}}), desactivado",
+    "notRunningWithVersion": "Instalado ({{version}}), no se ejecuta",
     "loading": "Cargando complemento…",
     "notFound": "Complemento no encontrado",
     "backToMarketplace": "Volver al mercado",
@@ -87,13 +94,14 @@
     "versionHistory": "Historial de versiones",
     "noChangelog": "No hay registro de cambios disponible",
     "reviews": "Reseñas",
+    "noReviews": "Aún no hay reseñas. Las reseñas se quedan en este FreeSDN; solo las ven sus usuarios.",
     "writeReview": "Escribir una reseña",
     "reviewPlaceholder": "Comparte tu experiencia con este complemento…",
     "submitReview": "Enviar reseña",
     "submitReviewFailed": "Error al enviar la reseña",
     "restartRequired": {
       "title": "Instalado. Reinicia la API para terminar.",
-      "body": "Esta versión cambio sus endpoints HTTP. Todo lo demas ya esta en la nueva versión, pero esos endpoints seguiran sirviendo la anterior hasta que se reinicie la API."
+      "body": "Esta versión cambió sus endpoints HTTP. Todo lo demás ya está en la nueva versión, pero esos endpoints seguirán sirviendo la anterior hasta que se reinicie la API."
     },
     "reviewTitle": "Título de la reseña",
     "reviewBody": "Texto de la reseña"

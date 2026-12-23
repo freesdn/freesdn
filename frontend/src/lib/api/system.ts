@@ -11,7 +11,7 @@ import type {
   StorageLocation, StorageLocationCreate, StorageLocationUpdate,
   SupportedStorageTypes,
   ConfigVersion, ConfigDiff,
-  NotificationProvider, NotificationPreference,
+  NotificationProvider, NotificationPreference, NotificationPreferenceUpdate,
   InAppNotification, ProviderType, TestProviderResult,
   ModuleManifestResponse, ModuleStateResponse, OrgModuleResponse,
   ModuleNavigationResponse, ModuleWidgetsResponse,
@@ -43,12 +43,22 @@ export interface AdapterReadOnly {
   propagated?: boolean | null;
 }
 
+/** The shortest sync intervals the server keeps, in seconds; a shorter one is raised when it is saved. */
+export interface SyncIntervals {
+  controller_min_seconds: number;
+  gateway_min_seconds: number;
+}
+
 export const systemApi = {
   getInfo: () =>
     api.get<SystemInfo>('/system/info'),
 
   getHealth: () =>
     api.get<HealthCheck>('/health'),
+
+  // For every signed-in user. An older server has no such endpoint: 404.
+  getSyncIntervals: () =>
+    api.get<SyncIntervals>('/system/sync-intervals'),
 
   // GET current adapter read-only mode → { read_only: boolean }
   getAdapterReadOnly: () =>
@@ -267,8 +277,8 @@ export const notificationApi = {
   getPreferences: () =>
     api.get<NotificationPreference>('/notifications/preferences'),
 
-  updatePreferences: (data: Partial<NotificationPreference>) =>
-    api.put<NotificationPreference>('/notifications/preferences', data),
+  updatePreferences: (data: NotificationPreferenceUpdate) =>
+    api.put<{ status: string }>('/notifications/preferences', data),
 
   // NOTE: BE returns the paginated envelope ``{items, total, limit, offset,
   // unread_count}``. ``include_dismissed`` selects Active (false) vs

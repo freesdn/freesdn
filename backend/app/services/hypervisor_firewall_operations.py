@@ -28,7 +28,7 @@ from app.modules.hypervisor.firewall_schemas import (
     FirewallReviewRequest,
 )
 from app.schemas.gateway_vpn import ProviderTaskResponse
-from app.services.adapter_preflight_common import payload_confirmed
+from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
 from app.services.hypervisor_operations import HypervisorOperationService
 
@@ -65,7 +65,9 @@ def _native_digest(value: Any) -> str:
 
 
 def _rule(raw: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(raw.get("action"), str) or raw.get("type") not in ("in", "out", "group"):
+    # Proxmox VE lists forward rules too; one made every review of its list fail.
+    kinds = ("in", "out", "forward", "group")
+    if not isinstance(raw.get("action"), str) or raw.get("type") not in kinds:
         raise HTTPException(502, detail="Malformed firewall rule")
     if raw.get("errors"):
         raise HTTPException(409, detail="Native rule errors require inspection in Proxmox")
@@ -198,7 +200,27 @@ async def review_state(adapter: Any, body: FirewallReviewRequest) -> dict[str, A
         elif body.action == "update":
             assert body.rule is not None and pos is not None
             # Patch represented fields. Omitted fields and native extensions survive.
-            rules[pos].update(_rule(body.rule.model_dump(exclude_none=True)))
+            kind = rules[pos]["type"]
+            sent = {
+                "type": kind,
+                "enable": rules[pos]["enable"],
+                **body.rule.model_dump(exclude_none=True),
+            }
+            if sent["type"] != kind:
+                raise HTTPException(
+                    409,
+                    detail=(
+                        f"Rule {pos} has the type {kind!r}, which cannot change; delete it and "
+                        "create a new one"
+                    ),
+                )
+            try:
+                body.rule.check_action(kind)
+            except ValueError:
+                raise HTTPException(
+                    400, detail=f"These settings do not suit a rule of the type {kind!r}"
+                ) from None
+            rules[pos].update(_rule(sent))
         elif body.action == "options":
             assert body.options is not None
             desired["options"].update(
@@ -223,7 +245,7 @@ async def review_state(adapter: Any, body: FirewallReviewRequest) -> dict[str, A
 async def apply_firewall(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise HTTPException(409, detail="Firewall operation requires explicit confirmation")
+        raise confirmation_required("Firewall operation requires explicit confirmation")
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -262,6 +284,9 @@ async def apply_firewall(domain: Any, change: Any) -> AdapterResult:
                 for k, v in body.rule.model_dump(exclude_none=True).items()
                 if v != ""
             }
+            if body.action == "update":
+                own = current["before"]["rules"][body.pos]
+                data = {"type": own["type"], "enable": own["enable"], **data}
         if body.options is not None:
             data = {
                 k: int(v) if isinstance(v, bool) else v
@@ -341,8 +366,11 @@ class HypervisorFirewallOperationService:
             raise HTTPException(
                 403, detail="Firewall changes require ADAPTER_READ_ONLY=false and force=true"
             )
-        if body.confirmed is not True or body.recovery_confirmed is not True:
+        if body.recovery_confirmed is not True:
+            # A second question: ``confirmed`` alone does not answer it.
             raise HTTPException(409, detail="Confirm the operation and independent recovery access")
+        if body.confirmed is not True:
+            raise confirmation_required("Confirm the operation and independent recovery access")
         change = await self.ops._record(
             controller_id,
             body.request_id,

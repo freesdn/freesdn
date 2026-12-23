@@ -24,12 +24,18 @@ from __future__ import annotations
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from app.core.crypto import encrypt_dict
 from app.models.core import Organization, Site
 from app.modules.firewall.models import GatewayConnection
-from app.modules.gateway.models import ImportedFirewallRule, ImportedInterface, ImportedNATRule
+from app.modules.gateway.models import (
+    ImportedFirewallRule,
+    ImportedInterface,
+    ImportedNATRule,
+    ImportedVPNTunnel,
+)
 from app.modules.gateway.services import sync_service
 from app.modules.gateway.services.sync_service import SyncService
 
@@ -39,10 +45,11 @@ def _ok(data):
 
 
 class _Adapter:
-    def __init__(self, interfaces=None, nat=None, rules=None):
+    def __init__(self, interfaces=None, nat=None, rules=None, vpn=None):
         self._interfaces = interfaces
         self._nat = nat
         self._rules = rules
+        self._vpn = vpn
 
     async def __aenter__(self):
         return self
@@ -57,7 +64,7 @@ class _Adapter:
         return _ok(self._nat or {"rules": []})
 
     async def get_vpn_status(self):
-        return _ok({})
+        return _ok(self._vpn or {})
 
     async def get_interfaces(self):
         return _ok(self._interfaces or {"interfaces": []})
@@ -216,3 +223,98 @@ async def test_opnsense_source_nat_row_lands_as_source_nat(db_session, monkeypat
     assert row.source == {"address": "10.251.1.0/24"}
     assert row.destination == {"address": "any"}
     assert row.translation == {"address": "wanip"}
+
+
+_LONG = "Allow the whole of the office to reach the printers " * 12
+
+
+@pytest.mark.parametrize(
+    ("vendor", "rules", "expected"),
+    [
+        (
+            # pfSense: ids are numbers, the verdict is ``type``, the name ``descr``, and an
+            # empty protocol is null.
+            "pfsense",
+            [
+                {"id": 0, "type": "block", "protocol": None, "descr": "no telnet"},
+                {"id": 1, "type": "reject", "protocol": "tcp/udp", "descr": ""},
+                {"id": 2, "type": "pass", "protocol": "tcp", "descr": _LONG},
+            ],
+            [
+                ("0", "no telnet", "block", "any"),
+                ("1", "rule-1", "reject", "tcp/udp"),
+                ("2", _LONG[:100], "pass", "tcp"),
+            ],
+        ),
+        (
+            "mikrotik",
+            [
+                {".id": "*1", "chain": "input", "action": "drop", "comment": "no telnet"},
+                {".id": "*2", "chain": "forward", "action": "accept", "protocol": "tcp"},
+                {".id": "*3", "chain": "forward", "action": "fasttrack-connection"},
+            ],
+            [
+                ("*1", "no telnet", "block", "any"),
+                ("*2", "rule-1", "pass", "tcp"),
+                ("*3", "rule-2", "fasttrack-connection", "any"),
+            ],
+        ),
+        (
+            # OpenWrt: the verdict is ``target``, the protocol ``proto``, maybe a list.
+            "openwrt",
+            {
+                "rules": [
+                    {"id": "r1", "name": "guest", "target": "REJECT", "proto": ["tcp", "udp"]},
+                    {"id": "r2", "name": "", "target": "DROP", "proto": ""},
+                    {"id": "r3", "name": "web", "target": "ACCEPT", "proto": "tcp"},
+                ]
+            },
+            [
+                ("r1", "guest", "reject", "tcp udp"),
+                ("r2", "rule-1", "block", "any"),
+                ("r3", "web", "pass", "tcp"),
+            ],
+        ),
+        (
+            "opnsense",
+            {"rules": [{"uuid": "u1", "action": "block", "description": "no telnet"}, {"id": 7}]},
+            [("u1", "no telnet", "block", "any"), ("7", "rule-1", "unknown", "any")],
+        ),
+    ],
+)
+async def test_each_vendors_rules_land_with_their_own_verdict(
+    db_session, monkeypatch, vendor, rules, expected
+):
+    """E116: pfSense's and OpenWrt's block rules were listed as pass rules, and one
+    numeric id or long name lost every rule of the gateway."""
+    gw = await _gateway(db_session, vendor)
+    monkeypatch.setattr(sync_service, "build_adapter", lambda _gw: _Adapter(rules=rules))
+
+    result = await SyncService(db_session).sync_gateway(gw.id)
+
+    assert result["synced"]["firewall_rules"] == len(expected), result
+    rows = sorted(await _rows(db_session, ImportedFirewallRule, gw), key=lambda r: r.rule_index)
+    assert [(r.external_id, r.name, r.action, r.protocol) for r in rows] == expected
+
+
+async def test_pfsense_nat_and_tunnels_with_numeric_ids_are_stored(db_session, monkeypatch):
+    """E116: PostgreSQL refuses a number for the text id, and the section was lost."""
+    gw = await _gateway(db_session, "pfsense")
+    adapter = _Adapter(
+        nat=[{"id": 3, "interface": "wan", "source": "lan", "target": "", "descr": "outbound"}],
+        vpn={"wireguard": {"tunnels": [{"id": 0, "name": "tun_wg0", "descr": "office"}]}},
+    )
+    monkeypatch.setattr(sync_service, "build_adapter", lambda _gw: adapter)
+
+    result = await SyncService(db_session).sync_gateway(gw.id)
+
+    assert result["status"] == "success", result
+    (nat,) = await _rows(db_session, ImportedNATRule, gw)
+    (tunnel,) = await _rows(db_session, ImportedVPNTunnel, gw)
+    assert (nat.external_id, nat.name) == ("3", "outbound")
+    assert (tunnel.external_id, tunnel.name, tunnel.vpn_type, tunnel.status) == (
+        "0",
+        "office",
+        "wireguard",
+        "unknown",  # the row says nothing of a handshake (E445)
+    )

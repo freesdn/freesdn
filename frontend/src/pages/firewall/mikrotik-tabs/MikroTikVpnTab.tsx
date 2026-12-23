@@ -30,6 +30,7 @@ import {
   Shield,
   ShieldAlert,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -62,6 +63,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { NativeSelect } from '@/components/ui/native-select';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { editToStage, routerosEdit } from './_shared/routerosEdit';
 export interface MikroTikVpnTabProps {
   controllerId: string;
   isActive: boolean;
@@ -100,6 +102,18 @@ const BLANK_FORM: ServerForm = {
   ipsecSecret: '',
 };
 
+/** The dialog's fields as the router has them. Its secret is write-only and never seeded from the read. */
+function serverFormOf(server: MikroTikL2TPServer | MikroTikPPTPServer): ServerForm {
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return {
+    enabled: flagOn(server.enabled),
+    defaultProfile: text(server['default-profile']),
+    authentication: text(server.authentication),
+    useIpsec: ipsecMode((server as MikroTikL2TPServer)['use-ipsec']),
+    ipsecSecret: '',
+  };
+}
+
 function asStr(value: unknown): string {
   if (value === undefined || value === null) return '-';
   if (typeof value === 'string') return value || '-';
@@ -109,6 +123,8 @@ function asStr(value: unknown): string {
 
 export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTikVpnTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_vpn.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const ctx = gatewayName ? `${gatewayName}: ` : '';
@@ -176,54 +192,30 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
   // already drops the field). This keeps the live secret out of any
   // DOM `value=""` attribute that DevTools could inspect.
   useEffect(() => {
-    if (editing === 'l2tp' && l2tp) {
-      setForm({
-        enabled: flagOn(l2tp.enabled),
-        defaultProfile:
-          typeof l2tp['default-profile'] === 'string'
-            ? l2tp['default-profile']
-            : '',
-        authentication:
-          typeof l2tp.authentication === 'string' ? l2tp.authentication : '',
-        useIpsec: ipsecMode(l2tp['use-ipsec']),
-        // do not seed from server response, write-only field.
-        ipsecSecret: '',
-      });
-    } else if (editing === 'pptp' && pptp) {
-      setForm({
-        enabled: flagOn(pptp.enabled),
-        defaultProfile:
-          typeof pptp['default-profile'] === 'string'
-            ? pptp['default-profile']
-            : '',
-        authentication:
-          typeof pptp.authentication === 'string' ? pptp.authentication : '',
-        useIpsec: 'no',
-        ipsecSecret: '',
-      });
-    }
+    const opened = editing === 'l2tp' ? l2tp : editing === 'pptp' ? pptp : undefined;
+    if (opened) setForm(serverFormOf(opened));
   }, [editing, l2tp, pptp]);
 
+  /** The settings the dialog shows, as RouterOS names them. */
+  const serverRos = (f: ServerForm, withIpsec: boolean): Record<string, string> => ({
+    enabled: f.enabled ? 'true' : 'false',
+    'default-profile': f.defaultProfile.trim(),
+    authentication: f.authentication.trim(),
+    ...(withIpsec ? { 'use-ipsec': f.useIpsec } : {}),
+  });
+
   function submit() {
-    if (editing === 'l2tp') {
-      const payload: Record<string, unknown> = {
-        enabled: form.enabled ? 'true' : 'false',
-      };
-      if (form.defaultProfile.trim()) payload['default-profile'] = form.defaultProfile.trim();
-      if (form.authentication.trim()) payload.authentication = form.authentication.trim();
-      payload['use-ipsec'] = form.useIpsec;
-      if (form.useIpsec !== 'no' && form.ipsecSecret.trim()) {
-        payload['ipsec-secret'] = form.ipsecSecret.trim();
-      }
-      updateL2TPMut.mutate(payload);
-    } else if (editing === 'pptp') {
-      const payload: Record<string, unknown> = {
-        enabled: form.enabled ? 'true' : 'false',
-      };
-      if (form.defaultProfile.trim()) payload['default-profile'] = form.defaultProfile.trim();
-      if (form.authentication.trim()) payload.authentication = form.authentication.trim();
-      updatePPTPMut.mutate(payload);
+    const opened = editing === 'l2tp' ? l2tp : editing === 'pptp' ? pptp : undefined;
+    if (!editing || !opened) return;
+    const withIpsec = editing === 'l2tp';
+    const edit = routerosEdit(serverRos(form, withIpsec), serverRos(serverFormOf(opened), withIpsec));
+    // Write-only: sent only when a new secret is typed.
+    if (withIpsec && form.useIpsec !== 'no' && form.ipsecSecret.trim()) {
+      edit.payload['ipsec-secret'] = form.ipsecSecret.trim();
     }
+    if (!editToStage(edit, t, toast, () => setEditing(null))) return;
+    if (withIpsec) updateL2TPMut.mutate(edit.payload);
+    else updatePPTPMut.mutate(edit.payload);
   }
 
   if (l2tpQuery.isLoading && pptpQuery.isLoading) {
@@ -273,7 +265,7 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
             <Button
               size="sm"
               variant="outline"
-              disabled={!l2tp}
+              disabled={!mayWrite || !l2tp}
               onClick={() => setEditing('l2tp')}
             >
               <Pencil className="h-4 w-4 mr-1" aria-hidden="true" /> {t('MikroTikVpnTab.actions.editSettings')}
@@ -337,7 +329,7 @@ export function MikroTikVpnTab({ controllerId, isActive, gatewayName }: MikroTik
             <Button
               size="sm"
               variant="outline"
-              disabled={!pptp}
+              disabled={!mayWrite || !pptp}
               onClick={() => setEditing('pptp')}
             >
               <Pencil className="h-4 w-4 mr-1" aria-hidden="true" /> {t('MikroTikVpnTab.actions.editSettings')}

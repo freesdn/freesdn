@@ -26,13 +26,17 @@ import csv
 import io
 import json
 import logging
+import time
+from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from tempfile import SpooledTemporaryFile
+from typing import IO, Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import and_, case, desc, func, literal, or_, select
+from sqlalchemy import and_, case, desc, func, literal, or_, select, tuple_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user
@@ -48,6 +52,7 @@ from app.models.security_audit import (
     SecurityAnomalyRecord,
     SecurityEventRecord,
 )
+from app.services.security_audit import counted
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +96,10 @@ class LogListResponse(BaseModel):
 
 
 class HourlyBucket(BaseModel):
+    # ``hour`` is HH:MM alone, which a range of several days has once per day; ``start``
+    # says which hour it is (E631).
     hour: str
+    start: datetime
     count: int
     errors: int
 
@@ -122,8 +130,9 @@ class SystemHealthResponse(BaseModel):
     success_rate: float  # percentage 0-100
 
     # Security posture
-    failed_logins_24h: int
-    active_ip_blocks: int
+    # null: not counted (these two belong to no organization)
+    failed_logins_24h: int | None
+    active_ip_blocks: int | None
     unresolved_anomalies: int
     open_incidents: int
 
@@ -238,6 +247,8 @@ _SEC_LEVEL: dict[str, str] = {
     "session_revoked": "info",
     "brute_force_attempt": "critical",
 }
+#: The level of a security event type that has none above.
+_SEC_LEVEL_OTHER = "warning"
 
 
 def _level_for_audit(row: AuditLogRecord) -> str:
@@ -253,9 +264,52 @@ def _level_for_audit(row: AuditLogRecord) -> str:
 _LEVELS = ("debug", "info", "warning", "error", "critical", "success")
 
 
+def _level_column(column: Any, levels: dict[str, str], other: str, *first: Any) -> Any:
+    """A mapping of values to levels as SQL, ``other`` for a value it does not name."""
+    named = [
+        (column.in_([value for value, of in levels.items() if of == level]), level)
+        for level in _LEVELS
+        if level != other and level in levels.values()
+    ]
+    return case(*first, *named, else_=other)
+
+
+def _audit_level_column() -> Any:
+    """``_level_for_audit`` as SQL, so that a filter finds the rows shown with a level."""
+    failed = or_(
+        AuditLogRecord.status == "error",
+        func.coalesce(AuditLogRecord.error_message, "") != "",
+    )
+    return _level_column(
+        AuditLogRecord.action,
+        _ACTION_LEVEL,
+        "info",
+        (failed, "error"),
+        (AuditLogRecord.status == "failure", "warning"),
+    )
+
+
+def _security_level_column() -> Any:
+    """The level ``_security_to_log`` shows, as SQL."""
+    return _level_column(SecurityEventRecord.event_type, _SEC_LEVEL, _SEC_LEVEL_OTHER)
+
+
 def _audit_source(action: Any, resource_type: Any) -> str:
     """A row's one source: its action's, else its resource type's, else ``api``."""
     return _ACTION_SOURCE.get(action) or _RESOURCE_SOURCE.get(resource_type) or "api"
+
+
+def _audit_source_column() -> Any:
+    """``_audit_source`` as SQL, so that a filter finds the rows shown with a source."""
+    named = [
+        (column.in_([value for value, of in sources.items() if of == source]), source)
+        for column, sources in (
+            (AuditLogRecord.action, _ACTION_SOURCE),
+            (AuditLogRecord.resource_type, _RESOURCE_SOURCE),
+        )
+        for source in dict.fromkeys(sources.values())
+    ]
+    return case(*named, else_="api")
 
 
 def _source_for_audit(row: AuditLogRecord) -> str:
@@ -315,7 +369,7 @@ def _audit_to_log(row: AuditLogRecord) -> LogEntry:
 def _security_to_log(row: SecurityEventRecord) -> LogEntry:
     """Convert a SecurityEventRecord to a unified LogEntry."""
     etype = row.event_type or ""
-    level = _SEC_LEVEL.get(etype, "warning")
+    level = _SEC_LEVEL.get(etype, _SEC_LEVEL_OTHER)
     label = etype.replace("_", " ").title()
     details = row.details if row.details else None
 
@@ -338,49 +392,21 @@ def _security_to_log(row: SecurityEventRecord) -> LogEntry:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# GET /logs  — paginated, filtered log list
+# The two tables as one list
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-@router.get("/", response_model=LogListResponse)
-async def list_logs(
-    session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
-    page: int = Query(1, ge=1),
-    per_page: int = Query(50, ge=1, le=200),
-    # All filter params capped so a 5 KB ``search`` doesn't reach
-    # the LIKE builder and a 5 KB ``level``/``source`` doesn't sit
-    # in the request middleware logs uselessly.
-    level: str | None = Query(
-        None,
-        max_length=32,
-        description="Filter by level: debug|info|warning|error|critical|success",
-    ),
-    source: str | None = Query(
-        None,
-        max_length=32,
-        description="Filter by source: api|auth|device|database|system|user|network|scheduler",
-    ),
-    search: str | None = Query(None, max_length=256, description="Full-text search in messages"),
-    start_date: datetime | None = Query(None, description="Start of time window (ISO 8601)"),
-    end_date: datetime | None = Query(None, description="End of time window (ISO 8601)"),
-    site_id: str | None = Query(
-        None,
-        max_length=64,
-        description="Filter by site (audit logs only; security events are not site-scoped)",
-    ),
-) -> Any:
-    """
-    Unified log viewer — merges audit logs and security events into a single
-    chronological stream with level/source/search filtering.
-
-    Requires admin privileges.
-    """
-    if not is_unscoped_org_admin(current_user):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required"
-        )
-
+def _log_filters(
+    current_user: User,
+    *,
+    level: str | None,
+    source: str | None,
+    search: str | None,
+    start_date: datetime | None,
+    end_date: datetime | None,
+    site_id: str | None,
+) -> tuple[Any, Any]:
+    """The WHERE clauses for the audit logs and for the security events."""
     # scope-aware platform decision — a scoped super_admin key (without
     # org_filter=None (platform-wide) is allowed ONLY for an UNSCOPED
     # super_admin. A scoped key or org user is confined to its own org; a
@@ -424,45 +450,15 @@ async def list_logs(
             )
         )
 
-    # Source → action/resource filter
+    # Source filter: the source each row is shown with. "api" missed the rows that are API
+    # only because nothing else fits, and a login by a user was found under "user" too.
     if source:
-        src_actions = [k for k, v in _ACTION_SOURCE.items() if v == source]
-        src_resources = [k for k, v in _RESOURCE_SOURCE.items() if v == source]
-        src_clauses = []
-        if src_actions:
-            src_clauses.append(AuditLogRecord.action.in_(src_actions))
-        if src_resources:
-            src_clauses.append(AuditLogRecord.resource_type.in_(src_resources))
-        if src_clauses:
-            audit_conditions.append(or_(*src_clauses))
-        else:
-            # source value matches nothing in audit → exclude all audit rows
-            audit_conditions.append(literal(False))
+        audit_conditions.append(_audit_source_column() == source)
 
-    # Level filter — map to status conditions
+    # Level filter: the level each row is shown with. "warning" found only failures,
+    # though deletes and reboots are shown as warnings, and "info" filtered nothing.
     if level:
-        if level == "error":
-            audit_conditions.append(
-                or_(
-                    AuditLogRecord.status == "error",
-                    AuditLogRecord.error_message.isnot(None),
-                )
-            )
-        elif level == "warning":
-            audit_conditions.append(AuditLogRecord.status == "failure")
-        elif level == "success":
-            audit_conditions.append(
-                and_(
-                    AuditLogRecord.status == "success",
-                    AuditLogRecord.action.in_(["create", "login", "adopt", "enable"]),
-                )
-            )
-        elif level == "critical":
-            # audit logs don't produce critical — skip
-            audit_conditions.append(literal(False))
-        elif level == "debug":
-            audit_conditions.append(literal(False))  # audit never debug
-        # info → no extra filter (most audit is info)
+        audit_conditions.append(_audit_level_column() == level)
 
     audit_where = and_(*audit_conditions) if audit_conditions else True
 
@@ -498,13 +494,143 @@ async def list_logs(
         sec_conditions.append(literal(False))
     # Level filter for security
     if level:
-        matching_types = [k for k, v in _SEC_LEVEL.items() if v == level]
-        if matching_types:
-            sec_conditions.append(SecurityEventRecord.event_type.in_(matching_types))
-        else:
-            sec_conditions.append(literal(False))
+        sec_conditions.append(_security_level_column() == level)
 
     sec_where = and_(*sec_conditions) if sec_conditions else True
+    return audit_where, sec_where
+
+
+async def _places(
+    session: AsyncSession,
+    audit_where: Any,
+    sec_where: Any,
+    *,
+    limit: int,
+    offset: int = 0,
+    after: Any = None,
+) -> Sequence[Any]:
+    """Where the rows of one page are: ``(timestamp, kind, id)``, newest first.
+
+    One query over both tables. The page's offset used to be applied to each table on
+    its own, so from the second page on rows were missing and others came twice.
+    ``kind`` is 0 for an audit log and 1 for a security event; with the id it gives rows
+    of the same moment one order, and ``after`` (a place) continues behind it.
+    """
+    parts = []
+    for kind, model, where in (
+        (0, AuditLogRecord, audit_where),
+        (1, SecurityEventRecord, sec_where),
+    ):
+        part = select(
+            model.timestamp.label("at"), literal(kind).label("kind"), model.id.label("row_id")
+        ).where(where)
+        if after is not None:
+            # Each of these starts at its place in the index on the timestamp. The same
+            # written with OR read the table from its newest row for every batch.
+            at = literal(after.at, model.timestamp.type)
+            if kind == after.kind:
+                row_id = literal(after.row_id, model.id.type)
+                part = part.where(tuple_(model.timestamp, model.id) < tuple_(at, row_id))
+            else:
+                part = part.where(
+                    model.timestamp <= at if kind < after.kind else model.timestamp < at
+                )
+        # No page needs more of one table than all rows up to its own end.
+        parts.append(part.order_by(model.timestamp.desc(), model.id.desc()).limit(offset + limit))
+    both = union_all(*parts).subquery()
+    result = await session.execute(
+        select(both.c.at, both.c.kind, both.c.row_id)
+        .order_by(both.c.at.desc(), both.c.kind.desc(), both.c.row_id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    return result.all()
+
+
+async def _entries_at(session: AsyncSession, places: Sequence[Any]) -> list[LogEntry]:
+    """The log entries at these places, in their order."""
+    rows: dict[tuple[int, UUID], Any] = {}
+    for kind, model in ((0, AuditLogRecord), (1, SecurityEventRecord)):
+        ids = [place.row_id for place in places if place.kind == kind]
+        if ids:
+            found = await session.execute(select(model).where(model.id.in_(ids)))
+            rows.update({(kind, row.id): row for row in found.scalars()})
+
+    # Resolve site names for the audit rows in a single query (no N+1).
+    # Only audit rows carry a site_id; security events are not site-scoped.
+    site_name_map: dict[str, str] = {}
+    site_ids = {str(row.site_id) for (kind, _), row in rows.items() if kind == 0 and row.site_id}
+    if site_ids:
+        site_name_rows = (
+            await session.execute(select(Site.id, Site.name).where(Site.id.in_(site_ids)))
+        ).all()
+        site_name_map = {str(sid): name for sid, name in site_name_rows}
+
+    entries: list[LogEntry] = []
+    for place in places:
+        row = rows.get((place.kind, place.row_id))
+        if row is None:  # deleted by the retention between the two queries
+            continue
+        entry = _audit_to_log(row) if place.kind == 0 else _security_to_log(row)
+        if entry.site_id:
+            entry.site_name = site_name_map.get(entry.site_id)
+        entries.append(entry)
+    return entries
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# GET /logs: paginated, filtered log list
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+@router.get("/", response_model=LogListResponse)
+async def list_logs(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    page: int = Query(1, ge=1),
+    per_page: int = Query(50, ge=1, le=200),
+    # All filter params capped so a 5 KB ``search`` doesn't reach
+    # the LIKE builder and a 5 KB ``level``/``source`` doesn't sit
+    # in the request middleware logs uselessly.
+    level: str | None = Query(
+        None,
+        max_length=32,
+        description="Filter by level: debug|info|warning|error|critical|success",
+    ),
+    source: str | None = Query(
+        None,
+        max_length=32,
+        description="Filter by source: api|auth|device|database|system|user|network|scheduler",
+    ),
+    search: str | None = Query(None, max_length=256, description="Full-text search in messages"),
+    start_date: datetime | None = Query(None, description="Start of time window (ISO 8601)"),
+    end_date: datetime | None = Query(None, description="End of time window (ISO 8601)"),
+    site_id: str | None = Query(
+        None,
+        max_length=64,
+        description="Filter by site (audit logs only; security events are not site-scoped)",
+    ),
+) -> Any:
+    """
+    Unified log viewer: merges audit logs and security events into a single
+    chronological stream with level/source/search filtering.
+
+    Requires admin privileges.
+    """
+    if not is_unscoped_org_admin(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required"
+        )
+
+    audit_where, sec_where = _log_filters(
+        current_user,
+        level=level,
+        source=source,
+        search=search,
+        start_date=start_date,
+        end_date=end_date,
+        site_id=site_id,
+    )
 
     # ── Count totals ─────────────────────────────────────────
     audit_count_q = select(func.count(AuditLogRecord.id)).where(audit_where)
@@ -517,57 +643,10 @@ async def list_logs(
     pages = max(1, (total + per_page - 1) // per_page)
     offset = (page - 1) * per_page
 
-    # ── Fetch rows using UNION ALL sorted by timestamp desc ──
-    # Use a two-table merge approach: fetch from both, sort in Python
-    # This avoids complex union-all SQL while keeping it efficient.
-    # We fetch slightly more than needed and trim.
-
-    # Heuristic: fetch per_page from each, merge & sort, take per_page
-    fetch_limit = per_page + 10  # small buffer
-
-    audit_q = (
-        select(AuditLogRecord)
-        .where(audit_where)
-        .order_by(desc(AuditLogRecord.timestamp))
-        .offset(offset)
-        .limit(fetch_limit)
-    )
-    sec_q = (
-        select(SecurityEventRecord)
-        .where(sec_where)
-        .order_by(desc(SecurityEventRecord.timestamp))
-        .offset(offset)
-        .limit(fetch_limit)
-    )
-
-    audit_rows = (await session.execute(audit_q)).scalars().all()
-    sec_rows = (await session.execute(sec_q)).scalars().all()
-
-    # Resolve site names for the audit rows in a single query (no N+1).
-    # Only audit rows carry a site_id; security events are not site-scoped.
-    site_name_map: dict[str, str] = {}
-    site_ids = {str(r.site_id) for r in audit_rows if r.site_id}
-    if site_ids:
-        site_name_rows = (
-            await session.execute(select(Site.id, Site.name).where(Site.id.in_(site_ids)))
-        ).all()
-        site_name_map = {str(sid): name for sid, name in site_name_rows}
-
-    # Convert and merge
-    entries: list[LogEntry] = []
-    for r in audit_rows:
-        entry = _audit_to_log(r)
-        if entry.site_id:
-            entry.site_name = site_name_map.get(entry.site_id)
-        entries.append(entry)
-    entries.extend(_security_to_log(r) for r in sec_rows)
-
-    # Sort by timestamp desc and take page slice
-    entries.sort(key=lambda e: e.timestamp, reverse=True)
-    entries = entries[:per_page]
+    places = await _places(session, audit_where, sec_where, limit=per_page, offset=offset)
 
     return LogListResponse(
-        items=entries,
+        items=await _entries_at(session, places),
         total=total,
         page=page,
         per_page=per_page,
@@ -624,12 +703,12 @@ async def get_log_stats(
     audit_total = agg_row.cnt or 0
     avg_ms = float(agg_row.avg_ms) if agg_row.avg_ms else None
 
-    # By action (we'll map to levels later)
-    action_rows = (
+    # By the level each row shows in the list
+    level_rows = (
         await session.execute(
-            select(AuditLogRecord.action, AuditLogRecord.status, func.count(AuditLogRecord.id))
+            select(_audit_level_column().label("lvl"), func.count(AuditLogRecord.id))
             .where(audit_where)
-            .group_by(AuditLogRecord.action, AuditLogRecord.status)
+            .group_by("lvl")
         )
     ).all()
 
@@ -674,9 +753,13 @@ async def get_log_stats(
     # Cross-tenant isolation: apply same org_filter used for audit
     # rows. Without this, org_admin stats counted security events
     # platform-wide.
-    sec_conds = [SecurityEventRecord.timestamp >= cutoff]
+    sec_conds: list[Any] = [SecurityEventRecord.timestamp >= cutoff]
     if org_filter:
         sec_conds.append(SecurityEventRecord.organization_id == org_filter)
+    # A security event belongs to no site: the list leaves them out when one is selected,
+    # and these numbers stand above that list.
+    if site_id:
+        sec_conds.append(literal(False))
     sec_where = and_(*sec_conds)
 
     sec_total_val = (
@@ -720,11 +803,10 @@ async def get_log_stats(
         "critical": 0,
         "success": 0,
     }
-    for action, st, cnt in action_rows:
-        lvl = "error" if st == "error" else _ACTION_LEVEL.get(action, "info")
+    for lvl, cnt in level_rows:
         by_level[lvl] = by_level.get(lvl, 0) + cnt
     for etype, cnt in sec_type_rows:
-        lvl = _SEC_LEVEL.get(etype, "info")
+        lvl = _SEC_LEVEL.get(etype, _SEC_LEVEL_OTHER)
         by_level[lvl] = by_level.get(lvl, 0) + cnt
 
     # Source distribution
@@ -738,22 +820,20 @@ async def get_log_stats(
     for _etype, cnt in sec_type_rows:
         by_source["auth"] = by_source.get("auth", 0) + cnt
 
-    # Hourly histogram — merge audit + security buckets
-    hourly_map: dict[str, dict[str, int]] = {}
-    for h, cnt, errs in audit_hourly:
-        key = h.strftime("%H:%M") if h else "00:00"
-        hourly_map.setdefault(key, {"count": 0, "errors": 0})
-        hourly_map[key]["count"] += cnt
-        hourly_map[key]["errors"] += errs
-    for h, cnt, errs in sec_hourly:
-        key = h.strftime("%H:%M") if h else "00:00"
-        hourly_map.setdefault(key, {"count": 0, "errors": 0})
-        hourly_map[key]["count"] += cnt
-        hourly_map[key]["errors"] += errs
+    # Hourly histogram: merge audit + security buckets by the hour itself. By its clock
+    # time, 14:00 of every day in the window was one bar, and the last 24 hours began at
+    # midnight, today's hours before yesterday's (E631).
+    hourly_map: dict[datetime, dict[str, int]] = {}
+    for h, cnt, errs in (*audit_hourly, *sec_hourly):
+        bucket = hourly_map.setdefault(h.astimezone(UTC), {"count": 0, "errors": 0})
+        bucket["count"] += cnt
+        bucket["errors"] += errs
 
     by_hour = [
-        HourlyBucket(hour=k, count=v["count"], errors=v["errors"])
-        for k, v in sorted(hourly_map.items())
+        HourlyBucket(
+            hour=start.strftime("%H:%M"), start=start, count=v["count"], errors=v["errors"]
+        )
+        for start, v in sorted(hourly_map.items())
     ]
 
     error_count = by_level.get("error", 0) + by_level.get("critical", 0)
@@ -787,7 +867,11 @@ async def export_logs(
     site_id: str | None = Query(None, max_length=64),
 ) -> Any:
     """
-    Export logs as JSON or CSV.  Delegates filtering to the list_logs logic.
+    Export logs as JSON or CSV: the rows the list's filters match, each once, newest first.
+
+    An export that reaches one of its limits ends there, a complete file of the newest
+    rows, and the answer has the header ``X-Export-Truncated: true``. Narrow the filters or
+    export the time before its last row for the rest.
 
     Path params:
       fmt: "json" | "csv"
@@ -800,12 +884,8 @@ async def export_logs(
             status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required"
         )
 
-    # Fetch up to 10 000 rows for export
-    result = await list_logs(
-        session=session,
-        current_user=current_user,
-        page=1,
-        per_page=200,
+    audit_where, sec_where = _log_filters(
+        current_user,
         level=level,
         source=source,
         search=search,
@@ -813,78 +893,112 @@ async def export_logs(
         end_date=end_date,
         site_id=site_id,
     )
-    entries = result.items
+    # Written in full before the answer starts: a failure halfway is then an error and not
+    # a file that ends early, and a slow download holds no database connection. The limits
+    # keep it off the memory the server needs, and its start within a proxy's 60 seconds.
+    file: IO[bytes] = SpooledTemporaryFile(max_size=_EXPORT_IN_MEMORY)  # noqa: SIM115
+    started = time.monotonic()
+    truncated = False
 
-    # Also fetch remaining pages (up to 50 pages = 10k rows)
-    if result.pages > 1:
-        for p in range(2, min(result.pages + 1, 51)):
-            page_result = await list_logs(
-                session=session,
-                current_user=current_user,
-                page=p,
-                per_page=200,
-                level=level,
-                source=source,
-                search=search,
-                start_date=start_date,
-                end_date=end_date,
-                site_id=site_id,
-            )
-            entries.extend(page_result.items)
+    async def batches() -> AsyncIterator[list[LogEntry]]:
+        nonlocal truncated
+        rows = 0
+        async for batch in _export_batches(session, audit_where, sec_where):
+            if (
+                rows >= _EXPORT_MAX_ROWS
+                or file.tell() >= _EXPORT_MAX_BYTES
+                or time.monotonic() - started >= _EXPORT_MAX_SECONDS
+            ):
+                truncated = True
+                return
+            rows += len(batch)
+            yield batch
+
+    parts = _csv_parts if fmt == "csv" else _json_parts
+    try:
+        async for part in parts(batches()):
+            file.write(part)
+    except BaseException:
+        file.close()
+        raise
 
     now_str = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    headers = {"Content-Disposition": f"attachment; filename=freesdn_logs_{now_str}.{fmt}"}
+    if truncated:
+        headers["X-Export-Truncated"] = "true"
+    return StreamingResponse(
+        _file_parts(file),
+        media_type="text/csv" if fmt == "csv" else "application/json",
+        headers=headers,
+    )
 
-    if fmt == "csv":
-        buf = io.StringIO()
-        writer = csv.DictWriter(
-            buf,
-            fieldnames=[
-                "timestamp",
-                "level",
-                "source",
-                "message",
-                "user_email",
-                "ip_address",
-                "request_id",
-                "duration_ms",
-                "site_name",
-                "device_name",
-            ],
-        )
-        writer.writeheader()
-        for e in entries:
+
+# Rows read from the database at a time for an export.
+_EXPORT_BATCH = 1000
+# An export larger than this goes to a file in /tmp while it is written. In the shipped
+# containers that is memory too, counted against the server's limit (768 MB in lite).
+_EXPORT_IN_MEMORY = 8 * 1024 * 1024
+# Where an export ends, looked at after every batch.
+_EXPORT_MAX_ROWS = 50_000
+_EXPORT_MAX_BYTES = 32 * 1024 * 1024
+_EXPORT_MAX_SECONDS = 40
+
+_CSV_FIELDS = (
+    "timestamp",
+    "level",
+    "source",
+    "message",
+    "user_email",
+    "ip_address",
+    "request_id",
+    "duration_ms",
+    "site_name",
+    "device_name",
+)
+
+
+async def _export_batches(
+    session: AsyncSession, audit_where: Any, sec_where: Any
+) -> AsyncIterator[list[LogEntry]]:
+    """Every matching row, each batch starting after the last row of the one before."""
+    after: Any = None
+    while True:
+        places = await _places(session, audit_where, sec_where, limit=_EXPORT_BATCH, after=after)
+        if not places:
+            return
+        yield await _entries_at(session, places)
+        after = places[-1]
+
+
+def _file_parts(file: IO[bytes]) -> Iterator[bytes]:
+    with file:
+        file.seek(0)
+        while part := file.read(64 * 1024):
+            yield part
+
+
+async def _csv_parts(batches: AsyncIterator[list[LogEntry]]) -> AsyncIterator[bytes]:
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=_CSV_FIELDS)
+    writer.writeheader()
+    yield buf.getvalue().encode()
+    async for batch in batches:
+        buf.seek(0)
+        buf.truncate()
+        for entry in batch:
             # neutralize CSV formula injection on every cell.
-            writer.writerow(
-                {
-                    k: csv_safe(v)
-                    for k, v in {
-                        "timestamp": e.timestamp,
-                        "level": e.level,
-                        "source": e.source,
-                        "message": e.message,
-                        "user_email": e.user_email or "",
-                        "ip_address": e.ip_address or "",
-                        "request_id": e.request_id or "",
-                        "duration_ms": e.duration_ms or "",
-                        "site_name": e.site_name or "",
-                        "device_name": e.device_name or "",
-                    }.items()
-                }
-            )
-        content = buf.getvalue().encode()
-        return StreamingResponse(
-            iter([content]),
-            media_type="text/csv",
-            headers={"Content-Disposition": f"attachment; filename=freesdn_logs_{now_str}.csv"},
-        )
-    else:
-        data = [e.model_dump(exclude_none=True) for e in entries]
-        content = json.dumps(data, indent=2).encode()
-        return StreamingResponse(
-            iter([content]),
-            media_type="application/json",
-            headers={"Content-Disposition": f"attachment; filename=freesdn_logs_{now_str}.json"},
-        )
+            writer.writerow({k: csv_safe(getattr(entry, k) or "") for k in _CSV_FIELDS})
+        yield buf.getvalue().encode()
+
+
+async def _json_parts(batches: AsyncIterator[list[LogEntry]]) -> AsyncIterator[bytes]:
+    empty = True
+    async for batch in batches:
+        for entry in batch:
+            text = json.dumps(entry.model_dump(exclude_none=True), indent=2)
+            yield (("[\n  " if empty else ",\n  ") + text.replace("\n", "\n  ")).encode()
+            empty = False
+    yield b"[]" if empty else b"\n]"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -967,15 +1081,33 @@ async def get_system_health(
         )
     ) or 0
 
-    # ── 24h security event counts ──
+    # ── Security event counts: 24h, the 24h before, 7d ──
     # Apply same org filter as audit. Without it, org_admin's
     # health dashboard counted platform-wide critical events.
     sec_24h_conds = [SecurityEventRecord.timestamp >= cutoff_24h]
     if org_filter:
         sec_24h_conds.append(SecurityEventRecord.organization_id == org_filter)
-    sec_24h_total = (
-        await session.scalar(select(func.count(SecurityEventRecord.id)).where(and_(*sec_24h_conds)))
-    ) or 0
+    # The same periods as for the audit logs. The seven days had the security events of
+    # one, and the trend compared a day with them to a day without.
+    sec_totals = (
+        await session.execute(
+            select(
+                func.count(case((SecurityEventRecord.timestamp >= cutoff_24h, 1))).label("day"),
+                func.count(
+                    case(
+                        (
+                            and_(
+                                SecurityEventRecord.timestamp >= cutoff_prior_24h,
+                                SecurityEventRecord.timestamp < cutoff_24h,
+                            ),
+                            1,
+                        )
+                    )
+                ).label("day_before"),
+                func.count(SecurityEventRecord.id).label("week"),
+            ).where(SecurityEventRecord.timestamp >= cutoff_7d, *sec_24h_conds[1:])
+        )
+    ).one()
     sec_24h_critical = (
         await session.scalar(
             select(func.count(SecurityEventRecord.id)).where(
@@ -989,13 +1121,13 @@ async def get_system_health(
         )
     ) or 0
 
-    total_24h = (a24.total or 0) + sec_24h_total
+    total_24h = (a24.total or 0) + sec_totals.day
     error_24h = a24.errors or 0
     warning_24h = a24.warnings or 0
     critical_24h = sec_24h_critical
 
     # Trends
-    prior_total = prior_24h_total  # Simplified: security trend not critical
+    prior_total = prior_24h_total + sec_totals.day_before
     event_trend = round(((total_24h - prior_total) / max(prior_total, 1)) * 100, 1)
     error_trend = round(((error_24h - prior_24h_errors) / max(prior_24h_errors, 1)) * 100, 1)
 
@@ -1004,24 +1136,21 @@ async def get_system_health(
     # ── Security posture ──
     # org_admin callers must NOT see platform-wide security
     # data. FailedLoginRecord / IPBlockRecord carry no tenant key (pre-auth /
-    # platform-level), so they are zeroed for non-super-admins; the rest are
+    # platform-level), so they stay null for non-super-admins; the rest are
     # org-scoped via org_filter.
-    if org_filter:
-        failed_logins_24h = 0
-        active_blocks = 0
-    else:
-        failed_logins_24h = (
-            await session.scalar(
-                select(func.count(FailedLoginRecord.id)).where(
-                    FailedLoginRecord.timestamp >= cutoff_24h
-                )
-            )
-        ) or 0
-        active_blocks = (
-            await session.scalar(
-                select(func.count(IPBlockRecord.id)).where(IPBlockRecord.is_active == True)  # noqa: E712
-            )
-        ) or 0
+    failed_logins_24h: int | None = None
+    active_blocks: int | None = None
+    if not org_filter:
+        failed_logins_24h = await counted(
+            session,
+            select(func.count(FailedLoginRecord.id)).where(
+                FailedLoginRecord.timestamp >= cutoff_24h
+            ),
+        )
+        active_blocks = await counted(
+            session,
+            select(func.count(IPBlockRecord.id)).where(IPBlockRecord.is_active.is_(True)),
+        )
 
     anomaly_conds = [SecurityAnomalyRecord.resolved == False]  # noqa: E712
     if org_filter:
@@ -1235,7 +1364,7 @@ async def get_system_health(
 
     return SystemHealthResponse(
         total_events_24h=total_24h,
-        total_events_7d=audit_7d_total + sec_24h_total,  # approx
+        total_events_7d=audit_7d_total + sec_totals.week,
         error_count_24h=error_24h,
         warning_count_24h=warning_24h,
         critical_count_24h=critical_24h,

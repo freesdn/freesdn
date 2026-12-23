@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.dependencies import CurrentUser
 from app.core.owned_async import complete_before_cancellation
 from app.modules.backup.models import Backup
-from app.schemas.backup import BackupCreate
+from app.schemas.backup import BackupCreate, BackupResponse
 from app.services.backup import (
     BackupService,
     BackupStorageBackend,
@@ -48,6 +48,7 @@ class _Creation:
         self.permission = permission
         self.state = permission.state
         self._backend: BackupStorageBackend | None = None
+        self.notes_by_name: str | None = None
 
     async def check(self) -> ResolvedExportOperation:
         current = await self.permission.check()
@@ -95,12 +96,14 @@ class _Creation:
             data, _ = self.state.intent.checked()
             if data is None:
                 raise HTTPException(409, "Vault creation intent is unavailable")
-            result = await BackupService(session).create_backup(
+            service = BackupService(session)
+            result = await service.create_backup(
                 **data.model_dump(mode="python"),
                 created_by_id=self.state.authority.actor_id,
                 organization_id=self.state.authority.organization_id,
                 creation_guard=self,
             )
+            self.notes_by_name = service.notes_by_name
             await self.check()
             return result
         finally:
@@ -112,12 +115,15 @@ async def create_confirmed_vault(
     request: Request,
     user: CurrentUser,
     data: BackupCreate,
-) -> Backup:
+) -> Backup | BackupResponse:
     """Consume before a pending catalogue row, collection or storage access.
 
     Claim cancellation stays outside the owned creation window. Once creation is
     admitted, cancellation drains the established write/catalogue path and does not
     mean rollback. Independent permission checks do not commit the caller session.
+
+    The backup's row counts the records it holds without their secret, for every active user
+    can read it. This one answer, to the super administrator who makes it, names them.
     """
     token = request_proof(request)
     intent = ExportIntent.creation(data)
@@ -139,6 +145,12 @@ async def create_confirmed_vault(
         finally:
             token = ""
         await anyio.lowlevel.checkpoint()
-        return await _Creation(permission).run(session)
+        creation = _Creation(permission)
+        backup = await creation.run(session)
+        if creation.notes_by_name is None:
+            return backup
+        answer = BackupResponse.model_validate(backup)
+        answer.error_message = creation.notes_by_name
+        return answer
     finally:
         _CREATION_ADMISSION.release()

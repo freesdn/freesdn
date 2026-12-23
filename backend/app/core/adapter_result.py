@@ -79,6 +79,7 @@ _HTTP_STATUS: dict[str, int] = {
     "CONFLICT": 409,
     "NO_PARENT_INTERFACE": 400,
     "SERVICE_NOT_ALLOWED": 403,
+    "MODULE_DISABLED": 403,
 }
 
 
@@ -87,6 +88,34 @@ def adapter_result_field(result: Any, name: str, default: Any = None) -> Any:
     if isinstance(result, Mapping):
         return result.get(name, default)
     return getattr(result, name, default)
+
+
+def adapter_read_data(result: Any) -> Any:
+    """What an adapter's read answered: its data, or the failure's own status.
+
+    A read the vendor's adapter does not have is answered by the base adapter with
+    a NOT_SUPPORTED ``AdapterResult``, where the caller expects a list or a dict:
+    used as data it was a 500. Call this outside a route's ``except Exception``, so
+    a 501 is not made a 502; a caller with stored data to fall back to calls it
+    inside its own ``try``.
+    """
+    from app.adapters.base import AdapterResult
+
+    if isinstance(result, AdapterResult):
+        raise_for_adapter_result(result)
+        return result.data
+    return result
+
+
+def controller_error(exc: BaseException) -> HTTPException:
+    """What a route answers when a call to a controller raised: 502 with the adapter's
+    reason, as a failed result gives it. ``raise controller_error(e) from e``: a write
+    whose outcome is unknown is still answered as one (``outcome_unknown_cause``). An
+    error that is no adapter's is one of FreeSDN's own: its text is for the log."""
+    from app.core.url_secrets import reply_text
+
+    reason = reply_text(exc) if isinstance(exc, AdapterError) else ""
+    return HTTPException(502, detail=reason or "Controller error")
 
 
 def raise_for_adapter_result(result: Any, *, not_found_ok: bool = False) -> None:

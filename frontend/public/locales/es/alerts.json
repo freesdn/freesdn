@@ -13,9 +13,9 @@
     "stats": {
       "activeAlerts": "Alertas activas",
       "critical": "Críticas",
-      "firingRules": "Reglas activadas",
       "openIncidents": "Incidentes abiertos",
-      "failedSecurity": "Seguridad fallida"
+      "failedSecurity": "Seguridad fallida",
+      "firingAlerts": "Alertas de reglas activas"
     },
     "errors": {
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -24,8 +24,8 @@
       "placeholder": "Buscar alertas por título, descripción o fuente…"
     },
     "filters": {
-      "severityPlaceholder": "Severidad",
-      "allSeverities": "Todas las severidades",
+      "severityPlaceholder": "Gravedad",
+      "allSeverities": "Todas las gravedades",
       "critical": "Crítica",
       "high": "Alta",
       "warningMedium": "Advertencia / Media",
@@ -49,7 +49,7 @@
       "security": "Seguridad"
     },
     "columns": {
-      "severity": "Severidad",
+      "severity": "Gravedad",
       "source": "Fuente",
       "title": "Título",
       "status": "Estado",
@@ -70,7 +70,7 @@
     },
     "engineCard": {
       "title": "Motor de reglas de alerta",
-      "description": "Configura reglas, canales de notificación (correo, Slack, SMS, Webhook) y umbrales de severidad",
+      "description": "Configura las reglas de alerta y los canales que notifican (correo, Slack, SMS, webhook)",
       "activeRules": "{{count}} reglas activas",
       "activeRules_one": "{{count}} regla activa"
     },
@@ -112,7 +112,9 @@
       "linkedEvents": "Eventos vinculados",
       "noLinkedEvents": "No hay eventos vinculados.",
       "unknownEventType": "desconocido",
-      "pattern": "patrón: {{pattern}}"
+      "pattern": "patrón: {{pattern}}",
+      "linkedEventsFailed": "No se pudieron cargar los eventos vinculados.",
+      "anotherUser": "Otro usuario"
     },
     "securityDetail": {
       "eventType": "Tipo de evento",
@@ -129,13 +131,23 @@
     "toast": {
       "errorTitle": "Error",
       "operationFailed": "La operación falló",
-      "securityReviewUnavailable": "La revisión de eventos de seguridad aún no está disponible"
+      "securityReviewUnavailable": "La revisión de eventos de seguridad aún no está disponible",
+      "evaluatedTitle": "Reglas evaluadas",
+      "rulesChecked_one": "{{count}} regla comprobada",
+      "rulesChecked_other": "{{count}} reglas comprobadas",
+      "alertsFired_one": "{{count}} alerta activada",
+      "alertsFired_other": "{{count}} alertas activadas",
+      "correlatedTitle": "Correlación terminada",
+      "incidentsCreated_one": "{{count}} incidente creado",
+      "incidentsCreated_other": "{{count}} incidentes creados",
+      "incidentsUpdated_one": "{{count}} actualizado",
+      "incidentsUpdated_other": "{{count}} actualizados"
     },
     "status": {
       "firing": "Activa",
       "acknowledged": "Reconocida",
       "resolved": "Resuelta",
-      "suppressed": "Suprimida",
+      "suppressed": "Silenciada",
       "open": "Abierto",
       "investigating": "En investigación",
       "mitigating": "En mitigación",

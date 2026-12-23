@@ -28,12 +28,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { IntegerInput } from "@/components/ui/integer-input";
 import { Separator } from "@/components/ui/separator";
-import { FormFieldArray } from "@/components/ui/form-field-array";
 import {
   CalendarDays,
   Save,
   Loader2,
-  Trash2,
   CheckCircle2,
   XCircle,
 } from "lucide-react";
@@ -161,7 +159,8 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
     error: holidaysError,
     refetch: refetchHolidays,
   } = useQuery({
-    queryKey: ["nvr", nvrId, "holidays"],
+    // The NVR page's own key and answer: a save on one place shows on the other.
+    queryKey: ["nvr-holidays", nvrId],
     queryFn: () => nvrApi.getHolidays(nvrId!).then((r) => r.data as HolidayListConfig),
     enabled: !!nvrId,
     retry: false,
@@ -172,13 +171,6 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
   });
   const watchedHolidays = holidaysForm.watch("holidays");
   const holidaysDirty = holidaysForm.formState.isDirty;
-
-  // The next id for new rows is computed from the current watched values
-  // (max(id)+1) · matches the original setHolidays-based logic.
-  const nextHolidayId = useMemo(
-    () => (watchedHolidays.length > 0 ? Math.max(...watchedHolidays.map((h) => h.id)) + 1 : 1),
-    [watchedHolidays],
-  );
 
   useEffect(() => {
     if (holidaysData?.holidays) {
@@ -200,7 +192,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
       setHolidaySaveStatus("success");
       // Reset dirty flag without changing values
       holidaysForm.reset(holidaysForm.getValues());
-      qc.invalidateQueries({ queryKey: ["nvr", nvrId, "holidays"] });
+      qc.invalidateQueries({ queryKey: ["nvr-holidays", nvrId] });
       settle.schedule(() => setHolidaySaveStatus("idle"), 2000);
     },
     onError: () => {
@@ -271,30 +263,14 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                   {t("HolidaySchedulePanel.definitions.help")}
                 </p>
 
-                <FormFieldArray<HolidaysFormValues, "holidays">
-                  control={holidaysForm.control}
-                  name="holidays"
-                  defaultItem={{
-                    id: nextHolidayId,
-                    enabled: true,
-                    name: "",
-                    mode: "date",
-                    start_month: 1,
-                    start_day: 1,
-                    end_month: 1,
-                    end_day: 1,
-                  }}
-                  addLabel={t("HolidaySchedulePanel.definitions.addHoliday")}
-                  maxItems={32}
-                  showCount={false}
-                  emptyState={{
-                    icon: CalendarDays,
-                    title: t("HolidaySchedulePanel.definitions.empty"),
-                  }}
-                >
-                  {(_item, index, { remove }) => (
+                {/* No Add or Delete: the backend writes only the holidays the recorder already lists. */}
+                {!holidaysData?.holidays?.length && (
+                  <p className="py-4 text-center text-sm text-muted-foreground">{t("HolidaySchedulePanel.definitions.empty")}</p>
+                )}
+                <div className="space-y-2">
+                  {watchedHolidays.map((holiday, index) => (
                     // Wraps on a phone: the start and end dates moved off-screen.
-                    <div className="flex flex-wrap items-center gap-3 py-2 px-3 rounded-md border bg-muted/20">
+                    <div key={holiday.id} data-holiday={holiday.id} className="flex flex-wrap items-center gap-3 py-2 px-3 rounded-md border bg-muted/20">
                       <Controller
                         control={holidaysForm.control}
                         name={`holidays.${index}.enabled` as const}
@@ -321,6 +297,12 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                         )}
                       />
 
+                      {(holiday.mode || "date") !== "date" ? (
+                        // Set by week or month on the recorder: it has no dates to write.
+                        <span className="text-xs text-muted-foreground">
+                          {holiday.mode === "week" || holiday.mode === "month" ? t(`HolidaySchedulePanel.modes.${holiday.mode}`) : holiday.mode}
+                        </span>
+                      ) : (<>
                       {/* Start date */}
                       <div className="flex items-center gap-1 shrink-0">
                         <Controller
@@ -392,20 +374,12 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                           )}
                         />
                       </div>
-
-                      <Button aria-label={t('common:remove')} title={t('common:remove')}
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 shrink-0 text-destructive"
-                        onClick={() => remove()}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                      </>)}
                     </div>
-                  )}
-                </FormFieldArray>
+                  ))}
+                </div>
 
-                <div className="flex items-center justify-end pt-2">
+                {watchedHolidays.length > 0 && <div className="flex items-center justify-end pt-2">
                   <div className="flex items-center gap-2">
                     {holidaySaveStatus === "success" && (
                       <span className="flex items-center gap-1 text-xs text-success">
@@ -430,7 +404,7 @@ export default function HolidaySchedulePanel({ cameraId, nvrId }: HolidaySchedul
                       {t("HolidaySchedulePanel.definitions.saveHolidays")}
                     </Button>
                   </div>
-                </div>
+                </div>}
               </>
             )}
           </CardContent>

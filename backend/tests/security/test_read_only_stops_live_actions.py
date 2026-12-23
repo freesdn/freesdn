@@ -343,6 +343,7 @@ async def test_a_late_refusal_on_an_audio_route_stays_a_refusal(monkeypatch, rou
     adapter.disconnect = AsyncMock()
     monkeypatch.setattr(cameras_api, "org_scope_or_platform", lambda _user: None)
     monkeypatch.setattr(cameras_api, "assert_can_access_site", lambda *_a, **_k: None)
+    monkeypatch.setattr(cameras_api, "_enforce_camera_access", AsyncMock())
     monkeypatch.setattr(
         cameras_api, "_get_adapter_for_camera", AsyncMock(return_value=(adapter, 1))
     )
@@ -370,6 +371,7 @@ async def test_a_late_refusal_on_a_patrol_route_stays_a_refusal(monkeypatch, rou
     adapter.disconnect = AsyncMock()
     monkeypatch.setattr(cameras_api, "org_scope_or_platform", lambda _user: None)
     monkeypatch.setattr(cameras_api, "assert_can_access_site", lambda *_a, **_k: None)
+    monkeypatch.setattr(cameras_api, "_enforce_camera_access", AsyncMock())
     monkeypatch.setattr(
         cameras_api, "_get_adapter_for_camera", AsyncMock(return_value=(adapter, 1))
     )
@@ -791,6 +793,7 @@ async def test_a_patrol_stop_reaches_the_camera_in_read_only_mode(monkeypatch, r
         cameras_api, "_get_adapter_for_camera", AsyncMock(return_value=(adapter, 1))
     )
     monkeypatch.setattr(cameras_api, "_camera_device_slot", AsyncMock(return_value="slot"))
+    monkeypatch.setattr(cameras_api, "_enforce_camera_access", AsyncMock())
 
     async def _perform(_session, **kwargs):
         return await kwargs["perform"]()

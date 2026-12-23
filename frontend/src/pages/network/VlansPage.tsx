@@ -73,10 +73,11 @@ import {
 import { networkApi, Vlan, VlanCreate, VlanUpdate } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { PageHeader, PageTabs, PageToolbar } from '@/components/layout';
+import { useMayWrite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import {
   Select,
@@ -90,10 +91,14 @@ import { useConfirm } from '@/hooks';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage, isOutcomeUnknown } from '@/lib/api/errors';
 import { readControllerDelete, readControllerWarningCode, readControllerWrite, NOT_CREATED_BY_FREESDN } from '@/lib/api/controllerSync';
+import { SiteField } from './SiteField';
 import { VlanManageDialog } from './VlanManageDialog';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useRecordOnly } from '@/hooks/useRecordOnly';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 import { formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
+import { wholeList } from '@/lib/api/readAllPages';
 
 // DHCP Status badge · uses canonical StatusBadge
 function DhcpBadge({ enabled }: { enabled: boolean }) {
@@ -125,6 +130,9 @@ interface VlanFormDialogProps {
 function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanFormDialogProps) {
   const { t } = useTranslation('network');
   const isEditing = !!vlan;
+  // A VLAN without a site goes to no controller and nobody can find it again, so "All sites" has to pick one.
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const asksSite = !isEditing && !selectedSiteId;
   const [formData, setFormData] = useState<VlanCreate>({
     vlan_id: vlan?.vlan_id || 1,
     name: vlan?.name || '',
@@ -170,6 +178,12 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
         </DialogHeader>
         <form onSubmit={handleSubmit}>
           <div className="grid gap-4 py-4">
+            {asksSite && (
+              <SiteField
+                value={formData.site_id}
+                onChange={(site_id) => setFormData((prev) => ({ ...prev, site_id }))}
+              />
+            )}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="vlan_id">{t('VlansPage.form.vlanId')}</Label>
@@ -205,6 +219,8 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
               />
             </div>
 
+            {/* The controller gets the VLAN ID, name and description only (SORT E248). */}
+            <p role="note" className="text-xs text-muted-foreground">{t('VlansPage.form.recordOnlyNote')}</p>
             <div className="space-y-2">
               <Label htmlFor="gateway">{t('VlansPage.form.gateway')}</Label>
               <CheckedInput check="address"
@@ -265,7 +281,7 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               {t('VlansPage.form.cancel')}
             </Button>
-            <Button type="submit" disabled={isLoading || netProblem('address', formData.gateway) || (formData.dhcp_enabled && (netProblem('address', formData.dhcp_start) || netProblem('address', formData.dhcp_end)))}>
+            <Button type="submit" disabled={isLoading || (asksSite && !formData.site_id) || netProblem('address', formData.gateway) || (formData.dhcp_enabled && (netProblem('address', formData.dhcp_start) || netProblem('address', formData.dhcp_end)))}>
               {isLoading ? (
                 <>
                   <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
@@ -285,8 +301,13 @@ function VlanFormDialog({ open, onOpenChange, vlan, onSubmit, isLoading }: VlanF
 // Main component
 export default function VlansPage() {
   const { t } = useTranslation('network');
+  // The server's own rule for every change here (network.py).
+  const siteAllows = useSiteAllows('write');
+  const mayWrite = useMayWrite('config:write') && siteAllows;
   const queryClient = useQueryClient();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const ask = useAskedRequest();
+  const recordOnly = useRecordOnly();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [editingVlan, setEditingVlan] = useState<Vlan | undefined>();
   // The step "manage this VLAN"; notCreated when an edit was just saved only in FreeSDN.
@@ -299,7 +320,7 @@ export default function VlansPage() {
   // Fetch VLANs
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['vlans', { siteId: selectedSiteId }],
-    queryFn: () => networkApi.vlans.list({ site_id: selectedSiteId ?? undefined, limit: 500 }),
+    queryFn: () => wholeList(500, (skip) => networkApi.vlans.list({ site_id: selectedSiteId ?? undefined, skip, limit: 500 })),
   });
 
   const allVlans: Vlan[] = data?.data?.items || [];
@@ -390,10 +411,20 @@ export default function VlansPage() {
 
   // Delete mutation
   const deleteMutation = useMutation({
-    mutationFn: (vlan: Vlan) => networkApi.vlans.delete(vlan.id),
-    onSuccess: (res, vlan) => {
+    // One of several (inBulk) only says that it was kept; a single one offers to remove the record alone.
+    mutationFn: async ({ vlan, inBulk }: { vlan: Vlan; inBulk?: boolean }) => {
+      const res = await ask((confirmed) => networkApi.vlans.delete(vlan.id, { confirmed }));
+      const outcome = readControllerDelete(res);
+      if (inBulk || outcome.kind !== 'kept') return res;
+      const warning = outcome.warning ?? t('VlansPage.toast.noReason');
+      await recordOnly(t('VlansPage.toast.deleteKept', { name: `${vlan.vlan_id} ${vlan.name}`, warning }), () =>
+        networkApi.vlans.delete(vlan.id, { localOnly: true }));
+      return undefined;
+    },
+    onSuccess: (res, { vlan }) => {
       queryClient.invalidateQueries({ queryKey: ['vlans'] });
       setDeletingVlan(undefined);
+      if (!res) return;
       // The delete went to the controller first. When it did not confirm,
       // say so: either FreeSDN removed its record anyway (the VLAN may still
       // be live there) or it kept the record.
@@ -418,7 +449,12 @@ export default function VlansPage() {
   const confirm = useConfirm();
 
   // VLAN Alignment query
-  const { data: alignment, isLoading: alignmentLoading } = useQuery({
+  const {
+    data: alignment,
+    isLoading: alignmentLoading,
+    error: alignmentError,
+    refetch: refetchAlignment,
+  } = useQuery({
     queryKey: ['vlan-alignment', selectedSiteId],
     queryFn: async () => {
       if (!selectedSiteId) return null;
@@ -428,6 +464,17 @@ export default function VlansPage() {
     enabled: !!selectedSiteId,
     staleTime: 30000,
   });
+
+  // What "Sync all" copies: a VLAN goes only to controllers that lack it, from one that has it with matching
+  // settings. VLANs whose settings differ are left alone, so the plan can be empty below a 100% score.
+  const copyPlan: { name: string; sourceId: string; targetIds: string[] }[] = [];
+  for (const item of alignment?.items ?? []) {
+    if (item.all_aligned) continue;
+    const source = (item.controllers ?? []).find((c: any) => c.present && c.network_id && !c.differs);
+    const targetIds = (item.controllers ?? []).filter((c: any) => !c.present).map((c: any) => c.controller_id);
+    if (!source || targetIds.length === 0) continue;
+    copyPlan.push({ name: `${item.vlan_id} ${item.name ?? ''}`.trim(), sourceId: source.network_id, targetIds });
+  }
 
   // Distribute VLAN mutation
   const distributeMutation = useMutation({
@@ -534,15 +581,16 @@ export default function VlansPage() {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => setEditingVlan(vlan)}>
+            <DropdownMenuItem disabled={!mayWrite} onClick={() => setEditingVlan(vlan)}>
               <Pencil className="mr-2 h-4 w-4" />
               {t('VlansPage.actions.edit')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setManaging({ vlan, notCreated: false })}>
+            <DropdownMenuItem disabled={!mayWrite} onClick={() => setManaging({ vlan, notCreated: false })}>
               <Link2 className="mr-2 h-4 w-4" />
               {t('VlansPage.manage.action')}
             </DropdownMenuItem>
             <DropdownMenuItem
+              disabled={!mayWrite}
               onClick={() => setDeletingVlan(vlan)}
               className="text-destructive focus:text-destructive"
             >
@@ -627,8 +675,11 @@ export default function VlansPage() {
           label: t('VlansPage.actions.addVlan'),
           icon: Plus,
           onClick: () => setCreateDialogOpen(true),
+          disabled: !mayWrite,
         }}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       <PageTabs
         basePath="/vlans"
@@ -712,7 +763,7 @@ export default function VlansPage() {
             data={vlans} searchQuery={searchQuery}
             columns={columns}
             isLoading={isLoading}
-            selectable
+            selectable={mayWrite}
             onSelectionChange={setSelected}
             selectedRows={selected}
             searchable={false}
@@ -741,8 +792,9 @@ export default function VlansPage() {
                           destructive: true,
                         });
                         if (!ok) return;
-                        targets.forEach((v) => deleteMutation.mutate(v));
                         setSelected([]);
+                        // One after the other: the server may ask about one, and a second question would replace the first.
+                        for (const vlan of targets) await deleteMutation.mutateAsync({ vlan, inBulk: true }).catch(() => undefined);
                       },
                     },
                   ]}
@@ -753,7 +805,7 @@ export default function VlansPage() {
           {
             value: 'alignment',
             label: t('VlansPage.tabs.alignment'),
-            hidden: !(alignment && alignment.total_controllers >= 2),
+            hidden: !alignmentError && !(alignment && alignment.total_controllers >= 2),
             badge:
               alignment && alignment.alignment_score < 1.0 ? (
                 <Badge variant="destructive" className="text-xs">
@@ -762,6 +814,16 @@ export default function VlansPage() {
               ) : undefined,
             content: (
               <div className="space-y-4">
+                {!selectedSiteId && (
+                  <EmptyState
+                    icon={Network}
+                    title={t('VlansPage.alignment.noSiteTitle')}
+                    description={t('VlansPage.alignment.noSiteDescription')}
+                  />
+                )}
+                {alignmentError && !alignment && (
+                  <ErrorState error={alignmentError} onRetry={() => void refetchAlignment()} />
+                )}
                 {alignmentLoading && (
                   <div className="space-y-4">
                     <Skeleton className="h-24 rounded-xl" />
@@ -807,30 +869,9 @@ export default function VlansPage() {
                           {alignment.alignment_score < 1.0 && (
                             <Button
                               size="sm"
-                              disabled={distributeMutation.isPending}
+                              disabled={!mayWrite || distributeMutation.isPending || copyPlan.length === 0}
                               onClick={async () => {
-                                // Work out what will be copied before asking, so
-                                // the dialog can name it. Same selection as before:
-                                // a VLAN is copied only to controllers that lack
-                                // it, from one that has it with matching settings.
-                                const plan: { name: string; sourceId: string; targetIds: string[] }[] = [];
-                                for (const item of alignment.items ?? []) {
-                                  if (item.all_aligned) continue;
-                                  const source = (item.controllers ?? []).find(
-                                    (c: any) => c.present && c.network_id && !c.differs,
-                                  );
-                                  if (!source) continue;
-                                  const targets = (item.controllers ?? [])
-                                    .filter((c: any) => !c.present)
-                                    .map((c: any) => c.controller_id);
-                                  if (targets.length > 0) {
-                                    plan.push({
-                                      name: `${item.vlan_id} ${item.name ?? ''}`.trim(),
-                                      sourceId: source.network_id,
-                                      targetIds: targets,
-                                    });
-                                  }
-                                }
+                                const plan = copyPlan;
                                 const ok = await confirm({
                                   title: t('VlansPage.confirm.syncAll.title'),
                                   description: t('VlansPage.confirm.syncAll.body'),
@@ -856,6 +897,9 @@ export default function VlansPage() {
                             </Button>
                           )}
                         </div>
+                        {alignment.alignment_score < 1.0 && copyPlan.length === 0 && (
+                          <p className="text-sm text-muted-foreground">{t('VlansPage.alignment.nothingToCopy')}</p>
+                        )}
                       </CardHeader>
                       <CardContent>
                         <div className="overflow-x-auto">
@@ -922,7 +966,7 @@ export default function VlansPage() {
                                                 size="sm"
                                                 variant="outline"
                                                 className="text-xs h-6"
-                                                disabled={distributeMutation.isPending}
+                                                disabled={!mayWrite || distributeMutation.isPending}
                                                 onClick={() =>
                                                   distributeMutation.mutate({
                                                     sourceId: source.network_id,
@@ -1003,7 +1047,7 @@ export default function VlansPage() {
           <AlertDialogFooter>
             <AlertDialogCancel>{t('VlansPage.form.cancel')}</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => deletingVlan && deleteMutation.mutate(deletingVlan)}
+              onClick={() => deletingVlan && deleteMutation.mutate({ vlan: deletingVlan })}
               className="bg-destructive hover:bg-destructive/90"
             >
               {deleteMutation.isPending ? t('VlansPage.deleteDialog.deleting') : t('VlansPage.actions.delete')}

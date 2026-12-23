@@ -15,6 +15,7 @@ for a gateway (``gateway:<id>``, no controller of its own) could never carry a t
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -117,6 +118,66 @@ async def test_a_deleted_gateway_takes_its_controller(db_session, lab) -> None:
     await lab.service.delete_gateway(lab.gateways[0].id, lab.org.id)
     await db_session.flush()
 
+    assert (await _stored(db_session, paired.id)).deleted_at is not None
+
+
+async def _delete_pair_on_the_controllers_page(db_session, lab) -> Controller:
+    """The operator takes the second entry of the gateway for a duplicate."""
+    paired = await _pair(db_session, lab)
+    paired.deleted_at = datetime.now(UTC)
+    paired.is_active = False
+    await db_session.commit()
+    return paired
+
+
+async def test_a_gateway_can_be_changed_after_its_paired_entry_was_deleted(db_session, lab) -> None:
+    """E240: the insert met the deleted row's id, and every staged change on the gateway
+    answered 409 "raced; retry" for good. The same row is used again, with the gateway's
+    settings as they are now."""
+    paired = await _delete_pair_on_the_controllers_page(db_session, lab)
+    await _edited_elsewhere(db_session, paired.id, "192.168.77.30")
+    await db_session.refresh(lab.gateways[0])
+
+    again = await _pair(db_session, lab)
+    await db_session.flush()
+
+    row = await _stored(db_session, paired.id)
+    assert again.id == paired.id
+    assert (row.deleted_at, row.is_active, row.host) == (None, True, "192.168.77.30")
+    assert row.password == "first-secret"
+
+
+async def test_a_tunnel_goes_on_after_a_paired_entry_was_deleted(
+    db_session, lab, writes_on
+) -> None:
+    """E240: the tunnel said "no longer registered" for a gateway that still was."""
+    await _delete_pair_on_the_controllers_page(db_session, lab)
+    devices = await _gateway_devices(db_session, lab)
+    log: list[str] = []
+    tunnel = _tunnel(lab, devices)
+
+    pushed = await _orchestration(db_session, log)._push_to_gateways(tunnel)
+
+    assert pushed is True, tunnel.error_message
+    assert log == ["push gw0", "push gw1"]
+
+
+async def test_the_pair_of_a_deleted_gateway_stays_deleted(db_session, lab) -> None:
+    """E240: only a gateway that is still there takes its row back."""
+    from fastapi import HTTPException
+
+    from app.modules.firewall.paired_controller import paired_controller
+
+    paired = await _pair(db_session, lab)
+    gw = lab.gateways[0]
+    await lab.service.delete_gateway(gw.id, lab.org.id)
+    await db_session.commit()
+
+    with pytest.raises(HTTPException) as refused:
+        await _pair(db_session, lab)
+
+    assert refused.value.status_code == 404
+    assert await paired_controller(db_session, gw) is None
     assert (await _stored(db_session, paired.id)).deleted_at is not None
 
 

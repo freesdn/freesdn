@@ -18,6 +18,10 @@ from uuid import uuid4
 
 import pytest
 
+from app.adapters.mikrotik.adapter import MikroTikAdapter
+from app.adapters.openwrt.adapter import OpenWRTAdapter
+from app.adapters.opnsense.adapter import OPNsenseAdapter
+from app.adapters.pfsense.adapter import PfSenseAdapter
 from app.models.vpn import VPNType
 from app.services.brain_vpn import BrainVPNService
 
@@ -144,7 +148,6 @@ async def test_every_brain_imports_the_server_it_listed(
         "wireguard_peer_public_key": PUBLIC,
         "vpn_endpoint": "198.51.100.10",
         "vpn_port": row["listen_port"],
-        "health_check_ip": "198.51.100.10",
         "remote_subnets": subnets,
     }
 
@@ -215,6 +218,35 @@ async def test_openvpn_is_listed_only_where_it_can_be_imported(
     assert [s["id"] for s in (await _discover(monkeypatch, "opnsense", able))["openvpn"]] == [
         "ovpn-1"
     ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "cls", "listed"),
+    [
+        ("opnsense", OPNsenseAdapter, ["ovpn-1"]),
+        ("pfsense", PfSenseAdapter, []),
+        ("mikrotik", MikroTikAdapter, []),
+        ("openwrt", OpenWRTAdapter, []),
+    ],
+)
+async def test_the_real_adapters_offer_openvpn_only_where_it_can_be_imported(
+    monkeypatch: pytest.MonkeyPatch, kind: str, cls: type, listed: list[str]
+) -> None:
+    """E682: the test above has a double without the method. The real adapters answered for
+    it with the base adapter's stub, so every brain's OpenVPN servers were offered, and the
+    import of one failed with the stub's words."""
+    adapter = cls(host="198.51.100.10", username="u", password="p")
+    status = SimpleNamespace(success=True, data=OPENVPN_STATUS)
+    monkeypatch.setattr(adapter, "get_vpn_status", AsyncMock(return_value=status))
+    none = SimpleNamespace(success=True, data={"servers": []})
+    monkeypatch.setattr(adapter, "get_wireguard_servers", AsyncMock(return_value=none))
+
+    found = await _discover(monkeypatch, kind, adapter)
+
+    assert [server["id"] for server in found["openvpn"]] == listed
+    if not listed:
+        with pytest.raises(ValueError, match="not supported yet"):
+            await _fetch(kind, adapter, VPNType.OPENVPN, "ovpn-1")
 
 
 def test_the_remote_subnets_are_networks_not_the_servers_address() -> None:

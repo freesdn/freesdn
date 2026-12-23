@@ -60,6 +60,7 @@ def _fw_service(client: MagicMock) -> GatewayOpnsenseFirewallService:
     # The load looks up the first unloaded write in the database (covered with
     # real PostgreSQL in test_opnsense_staged_restore_point.py).
     fw._restore_point_for_load = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    fw._newest_with_none_waiting = AsyncMock(return_value=None)  # type: ignore[method-assign]
     if not isinstance(getattr(client, "config_restore_point", None), AsyncMock):
         client.config_restore_point = AsyncMock(return_value=None)
     return fw
@@ -159,7 +160,9 @@ class TestOpnsenseFirewallE2E:
         applied = await _staging_for(change).apply_change(
             change.id, force=True, applier=fw.build_applier(change)
         )
-        client.apply_firewall_changes.assert_awaited_once_with(force=True, restore_to=None)
+        client.apply_firewall_changes.assert_awaited_once_with(
+            force=True, restore_to=None, aliases=True
+        )
         assert applied.status == "applied"
         # The commit invalidates this controller's cached listings.
         assert _cache_key(change.controller_id, "get_firewall_rules") not in _LIST_CACHE

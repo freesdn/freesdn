@@ -6,7 +6,8 @@
       "create": "创建连接"
     },
     "errors": {
-      "loadFailed": "无法加载 Fabric 连接。"
+      "loadFailed": "无法加载 Fabric 连接。",
+      "catalogFailed": "无法读取事件和操作目录，因此无法创建或编辑连接。"
     },
     "tabs": {
       "connections": "连接",
@@ -45,30 +46,41 @@
       "opsTitle": "操作",
       "opsSubtitle": "可以执行的动作；用作连接的步骤。",
       "writesStaged": "写入（待审批）",
-      "loading": "加载中…"
+      "loading": "加载中…",
+      "notRead": "无法读取。",
+      "noMatch": "没有与此搜索匹配的内容。",
+      "none": "无：已启用的模块未提供任何内容。"
     },
     "toast": {
       "created": "连接已创建",
-      "createdDescription": "它已在事件总线上生效。",
+      "createdDescription": "它将在下一个匹配事件发生时运行。",
       "createFailed": "无法创建连接",
       "updated": "连接已更新",
-      "updatedDescription": "已刷新生效的连线。",
+      "updatedDescription": "下一个匹配事件将使用新版本。",
       "updateFailed": "无法更新连接",
       "toggleFailed": "更新失败",
       "deleted": "连接已删除",
       "deleteFailed": "删除失败",
       "testSucceeded": "测试运行成功",
       "testWithErrors": "测试运行完成，但有错误",
-      "testSteps_one": "已执行 {{count}} 个步骤。写入操作等待审批，不会自动应用。",
-      "testSteps_other": "已执行 {{count}} 个步骤。写入操作等待审批，不会自动应用。",
+      "testSteps_one": "已执行 {{count}} 个步骤。",
+      "testSteps_other": "已执行 {{count}} 个步骤。",
       "testFailed": "测试失败",
       "nameRequired": "名称为必填项",
       "pickSource": "请选择来源事件",
       "stepPickOperation": "步骤 {{n}}：请选择操作",
       "stepParamsJson": "步骤 {{n}}：参数必须是有效的 JSON 对象",
-      "conditionsJson": "条件必须是有效的 JSON 对象"
+      "conditionsJson": "条件必须是有效的 JSON 对象",
+      "conditionsShape": "这些条件不完整",
+      "conditionsShapeHint": "服务器会放行所有事件。每个条件都需要 field、operator 和 value，并放在 \"conditions\" 列表中。",
+      "savedDisabled": "它已被禁用：启用后事件才能触发它。",
+      "testStaged_one": "{{count}} 项更改正在“待处理更改”中等待审批。",
+      "testStaged_other": "{{count}} 项更改正在“待处理更改”中等待审批。"
     },
     "dialog": {
+      "rightsYours": "它以您的权限运行。",
+      "rightsOther": "它以上次启用它的人的权限运行。您在启用状态下保存后，它将以您的权限运行。",
+      "noFile": "此步骤需要一个文件，但前面没有步骤生成文件，因此会失败。请在前面添加生成文件的步骤，例如摄像头截图。",
       "createTitle": "创建连接",
       "editTitle": "编辑连接",
       "description": "来源事件触发时，步骤按顺序运行。写入设备的步骤会暂存变更，等待操作员审批，绝不会自动应用。",
@@ -77,8 +89,8 @@
       "descriptionLabel": "描述（可选）",
       "sourceEvent": "来源事件",
       "sourcePlaceholder": "选择事件来源…",
-      "compatible_one": "{{count}} 个兼容操作，其中 {{allowed}} 个可由你配置。",
-      "compatible_other": "{{count}} 个兼容操作，其中 {{allowed}} 个可由你配置。",
+      "compatible_one": "{{count}} 个兼容操作，其中 {{allowed}} 个可由您配置。",
+      "compatible_other": "{{count}} 个兼容操作，其中 {{allowed}} 个可由您配置。",
       "produces": "产出 <code>{{media}}</code>。",
       "flow": "流程",
       "flowHelp": "点击节点编辑该步骤；虚线的<strong>添加步骤</strong>节点用于延长链条。蓝色 <clip/> 连线表示上游产物会传给下一个操作。",
@@ -136,7 +148,17 @@
       "needsPlain": "需要 {{permission}}",
       "requires": "此连接需要",
       "writesStage": "设备写入需等待审批",
-      "blocked": "部分步骤需要你没有的权限。在替换这些步骤或获得授权之前，无法保存此连接。"
+      "blocked": "部分步骤需要您没有的权限。在替换这些步骤或获得授权之前，无法保存此连接。",
+      "actsAtOnce": "立即生效"
+    },
+    "testDialog": {
+      "title": "测试：{{name}}",
+      "description": "这会立即真正运行各步骤。不会检查条件和冷却时间。对设备的更改会暂存并等待审批。",
+      "live": "以下步骤会立即生效，无需审批：",
+      "data": "触发数据（JSON）",
+      "dataHelp": "此事件携带的字段。请填写步骤会用到的字段。",
+      "invalid": "必须是有效的 JSON 对象。",
+      "run": "立即运行步骤"
     }
   }
 }

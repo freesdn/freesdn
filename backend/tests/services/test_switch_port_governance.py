@@ -5,12 +5,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, create_autospec
 from uuid import UUID, uuid4
 
-import httpx
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.adapters.omada.client import OmadaApiClient
+from app.adapters.omada.exceptions import OmadaUnsettledWriteError
 from app.api.v1.endpoints import switches
 from app.core.dependencies import CurrentUser
 from app.core.site_access import current_user_var
@@ -65,8 +65,7 @@ async def port_context(db_session, monkeypatch):
     # Enforce the real client signatures: a permissive AsyncMock alone could
     # hide a broken readback argument or a misspelled controller method.
     client = create_autospec(OmadaApiClient, instance=True)
-    client.update_switch_port.return_value = {}
-    client.get_switch_port_overrides.return_value = {"enable": False, "poe": {"enable": False}}
+    client.change_switch_port.return_value = {"disable": True, "poe": 0}
     client_factory = AsyncMock(return_value=client)
     monkeypatch.setattr(GatewaySwitchPortsService, "_get_client", client_factory)
     monkeypatch.setattr(AdapterStagingService, "is_read_only", staticmethod(lambda: False))
@@ -100,9 +99,8 @@ async def test_synchronous_actions_use_ledger_and_fresh_readback(port_context, k
     assert change.status == "applied" and change.created_by == c.user.id
     assert change.site_id == c.site.id and change.organization_id == c.org.id
     assert change.feature == f"switch.port.{kind}"
-    expected = {"enable": False} if kind == "enabled" else {"poe": {"enable": False}}
-    assert c.client.update_switch_port.await_args.args[-1] == expected
-    assert c.client.get_switch_port_overrides.await_args.kwargs == {"fresh": True}
+    expected = {"enabled": False} if kind == "enabled" else {"poe_enabled": False}
+    assert c.client.change_switch_port.await_args.args[-1] == expected
     await c.db.refresh(c.port)
     assert (c.port.is_enabled if kind == "enabled" else c.port.is_poe_enabled) is False
     # A duplicate apply cannot send the hardware operation again.
@@ -110,17 +108,20 @@ async def test_synchronous_actions_use_ledger_and_fresh_readback(port_context, k
     with pytest.raises(HTTPException) as exc:
         await svc.staging.apply_change(change.id, force=True, applier=svc.build_applier(change))
     assert exc.value.status_code == 409
-    c.client.update_switch_port.assert_awaited_once()
+    c.client.change_switch_port.assert_awaited_once()
 
 
 @pytest.mark.parametrize("failure", ["missing", "mismatch", "connect_failure"])
 async def test_acknowledged_but_unverified_write_requires_reconciliation(port_context, failure):
     c = port_context
     if failure == "connect_failure":
-        c.client.get_switch_port_overrides.side_effect = httpx.ConnectError("fake read failure")
+        # What the client raises for a write that was taken and could not be read back.
+        c.client.change_switch_port.side_effect = OmadaUnsettledWriteError(
+            "The controller took the change of port 1, but its readback failed"
+        )
     else:
-        c.client.get_switch_port_overrides.return_value = (
-            {} if failure == "missing" else {"enable": True}
+        c.client.change_switch_port.return_value = (
+            {} if failure == "missing" else {"disable": False}
         )
     with pytest.raises(HTTPException) as exc:
         await switches.toggle_port(
@@ -136,12 +137,12 @@ async def test_acknowledged_but_unverified_write_requires_reconciliation(port_co
     assert "readback" in row.failure_reason
     await c.db.refresh(c.port)
     assert c.port.is_enabled is True
-    c.client.update_switch_port.assert_awaited_once()
+    c.client.change_switch_port.assert_awaited_once()
     svc = GatewaySwitchPortsService(c.db)
     with pytest.raises(HTTPException) as retry:
         await svc.staging.apply_change(row.id, force=True, applier=svc.build_applier(row))
     assert retry.value.status_code == 409
-    c.client.update_switch_port.assert_awaited_once()
+    c.client.change_switch_port.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -196,15 +197,14 @@ async def test_mapping_change_between_stage_and_apply_blocks_write(port_context)
     c.client_factory.assert_not_awaited()
 
 
-async def test_serialized_controller_rejection_never_reaches_readback(port_context):
+async def test_serialized_controller_rejection_is_a_failed_change(port_context):
     c = port_context
-    c.client.update_switch_port.return_value = {"success": False, "error": "configuration refused"}
+    c.client.change_switch_port.return_value = {"success": False, "error": "configuration refused"}
     with pytest.raises(HTTPException) as exc:
         await switches.toggle_port(
             str(c.device.id), 1, switches.PortToggleIn(enabled=False, force=True), c.db, c.user
         )
     assert exc.value.status_code == 502
-    c.client.get_switch_port_overrides.assert_not_awaited()
     row = (
         await c.db.execute(
             select(AdapterPendingChange).where(AdapterPendingChange.organization_id == c.org.id)
@@ -228,7 +228,7 @@ async def test_pending_change_api_uses_the_same_verified_applier(port_context):
     )
     assert response.status == "applied"
     assert response.applied_response["readback_verified"] is True
-    c.client.update_switch_port.assert_awaited_once()
+    c.client.change_switch_port.assert_awaited_once()
 
 
 async def _site_admin(c, level):
@@ -267,7 +267,7 @@ async def test_read_only_site_grant_cannot_write_a_port(port_context):
         assert staged.value.status_code == 403
     finally:
         current_user_var.reset(token)
-    c.client.update_switch_port.assert_not_awaited()
+    c.client.change_switch_port.assert_not_awaited()
     rows = (
         await c.db.execute(
             select(AdapterPendingChange).where(AdapterPendingChange.organization_id == c.org.id)
@@ -299,6 +299,6 @@ async def test_grant_reduced_to_read_after_staging_refuses_the_apply(port_contex
     finally:
         current_user_var.reset(token)
     assert exc.value.status_code == 403
-    c.client.update_switch_port.assert_not_awaited()
+    c.client.change_switch_port.assert_not_awaited()
     await c.db.refresh(change)
     assert change.status == "pending"

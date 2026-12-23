@@ -11,18 +11,40 @@ import { AGENT_LATEST, agentReleases, downloadsPage } from '../agentFixtures';
 
 const read = (p: string) => readFileSync(resolve(process.cwd(), p), 'utf8').replace(/\r\n/g, '\n');
 // agent/ ships as its own public repo (freesdn/freesdn-agent), so the public freesdn checkout has no
-// agent/pyproject.toml or agent/CHANGELOG.md. These two checks run in the monorepo only.
-const noAgentTree = !existsSync(resolve(process.cwd(), '../agent/pyproject.toml'));
+// agent/CHANGELOG.md. These two checks run in the monorepo only.
+const noAgentTree = !existsSync(resolve(process.cwd(), '../agent/CHANGELOG.md'));
+
+/** The agent's released versions, newest first. Only a dated heading is a release: "## [1.0.5] - Unreleased" is not. */
+const releasedVersions = () =>
+  [...read('../agent/CHANGELOG.md').matchAll(/^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}\s*$/gm)].map((m) => m[1]);
+
+/**
+ * One platform's `install_commands` in agent_downloads.py, as Python reads them: a long command is written as several
+ * strings one after another, and a backslash is written twice.
+ */
+const serverCommands = (src: string, platform: string): string[] => {
+  const block = src.split(`"${platform}": {`)[1]?.match(/"install_commands": \[([\s\S]*?)\n\s*\],/)?.[1] ?? '';
+  const commands: string[] = [];
+  let open = false;
+  for (const [token] of block.matchAll(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|,/g)) {
+    if (token === ',') { open = false; continue; }
+    const text = token.slice(1, -1).replace(/\\(.)/g, '$1');
+    if (open) commands[commands.length - 1] += text;
+    else commands.push(text);
+    open = true;
+  }
+  return commands;
+};
 
 describe('demo agent releases', () => {
-  it.skipIf(noAgentTree)('latest is the agent package version', () => {
-    const pkg = read('../agent/pyproject.toml').match(/^version = "([^"]+)"/m)?.[1];
-    expect(AGENT_LATEST).toBe(pkg);
+  // Not the version in agent/pyproject.toml: that one goes up before its release day.
+  it.skipIf(noAgentTree)('latest is the newest released agent version', () => {
+    expect(AGENT_LATEST).toBe(releasedVersions()[0]);
     for (const r of agentReleases.filter((x) => x.is_latest)) expect(r.version).toBe(AGENT_LATEST);
   });
 
   it.skipIf(noAgentTree)('every listed version is a released one (agent/CHANGELOG.md)', () => {
-    const released = new Set([...read('../agent/CHANGELOG.md').matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map((m) => m[1]));
+    const released = new Set(releasedVersions());
     for (const r of agentReleases) expect(released.has(r.version), r.version).toBe(true);
   });
 
@@ -31,7 +53,7 @@ describe('demo agent releases', () => {
     const page = downloadsPage('0.0.0');
     for (const p of page.platforms ?? []) {
       expect(src, p.platform).toContain(`"${p.platform}": {`);
-      for (const cmd of p.install_commands ?? []) expect(src, cmd).toContain(cmd);
+      expect(p.install_commands, p.platform).toEqual(serverCommands(src, p.platform));
     }
   });
 });

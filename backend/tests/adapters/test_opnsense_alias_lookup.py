@@ -41,6 +41,7 @@ def _box(listing: Any = None, *, raises: BaseException | None = None) -> OPNsens
     api.get_aliases = AsyncMock(side_effect=raises) if raises else AsyncMock(return_value=listing)
     api.delete_alias = AsyncMock(return_value={"result": "deleted"})
     api.apply_alias_changes = AsyncMock(return_value={"status": "ok"})
+    api.config_restore_point = AsyncMock(return_value=None)
     adapter._api = api
     return adapter
 
@@ -129,6 +130,7 @@ async def test_an_alias_delete_opnsense_did_not_confirm_is_an_unknown_outcome(an
     from app.adapters.base import OUTCOME_UNKNOWN
 
     box = OPNsenseAdapter(host="192.0.2.1", username="key", password="secret")
+    box._api.config_restore_point = AsyncMock(return_value=None)  # type: ignore[method-assign]
     box._api.post = AsyncMock(return_value=answer)  # type: ignore[method-assign]
     box._api.apply_alias_changes = AsyncMock()  # type: ignore[method-assign]
 
@@ -142,6 +144,7 @@ async def test_an_alias_delete_opnsense_did_not_confirm_is_an_unknown_outcome(an
 
 async def test_an_alias_delete_opnsense_confirmed_is_applied() -> None:
     box = OPNsenseAdapter(host="192.0.2.1", username="key", password="secret")
+    box._api.config_restore_point = AsyncMock(return_value=None)  # type: ignore[method-assign]
     box._api.post = AsyncMock(return_value={"result": "deleted"})  # type: ignore[method-assign]
     box._api.apply_alias_changes = AsyncMock()  # type: ignore[method-assign]
 
@@ -161,6 +164,7 @@ async def test_an_alias_delete_opnsense_did_not_confirm_loading_is_an_unknown_ou
     from app.adapters.base import OUTCOME_UNKNOWN
 
     box = OPNsenseAdapter(host="192.0.2.1", username="key", password="secret")
+    box._api.config_restore_point = AsyncMock(return_value=None)  # type: ignore[method-assign]
     box._api.post = AsyncMock(side_effect=[{"result": "deleted"}, loaded])  # type: ignore[method-assign]
 
     result = await box.delete_alias(uuid=UUID_A)
@@ -183,6 +187,7 @@ async def test_an_alias_write_opnsense_did_not_confirm_loading_is_an_unknown_out
     saved = AsyncMock(return_value={"result": "saved", "uuid": UUID_A})
     box._api.add_alias = saved  # type: ignore[method-assign]
     box._api.update_alias = saved  # type: ignore[method-assign]
+    box._api.config_restore_point = AsyncMock(return_value=None)  # type: ignore[method-assign]
     box._api.post = AsyncMock(return_value=loaded)  # type: ignore[method-assign]
     box._api.get_aliases = AsyncMock(return_value={"rows": [], "total": 0, "rowCount": 0})  # type: ignore[method-assign]
 

@@ -186,6 +186,7 @@ async def test_a_device_locate_holds_the_switch_from_its_check_to_the_request_s_
     async with reach.live_action_scope():
         out = await devices.locate_device(uuid4(), SimpleNamespace(), SimpleNamespace(), 30)
         assert out["success"] is True
+        assert "duration" not in out  # no controller takes one: nothing ends it (E571)
         assert events == ["held", "check", "sent"]
     assert events == ["held", "check", "sent", "released"]
 
@@ -208,7 +209,7 @@ async def test_an_ap_locate_holds_the_switch_from_its_check_to_the_request_s_end
 
     async with reach.live_action_scope():
         out = await access_points.locate_ap("ap-1", 30, SimpleNamespace(), SimpleNamespace())
-        assert out["success"] is True
+        assert out == {"success": True}  # and no duration (E571)
         assert events == ["held", "check", "sent"]
     assert events == ["held", "check", "sent", "released"]
 

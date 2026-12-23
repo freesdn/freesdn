@@ -29,6 +29,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
     validate_role_assignment,
 )
+from app.core.organization_access import NO_SIGN_IN_LOCK
 from app.core.security import get_password_hash, verify_password
 from app.core.tenancy import tenant_filter
 from app.core.user_lifecycle import lock_user_lifecycle
@@ -41,6 +42,7 @@ from app.schemas import (
     UserResponse,
     UserUpdate,
 )
+from app.services.backup_contributors.account_security_codec import NO_PASSWORD_HASH
 
 # Roles that hold admin authority over an org (i.e. losing the last
 # one would orphan the org's user management surface).
@@ -296,10 +298,10 @@ async def list_users(
 def _within_the_key(current_user: Any, role: str) -> None:
     """A scoped API key gives an account no more authority than the key holds.
 
-    The key sets the account's password (or, on an update, holds one it set), so it
-    signs in as the account: a key holding only ``user:create`` made a site
-    administrator and became one. An unscoped key
-    holds its owner's authority, and the role checks below it already bound that."""
+    Whoever holds the key may hold the account's password as well, and would raise
+    their own authority with the account's role (S14). An unscoped key holds its
+    owner's authority, and the role checks before this one already bound that.
+    A key makes no account at all: see ``create_user``."""
     if not getattr(current_user, "is_scoped", False):
         return
     held = DEFAULT_ROLE_PERMISSIONS.get(role, DEFAULT_ROLE_PERMISSIONS["viewer"])
@@ -320,17 +322,23 @@ async def create_user(
     request: Request,
     user_data: UserCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_active_user)],
+    current_user: Annotated[CurrentUser, Depends(get_current_active_user)],
 ) -> Any:
     """
-    Create a new user.
+    Create a new user. This needs a signed-in session: an API key cannot create one.
 
     - Super admins can create users in any organization
     - Org admins can only create users in their organization
     """
-    # Scope-aware admin gate: an unscoped super_admin / org_admin keeps its
-    # existing role-based access; a scoped key must explicitly hold user:create.
     require_user_write(current_user, "user:create")
+    # The caller sets the new account's password and so may sign in as it. Through an
+    # API key that made a login which outlives the key, its expiry and its revocation,
+    # as another key would (E504). An email changes only in a session for that reason.
+    if current_user.is_scoped or current_user.token_claims.get("auth_method") == "api_key":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign in to create a user; an API key cannot create one",
+        )
 
     # Check email + username uniqueness among LIVE users only — the unique index
     # is partial (deleted_at IS NULL), so an identifier freed by a soft-deleted
@@ -343,12 +351,14 @@ async def create_user(
     # separate per-column unique indexes cannot express this. Username was not
     # pre-checked here at all, so that half relied entirely on an index that
     # never had a chance of catching the collision.
+    #
+    # An email is compared without case, as sign-in compares it.
     for value in (user_data.email, user_data.username):
         if not value:
             continue
         clash = await session.execute(
             select(User.id).where(
-                or_(User.email == value, User.username == value),
+                or_(func.lower(User.email) == value.lower(), User.username == value),
                 User.deleted_at.is_(None),
             )
         )
@@ -365,11 +375,8 @@ async def create_user(
     caller_role = _role_str(current_user.role)
     target_role = _role_str(user_data.role)
     validate_role_assignment(caller_role, target_role)
-    _within_the_key(current_user, target_role)
 
     # Non-super-admins can only create users inside their own organization.
-    # scope-aware — a SCOPED super_admin key is org-confined here (it
-    # must not mint accounts in another tenant), even though its role is super_admin.
     if not is_unscoped_superuser(current_user):
         if user_data.organization_id != current_user.organization_id:
             raise HTTPException(
@@ -419,7 +426,7 @@ async def create_user(
         )
 
     user = User(
-        email=user_data.email,
+        email=user_data.email.lower(),
         username=user_data.username,
         full_name=user_data.full_name,
         hashed_password=get_password_hash(user_data.password),
@@ -621,15 +628,22 @@ async def update_user(
     # role, enforce strict role hierarchy — both on the CURRENT role of the
     # target (can't modify equals/superiors) AND the NEW role being assigned
     # (can't elevate anyone to caller-level or above).
-    if user_data.role is not None:
-        current_target_role = _role_str(user.role)
+    #
+    # Only a role that differs is a change: the edit dialog sends the role along with
+    # every save, so an administrator could not correct their own name.
+    current_target_role = _role_str(user.role)
+    role_changed = user_data.role is not None and _role_str(user_data.role) != current_target_role
+    if role_changed:
         new_target_role = _role_str(user_data.role)
         validate_role_assignment(caller_role, current_target_role)
         validate_role_assignment(caller_role, new_target_role)
-        if new_target_role != current_target_role:
-            _within_the_key(current_user, new_target_role)
+        _within_the_key(current_user, new_target_role)
 
     update_data = user_data.model_dump(exclude_unset=True)
+    active_changed = "is_active" in update_data and update_data["is_active"] != user.is_active
+    if update_data.get("email") is not None and update_data["email"] != user.email:
+        # New addresses are stored in lower case; one already on record stays as it is.
+        update_data["email"] = update_data["email"].lower()
 
     # SECURITY: prevent self-lockout — disabling yourself via PATCH used
     # to return 200 and immediately invalidate your own session on the
@@ -638,6 +652,19 @@ async def update_user(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot disable yourself",
+        )
+    # A configuration restore creates accounts with the hash "!": no password. Nobody
+    # can sign in to one, a reset link is refused, and once active it makes every full
+    # vault fail (E342).
+    if (
+        update_data.get("is_active") is True
+        and not user.is_active
+        and user.hashed_password == NO_PASSWORD_HASH
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This account came from a configuration restore and has no password, so "
+            "nobody can sign in to it. Delete it and create the user again.",
         )
     # An email is where a reset link goes: changed through an API key (scoped to
     # ``user:update`` or not), a reset mailed to the new address sets a password and
@@ -700,7 +727,7 @@ async def update_user(
         if new_value is not None and new_value != getattr(user, unique_field):
             dup = await session.execute(
                 select(User.id).where(
-                    or_(User.email == new_value, User.username == new_value),
+                    or_(func.lower(User.email) == new_value.lower(), User.username == new_value),
                     User.id != user.id,
                     User.deleted_at.is_(None),
                 )
@@ -736,11 +763,16 @@ async def update_user(
     # auth until natural expiry. An email change is a credential change
     # (gate S2): the address is where a reset link goes, and a link sent to
     # the old one carries the old version, so it no longer resets anything.
-    if "is_active" in update_data or "role" in update_data or email_changed:
+    # Only a value that changed counts: the edit dialog sends role and state with every
+    # save, and correcting a name signed the user out everywhere.
+    if active_changed or role_changed or email_changed:
         user.token_version = (getattr(user, "token_version", 0) or 0) + 1
         # The session list too, as the MFA reset does: by the version alone the old
         # sessions stopped working and were still listed as active.
         await _end_listed_sessions(session, user.id)
+    if active_changed and user.is_active:
+        for column, value in NO_SIGN_IN_LOCK.items():
+            setattr(user, column, value)
 
     user.updated_by = current_user.id
     try:

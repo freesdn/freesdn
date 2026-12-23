@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { auditActionText, resourceTypeText, securityEventText, statusText, humanizeValue } from '@/lib/statusText';
+import { auditActionText, resourceTypeText, securityEventText, statusText } from '@/lib/statusText';
 import { useQuery } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import { motion } from 'framer-motion';
@@ -12,9 +12,10 @@ import {
   AlertTriangle,
   Clock,
   RefreshCw,
-  Eye,
   Download,
   CheckCircle,
+  ChevronLeft,
+  ChevronRight,
   XCircle,
   AlertCircle,
   Info,
@@ -52,6 +53,7 @@ import {
 } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { api, getApiErrorMessage } from '@/lib/api';
+import { withJsonErrorBody } from '@/lib/api/errors';
 import { EmptyState, ErrorState, SearchEmptyState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { format, isValid } from 'date-fns';
@@ -59,6 +61,7 @@ import { relativeTime } from '@/lib/relativeTime';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useStepBack } from '@/hooks/useStepBack';
 
 // date-fns throws a RangeError on an invalid Date, which takes the whole page
 // down with the route error boundary. A missing or malformed timestamp on one
@@ -105,22 +108,66 @@ const securityApi = {
 };
 
 const auditApi = {
-  getLogs: (params?: any) => api.get('/audit/logs', { params }),
+  // `actions` repeats its name (actions=create&actions=user.create), the form the server reads.
+  getLogs: (params?: any) => api.get('/audit/logs', { params, paramsSerializer: { indexes: null } }),
 };
+
+const PER_PAGE = 50;
+
+/** The names an action is recorded under: user accounts write "user.create" where everything else writes "create". */
+const actionNames = (action: string): string[] =>
+  ['create', 'update', 'delete'].includes(action) ? [action, `user.${action}`] : [action];
+
+/** Previous and next under a list the server answers 50 rows at a time. */
+function ListPages({ page, total, onPage }: { page: number; total: number; onPage: (page: number) => void }) {
+  const { t } = useTranslation('common');
+  const pages = Math.ceil(total / PER_PAGE);
+  if (pages <= 1) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-4 py-3 text-sm text-muted-foreground">
+      <span>{t('pagination.showing', { from: (page - 1) * PER_PAGE + 1, to: Math.min(page * PER_PAGE, total), total })}</span>
+      <div className="flex items-center gap-2">
+        <span>{t('DataTable.pagination.pageOf', { current: page, total: pages })}</span>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={() => onPage(page - 1)}
+          disabled={page <= 1}
+          aria-label={t('DataTable.pagination.previousPage')}
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={() => onPage(page + 1)}
+          disabled={page >= pages}
+          aria-label={t('DataTable.pagination.nextPage')}
+        >
+          <ChevronRight className="h-4 w-4" />
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 export default function SecurityPage() {
   const { t } = useTranslation('security');
   const { toast } = useToast();
   const [isExporting, setIsExporting] = useState(false);
+  // The action the audit log on show is filtered by; 'all' while the events tab is open.
+  const [exportAction, setExportAction] = useState('all');
   const tabs: PageTab[] = [
     { value: 'events', label: t('SecurityPage.tabs.securityEvents'), content: <SecurityEventsTab /> },
-    { value: 'audit',  label: t('SecurityPage.tabs.auditLogs'),      content: <AuditLogsTab /> },
+    { value: 'audit',  label: t('SecurityPage.tabs.auditLogs'),      content: <AuditLogsTab onActionFilter={setExportAction} /> },
   ];
 
   // POST /audit/export returns a StreamingResponse (CSV/JSON blob with a
-  // Content-Disposition filename). The header Export action is shared across
-  // both tabs and the backend export endpoint operates on the AuditLogRecord
-  // trail, so we export audit logs as CSV. We pull the filename from the
+  // Content-Disposition filename). The header action is shared across both tabs
+  // and the endpoint only exports the audit log, so its label says so. It takes
+  // the action filter, not the search or the site. We pull the filename from the
   // Content-Disposition header when present and fall back to a timestamped
   // default. Truncation (X-Result-Truncated) is surfaced via toast.
   const handleExport = async () => {
@@ -129,7 +176,7 @@ export default function SecurityPage() {
     try {
       const response = await api.post(
         '/audit/export',
-        { format: 'csv' },
+        { format: 'csv', ...(exportAction === 'all' ? {} : { actions: actionNames(exportAction) }) },
         { responseType: 'blob' },
       );
 
@@ -167,7 +214,7 @@ export default function SecurityPage() {
     } catch (err) {
       toast({
         title: t('SecurityPage.export.errorTitle'),
-        description: getApiErrorMessage(err, t('SecurityPage.export.errorDescription')),
+        description: getApiErrorMessage(await withJsonErrorBody(err), t('SecurityPage.export.errorDescription')),
         variant: 'destructive',
       });
     } finally {
@@ -211,6 +258,7 @@ function SecurityEventsTab() {
   const { t } = useTranslation('security');
   const [search, setSearch] = useState('');
   const [severityFilter, setSeverityFilter] = useRememberedState<string>('severityFilter', 'all');
+  const [page, setPage] = useRememberedState<number>('eventsPage', 1);
   const [selectedEvent, setSelectedEvent] = useState<SecurityEvent | null>(null);
 
   // NOTE: SecurityEventRecord has no site_id column, so the backend cannot
@@ -224,9 +272,9 @@ function SecurityEventsTab() {
     isError,
     refetch,
   } = useQuery({
-    queryKey: ['security-events', search, severityFilter],
+    queryKey: ['security-events', search, severityFilter, page],
     queryFn: async () => {
-      const params: any = { per_page: 50 };
+      const params: any = { per_page: PER_PAGE, page };
       if (search) params.search = search;
       if (severityFilter !== 'all') params.severity = severityFilter;
       const response = await securityApi.getEvents(params);
@@ -235,6 +283,7 @@ function SecurityEventsTab() {
   });
 
   const events: SecurityEvent[] = eventsData?.items || [];
+  useStepBack(page, eventsData && Math.ceil((eventsData.total ?? 0) / PER_PAGE), setPage);
 
   // Backend (/audit/security-events) does not send a `severity` field, it
   // sends `risk_score`. Derive a display severity from risk_score so badges
@@ -304,13 +353,16 @@ function SecurityEventsTab() {
     }
   };
 
-  // Stats, backend sends no `severity`/`reviewed`; derive from risk_score and
-  // use the real `success` flag for the "needs attention" count.
+  // Stats: `total` is the server's count, the other three can only count the
+  // rows of this page and say so. The answer has no `severity` (derived from
+  // risk_score) and no review state, only `success`.
+  const shown = events.length;
+  const amongShown = t('SecurityPage.stats.amongShown', { count: shown });
   const stats = {
-    total: events.length,
+    total: eventsData?.total ?? shown,
     critical: events.filter((e) => deriveSeverity(e) === 'critical').length,
     high: events.filter((e) => deriveSeverity(e) === 'high').length,
-    unreviewed: events.filter((e) => e.success === false).length,
+    failed: events.filter((e) => e.success === false).length,
   };
 
   return (
@@ -331,11 +383,13 @@ function SecurityEventsTab() {
       >
         <StatsGrid
           columns={4}
+          isLoading={isLoading}
+          unavailable={isError && !eventsData}
           stats={[
             { title: t('SecurityPage.stats.totalEvents'), value: stats.total, icon: Shield, variant: 'primary' },
-            { title: t('SecurityPage.stats.critical'), value: stats.critical, icon: XCircle, variant: 'destructive' },
-            { title: t('SecurityPage.stats.highSeverity'), value: stats.high, icon: AlertTriangle, variant: 'warning' },
-            { title: t('SecurityPage.stats.unreviewed'), value: stats.unreviewed, icon: Eye, variant: 'info' },
+            { title: t('SecurityPage.stats.critical'), value: stats.critical, icon: XCircle, variant: 'destructive', description: amongShown },
+            { title: t('SecurityPage.stats.highSeverity'), value: stats.high, icon: AlertTriangle, variant: 'warning', description: amongShown },
+            { title: t('SecurityPage.stats.failed'), value: stats.failed, icon: AlertCircle, variant: 'info', description: amongShown },
           ]}
         />
       </motion.div>
@@ -350,12 +404,12 @@ function SecurityEventsTab() {
         <div className="relative flex-1">
           <SearchBar
             value={search}
-            onChange={setSearch}
+            onChange={(v) => { setSearch(v); setPage(1); }}
             placeholder={t('SecurityPage.events.searchPlaceholder')}
             resultCount={eventsData?.total ?? events.length} resultsPending={isLoading}
           />
         </div>
-        <Select value={severityFilter} onValueChange={setSeverityFilter}>
+        <Select value={severityFilter} onValueChange={(v) => { setSeverityFilter(v); setPage(1); }}>
           <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-[150px]">
             <SelectValue placeholder={t('SecurityPage.events.severityPlaceholder')} />
           </SelectTrigger>
@@ -440,7 +494,7 @@ function SecurityEventsTab() {
                             </Badge>
                             {event.success === false && (
                               <Badge variant="outline" className="text-warning border-warning/20">
-                                {t('SecurityPage.events.unreviewed')}
+                                {t('SecurityPage.events.failed')}
                               </Badge>
                             )}
                           </div>
@@ -466,12 +520,12 @@ function SecurityEventsTab() {
                             </span>
                           </div>
                         </div>
-                        {event.risk_score && (
+                        {(event.risk_score ?? 0) > 0 && (
                           <div className="text-right">
                             <span className="text-sm font-medium">{t('SecurityPage.fields.riskScore')}</span>
                             <p className={`text-lg font-bold ${
-                              event.risk_score >= 80 ? 'text-destructive' :
-                              event.risk_score >= 50 ? 'text-degraded' :
+                              event.risk_score! >= 80 ? 'text-destructive' :
+                              event.risk_score! >= 50 ? 'text-degraded' :
                               'text-success'
                             }`}>
                               {event.risk_score}
@@ -483,6 +537,7 @@ function SecurityEventsTab() {
                   ))}
                 </div>
               </ScrollArea>
+              <ListPages page={page} total={eventsData?.total ?? 0} onPage={setPage} />
             </CardContent>
           </Card>
         )}
@@ -512,7 +567,7 @@ function SecurityEventsTab() {
                 <div>
                   <p className="text-sm font-medium">{t('SecurityPage.fields.status')}</p>
                   <Badge variant={selectedEvent.success === false ? 'outline' : 'default'}>
-                    {selectedEvent.success === false ? t('SecurityPage.events.pendingReview') : t('SecurityPage.events.reviewed')}
+                    {selectedEvent.success === false ? t('SecurityPage.events.failed') : t('SecurityPage.events.succeeded')}
                   </Badge>
                 </div>
                 {selectedEvent.user_email && (
@@ -557,14 +612,21 @@ function SecurityEventsTab() {
 }
 
 // Audit Logs Tab
-function AuditLogsTab() {
+function AuditLogsTab({ onActionFilter }: { onActionFilter: (action: string) => void }) {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('security');
   const [search, setSearch] = useState('');
   const [actionFilter, setActionFilter] = useRememberedState<string>('actionFilter', 'all');
+  const [page, setPage] = useRememberedState<number>('auditPage', 1);
   const [selectedLog, setSelectedLog] = useState<AuditLog | null>(null);
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+
+  // The export in the header covers the action on show, and everything again once this tab is left.
+  useEffect(() => {
+    onActionFilter(actionFilter);
+    return () => onActionFilter('all');
+  }, [actionFilter, onActionFilter]);
 
   const {
     data: logsData,
@@ -572,11 +634,11 @@ function AuditLogsTab() {
     isError,
     refetch,
   } = useQuery({
-    queryKey: ['audit-logs', search, actionFilter, { siteId: selectedSiteId }],
+    queryKey: ['audit-logs', search, actionFilter, page, { siteId: selectedSiteId }],
     queryFn: async () => {
-      const params: any = { per_page: 50 };
+      const params: any = { per_page: PER_PAGE, page };
       if (search) params.search = search;
-      if (actionFilter !== 'all') params.action = actionFilter;
+      if (actionFilter !== 'all') params.actions = actionNames(actionFilter);
       if (selectedSiteId) params.site_id = selectedSiteId;
       const response = await auditApi.getLogs(params);
       return response.data;
@@ -584,6 +646,7 @@ function AuditLogsTab() {
   });
 
   const logs: AuditLog[] = logsData?.items || [];
+  useStepBack(page, logsData && Math.ceil((logsData.total ?? 0) / PER_PAGE), setPage);
 
   const getStatusColor = (status: string) => {
     switch (status.toLowerCase()) {
@@ -617,12 +680,12 @@ function AuditLogsTab() {
         <div className="relative flex-1">
           <SearchBar
             value={search}
-            onChange={setSearch}
+            onChange={(v) => { setSearch(v); setPage(1); }}
             placeholder={t('SecurityPage.audit.searchPlaceholder')}
             resultCount={logsData?.total ?? logs.length} resultsPending={isLoading}
           />
         </div>
-        <Select value={actionFilter} onValueChange={setActionFilter}>
+        <Select value={actionFilter} onValueChange={(v) => { setActionFilter(v); setPage(1); }}>
           <SelectTrigger aria-label={t('common:filterLabels.action')} className="w-[150px]">
             <SelectValue placeholder={t('SecurityPage.audit.actionPlaceholder')} />
           </SelectTrigger>
@@ -747,6 +810,7 @@ function AuditLogsTab() {
                 </div>
               </ScrollArea>
             )}
+            {logs.length > 0 && <ListPages page={page} total={logsData?.total ?? 0} onPage={setPage} />}
           </CardContent>
         </Card>
       </motion.div>
@@ -757,7 +821,7 @@ function AuditLogsTab() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               {selectedLog && getActionIcon(selectedLog.action)}
-              {selectedLog?.action ? humanizeValue(selectedLog.action) : null}
+              {selectedLog?.action ? auditActionText(t, selectedLog.action) : null}
             </DialogTitle>
             <DialogDescription>
               {selectedLog?.timestamp && absoluteTime(selectedLog.timestamp)}

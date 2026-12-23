@@ -58,6 +58,8 @@ def _writable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_module, "_is_adapter_read_only", lambda: False)
     monkeypatch.setattr(client_module, "_PROBE_PAUSE_SECONDS", 0)
     monkeypatch.setattr(client_module, "_KEEPALIVE_SECONDS", 0.01)
+    monkeypatch.setattr(client_module, "_LATE_LOAD_SECONDS", 0, raising=False)
+    monkeypatch.setattr(client_module, "_LOAD_ENDS_SECONDS", 0, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +123,8 @@ def _probe(monkeypatch: pytest.MonkeyPatch, answers: list[bool], pause: float = 
 
 
 def _no_keepalive(calls: list[str]) -> list[str]:
-    return [c for c in calls if c != G_STATUS]
+    """Without what the guard only reads: its open connection, and the history."""
+    return [c for c in calls if c not in (G_STATUS, "guard /api/core/backup/backups/this")]
 
 
 class TestRestorePoint:
@@ -160,6 +163,21 @@ class TestRestorePoint:
         with pytest.raises(FirewallSavepointError, match="nothing was written"):
             await client.config_restore_point()
 
+    async def test_the_history_says_who_saved_what(self):
+        """E208: newest first; the box's own scripts save as ``(root)``. An entry without
+        an id is left out."""
+        saved = {"username": "fsdn@192.0.2.9", "description": "/api/firewall/filter/addRule"}
+        items = [
+            {"id": "config-1764835200.1.xml", "time": "1764835200.1", **saved},
+            {"id": BEFORE, "username": "(root)", "description": "Updated plugin interface"},
+            {"username": "nobody"},
+        ]
+        client = _client({HISTORY: {"items": items}}, [])
+        newest, oldest = await client.config_history()
+        assert (newest.username, newest.description) == (saved["username"], saved["description"])
+        assert (newest.saved_at, oldest.backup_id) == (1764835200.1, BEFORE)
+        assert oldest.saved_at == 1764835100.5306
+
 
 class TestOPNsense267OwnGuard:
     async def test_rules_that_let_freesdn_in_stay_loaded(self, monkeypatch, siblings):
@@ -173,8 +191,12 @@ class TestOPNsense267OwnGuard:
         # The load opens the guard's own connection, closed when it is done.
         assert _no_keepalive(calls) == [SAVEPOINT, G_LOAD]
         assert probes == [1]
-        assert len(siblings) == 1 and siblings[0]._client is None
-        assert siblings[0]._hold_seconds == client_module._GUARD_HOLD_SECONDS
+        # A second one is opened before it, for a load that gets no answer, and a third
+        # reads the history, so that neither of the two can be used up by it (E208).
+        assert len(siblings) == 3
+        for sibling in siblings:
+            assert sibling._client is None
+            assert sibling._hold_seconds == client_module._GUARD_HOLD_SECONDS
         assert client._client is not None and not client._client.is_closed
 
     async def test_a_lockout_puts_the_configuration_from_before_back(self, monkeypatch):
@@ -260,8 +282,76 @@ class TestOPNsense267OwnGuard:
             await client.close()
             await guard.close()
 
+    async def test_an_answer_of_any_other_kind_proves_the_way_in(self, monkeypatch):
+        """E208: a key that may not read the status page is still let in to be told so."""
+        calls: list[str] = []
+        refused = httpx.Response(403, json={"status": 403, "message": "Forbidden"})
+        client = _client({SAVEPOINT: NO_SAVEPOINT, LOAD: {"status": "OK"}, STATUS: refused}, calls)
+        out = await client.apply_firewall_changes(force=True, restore_to=POINT)
+        assert out == {"status": "OK"} and G_REVERT not in calls
+
+    @pytest.mark.parametrize(
+        ("status", "server"),
+        [(403, "nginx"), (200, "nginx"), (500, "OPNsense"), (403, "OPNsense")],
+    )
+    async def test_an_answer_unlike_the_boxs_own_is_no_way_in(self, monkeypatch, status, server):
+        """E208: a new port forward can send FreeSDN to another web server, and any status
+        but four counted as the firewall's. It is one when the same server answers in the
+        same way as before the load."""
+        monkeypatch.setattr(client_module, "_PROBE_BUSY_SECONDS", 0.05)
+        calls: list[str] = []
+
+        def answer() -> httpx.Response:
+            if G_LOAD in calls and G_REVERT not in calls:
+                return httpx.Response(status, json={}, headers={"server": server})
+            return httpx.Response(200, json={}, headers={"server": "OPNsense"})
+
+        load = {SAVEPOINT: NO_SAVEPOINT, LOAD: {"status": "OK"}, REVERT: {"status": "reverted"}}
+        client = _client({**load, STATUS: answer}, calls)
+        with pytest.raises(FirewallLockoutReverted):
+            await client.apply_firewall_changes(force=True, restore_to=POINT)
+        assert G_REVERT in calls
+
+    @pytest.mark.parametrize("status", [502, 503, 504])
+    async def test_a_box_busy_after_the_load_is_waited_for(self, monkeypatch, status):
+        """E208: OPNsense answers 502 to 504 for some seconds after a reload, and three of
+        those in a row put a good rule set back. Busy for good, it is put back."""
+        monkeypatch.setattr(client_module, "_PROBE_BUSY_SECONDS", 5.0, raising=False)
+        calls: list[str] = []
+        busy_for = 40
+
+        def answer() -> httpx.Response:
+            busy = sum(c == G_STATUS for c in calls) <= busy_for
+            return httpx.Response(status if busy else 200, json={})
+
+        load = {SAVEPOINT: NO_SAVEPOINT, LOAD: {"status": "OK"}, REVERT: {"status": "reverted"}}
+        client = _client({**load, STATUS: answer}, calls)
+        out = await client.apply_firewall_changes(force=True, restore_to=POINT)
+        assert out == {"status": "OK"} and G_REVERT not in calls
+
+        monkeypatch.setattr(client_module, "_PROBE_BUSY_SECONDS", 0.05, raising=False)
+        busy_for = 10**9
+        with pytest.raises(FirewallRestoreFailed):
+            await client.apply_firewall_changes(force=True, restore_to=POINT)
+        assert G_REVERT in calls
+
+    @pytest.mark.parametrize(("server", "renewed"), [("OPNsense", True), ("nginx", False)])
+    async def test_only_the_boxs_own_answer_renews_the_way_back(self, server, renewed):
+        """E208: the open connection is replaced before the web server closes it for its
+        number of requests. A new one that a port forward sends elsewhere is no way back."""
+        other = httpx.Response(200, json={}, headers={"server": server})
+        client = _client({STATUS: other}, [])
+        client._answered_before = ("OPNsense", 2)
+        open_one = client._client
+        try:
+            assert await client._renew_connection() is renewed
+            assert (client._client is not open_one) is renewed
+            assert open_one.is_closed is renewed
+        finally:
+            await client.close()
+
     async def test_a_load_that_drops_the_connection_is_taken_back(self, monkeypatch):
-        _probe(monkeypatch, [True])
+        _probe(monkeypatch, [False, True])
         calls: list[str] = []
         loads: list[int] = []
 

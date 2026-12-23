@@ -31,6 +31,7 @@ import { gatewayApi } from '@/lib/api/gateway';
 import { GatewayAliasesTab } from '../gateway-tabs/GatewayAliasesTab';
 import { AliasFormDialog, DeleteResourceDialog, SourceNATFormDialog, StaticRouteFormDialog } from '../GatewayResourceDialogs';
 import { OpenWrtSourceNat, OpenWrtStaticRoutes } from './OpenWrtNatRoutes';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -46,6 +47,7 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { ErrorState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/formatLocale';
 import { leaseEndsAt, leaseRowExpiry } from './leaseExpiry';
+import { familyText, otherConditions, protocolText, ruleSide, uciText } from './ruleMatch';
 import { FORWARD_PROTOCOLS, RULE_PROTOCOLS, RULE_TARGETS, knownZones, protocolTakesPort, withoutEmpty } from './ruleOptions';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { formatSpan } from '@/lib/duration';
@@ -98,6 +100,8 @@ const EMPTY_HOST: HostDraft = { hostname: '', mac_address: '', ip_address: '' };
 
 export function OpenWrtTab({ controllerId }: { controllerId: string }) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a rule, port forward or static host (adapter_openwrt_firewall.py, adapter_openwrt_dhcp.py).
+  const mayWrite = useMayWrite('firewall:write');
   // The sub-tab lives in the address (?sub=), like the MikroTik and pfSense tabs: a reload, Back or a shared link
   // keeps the list being read. Until 2026-12-08 it was component state and every reload returned to Overview.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -363,6 +367,11 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
     </div>
   );
 
+  const matchWords = {
+    thisRouter: t('OpenWrtTab.firewall.thisRouter'),
+    port: (port: string) => t('OpenWrtTab.firewall.port', { port }),
+  };
+
   const firewall = (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
@@ -372,7 +381,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
             {firewallQ.data && t('OpenWrtTab.firewall.count', { count: firewallQ.data?.data?.items?.length ?? 0, n: firewallQ.data?.data?.items?.length ?? 0 })}
           </span>
         </CardTitle>
-        <Button size="sm" variant="outline" onClick={() => setRuleDialog({ ...EMPTY_RULE })}>
+        <Button disabled={!mayWrite} size="sm" variant="outline" onClick={() => setRuleDialog({ ...EMPTY_RULE })}>
           <Plus className="h-3.5 w-3.5 mr-1" /> {t('OpenWrtTab.firewall.newRule')}
         </Button>
       </CardHeader>
@@ -382,7 +391,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         ) : (firewallQ.data?.data?.items?.length ?? 0) === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.firewall.empty')}</div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead className="bg-muted/30 border-b">
               <tr className="text-left">
                 <Th>{t('OpenWrtTab.firewall.col.name')}</Th><Th>{t('OpenWrtTab.firewall.col.srcDest')}</Th><Th>{t('OpenWrtTab.firewall.col.target')}</Th><Th>{t('OpenWrtTab.firewall.col.proto')}</Th><Th>{t('OpenWrtTab.firewall.col.status')}</Th><Th></Th>
@@ -392,9 +401,12 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
               {(firewallQ.data?.data?.items || []).map((r, i) => (
                 <tr key={i} className="hover:bg-muted/30">
                   <Td><span className="font-mono text-xs">{r.name || r.uci_name || '-'}</span></Td>
-                  <Td><span className="text-xs">{(r.src as string) || '*'} → {(r.dest as string) || '*'}</span></Td>
+                  <Td>
+                    <span className="text-xs">{ruleSide(r.src, r.src_ip, r.src_port, matchWords)} → {ruleSide(r.dest, r.dest_ip, r.dest_port, matchWords)}</span>
+                    {otherConditions(r) && <span className="block text-xs font-mono text-muted-foreground break-words">{otherConditions(r)}</span>}
+                  </Td>
                   <Td><Badge variant={r.target === 'ACCEPT' ? 'success' : r.target === 'REJECT' || r.target === 'DROP' ? 'destructive' : 'outline'} className="text-[10px]">{String(r.target || '-')}</Badge></Td>
-                  <Td><span className="text-xs font-mono">{String(r.proto || 'any')}</span></Td>
+                  <Td><span className="text-xs font-mono">{[protocolText(r.proto), familyText(r.family)].filter(Boolean).join(', ')}</span></Td>
                   <Td>{r.enabled === false ? <Badge variant="outline" className="text-[10px]">{t('OpenWrtTab.common.disabled')}</Badge> : <CheckCircle2 className="h-3.5 w-3.5 text-success inline" />}</Td>
                   <Td>
                     <Button aria-label={t('common:delete')} title={t('common:delete')}
@@ -407,7 +419,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                         const targetId = (r.id as string) || (r.uci_name as string);
                         stageRule.mutate({ op: 'delete', payload: {}, targetId });
                       }}
-                      disabled={stageRule.isPending}
+                      disabled={!mayWrite || stageRule.isPending}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -415,7 +427,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </CardContent>
     </Card>
@@ -430,7 +442,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
             {pfQ.data && t('OpenWrtTab.portForwards.count', { count: pfQ.data?.data?.items?.length ?? 0, n: pfQ.data?.data?.items?.length ?? 0 })}
           </span>
         </CardTitle>
-        <Button size="sm" variant="outline" onClick={() => setPfDialog({ ...EMPTY_PF })}>
+        <Button disabled={!mayWrite} size="sm" variant="outline" onClick={() => setPfDialog({ ...EMPTY_PF })}>
           <Plus className="h-3.5 w-3.5 mr-1" /> {t('OpenWrtTab.portForwards.newForward')}
         </Button>
       </CardHeader>
@@ -440,7 +452,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         ) : (pfQ.data?.data?.items?.length ?? 0) === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.portForwards.empty')}</div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead className="bg-muted/30 border-b">
               <tr className="text-left">
                 <Th>{t('OpenWrtTab.portForwards.col.name')}</Th><Th>{t('OpenWrtTab.portForwards.col.external')}</Th><Th>{t('OpenWrtTab.portForwards.col.internal')}</Th><Th>{t('OpenWrtTab.portForwards.col.proto')}</Th><Th>{t('OpenWrtTab.portForwards.col.status')}</Th><Th></Th>
@@ -450,9 +462,12 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
               {(pfQ.data?.data?.items || []).map((r, i) => (
                 <tr key={i} className="hover:bg-muted/30">
                   <Td><span className="font-mono text-xs">{r.name || r.uci_name || '-'}</span></Td>
-                  <Td><span className="text-xs font-mono">{String(r.interface || r.src || '*')}:{String(r.src_dport || r.destination_port || '*')}</span></Td>
+                  <Td>
+                    <span className="text-xs font-mono">{String(r.interface || r.src || '*')}:{String(r.src_dport || r.destination_port || '*')}</span>
+                    {uciText(r.src_ip) && <span className="block text-xs text-muted-foreground">{t('OpenWrtTab.portForwards.onlyFrom', { address: uciText(r.src_ip) })}</span>}
+                  </Td>
                   <Td><span className="text-xs font-mono">{String(r.target_ip || r.dest_ip || r.dest || '*')}:{String(r.target_port || r.dest_port || '*')}</span></Td>
-                  <Td><span className="text-xs font-mono">{String(r.protocol || r.proto || 'any')}</span></Td>
+                  <Td><span className="text-xs font-mono">{protocolText(r.protocol || r.proto)}</span></Td>
                   <Td>{r.enabled === false ? <Badge variant="outline" className="text-[10px]">{t('OpenWrtTab.common.disabled')}</Badge> : <CheckCircle2 className="h-3.5 w-3.5 text-success inline" />}</Td>
                   <Td>
                     <Button aria-label={t('common:delete')} title={t('common:delete')}
@@ -465,7 +480,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                         const targetId = (r.id as string) || (r.uci_name as string);
                         stagePf.mutate({ op: 'delete', payload: {}, targetId });
                       }}
-                      disabled={stagePf.isPending}
+                      disabled={!mayWrite || stagePf.isPending}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -473,7 +488,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </CardContent>
     </Card>
@@ -495,7 +510,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         ) : (dhcpQ.data?.data?.items?.length ?? 0) === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.dhcp.empty')}</div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead className="bg-muted/30 border-b">
               <tr className="text-left"><Th>{t('OpenWrtTab.dhcp.col.hostname')}</Th><Th>{t('OpenWrtTab.dhcp.col.ipAddress')}</Th><Th>{t('OpenWrtTab.dhcp.col.mac')}</Th><Th>{t('OpenWrtTab.dhcp.col.expires')}</Th></tr>
             </thead>
@@ -509,7 +524,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </CardContent>
     </Card>
@@ -531,7 +546,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
         ) : (arpQ.data?.data?.items?.length ?? 0) === 0 ? (
           <div className="p-4 text-sm text-muted-foreground">{t('OpenWrtTab.arp.empty')}</div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead className="bg-muted/30 border-b">
               <tr className="text-left"><Th>{t('OpenWrtTab.arp.col.ipAddress')}</Th><Th>{t('OpenWrtTab.arp.col.macAddress')}</Th><Th>{t('OpenWrtTab.arp.col.interface')}</Th></tr>
             </thead>
@@ -544,7 +559,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </CardContent>
     </Card>
@@ -559,7 +574,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
             {dhcpStaticQ.data && t('OpenWrtTab.dhcpStatic.count', { count: dhcpStaticQ.data?.data?.items?.length ?? 0, n: dhcpStaticQ.data?.data?.items?.length ?? 0 })}
           </span>
         </CardTitle>
-        <Button size="sm" variant="outline" onClick={() => setHostDialog({ ...EMPTY_HOST })}>
+        <Button disabled={!mayWrite} size="sm" variant="outline" onClick={() => setHostDialog({ ...EMPTY_HOST })}>
           <Plus className="h-3.5 w-3.5 mr-1" /> {t('OpenWrtTab.dhcpStatic.newReservation')}
         </Button>
       </CardHeader>
@@ -571,7 +586,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
             {t('OpenWrtTab.dhcpStatic.emptyPrefix')} <strong>{t('OpenWrtTab.dhcpStatic.newReservation')}</strong> {t('OpenWrtTab.dhcpStatic.emptySuffix')}
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead className="bg-muted/30 border-b">
               <tr className="text-left">
                 <Th>{t('OpenWrtTab.dhcpStatic.col.hostname')}</Th><Th>{t('OpenWrtTab.dhcpStatic.col.macAddress')}</Th><Th>{t('OpenWrtTab.dhcpStatic.col.ipAddress')}</Th><Th></Th>
@@ -594,7 +609,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                         const targetId = (h.id as string) || (h.uci_name as string);
                         stageHost.mutate({ op: 'delete', payload: {}, targetId });
                       }}
-                      disabled={stageHost.isPending}
+                      disabled={!mayWrite || stageHost.isPending}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -602,7 +617,7 @@ export function OpenWrtTab({ controllerId }: { controllerId: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </CardContent>
     </Card>
@@ -954,7 +969,7 @@ function InterfaceTable({ items, isLoading }: { items?: any[]; isLoading?: boole
     return <div className="text-sm text-muted-foreground">{t('OpenWrtTab.interfaces.empty')}</div>;
   }
   return (
-    <table className="w-full text-sm">
+    <div className="overflow-x-auto"><table className="w-full text-sm">
       <thead className="border-b">
         <tr className="text-left">
           <Th>{t('OpenWrtTab.interfaces.col.interface')}</Th><Th>{t('OpenWrtTab.interfaces.col.device')}</Th><Th>{t('OpenWrtTab.interfaces.col.ipv4')}</Th><Th>{t('OpenWrtTab.interfaces.col.gateway')}</Th><Th>{t('OpenWrtTab.interfaces.col.state')}</Th>
@@ -971,6 +986,6 @@ function InterfaceTable({ items, isLoading }: { items?: any[]; isLoading?: boole
           </tr>
         ))}
       </tbody>
-    </table>
+    </table></div>
   );
 }

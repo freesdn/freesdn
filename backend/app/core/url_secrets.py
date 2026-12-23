@@ -197,7 +197,11 @@ def looks_like_public_key(value: str) -> bool:
 def may_hold_credential(text: str, is_secret_name: Callable[[str], bool]) -> bool:
     """Whether ``text``, read any way a URL or form parser might, could show a
     credential: a credential-like name before ``=`` or ``:``, or a URL login.
-    True also when its percent-decoding does not settle."""
+    True also when its percent-decoding does not settle. The fixed sentences about a
+    certificate hold no part of an error's text and are not looked at."""
+    from app.core.tls_errors import without_tls_words
+
+    text = without_tls_words(text)
     if not any(char in text for char in "=:@%"):
         return False
     readings = _readings(text)
@@ -282,9 +286,39 @@ REPLY_TEXT_HIDDEN = "The error text is hidden: it may contain a credential."
 REPLY_TEXT_MAX = 1000
 
 
+def exception_text(exc: BaseException) -> str:
+    """An exception's text for a result or a record whose reply is judged later, or for
+    a part of a longer text: ``str(exc)``, except that a certificate the TLS library did
+    not accept, whose own words a reply hides, is named in fixed words
+    (:func:`app.core.tls_errors.tls_verify_failure`). The text may still hold a
+    credential: what shows it passes it through :func:`reply_text`."""
+    from app.core.redaction import _key_is_sensitive
+    from app.core.tls_errors import tls_verify_failure
+
+    text = str(exc)
+    if may_hold_credential(text, _key_is_sensitive):
+        return tls_verify_failure(exc) or text
+    return text
+
+
+class JudgedText(str):
+    """A text whose parts went through :func:`reply_text` one by one where it was made:
+    FreeSDN's own words with a device's after them. ``reply_text`` and ``str()`` give it back
+    as it is, however often the way to the reply asks. Judged again as a whole, FreeSDN's own
+    words were hidden with the device's (E587). Text joined to it or cut from it is plain
+    again. Never for a text that holds a device's or a library's words as they came."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        return self
+
+
 def _reply_string(text: str) -> str:
     from app.core.redaction import _key_is_sensitive
 
+    if isinstance(text, JudgedText):
+        return text
     if may_hold_credential(text, _key_is_sensitive):
         return REPLY_TEXT_HIDDEN
     return text if len(text) <= REPLY_TEXT_MAX else text[: REPLY_TEXT_MAX - 3] + "..."
@@ -302,7 +336,9 @@ def reply_text(value: Any) -> Any:
     """An error's text as an API reply may show it: hidden whole when it may hold a
     credential (a device's or a library's answer can quote a URL with a login, or a
     credential-named parameter), else kept, at most :data:`REPLY_TEXT_MAX` characters.
-    An exception counts as its text. A dict or list (a structured detail) keeps its
+    An exception counts as its text; pass the exception itself, not ``str(exc)``: a
+    certificate that was not accepted is then named in fixed words instead of hidden
+    (:func:`exception_text`). A dict or list (a structured detail) keeps its
     shape, each string in it judged the same way; anything else is returned as it
     is. Logs keep the full text."""
     from app.core.redaction import _key_is_sensitive
@@ -310,7 +346,7 @@ def reply_text(value: Any) -> Any:
     if isinstance(value, str):
         return _reply_string(value)
     if isinstance(value, BaseException):
-        return _reply_string(str(value))
+        return _reply_string(exception_text(value))
     if isinstance(value, (dict, list, tuple)):
         hidden = mask_url_credentials_in(value, lambda _text: REPLY_TEXT_HIDDEN, _key_is_sensitive)
         return _capped(hidden)

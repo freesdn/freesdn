@@ -37,9 +37,10 @@ _PEM_BLOCK_RE = re.compile(
     re.DOTALL,
 )
 
-# OpenVPN inline tags that may contain certs: <cert>, <ca>, <extra-certs>
+# OpenVPN inline tags that may contain certs: <cert>, <ca>, <extra-certs>. Whatever
+# stands in them: easy-rsa puts a text dump before a client certificate's BEGIN.
 _OVPN_CERT_TAG_RE = re.compile(
-    r"<(?:cert|ca|extra-certs)>\s*(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)\s*</(?:cert|ca|extra-certs)>",
+    r"<(cert|ca|extra-certs)>(.*?)</\1>",
     re.DOTALL,
 )
 
@@ -278,7 +279,7 @@ class VPNCertLifecycleService:
         # Prefer tagged blocks (more specific)
         tagged = _OVPN_CERT_TAG_RE.findall(content)
         if tagged:
-            for block in tagged:
+            for _tag, block in tagged:
                 # A single tag may contain multiple concatenated PEM certs
                 pems.extend(_PEM_BLOCK_RE.findall(block))
 

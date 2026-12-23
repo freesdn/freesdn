@@ -34,7 +34,11 @@ from fastapi import HTTPException
 
 from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_opnsense_firewall import search_rows
+from app.services.adapter_opnsense_firewall import (
+    refuse_while_rules_wait,
+    search_rows,
+    started_service_feature,
+)
 from app.services.vpn_orchestration import staged_start_of_a_tunnel_service
 
 # (feature, operation) → bound client method name. Same dispatch shape
@@ -59,10 +63,7 @@ class GatewayOpnsenseServicesService(GatewayServiceBase):
     async def list_services(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            items = await client.get_services()
-        finally:
-            await client.close()  # Item 14
+        items = await client.get_services()
         return {
             "controller_id": controller_id,
             "items": search_rows(items),
@@ -82,55 +83,56 @@ class GatewayOpnsenseServicesService(GatewayServiceBase):
         async def _apply(c: Any) -> Any:
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
-            try:
-                target_id = c.target_id  # service name
+            target_id = c.target_id  # service name
 
-                method_name = _APPLY.get((c.feature, c.operation))
-                if method_name is None:
-                    raise HTTPException(
-                        400,
-                        detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
-                    )
-                method = getattr(client, method_name, None)
-                if method is None:
-                    raise HTTPException(
-                        501,
-                        detail=(
-                            f"OPNsense adapter has no method {method_name!r}; "
-                            "missing implementation"
-                        ),
-                    )
+            method_name = _APPLY.get((c.feature, c.operation))
+            if method_name is None:
+                raise HTTPException(
+                    400,
+                    detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
+                )
+            method = getattr(client, method_name, None)
+            if method is None:
+                raise HTTPException(
+                    501,
+                    detail=(
+                        f"OPNsense adapter has no method {method_name!r}; missing implementation"
+                    ),
+                )
 
-                # All three operations target a service by name. Refuse if
-                # the staged change forgot to set ``target_id`` — without it
-                # we would POST to ``/start//`` which is a 404 at best and
-                # surprising behaviour at worst.
-                if not target_id:
-                    raise HTTPException(
-                        400,
-                        detail=(f"feature={c.feature!r} requires target_id (service name)"),
-                    )
-                # re-validate the service name at apply-time.
-                # Stage-time validation can be bypassed by inserting a
-                # row directly; this is the last-resort path-segment
-                # gate before the OPNsense client.
-                validate_id(str(target_id), label="service_name")
-                if staged_start_of_a_tunnel_service(c.feature, target_id):
-                    # Starting OpenVPN or WireGuard applies what a tunnel's unsettled write
-                    # left saved on the box (A4, follow-up of G10-20). The apply asked before
-                    # the claim; this asks again for a hold that began meanwhile.
-                    from app.services.vpn_orchestration import (
-                        VPNOrchestrationService,
-                        side_identity,
-                    )
+            # All three operations target a service by name. Refuse if
+            # the staged change forgot to set ``target_id``: without it
+            # we would POST to ``/start//`` which is a 404 at best and
+            # surprising behaviour at worst.
+            if not target_id:
+                raise HTTPException(
+                    400,
+                    detail=(f"feature={c.feature!r} requires target_id (service name)"),
+                )
+            # re-validate the service name at apply-time.
+            # Stage-time validation can be bypassed by inserting a
+            # row directly; this is the last-resort path-segment
+            # gate before the OPNsense client.
+            validate_id(str(target_id), label="service_name")
+            if staged_start_of_a_tunnel_service(c.feature, target_id):
+                # Starting OpenVPN or WireGuard applies what a tunnel's unsettled write
+                # left saved on the box (A4, follow-up of G10-20). The apply asked before
+                # the claim; this asks again for a hold that began meanwhile.
+                from app.services.vpn_orchestration import (
+                    VPNOrchestrationService,
+                    side_identity,
+                )
 
-                    reason = await VPNOrchestrationService(self.db).held_for_a_vpn_write(
-                        ctrl.id, side_identity(ctrl)
-                    )
-                    if reason is not None:
-                        raise HTTPException(409, detail=reason)
-                return await method(target_id, force=True)
-            finally:
-                await client.close()  # Item 14
+                reason = await VPNOrchestrationService(self.db).held_for_a_vpn_write(
+                    ctrl.id, side_identity(ctrl)
+                )
+                if reason is not None:
+                    raise HTTPException(409, detail=reason)
+            if c.feature != "opnsense.services.stop":
+                # WireGuard, OpenVPN and the packet filter load the saved rules (E503, E709).
+                await refuse_while_rules_wait(
+                    self.db, c.controller_id, started_service_feature(target_id), client
+                )
+            return await method(target_id, force=True)
 
         return _apply

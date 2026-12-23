@@ -13,11 +13,15 @@ import { api } from './client';
 export class VaultTransportError extends Error {
   readonly outcome: 'not-issued' | 'unconfirmed';
   readonly status?: number;
-  constructor(outcome: 'not-issued' | 'unconfirmed', status?: number) {
+  /** The server's own words for a 409 on a Full backup. No proof that nothing was written: it checks the destination
+   *  again after the write, and that check answers 409 too. */
+  readonly refusal?: string;
+  constructor(outcome: 'not-issued' | 'unconfirmed', status?: number, refusal?: string) {
     super(outcome === 'not-issued'
       ? 'Vault request was not issued. Start fresh confirmation in the current account.'
       : 'Vault outcome is unconfirmed. Inspect the backup catalogue before starting another operation.');
     this.name = 'VaultTransportError'; this.outcome = outcome; this.status = status;
+    if (refusal !== undefined) this.refusal = refusal;
   }
 }
 const refuse = (): never => { throw new VaultTransportError('not-issued'); };
@@ -50,6 +54,9 @@ export type VaultArtifactIdentity = z.infer<typeof identity>;
 const requirementsResponse = z.object({ method: z.enum(['local', 'ldap', 'oidc']),
   mfa_required: z.boolean(), oidc_redirect_uri: text(2048, 1).nullable() }).strict();
 export type VaultFactorRequirements = z.infer<typeof requirementsResponse>;
+// FreeSDN's own 409, not a proxy's: it carries the request id.
+const refusalResponse = z.object({ error: z.object({ code: z.literal(409), message: text(2000, 1),
+  request_id: text(128, 1) }) });
 type Phase = 'new' | 'oidc' | 'identity' | 'authorized' | 'legacy-observed' | 'spent';
 type OnceConfig = AxiosRequestConfig & { _freesdnVaultNoReplay: true };
 const proofResponse = z.object({ proof: token }).strict();
@@ -58,7 +65,7 @@ const oidcResponse = z.object({ authorize_url: text(16384, 1), state: token, exp
 const legacyResponse = z.object({ operation: z.literal('download_legacy'), proof: token,
   artifact_integrity: z.literal('legacy_unverified'), observed_identity: identity,
   authentication_expires_at: expiry }).strict();
-const createdResponse = z.object({ id: uuid, include_secrets: z.literal(true), status: text(32, 1) });
+const createdResponse = z.object({ id: uuid, include_secrets: z.literal(true), status: text(32, 1), error_message: z.unknown().optional() });
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   try { return schema.parse(value); } catch { return refuse(); }
@@ -149,9 +156,15 @@ export function beginVaultExport(rawIntent: VaultBrowserIntent) {
       return decode(response);
     } catch (error: unknown) {
       const status = axios.isAxiosError(error) && Number.isInteger(error.response?.status) ? error.response?.status : undefined;
+      // Creating only: the 409 names what stops it (an account without a password). No other answer is passed on,
+      // and none that repeats the passphrase.
+      const refused = issued && status === 409 && url === '/backups/' && document?.kind === 'create'
+        ? refusalResponse.safeParse(axios.isAxiosError(error) ? error.response?.data : undefined) : undefined;
+      const refusal = refused?.success && document?.kind === 'create'
+        && !refused.data.error.message.includes(document.backup.passphrase) ? refused.data.error.message : undefined;
       dispose();
       // Never attach the original error, body, headers, tokens or provider URL.
-      throw new VaultTransportError(issued ? 'unconfirmed' : 'not-issued', status);
+      throw new VaultTransportError(issued ? 'unconfirmed' : 'not-issued', status, refusal);
     } finally { busy = false; controller = undefined; }
   };
   const command = (fields: Record<string, unknown>) => wire({ intent: JSON.parse(intentText ?? ''), ...fields });
@@ -227,7 +240,8 @@ export function beginVaultExport(rawIntent: VaultBrowserIntent) {
         const value = parse(createdResponse, response.data); phase = 'spent'; proof = undefined;
         // Keep no passphrase in a completed action and expose only catalogue identity.
         document = undefined; intentText = undefined;
-        return { id: value.id, status: value.status };
+        // A vault that missed a module is "completed" with a message; the message itself stays in the catalogue.
+        return { id: value.id, status: value.status, ...(value.error_message ? { incomplete: true } : {}) };
       });
     }); },
     observeLegacy() { return safe(() => {

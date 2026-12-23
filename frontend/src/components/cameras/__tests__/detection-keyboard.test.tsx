@@ -32,8 +32,8 @@ it('the motion grid works from the keyboard', async () => {
   await user.keyboard('{ArrowRight}{ArrowRight}{ArrowDown}');
   expect(grid).toHaveAccessibleName(/Row 2, column 3: off/);
   await user.keyboard(' ');
-  // Row 2 (index 1), column 3 (index 2): bit 21 - 2 = 19 of the row's 22 bits, 0x080000.
-  expect(onChange).toHaveBeenCalledWith('000000' + '080000' + '000000'.repeat(16));
+  // Row 2 (index 1), column 3 (index 2): bit 23 - 2 = 21 of the row's 24 bits (the last two are padding), 0x200000.
+  expect(onChange).toHaveBeenCalledWith('000000' + '200000' + '000000'.repeat(16));
   // The cursor stays inside the grid.
   await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{ArrowLeft}{ArrowLeft}{ArrowLeft}');
   expect(grid).toHaveAccessibleName(/Row 1, column 1/);

@@ -14,27 +14,29 @@ Features:
 - Data retention policies
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
 import logging
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException, Request
 from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit_context import request_context
 from app.core.config import settings
 from app.core.redaction import mask_config
 from app.core.security_utils import escape_like
 from app.core.url_secrets import reply_text
-from app.models.security_audit import AUDIT_APPEND_SEQUENCE, AuditLogRecord, SecurityEventRecord
+from app.models.security_audit import AuditLogRecord, SecurityEventRecord
 
 logger = logging.getLogger(__name__)
 
@@ -87,8 +89,21 @@ def _resolve_hmac_key() -> bytes:
             "HMAC is effectively public. This is a misconfiguration."
         )
         raw = "freesdn-audit-fallback-key"
+    return _derived_hmac_key(raw)
+
+
+def _derived_hmac_key(raw: str) -> bytes:
     # Domain-separate from any other HMAC use of SECRET_KEY.
     return hashlib.sha256(f"freesdn.audit.v1::{raw}".encode()).digest()
+
+
+def _earlier_hmac_keys() -> list[bytes]:
+    """The keys an earlier part of this installation's chain may be signed with, as far as
+    they are still known: the one derived from SECRET_KEY, once AUDIT_HMAC_KEY is set. Who
+    can only write to the database holds neither (E545)."""
+    if settings.AUDIT_HMAC_KEY and settings.SECRET_KEY:
+        return [_derived_hmac_key(settings.SECRET_KEY)]
+    return []
 
 
 def _canonical_row_json(record: "AuditLogRecord") -> bytes:
@@ -136,19 +151,18 @@ def _canonical_row_json(record: "AuditLogRecord") -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
 
 
-def _compute_row_hmac(prev_hash: str | None, record: "AuditLogRecord") -> str:
+def _compute_row_hmac(
+    prev_hash: str | None, record: "AuditLogRecord", key: bytes | None = None
+) -> str:
     """Compute the HMAC for a single audit row.
 
     Input is ``prev_hash || canonical_json(record)`` so any change to a
     row body OR any reordering / insertion in the chain breaks the link.
+    Signed with the current key unless an earlier one is given to check against.
     """
-    key = _resolve_hmac_key()
+    key = key or _resolve_hmac_key()
     msg = (prev_hash or "").encode("utf-8") + _canonical_row_json(record)
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
-
-
-# Context variable for request tracking
-request_context: ContextVar[dict[str, Any]] = ContextVar("request_context")
 
 
 # =============================================================================
@@ -401,7 +415,7 @@ class AuditService:
         self,
         action: str | AuditAction,
         resource_type: str | ResourceType,
-        resource_id: UUID | None = None,
+        resource_id: UUID | str | None = None,
         resource_name: str | None = None,
         organization_id: UUID | None = None,
         site_id: UUID | None = None,
@@ -462,8 +476,16 @@ class AuditService:
         Returns:
             Created AuditEntry
         """
-        # Get context from request if available
+        # What the caller of ``log`` leaves out is taken from the request, if there is one
+        # (app/core/audit_context.py).
         ctx = request_context.get({})
+        # Its user and address only for a record of that user. One that names another
+        # actor (the user whose task an agent's request fetches, a rule's author, a
+        # plugin) would say that this actor was at this address.
+        is_the_callers = actor_type == "user" and (
+            actor_id is None or str(actor_id) == str(ctx.get("user_id"))
+        )
+        caller = ctx if is_the_callers else {}
 
         # Create entry
         entry = AuditEntry(
@@ -473,15 +495,15 @@ class AuditService:
             resource_type=resource_type.value if isinstance(resource_type, Enum) else resource_type,
             resource_id=resource_id,
             resource_name=resource_name,
-            actor_id=actor_id or ctx.get("user_id"),
+            actor_id=actor_id or caller.get("user_id"),
             actor_type=actor_type,
-            actor_name=actor_name or ctx.get("user_name"),
-            actor_email=actor_email or ctx.get("user_email"),
-            session_id=str(session_id) if session_id else ctx.get("session_id"),
-            organization_id=organization_id or ctx.get("organization_id"),
+            actor_name=actor_name or caller.get("user_name"),
+            actor_email=actor_email or caller.get("user_email"),
+            session_id=str(session_id) if session_id else None,
+            organization_id=organization_id,
             site_id=site_id,
-            ip_address=ip_address or ctx.get("ip_address"),
-            user_agent=user_agent or ctx.get("user_agent"),
+            ip_address=ip_address or caller.get("ip_address"),
+            user_agent=user_agent or caller.get("user_agent"),
             status=status,
             changes=changes,
             previous_state=previous_state,
@@ -690,16 +712,7 @@ class AuditService:
 
                 revision, state = await audit_chain.load_locked_state(self.db)
                 await audit_chain.check_locked_tail(self.db, state)
-                tail = state["tail"]
-                record.prev_hash = tail["hash"] if tail is not None else None
-                record.append_sequence = await self.db.scalar(AUDIT_APPEND_SEQUENCE.next_value())
-                if record.append_sequence <= (tail["sequence"] or 0 if tail else 0):
-                    raise ValueError("Audit append sequence does not advance retained state")
-                record.row_hmac = _compute_row_hmac(record.prev_hash, record)
-                self.db.add(record)
-                await self.db.flush()
-                state["tail"] = audit_chain.position(record)
-                state["live_rows"] += 1
+                await audit_chain.append_locked(self.db, state, record)
                 await audit_chain.store_locked_state(self.db, revision, state)
             return record
         except Exception:
@@ -729,96 +742,6 @@ class AuditService:
         a pre-query flush).
         """
         return
-
-    # =========================================================================
-    # Security Events
-    # =========================================================================
-
-    async def log_security_event(
-        self,
-        event_type: SecurityEventType,
-        user_id: UUID | None = None,
-        user_email: str | None = None,
-        ip_address: str | None = None,
-        user_agent: str | None = None,
-        success: bool = True,
-        details: dict[str, Any] | None = None,
-        risk_score: int = 0,
-    ) -> SecurityEvent:
-        """
-        Log a security event.
-
-        Args:
-            event_type: Type of security event
-            user_id: Affected user ID
-            user_email: User email
-            ip_address: Source IP
-            user_agent: Client user agent
-            success: Whether operation succeeded
-            details: Additional details
-            risk_score: Calculated risk score (0-100)
-
-        Returns:
-            Created SecurityEvent
-        """
-        event = SecurityEvent(
-            id=uuid4(),
-            timestamp=datetime.now(UTC),
-            event_type=event_type,
-            user_id=user_id,
-            user_email=user_email,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            success=success,
-            details=details or {},
-            risk_score=risk_score,
-        )
-
-        # Persist to database
-        record = SecurityEventRecord(
-            id=event.id,
-            timestamp=event.timestamp,
-            event_type=event_type.value,
-            user_id=user_id,
-            user_email=user_email,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            success=success,
-            outcome="success" if success else "failure",
-            risk_score=risk_score,
-            details=details or {},
-        )
-        try:
-            self.db.add(record)
-            await self.db.flush()
-        except Exception as exc:
-            logger.error("Failed to persist security event: %s", exc)
-
-        logger.info(
-            f"Security event: {event_type.value} "
-            f"user={user_email} ip={ip_address} success={success}"
-        )
-
-        # High-risk events trigger alerts
-        if risk_score >= 70:
-            await self._trigger_security_alert(event)
-
-        return event
-
-    async def _trigger_security_alert(self, event: SecurityEvent) -> None:
-        """Trigger alert for high-risk security events."""
-        from app.core.events import event_bus
-
-        await event_bus.publish(
-            "security.alert",
-            {
-                "event_type": event.event_type.value,
-                "user_id": str(event.user_id) if event.user_id else None,
-                "ip_address": event.ip_address,
-                "risk_score": event.risk_score,
-                "details": event.details,
-            },
-        )
 
     # =========================================================================
     # Querying
@@ -1290,7 +1213,7 @@ class AuditService:
 
         try:
             meta, rows = await audit_chain.snapshot(self.db, start_id, end_id, size)
-            state = audit_chain.verified_snapshot_state(meta)
+            state, key_changed = audit_chain.verified_snapshot_state(meta)
         except audit_chain.AuditSnapshotRowError as exc:
             return report(False, exc.row, reply_text(exc))
         except ValueError as exc:
@@ -1306,21 +1229,46 @@ class AuditService:
             next_id = rows[size].id
             rows = rows[:size]
         predecessor = audit_chain.from_json(meta["previous"])
+        # Rows signed with an earlier key are checked with it where it is still known. Where
+        # it is not, they cannot be told from altered ones and are never called valid.
+        segment = state.get("segment") if state is not None else None
+        unproven = audit_chain.earlier_key_gone(state)
+
+        def earlier(row: AuditLogRecord) -> bool:
+            return key_changed or audit_chain.before_segment(row, state)
+
+        # A whole check with no earlier row left and no retention that removed them: they
+        # are missing, not absent.
+        from_before_change = unproven and (
+            (bool(rows) and earlier(rows[0]))
+            or (start_id is None and state is not None and state["boundary"] is None)
+        )
         last_seen_hmac = None
         seen_chained = False
         boundary_verified = state is not None
         if predecessor is not None:
+            known = True
             try:
-                audit_chain.verify_body(predecessor)
+                audit_chain.verify_body(predecessor, earlier=earlier(predecessor))
+            except audit_chain.AuditOtherKeyError:
+                # The rows since a change can be checked, also when the key of the rows
+                # before it is gone.
+                if not unproven:
+                    return report(False, predecessor, "Predecessor row body modified")
+                known = False
             except ValueError:
                 return report(False, predecessor, "Predecessor row body modified")
             last_seen_hmac = predecessor.row_hmac
             seen_chained = last_seen_hmac is not None
-            boundary_verified = boundary_verified and seen_chained
+            boundary_verified = boundary_verified and seen_chained and known
         elif state is not None and state["boundary"] is not None:
             last_seen_hmac = state["boundary"]["hash"]
             seen_chained = last_seen_hmac is not None
             boundary_verified = seen_chained
+        elif unproven and rows and rows[0].row_hmac is not None:
+            # The retention boundary was in the state that could not be verified.
+            last_seen_hmac = rows[0].prev_hash
+            boundary_verified = False
         # With no predecessor/boundary, the first signed record must link to
         # genesis. A migrated unknown prefix may still be read, but not certified.
         for row in rows:
@@ -1335,13 +1283,22 @@ class AuditService:
             if row.prev_hash != last_seen_hmac:
                 return report(False, row, "prev_hash mismatch in append order")
             try:
-                audit_chain.verify_body(row)
+                audit_chain.verify_body(row, earlier=earlier(row))
+            except audit_chain.AuditOtherKeyError as exc:
+                return report(False, row, str(exc))
             except ValueError:
                 return report(
                     False, row, "row_hmac mismatch (row body or append position modified)"
                 )
             seen_chained = True
             last_seen_hmac = row.row_hmac
+        if from_before_change and segment is not None:
+            return report(
+                False,
+                reason="The audit key was changed, and the state before that could not be "
+                "verified: rows before the change may be missing. The rows since then can be "
+                f"checked from {segment['start']['id']}",
+            )
         return report(True)
 
     # =========================================================================
@@ -1596,35 +1553,62 @@ def audit_action(
 
 
 # =============================================================================
-# Context Manager
+# Rows of a request
 # =============================================================================
 
 
-def set_audit_context(
-    user_id: UUID | None = None,
-    user_name: str | None = None,
+async def log_request_change(
+    session: AsyncSession,
+    request: Request | None,
+    *,
+    actor: Any,
+    action: str,
+    resource_type: str | ResourceType,
+    resource: Any,
     organization_id: UUID | None = None,
-    ip_address: str | None = None,
-    user_agent: str | None = None,
-    request_id: str | None = None,
-    method: str | None = None,
-    path: str | None = None,
+    site_id: UUID | None = None,
+    changes: dict[str, Any] | None = None,
 ) -> None:
-    """Set audit context for the current request."""
-    request_context.set(
-        {
-            "user_id": user_id,
-            "user_name": user_name,
-            "organization_id": organization_id,
-            "ip_address": ip_address,
-            "user_agent": user_agent,
-            "request_id": request_id,
-            "method": method,
-            "path": path,
-        }
+    """Record who changed ``resource`` (a stored row) in this request, in the transaction
+    of the change.
+
+    Names and ids only. ``changes`` never holds the value of a secret: a caller names a
+    changed secret as a list item, because the writer hides the value of a key called
+    after one. As with every audit row, one that cannot be written stops nothing.
+    """
+    # Before the row, not with it: the writer keeps an error to itself, so a change the
+    # database refuses would look like a lost row. A new row also has its id only now.
+    await session.flush()
+    await AuditService(session).log(
+        action=action,
+        resource_type=resource_type,
+        resource_id=resource.id,
+        resource_name=getattr(resource, "name", None) or getattr(resource, "email", None),
+        organization_id=organization_id,
+        site_id=site_id,
+        actor_id=actor.id,
+        actor_email=getattr(getattr(actor, "user", actor), "email", None),
+        changes=changes,
+        ip_address=request.client.host if request is not None and request.client else None,
+        user_agent=request.headers.get("user-agent") if request is not None else None,
+        request_method=request.method if request is not None else None,
+        request_path=request.url.path if request is not None else None,
     )
 
 
-def clear_audit_context() -> None:
-    """Clear audit context."""
-    request_context.set({})
+async def record_before_handing_out(session: AsyncSession, *, refusal: str, **entry: Any) -> None:
+    """Record that a device's secrets are about to be handed out, or answer 503 ``refusal``.
+
+    ``log`` keeps a failed write to itself unless told otherwise, and a row that is only
+    flushed goes with a request that fails later. Both let a device's whole configuration
+    leave, or be asked for, without a record (E506). So the row is strict and committed
+    before the device is contacted.
+    """
+    try:
+        await AuditService(session).log(**entry, strict=True)
+        await session.commit()
+    except Exception as exc:
+        logger.error("Refused: %s", refusal)
+        with contextlib.suppress(Exception):
+            await session.rollback()
+        raise HTTPException(503, detail=refusal) from exc

@@ -13,6 +13,7 @@ so a TrueNAS version bump that adds new fields doesn't break parsing.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -91,6 +92,8 @@ class Pool(_Base):
     id: int = 0
     name: str = ""
     status: str = "UNKNOWN"  # ONLINE / DEGRADED / FAULTED / UNKNOWN
+    # Why the pool is not simply OK (RESILVERING, FAILING_DEV ...); "" when not given.
+    status_code: str = ""
     healthy: bool = False
     is_decrypted: bool = True
     autotrim: dict[str, Any] = Field(default_factory=dict)
@@ -192,6 +195,7 @@ def parse_pool(raw: dict[str, Any]) -> Pool:
         id=int(raw.get("id") or 0),
         name=str(raw.get("name") or ""),
         status=status,
+        status_code=str(raw.get("status_code") or "").upper(),
         healthy=healthy,
         is_decrypted=bool(raw.get("is_decrypted", True)),
         autotrim=raw.get("autotrim") or {},
@@ -251,6 +255,19 @@ def parse_dataset(raw: dict[str, Any]) -> Dataset:
     return ds
 
 
+def _snapshot_creation(raw: dict[str, Any]) -> str | None:
+    """When ZFS made the snapshot, ISO 8601 in UTC. Both ``pool.snapshot.query`` and the
+    older calls answer it as the ZFS property ``creation`` with the seconds in
+    ``rawvalue``; ``value`` is the appliance's local time without a zone. Only top-level
+    fields no TrueNAS sends were read, so the Created column was always empty (E280)."""
+    creation = (raw.get("properties") or {}).get("creation")
+    seconds = creation.get("rawvalue") if isinstance(creation, dict) else None
+    try:
+        return datetime.fromtimestamp(int(seconds or 0), UTC).isoformat() if seconds else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def parse_snapshot(raw: dict[str, Any]) -> Snapshot:
     """Convert a raw TrueNAS snapshot dict into a Snapshot model."""
     snap_id = str(raw.get("id") or raw.get("name") or "")
@@ -279,7 +296,7 @@ def parse_snapshot(raw: dict[str, Any]) -> Snapshot:
         name=snap_id,
         dataset=dataset,
         snapshot_name=snapshot_name,
-        created_at=created_iso,
+        created_at=created_iso or _snapshot_creation(raw),
         properties=raw.get("properties") or {},
     )
 

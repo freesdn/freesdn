@@ -266,6 +266,7 @@ class ConfigVersionService:
         from fastapi import HTTPException
 
         from app.models.devices import Device
+        from app.services.adapter_factory import device_id_for
         from app.services.device_writes import write_device_config
 
         device = (
@@ -279,9 +280,7 @@ class ConfigVersionService:
 
         async def _push() -> Any:
             async with adapter:
-                return await adapter.push_full_config(
-                    device.external_id or device.mac_address, snapshot
-                )
+                return await adapter.push_full_config(device_id_for(adapter, device), snapshot)
 
         try:
             result = await write_device_config(

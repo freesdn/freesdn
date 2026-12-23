@@ -23,7 +23,6 @@
       "api": "API",
       "auth": "Authentication",
       "device": "Device",
-      "database": "Database",
       "system": "System",
       "user": "User action",
       "network": "Network",
@@ -64,7 +63,8 @@
         "failedLogins24h": "Failed logins (24h)",
         "ipBlocksActive": "IP blocks active",
         "avgResponse": "Avg response",
-        "p95Subtitle": "P95: {{ms}}"
+        "p95Subtitle": "P95: {{ms}}",
+        "platformOnly": "Platform admins only"
       },
       "activity": {
         "title": "7-Day activity",
@@ -107,7 +107,8 @@
       "request": "Request:",
       "device": "Device:",
       "site": "Site:",
-      "copyRequestId": "Copy request ID"
+      "copyRequestId": "Copy request ID",
+      "duration": "Duration:"
     },
     "allLogs": {
       "loadError": "Failed to load log data. Please try again.",
@@ -119,21 +120,27 @@
       "exportCsv": "CSV",
       "stats": {
         "totalEvents": "Total events",
-        "errors": "Errors",
+        "errors": "Errors and critical",
         "warnings": "Warnings",
         "errorRate": "Error rate",
         "avgResponse": "Avg response"
       },
       "charts": {
-        "hourlyActivity": "Hourly activity",
-        "levelDistribution": "Level distribution"
+        "eachDay": "Activity by day",
+        "eachDayHelp": "One bar for each day in your time zone, oldest first. Days without events are left out.",
+        "eachHour": "Activity by hour (UTC)",
+        "eachHourHelp": "One bar for each hour, oldest first. Hours without events are left out.",
+        "hourlyActivity": "Activity by hour of the day (UTC)",
+        "levelDistribution": "Level distribution",
+        "hourlyHelp": "All days of the selected range are added together. Hours without events are left out."
       },
       "filters": {
         "label": "Filters:",
         "level": "Level: {{value}}",
         "source": "Source: {{value}}",
         "search": "Search: {{value}}",
-        "clearAll": "Clear all"
+        "clearAll": "Clear all",
+        "remove": "Remove filter: {{filter}}"
       },
       "empty": {
         "title": "No log entries found",
@@ -145,6 +152,12 @@
         "previous": "Previous",
         "next": "Next",
         "pageOf": "Page {{page}} of {{pages}}"
+      },
+      "exportCut": {
+        "early": "The file does not hold every row",
+        "earlyDescription": "It holds the newest rows: an export stops at 50,000 rows, 32 MB or after 40 seconds. Choose a shorter time range or a filter to export the rest.",
+        "title": "Not every row is in the file ({{max}} of {{total}})",
+        "description": "That is the most one export can hold. Choose a shorter time range or a filter to export the rest."
       }
     }
   }

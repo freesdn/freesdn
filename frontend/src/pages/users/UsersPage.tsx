@@ -31,11 +31,14 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
+import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Skeleton } from '@/components/ui/skeleton';
 import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead, type ReadState } from '@/components/ui/empty-state';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import {
   Dialog,
@@ -58,6 +61,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import {
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -87,6 +91,7 @@ import { formatDateTime } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { localDate } from '@/lib/localInput';
+import { ROLE_LEVELS, assignableRolesFor } from './roleLevels';
 
 type TFn = (key: string, options?: Record<string, unknown>) => string;
 
@@ -124,6 +129,54 @@ function formatRelativeTime(timestamp: string | null, t: TFn): string {
    Site Access Dialog (kept inline)
    ============================================================ */
 
+/** The server's largest page of users, and a guard of 10,000 accounts against a reply that never ends. */
+const USERS_PAGE = 200;
+const MAX_USER_PAGES = 50;
+
+/** Every account the caller may see: the search, filters, cards and export work on the rows in memory. */
+async function readAllUsers(): Promise<{ items: UserAccount[]; total: number }> {
+  const byId = new Map<string, UserAccount>();
+  let total = 0;
+  for (let page = 1; page <= MAX_USER_PAGES; page++) {
+    const { data } = await usersApi.list({ page, per_page: USERS_PAGE });
+    const items: UserAccount[] = data.items ?? [];
+    for (const u of items) byId.set(u.id, u);
+    total = data.total ?? byId.size;
+    if (items.length < USERS_PAGE || page * USERS_PAGE >= total) break;
+  }
+  return { items: [...byId.values()], total };
+}
+
+type SiteOption = { id: string; name: string; slug: string };
+/** `site_deleted` comes from newer servers: the site is gone, the entry opens nothing and still limits the user. */
+type SiteGrant = { id: string; site_id: string; access_level?: string | null; site_deleted?: boolean };
+
+/** The site list is paged at 100. 50 pages is 5,000 sites, a guard against a reply that never ends. */
+const SITES_PAGE = 100;
+const MAX_SITE_PAGES = 50;
+
+async function readAllSites(organizationId: string): Promise<SiteOption[]> {
+  const byId = new Map<string, SiteOption>();
+  for (let page = 1; page <= MAX_SITE_PAGES; page++) {
+    const { data } = await sitesApi.getAll({ page, per_page: SITES_PAGE, organization_id: organizationId });
+    const items: SiteOption[] = data.items ?? [];
+    for (const s of items) byId.set(s.id, { id: s.id, name: s.name, slug: s.slug });
+    if (items.length < SITES_PAGE || page * SITES_PAGE >= (data.total ?? 0)) break;
+  }
+  return [...byId.values()];
+}
+
+const LEVEL_KEYS: Record<string, string> = { read: 'read', write: 'write', admin: 'full', full: 'full' };
+
+/** The roles no site limit holds for (organizations.py `_would_open_every_site`). */
+const UNLIMITED_ROLES = ['super_admin', 'admin', 'org_admin'];
+
+/**
+ * Saving replaces ALL grants of the user, and a user with no grant reaches every site. So "all sites" is a choice of
+ * its own, and no ticked site is no choice at all: it cannot be saved. The choice and the boxes start only from a
+ * grants read made after this opening (never the cached one, which may be another admin's past), Save waits for it,
+ * a grant whose site is not in the list is kept and counted, and a save that widens access is asked first.
+ */
 function SiteAccessDialog({
   user,
   orgId,
@@ -138,121 +191,199 @@ function SiteAccessDialog({
   const { t } = useTranslation('users');
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const confirm = useConfirm();
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [initialised, setInitialised] = useState(false);
+  const [everySite, setEverySite] = useState(false);
+  // The grants the choice and the boxes were filled from; null until they are.
+  const [granted, setGranted] = useState<SiteGrant[] | null>(null);
+  const targetOrgId = user.organization_id || orgId;
 
-  const {
-    data: allSites = [],
-    isError: sitesError,
-    error: sitesErrorObj,
-    refetch: refetchSites,
-  } = useQuery<{ id: string; name: string; slug: string }[]>({
-    queryKey: ['sites-for-access', orgId ?? user.organization_id],
-    queryFn: async () => {
-      // GET /sites/ caps per_page at 100, requesting more returns 422 and the
-      // dialog silently renders zero sites. The dialog only needs this org's
-      // sites, so 100 is both the max and sufficient. (If an org ever exceeds
-      // 100 sites this would need pagination, but that's beyond current scope.)
-      const params: Record<string, any> = { per_page: 100 };
-      if (user.organization_id) params.organization_id = user.organization_id;
-      const r = await sitesApi.getAll(params as any);
-      return (r.data.items ?? []).map((s: any) => ({ id: s.id, name: s.name, slug: s.slug }));
-    },
-    enabled: open,
+  const sitesQuery = useQuery<SiteOption[]>({
+    queryKey: ['sites-for-access', targetOrgId],
+    queryFn: () => readAllSites(targetOrgId as string),
+    enabled: open && !!targetOrgId,
   });
-
-  const {
-    data: currentAccess = [],
-    isError: accessError,
-    error: accessErrorObj,
-    refetch: refetchAccess,
-  } = useQuery<{ id: string; site_id: string }[]>({
+  const accessQuery = useQuery<SiteGrant[]>({
     queryKey: ['user-site-access', user.id],
     queryFn: async () => {
-      const targetOrgId = user.organization_id || orgId;
-      if (!targetOrgId) return [];
       const r = await api.get(`/organizations/${targetOrgId}/site-access`, {
-        params: { user_id: user.id },
+        // Without it a newer server leaves out grants on deleted sites, and a user who can use no site looks unlimited.
+        params: { user_id: user.id, include_deleted: true },
       });
       return r.data;
     },
-    enabled: open,
+    enabled: open && !!targetOrgId,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
-  const loadError = sitesError || accessError;
-  const loadErrorObj = sitesErrorObj || accessErrorObj;
-
-  if (open && currentAccess.length > 0 && !initialised) {
-    setSelected(new Set(currentAccess.map((a) => a.site_id)));
-    setInitialised(true);
-  }
-  if (open && currentAccess.length === 0 && allSites.length > 0 && !initialised) {
-    setInitialised(true);
+  const freshAccess = accessQuery.isSuccess && accessQuery.isFetchedAfterMount && !accessQuery.isFetching;
+  if (freshAccess && granted === null) {
+    setGranted(accessQuery.data);
+    setEverySite(accessQuery.data.length === 0);
+    setSelected(new Set(accessQuery.data.filter((a) => !a.site_deleted).map((a) => a.site_id)));
   }
 
-  const handleOpenChange = (v: boolean) => {
-    if (!v) setInitialised(false);
-    onOpenChange(v);
-  };
+  const loadError = sitesQuery.isError || (accessQuery.isError && granted === null);
+  const ready = granted !== null && sitesQuery.isSuccess;
+  const allSites = sitesQuery.data ?? [];
+  // Any grant limits the user, also one on a deleted site; only the others open something and go back with a save.
+  const wasLimited = (granted ?? []).length > 0;
+  const usable = (granted ?? []).filter((g) => !g.site_deleted);
+  const deletedCount = (granted ?? []).length - usable.length;
+  const levelOf = new Map(usable.map((g) => [g.site_id, g.access_level ?? null]));
+  const listed = new Set(allSites.map((s) => s.id));
+  const notListed = ready ? usable.map((g) => g.site_id).filter((id) => !listed.has(id)) : [];
+  const noneChosen = !everySite && selected.size === 0;
+  const isAdmin = UNLIMITED_ROLES.includes(user.role);
 
-  const toggle = (siteId: string) => {
+  const levelText = (level: string | null) =>
+    level === null
+      ? t('UsersPage.siteAccess.level.role')
+      : LEVEL_KEYS[level]
+        ? t(`UsersPage.siteAccess.level.${LEVEL_KEYS[level]}`)
+        : level;
+
+  const setTicked = (ids: string[], on: boolean) => {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(siteId)) next.delete(siteId);
-      else next.add(siteId);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
+      }
       return next;
     });
   };
 
-  const selectAll = () => setSelected(new Set(allSites.map((s) => s.id)));
-  const selectNone = () => setSelected(new Set());
-
   const saveMutation = useMutation({
     mutationFn: async () => {
-      const targetOrgId = user.organization_id || orgId;
-      if (!targetOrgId) return;
       await api.put(`/organizations/${targetOrgId}/site-access/bulk`, {
         user_id: user.id,
-        site_ids: Array.from(selected),
+        // An empty list opens every site, so it never goes without saying so.
+        ...(everySite ? { site_ids: [], all_sites: true } : { site_ids: Array.from(selected) }),
       });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['user-site-access', user.id] });
-      handleOpenChange(false);
+      onOpenChange(false);
     },
     onError: (err: any) => {
       toast({ title: t('UsersPage.toast.errorTitle'), description: getApiErrorMessage(err, t('UsersPage.siteAccess.saveError')), variant: 'destructive' });
     },
   });
 
+  const handleSave = async () => {
+    if (granted === null || noneChosen) return;
+    const same = everySite
+      ? !wasLimited
+      : wasLimited && usable.length === selected.size && usable.every((g) => selected.has(g.site_id));
+    if (same) {
+      onOpenChange(false);
+      return;
+    }
+    if (everySite) {
+      const ok = await confirm({
+        title: t('UsersPage.siteAccess.confirmAll.title', { name: user.full_name || user.username }),
+        description: t('UsersPage.siteAccess.confirmAll.description'),
+        confirmLabel: t('UsersPage.siteAccess.confirmAll.confirm'),
+        destructive: true,
+      });
+      if (!ok) return;
+    } else {
+      // The save sends site ids only. A server that marks deleted sites keeps the level of a kept site; an older one
+      // stores every kept grant without it.
+      const losing = granted.filter((g) => !('site_deleted' in g) && g.access_level && selected.has(g.site_id));
+      if (losing.length > 0) {
+        const nameOf = new Map(allSites.map((s) => [s.id, s.name]));
+        const ok = await confirm({
+          title: t('UsersPage.siteAccess.confirmLevels.title'),
+          description: t('UsersPage.siteAccess.confirmLevels.description'),
+          items: losing.map((g) => `${nameOf.get(g.site_id) ?? g.site_id} (${levelText(g.access_level ?? null)})`),
+          confirmLabel: t('UsersPage.siteAccess.confirmLevels.confirm'),
+          destructive: true,
+        });
+        if (!ok) return;
+      }
+    }
+    saveMutation.mutate();
+  };
+
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[480px]">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <MapPin className="h-4 w-4" />
+          <DialogTitle className="flex items-center gap-2 pr-6 sm:pr-0">
+            <MapPin className="h-4 w-4 shrink-0" />
             {t('UsersPage.siteAccess.title', { name: user.full_name || user.username })}
           </DialogTitle>
           <DialogDescription>
-            {user.role === 'org_admin' || user.role === 'super_admin'
+            {isAdmin
               ? t('UsersPage.siteAccess.adminDescription')
               : t('UsersPage.siteAccess.userDescription')}
           </DialogDescription>
         </DialogHeader>
+        {ready && !loadError && (
+          <div className="space-y-2 text-sm">
+            {!isAdmin && (
+              <p>
+                <span className="font-medium">{t('UsersPage.siteAccess.now.label')}</span>{' '}
+                {!wasLimited
+                  ? t('UsersPage.siteAccess.now.all')
+                  : usable.length > 0
+                    ? t('UsersPage.siteAccess.now.some', { count: usable.length })
+                    : t('UsersPage.siteAccess.now.none')}
+              </p>
+            )}
+            {deletedCount > 0 && usable.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {t('UsersPage.siteAccess.deletedSites', { count: deletedCount })}
+              </p>
+            )}
+            <fieldset className="space-y-2">
+              <legend className="sr-only">{t('UsersPage.siteAccess.choice.label')}</legend>
+              {(['all', 'only'] as const).map((value) => (
+                <label
+                  key={value}
+                  className="flex items-start gap-3 rounded-md border px-3 py-2 cursor-pointer hover:bg-muted/30 transition-colors has-[:checked]:border-primary"
+                >
+                  <input
+                    type="radio"
+                    name="site-access-choice"
+                    className="mt-1 accent-primary"
+                    checked={everySite === (value === 'all')}
+                    onChange={() => setEverySite(value === 'all')}
+                  />
+                  <span className="min-w-0">
+                    <span className="block font-medium">{t(`UsersPage.siteAccess.choice.${value}.title`)}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {t(`UsersPage.siteAccess.choice.${value}.description`)}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          </div>
+        )}
         <div className="space-y-3 max-h-[320px] overflow-y-auto py-2">
-          {loadError ? (
+          {!targetOrgId ? (
+            <p className="py-4 text-center text-sm text-muted-foreground">
+              {t('UsersPage.siteAccess.noOrganization')}
+            </p>
+          ) : loadError ? (
             <ErrorState
-              message={
-                loadErrorObj instanceof Error
-                  ? loadErrorObj.message
-                  : t('UsersPage.siteAccess.loadError')
-              }
+              message={getApiErrorMessage(sitesQuery.error ?? accessQuery.error, t('UsersPage.siteAccess.loadError'))}
               onRetry={() => {
-                if (sitesError) refetchSites();
-                if (accessError) refetchAccess();
+                if (sitesQuery.isError) void sitesQuery.refetch();
+                if (accessQuery.isError) void accessQuery.refetch();
               }}
             />
-          ) : allSites.length === 0 ? (
+          ) : !ready ? (
+            <div className="space-y-3">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <Skeleton key={i} className="h-14 w-full" />
+              ))}
+            </div>
+          ) : everySite ? null : allSites.length === 0 && notListed.length === 0 ? (
             <p className="py-4 text-center text-sm text-muted-foreground">
               {t('UsersPage.siteAccess.noSites')}
             </p>
@@ -260,17 +391,32 @@ function SiteAccessDialog({
             <>
               <div className="flex items-center justify-between px-1">
                 <span className="text-xs text-muted-foreground">
-                  {t('UsersPage.siteAccess.selectedCount', { selected: selected.size, total: allSites.length })}
+                  {t('UsersPage.siteAccess.selectedCount', {
+                    selected: allSites.filter((s) => selected.has(s.id)).length,
+                    total: allSites.length,
+                  })}
                 </span>
                 <div className="flex gap-2">
-                  <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={selectAll}>
+                  <Button variant="link" size="sm" className="h-auto px-0 py-1.5 text-xs" onClick={() => setTicked(allSites.map((s) => s.id), true)}>
                     {t('UsersPage.siteAccess.selectAll')}
                   </Button>
-                  <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={selectNone}>
+                  <Button variant="link" size="sm" className="h-auto px-0 py-1.5 text-xs" onClick={() => setSelected(new Set())}>
                     {t('UsersPage.siteAccess.clear')}
                   </Button>
                 </div>
               </div>
+              {notListed.length > 0 && (
+                <label className="flex items-center gap-3 rounded-md border border-warning/40 px-3 py-2 cursor-pointer hover:bg-muted/30 transition-colors">
+                  <Checkbox
+                    checked={notListed.some((id) => selected.has(id))}
+                    onCheckedChange={(on) => setTicked(notListed, on === true)}
+                  />
+                  <div>
+                    <div className="text-sm font-medium">{t('UsersPage.siteAccess.notListed', { count: notListed.length })}</div>
+                    <div className="text-xs text-muted-foreground">{t('UsersPage.siteAccess.notListedHint')}</div>
+                  </div>
+                </label>
+              )}
               {allSites.map((site) => (
                 <label
                   key={site.id}
@@ -278,25 +424,30 @@ function SiteAccessDialog({
                 >
                   <Checkbox
                     checked={selected.has(site.id)}
-                    onCheckedChange={() => toggle(site.id)}
+                    onCheckedChange={(on) => setTicked([site.id], on === true)}
                   />
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-medium">{site.name}</div>
                     <div className="text-xs text-muted-foreground">{site.slug}</div>
                   </div>
+                  {selected.has(site.id) && (
+                    <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                      {levelText(levelOf.get(site.id) ?? null)}
+                    </span>
+                  )}
                 </label>
               ))}
             </>
           )}
         </div>
+        {ready && !loadError && noneChosen && (
+          <p role="status" className="text-sm text-warning">{t('UsersPage.siteAccess.chooseOne')}</p>
+        )}
         <DialogFooter>
-          <Button variant="outline" onClick={() => handleOpenChange(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t('UsersPage.siteAccess.cancel')}
           </Button>
-          <Button
-            onClick={() => saveMutation.mutate()}
-            disabled={saveMutation.isPending || loadError}
-          >
+          <Button onClick={() => void handleSave()} disabled={saveMutation.isPending || !ready || noneChosen}>
             {saveMutation.isPending ? t('UsersPage.siteAccess.saving') : t('UsersPage.siteAccess.save')}
           </Button>
         </DialogFooter>
@@ -309,31 +460,16 @@ function SiteAccessDialog({
    Add User Dialog
    ============================================================ */
 
-// FE mirror of backend ROLE_HIERARCHY (core/dependencies.py). Callers may only
-// assign roles strictly below their own level, anything at or above is rejected
-// server-side, so we hide those options entirely.
-const ROLE_LEVELS: Record<string, number> = {
-  super_admin: 100,
-  admin: 80,
-  org_admin: 60,
-  site_admin: 40,
-  operator: 20,
-  viewer: 10,
-  guest: 0,
-};
-
-// Roles offered in the Add User dialog, highest → lowest. We never offer
-// super_admin (backend always rejects assigning it), and filter the rest to
-// those strictly below the current user's level.
-const ASSIGNABLE_ROLES = ['org_admin', 'operator', 'viewer'] as const;
-
-const buildAddUserSchema = (t: TFn) =>
+const buildAddUserSchema = (t: TFn, needsOrganization: boolean) =>
   z.object({
     email: z.string().trim().email(t('UsersPage.addUser.validation.email')),
     username: z.string().trim().min(3, t('UsersPage.addUser.validation.username')),
     full_name: z.string(),
-    role: z.enum(['super_admin', 'org_admin', 'operator', 'viewer']),
+    role: z.enum(['super_admin', 'org_admin', 'site_admin', 'operator', 'viewer']),
     password: z.string().min(12, t('UsersPage.addUser.validation.password')),
+    organization_id: needsOrganization
+      ? z.string().min(1, t('UsersPage.addUser.validation.organization'))
+      : z.string(),
   });
 type AddUserFormValues = z.infer<ReturnType<typeof buildAddUserSchema>>;
 
@@ -344,34 +480,32 @@ function AddUserDialog({
   assignableRoles,
   showOrgSelector,
   organizations,
+  organizationsRead,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
-  onAdd: (user: AddUserFormValues & { organization_id?: string }) => Promise<unknown> | unknown;
+  onAdd: (user: AddUserFormValues) => Promise<unknown> | unknown;
   assignableRoles: readonly string[];
   showOrgSelector: boolean;
   organizations: { id: string; name: string }[];
+  organizationsRead: ReadState;
 }) {
   const { t } = useTranslation('users');
-  const { t: tc } = useTranslation('common');
-  const addUserSchema = buildAddUserSchema(t);
-  const [orgId, setOrgId] = useState<string>('');
+  const addUserSchema = buildAddUserSchema(t, showOrgSelector);
   // Default role = the lowest-privilege assignable role (last in the list).
   const defaultRole = (assignableRoles[assignableRoles.length - 1] ?? 'viewer') as AddUserFormValues['role'];
   return (
     <FormDialog<AddUserFormValues>
+      noValidate
       open={open}
-      onOpenChange={(v) => {
-        if (!v) setOrgId('');
-        onOpenChange(v);
-      }}
+      onOpenChange={onOpenChange}
       title={t('UsersPage.addUser.title')}
       description={t('UsersPage.addUser.description')}
       schema={addUserSchema}
-      defaultValues={{ email: '', username: '', full_name: '', role: defaultRole, password: '' }}
+      defaultValues={{ email: '', username: '', full_name: '', role: defaultRole, password: '', organization_id: '' }}
       submitLabel={t('UsersPage.addUser.submit')}
       onSubmit={async (values) => {
-        await onAdd(showOrgSelector ? { ...values, organization_id: orgId || undefined } : values);
+        await onAdd(values);
       }}
     >
       {(form) => (
@@ -429,6 +563,7 @@ function AddUserDialog({
                     {...field}
                   />
                 </FormControl>
+                <FormDescription>{t('UsersPage.addUser.fields.passwordHint')}</FormDescription>
                 <FormMessage />
               </FormItem>
             )}
@@ -445,7 +580,7 @@ function AddUserDialog({
                       <SelectValue placeholder={t('UsersPage.addUser.fields.rolePlaceholder')} />
                     </SelectTrigger>
                   </FormControl>
-                  <SelectContent>
+                  <SelectContent className="max-w-[calc(100vw-1.5rem)]">
                     {assignableRoles.map((r) => (
                       <SelectItem key={r} value={r}>
                         {t(`UsersPage.addUser.roleOptions.${r}`)}
@@ -453,28 +588,39 @@ function AddUserDialog({
                     ))}
                   </SelectContent>
                 </Select>
+                {field.value === 'site_admin' && (
+                  <FormDescription>{t('UsersPage.addUser.siteAdminHint')}</FormDescription>
+                )}
                 <FormMessage />
               </FormItem>
             )}
           />
           {showOrgSelector && (
-            <FormItem>
-              <FormLabel>{tc('UserProfile.profile.organization')}</FormLabel>
-              <Select value={orgId} onValueChange={setOrgId}>
-                <FormControl>
-                  <SelectTrigger>
-                    <SelectValue placeholder={tc('UserProfile.profile.organization')} />
-                  </SelectTrigger>
-                </FormControl>
-                <SelectContent>
-                  {organizations.map((o) => (
-                    <SelectItem key={o.id} value={o.id}>
-                      {o.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FormItem>
+            <FormField
+              control={form.control}
+              name="organization_id"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('UsersPage.addUser.fields.organization')}</FormLabel>
+                  <Select value={field.value} onValueChange={field.onChange}>
+                    <FormControl>
+                      <SelectTrigger>
+                        <SelectValue placeholder={t('UsersPage.addUser.validation.organization')} />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      {organizations.map((o) => (
+                        <SelectItem key={o.id} value={o.id}>
+                          {o.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FailedRead read={organizationsRead} />
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
           )}
         </>
       )}
@@ -502,35 +648,49 @@ function EditUserDialog({
   onOpenChange,
   onSave,
   assignableRoles,
+  isSelf,
 }: {
   user: UserAccount;
   open: boolean;
   onOpenChange: (v: boolean) => void;
   onSave: (id: string, values: UserUpdatePayload) => Promise<unknown>;
   assignableRoles: readonly string[];
+  isSelf: boolean;
 }) {
   const { t } = useTranslation('users');
   const editUserSchema = buildEditUserSchema(t);
   // Show the user's current role even if it isn't in the assignable set (so we
   // never silently change it on save), plus the roles the caller may assign.
-  const roleOptions = Array.from(new Set([user.role, ...assignableRoles]));
+  const roleOptions = Array.from(new Set([user.role, ...assignableRoles])).sort(
+    (a, b) => (ROLE_LEVELS[b] ?? 0) - (ROLE_LEVELS[a] ?? 0),
+  );
+  const initial: EditUserFormValues = {
+    email: user.email,
+    username: user.username,
+    full_name: user.full_name ?? '',
+    role: user.role as EditUserFormValues['role'],
+    is_active: user.is_active,
+  };
   return (
     <FormDialog<EditUserFormValues>
+      noValidate
       open={open}
       onOpenChange={onOpenChange}
       title={t('UsersPage.actions.edit')}
       description={t('UsersPage.header.description')}
       schema={editUserSchema}
-      defaultValues={{
-        email: user.email,
-        username: user.username,
-        full_name: user.full_name ?? '',
-        role: user.role as EditUserFormValues['role'],
-        is_active: user.is_active,
-      }}
-      submitLabel={t('UsersPage.siteAccess.save')}
+      defaultValues={initial}
       onSubmit={async (values) => {
-        await onSave(user.id, values);
+        // Only what changed: `role` or `is_active` in the body ends the user's sessions and is checked against the
+        // caller's own role, even when the value is the one already stored.
+        const changed = Object.fromEntries(
+          Object.entries(values).filter(([key, value]) => value !== initial[key as keyof EditUserFormValues]),
+        ) as UserUpdatePayload;
+        if (Object.keys(changed).length === 0) {
+          onOpenChange(false);
+          return;
+        }
+        await onSave(user.id, changed);
       }}
     >
       {(form) => (
@@ -594,6 +754,9 @@ function EditUserDialog({
                     ))}
                   </SelectContent>
                 </Select>
+                {field.value === 'site_admin' && (
+                  <FormDescription>{t('UsersPage.addUser.siteAdminHint')}</FormDescription>
+                )}
                 <FormMessage />
               </FormItem>
             )}
@@ -604,7 +767,7 @@ function EditUserDialog({
             render={({ field }) => (
               <FormItem className="flex flex-row items-center gap-3 space-y-0">
                 <FormControl>
-                  <Checkbox checked={field.value} onCheckedChange={field.onChange} />
+                  <Checkbox checked={field.value} onCheckedChange={field.onChange} disabled={isSelf} />
                 </FormControl>
                 <FormLabel className="!mt-0">{t('UsersPage.status.active')}</FormLabel>
                 <FormMessage />
@@ -647,20 +810,16 @@ export function UsersPage() {
   // Roles a caller may assign: strictly below the caller's own level, and never
   // super_admin (the backend always rejects assigning it, see
   // validate_role_assignment in core/dependencies.py).
-  const callerLevel = ROLE_LEVELS[currentUser?.role ?? ''] ?? 0;
-  const assignableRoles = ASSIGNABLE_ROLES.filter((r) => ROLE_LEVELS[r] < callerLevel);
+  const assignableRoles = assignableRolesFor(currentUser?.role);
 
   // Fetch users
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['users'],
-    queryFn: async () => {
-      const res = await usersApi.list({ page: 1, per_page: 100 });
-      return res.data;
-    },
+    queryFn: readAllUsers,
   });
 
   // Org list (super_admin only, needed to pick the target org when creating).
-  const { data: organizations = [] } = useQuery<{ id: string; name: string }[]>({
+  const organizationsQuery = useQuery<{ id: string; name: string }[]>({
     queryKey: ['organizations-for-user-create'],
     queryFn: async () => {
       const r = await api.get('/organizations', { params: { per_page: 200 } });
@@ -767,8 +926,17 @@ export function UsersPage() {
   };
 
   // Bulk disable: loop the per-row update mutation, then a single summary toast.
+  // Your own account is left out: the server refuses to disable or delete it.
+  const withoutOwn = (list: UserAccount[]) => {
+    const others = list.filter((u) => u.id !== currentUser?.id);
+    if (others.length < list.length) {
+      toast({ title: t('UsersPage.ownAccount.skippedTitle'), description: t('UsersPage.ownAccount.reason') });
+    }
+    return others;
+  };
+
   const handleBulkDisable = async () => {
-    const targets = selectedUsers.filter((u) => u.is_active);
+    const targets = withoutOwn(selectedUsers.filter((u) => u.is_active));
     if (targets.length === 0) {
       setSelectedUsers([]);
       return;
@@ -789,8 +957,12 @@ export function UsersPage() {
 
   // Bulk delete: gated behind a confirm (matches the per-row delete convention).
   const handleBulkDelete = () => {
-    if (selectedUsers.length === 0) return;
-    setPendingDelete({ users: [...selectedUsers], bulk: true });
+    const targets = withoutOwn(selectedUsers);
+    if (targets.length === 0) {
+      setSelectedUsers([]);
+      return;
+    }
+    setPendingDelete({ users: targets, bulk: true });
   };
 
   const confirmDelete = async () => {
@@ -908,7 +1080,7 @@ export function UsersPage() {
                   {t('UsersPage.actions.enableAccount')}
                 </DropdownMenuItem>
               ) : (
-                <DropdownMenuItem disabled={toggleActiveMutation.isPending} onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: false })}>
+                <DropdownMenuItem disabled={toggleActiveMutation.isPending || u.id === currentUser?.id} onClick={() => toggleActiveMutation.mutate({ id: u.id, is_active: false })}>
                   <Lock className="mr-2 h-4 w-4" />
                   {t('UsersPage.actions.disableAccount')}
                 </DropdownMenuItem>
@@ -916,11 +1088,15 @@ export function UsersPage() {
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 className="text-destructive focus:text-destructive"
+                disabled={u.id === currentUser?.id}
                 onClick={() => setPendingDelete({ users: [u], bulk: false })}
               >
                 <Trash2 className="mr-2 h-4 w-4" />
                 {t('UsersPage.actions.delete')}
               </DropdownMenuItem>
+              {u.id === currentUser?.id && (
+                <p className="max-w-56 px-2 py-1.5 text-xs text-muted-foreground">{t('UsersPage.ownAccount.reason')}</p>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -960,6 +1136,7 @@ export function UsersPage() {
           label: t('UsersPage.header.addUser'),
           icon: UserPlus,
           onClick: () => setAddOpen(true),
+          hidden: assignableRoles.length === 0,
         }}
       />
 
@@ -1015,19 +1192,20 @@ export function UsersPage() {
           className="w-full sm:w-auto"
         />
         <Select value={roleFilter} onValueChange={setRoleFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.role')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.role')} className="w-full sm:w-auto sm:min-w-[160px]">
             <SelectValue placeholder={t('UsersPage.toolbar.allRoles')} />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('UsersPage.toolbar.allRoles')}</SelectItem>
             <SelectItem value="super_admin">{t('UsersPage.roles.super_admin')}</SelectItem>
             <SelectItem value="org_admin">{t('UsersPage.roles.org_admin')}</SelectItem>
+            <SelectItem value="site_admin">{t('UsersPage.roles.site_admin')}</SelectItem>
             <SelectItem value="operator">{t('UsersPage.roles.operator')}</SelectItem>
             <SelectItem value="viewer">{t('UsersPage.roles.viewer')}</SelectItem>
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px]">
             <SelectValue placeholder={t('UsersPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -1044,6 +1222,8 @@ export function UsersPage() {
         )}
       </PageToolbar>
 
+      <ListCapNote shown={users.length} total={data?.total} />
+
       {/* Table */}
       <DataTable
         data={filteredUsers} searchQuery={searchQuery}
@@ -1051,6 +1231,7 @@ export function UsersPage() {
         isLoading={isLoading}
         selectable
         onSelectionChange={setSelectedUsers}
+        selectedRows={selectedUsers}
         searchable={false}
         itemName={t('UsersPage.itemNamePlural')}
         getRowId={(u) => u.id}
@@ -1083,7 +1264,8 @@ export function UsersPage() {
         onOpenChange={setAddOpen}
         assignableRoles={assignableRoles}
         showOrgSelector={isSuperAdmin}
-        organizations={organizations}
+        organizations={organizationsQuery.data ?? []}
+        organizationsRead={organizationsQuery}
         onAdd={(d) =>
           createMutation.mutateAsync({
             ...d,
@@ -1103,6 +1285,7 @@ export function UsersPage() {
           open
           onOpenChange={(v) => !v && setEditUser(null)}
           assignableRoles={assignableRoles}
+          isSelf={editUser.id === currentUser?.id}
           onSave={(id, values) => updateMutation.mutateAsync({ id, values })}
         />
       )}

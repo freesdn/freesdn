@@ -22,7 +22,8 @@
     "actions": {
       "syncNow": "Sync now",
       "testConnection": "Test connection",
-      "openWebUi": "Open the controller's web interface"
+      "openWebUi": "Open the controller's web interface",
+      "openUnifiPage": "Open UniFi page"
     },
     "test": {
       "successful": "Connection successful",
@@ -60,13 +61,14 @@
       "memory": "Memory",
       "disk": "Disk",
       "uptime": "Uptime",
-      "unavailable": "Health metrics unavailable for this controller version."
+      "unavailable": "Health metrics unavailable for this controller version.",
+      "loadError": "Could not read the controller's health."
     },
     "breakdown": {
       "title": "Device breakdown",
       "total": "Total",
       "online": "Online",
-      "offline": "Offline",
+      "notOnline": "Not online",
       "switches": "{{count}} Switches",
       "switches_one": "{{count}} Switch",
       "accessPoints": "{{count}} APs",
@@ -118,6 +120,7 @@
       "title": "Firmware status",
       "description": "Firmware version and upgrade status for all managed devices",
       "upToDateCount": "{{count}} up to date",
+      "unknownCount": "{{count}} not compared with a newer version",
       "needsUpgradeOne": "{{count}} needs upgrade",
       "needsUpgradeOther": "{{count}} need upgrade",
       "empty": "No firmware data available. Run a sync to collect firmware information.",
@@ -149,6 +152,18 @@
       "updated": "Updated"
     },
     "siteMappings": {
+      "edit": "Edit mapping",
+      "none": "No site is mapped yet.",
+      "unread": "The mapping could not be read.",
+      "adminOnly": "Only an organization admin can change the mapping.",
+      "editTitle": "Edit site mapping",
+      "editDescription": "Choose the FreeSDN site for each site on the controller. FreeSDN uses this to send a change to the right site. It is saved in FreeSDN only.",
+      "notMapped": "Not mapped",
+      "notListed": "The controller did not list this site.",
+      "unknownSite": "Unknown site ({{id}})",
+      "noSites": "The controller listed no sites.",
+      "savedTitle": "Site mapping saved",
+      "savedBody": "FreeSDN uses it for the next change. Nothing was sent to the controller.",
       "title": "Site mappings",
       "description": "Maps controller sites to FreeSDN sites"
     },
@@ -233,11 +248,18 @@
       "allStatuses": "All statuses",
       "clearFilters": "Clear filters"
     },
+    "onlineSplit": "{{online}} online, {{notOnline}} not online",
     "bulkActions": {
       "syncAll": "Sync all",
       "delete": "Delete"
     },
+    "bulkDeleteDialog": {
+      "title_one": "Delete {{count}} controller?",
+      "title_other": "Delete {{count}} controllers?",
+      "body": "FreeSDN stops managing the selected controllers and removes every device they manage from FreeSDN. Nothing is changed on the controllers themselves. This cannot be undone."
+    },
     "toast": {
+      "bulkSyncLeftOut": "Left out because disabled: {{skipped}}.",
       "syncStarted": {
         "title": "Sync started",
         "description": "Controller sync has been initiated."
@@ -265,12 +287,18 @@
         "description_other": "Sync initiated for {{count}} controllers."
       },
       "bulkSyncFailed": {
-        "title": "Bulk sync failed",
-        "description": "Some controllers failed to sync."
+        "title": "Bulk sync failed"
+      },
+      "bulkSyncPartial": {
+        "title": "Bulk sync partly started",
+        "description": "Started: {{succeeded}}. Not started: {{failed}}."
       },
       "bulkDelete": {
-        "title": "Bulk delete",
-        "description": "Please delete controllers individually for safety."
+        "failedTitle": "No controller was deleted",
+        "partialTitle": "Some controllers were not deleted",
+        "counts": "Deleted: {{succeeded}}. Not deleted: {{failed}}.",
+        "done_one": "{{count}} controller deleted",
+        "done_other": "{{count}} controllers deleted"
       },
       "controllerDeleted": {
         "title": "Controller deleted",

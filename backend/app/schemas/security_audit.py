@@ -170,13 +170,15 @@ class SecuritySummaryResponse(BaseSchema):
     """Security summary with aggregated counts."""
 
     total_events: int = 0
-    failed_logins: int = 0
+    #: Belongs to no organization, as the blocked addresses do: null for everybody but a
+    #: super administrator, and when it could not be counted.
+    failed_logins: int | None = None
     successful_logins: int = 0
     account_lockouts: int = 0
     suspicious_activities: int = 0
     high_risk_events: int = 0
     critical_events: int = 0
-    blocked_ips: int = 0
+    blocked_ips: int | None = None
     active_anomalies: int = 0
     by_severity: dict[str, int] = Field(default_factory=dict)
     by_category: dict[str, int] = Field(default_factory=dict)
@@ -220,6 +222,12 @@ class IPBlockCreate(BaseSchema):
     reason: str = IPBlockReason.MANUAL
     expires_at: datetime | None = None
     details: dict[str, Any] | None = None
+    confirm_shared: bool = Field(
+        False,
+        description="Block an address that several people or you sign in from, or that can "
+        "be a reverse proxy's. Without it such a block is refused with 409, which says who "
+        "could not sign in any more.",
+    )
 
     @field_validator("ip_address")
     @classmethod
@@ -247,10 +255,12 @@ class IPActivityResponse(BaseSchema):
 
     ip_address: str
     total_events: int = 0
-    failed_logins: int = 0
+    #: This and ``is_blocked`` belong to no organization: null for everybody but a super
+    #: administrator, and when nobody could look.
+    failed_logins: int | None = None
     successful_logins: int = 0
     security_events: int = 0
-    is_blocked: bool = False
+    is_blocked: bool | None = None
     block_info: IPBlockResponse | None = None
     last_seen: datetime | None = None
     associated_users: list[str] = Field(default_factory=list)
@@ -362,7 +372,8 @@ class ComplianceReportResponse(BaseSchema):
     total_audit_entries: int = 0
     total_security_events: int = 0
     total_anomalies: int = 0
-    total_ip_blocks: int = 0
+    #: Blocks belong to no organization: null for everybody but a super administrator.
+    total_ip_blocks: int | None = None
 
     # Authentication
     login_summary: dict[str, Any] = Field(default_factory=dict)

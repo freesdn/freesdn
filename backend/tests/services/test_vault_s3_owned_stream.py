@@ -15,6 +15,7 @@ import pytest
 from botocore.config import Config
 
 from app.core.backup_downloads import DownloadPool
+from app.services import vault_s3_factory as factory
 from app.services import vault_s3_stream as native
 
 
@@ -92,6 +93,33 @@ async def test_real_botocore_child_preserves_signed_request_and_archive(
         assert path == "/owned-bucket/archive"
         assert headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=owned-fixture-access/")
         assert len(owned_children) == 1
+    finally:
+        snapshot.close()
+
+
+async def test_a_download_over_plain_http_is_asked_for_by_name(
+    s3_peer, owned_children, tmp_path, monkeypatch,
+):
+    """E575: the server got the pinned address as Host, unlike over HTTPS."""
+    async def owned_pin(host, *, allow_private):
+        assert host == "s3.owned.test" and allow_private is False
+        return "127.0.0.1"
+
+    monkeypatch.setattr(factory, "resolve_storage_host", owned_pin)
+    monkeypatch.setattr(factory, "_SECONDS", 60.0)  # the first client of a run loads slowly
+    monkeypatch.setenv("NO_PROXY", "*")
+    port = s3_peer.backend.client.meta.endpoint_url.rpartition(":")[2]
+    prepared = await factory.prepare_s3_download({
+        "bucket": "owned-bucket", "endpoint_url": f"http://s3.owned.test:{port}",
+        "access_key": "owned-fixture-access", "secret_key": "owned-fixture-secret",
+    })
+    snapshot = DownloadPool(tmp_path / "spool", slots=1, limit=65536, free_floor=0).acquire()
+    expected = {"version": 1, "bytes": len(s3_peer.body),
+                "sha256": hashlib.sha256(s3_peer.body).hexdigest()}
+    try:
+        await prepared.copy_download_into("archive", expected, snapshot)
+        assert snapshot.integrity == "verified"
+        assert [headers["Host"] for _path, headers in s3_peer.requests] == [f"s3.owned.test:{port}"]
     finally:
         snapshot.close()
 

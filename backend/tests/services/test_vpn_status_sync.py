@@ -404,6 +404,18 @@ def test_a_tunnel_its_daemon_reports_up_is_recorded_healthy(
     assert row["error_message"] == "Ping to 192.0.2.11 failed"
 
 
+def test_the_latency_alert_names_the_connections_own_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E327: it always said "> 200ms"."""
+    conn = _record("wireguard", "connected")
+    conn.extra_data = {"latency_threshold_ms": 50}
+
+    alerts = _run_health_check(monkeypatch, conn, 90.0)
+
+    alerts.on_health_degraded.assert_awaited_once_with(conn, 90.0, 50.0)
+
+
 def test_the_latest_round_trip_is_kept_for_the_dashboard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

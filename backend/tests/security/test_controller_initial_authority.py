@@ -199,6 +199,24 @@ async def outcome(f):
 
 
 @pytest.mark.asyncio
+async def test_the_first_check_of_a_truenas_leaves_its_login_to_the_adapter(onboarding):
+    """E625: the check after a controller is made said that its secret is an API key, and a
+    login password was refused there."""
+    f = onboarding
+    async with CelerySessionLocal() as db:
+        await db.execute(
+            update(Controller)
+            .where(Controller.id == f.controller)
+            .values(controller_type="truenas")
+        )
+        await db.commit()
+    await f.run()
+    [options] = f.options
+    assert options["adapter_id"] == "truenas" and options["password"] == "owned"
+    assert "api_key" not in options
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("changed", AUTHORITY_CHANGES)
 async def test_initial_check_requires_original_active_scope_before_contact(onboarding, changed):
     f = onboarding
@@ -316,4 +334,37 @@ async def test_edit_before_execution_uses_current_configuration_in_original_scop
     await change(f, "host")
     await f.run()
     assert f.options[0]["host"] == "192.168.254.253"
+    assert await outcome(f) == ("connected", None)
+
+
+@pytest.mark.asyncio
+async def test_devices_are_added_while_the_first_check_stores_its_result(
+    onboarding,
+):
+    """One before the result is stored, and one before that is committed: neither waits for
+    the test, nor the test for them. It held the controller, its site and its
+    organization alone, so every insert under them waited (review of 7f1e26290)."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    from app.models.devices import Device
+    from app.services.site_contents import hold_live_site
+
+    f = onboarding
+
+    async def add(db):
+        await db.execute(text("SET LOCAL lock_timeout = '3s'"))
+        await hold_live_site(db, f.site)
+        db.add(Site(organization_id=f.org, name="New", slug=uuid4().hex))
+        db.add(Device(name="New", device_type="switch", site_id=f.site, controller_id=f.controller))
+        await db.flush()
+
+    async with CelerySessionLocal() as before, CelerySessionLocal() as during:
+        f.during_io = lambda: add(before)
+        f.before_commit = lambda: add(during)
+        async with asyncio.timeout(15):
+            await f.run()
+        await before.rollback()
+        await during.rollback()
     assert await outcome(f) == ("connected", None)

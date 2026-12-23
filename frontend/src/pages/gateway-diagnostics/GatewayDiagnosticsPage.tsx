@@ -18,6 +18,7 @@ import {
   Users,
   Play,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -46,9 +47,10 @@ import {
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayDiagnosticsApi } from '@/lib/api/gatewayDiagnostics';
-import { controllersApi } from '@/lib/api/controllers';
+import { everyController } from '@/lib/api/everyRow';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
+import { controllerBytes, controllerMeasure } from '../gateway-firmware/controllerValue';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
 import { ObjectView } from '@/components/object-view/ObjectView';
 
@@ -77,7 +79,7 @@ export default function GatewayDiagnosticsPage() {
     queryKey: ['controllers-for-diagnostics', selectedSiteId],
     // Gateway diagnostics methods only exist on the Omada client; a
     // non-Omada controllerId would 4xx at runtime. Constrain the picker.
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -214,6 +216,8 @@ function SpeedTestCard({
   gatewayMac: string;
 }) {
   const { t } = useTranslation('gateway');
+  // The server's own rule for a speed test (adapter_omada_diagnostics.py).
+  const mayWrite = useMayWrite('network:write');
   const resultQuery = useQuery({
     queryKey: ['gw-diag-speed-result', controllerId, siteId, gatewayMac],
     queryFn: () =>
@@ -246,7 +250,7 @@ function SpeedTestCard({
           variant="default"
           size="sm"
           onClick={() => runMutation.mutate()}
-          disabled={runMutation.isPending}
+          disabled={!mayWrite || runMutation.isPending}
         >
           <Play className="mr-2 h-4 w-4" />
           {runMutation.isPending
@@ -282,9 +286,9 @@ function SpeedTestCard({
           />
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <Stat label={t('GatewayDiagnosticsPage.speedTest.download')} value={String(item.download ?? item.downloadMbps ?? '-')} />
-            <Stat label={t('GatewayDiagnosticsPage.speedTest.upload')} value={String(item.upload ?? item.uploadMbps ?? '-')} />
-            <Stat label={t('GatewayDiagnosticsPage.speedTest.latency')} value={String(item.latency ?? item.latencyMs ?? '-')} />
+            <Stat label={t('GatewayDiagnosticsPage.speedTest.download')} value={controllerMeasure(item.download ?? item.downloadMbps, 'Mbps')} />
+            <Stat label={t('GatewayDiagnosticsPage.speedTest.upload')} value={controllerMeasure(item.upload ?? item.uploadMbps, 'Mbps')} />
+            <Stat label={t('GatewayDiagnosticsPage.speedTest.latency')} value={controllerMeasure(item.latency ?? item.latencyMs ?? item.ping, 'ms')} />
             <div className="sm:col-span-3"><ObjectView value={item} /></div>
           </div>
         )}
@@ -414,7 +418,7 @@ function ActiveSessionsCard({
                     </Badge>
                   </TableCell>
                   <TableCell className="text-xs">
-                    {String(it.bytes ?? it.totalBytes ?? '-')}
+                    {controllerBytes(it.bytes ?? it.totalBytes)}
                   </TableCell>
                 </TableRow>
               ))}

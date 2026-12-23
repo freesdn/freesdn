@@ -12,6 +12,9 @@ import userEvent from '@testing-library/user-event';
 import { RuleFormDialog } from '../AlertRulesPage';
 import { renderWithProviders } from '@/test-utils';
 
+// Whole pages: a test takes longer than 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 const stored = {
   id: 'rule-1',
   organization_id: 'org-1',
@@ -316,7 +319,7 @@ it('sends a changed condition with every other one as stored', async () => {
   });
   const user = userEvent.setup();
   expect(await screen.findByRole('spinbutton', { name: 'Minimum count' })).toHaveValue(null);
-  const kind = screen.getByRole('textbox', { name: 'Event type' });
+  const kind = screen.getByRole('combobox', { name: 'Event type' });
   await user.clear(kind);
   await user.type(kind, 'camera.tamper');
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
@@ -347,7 +350,7 @@ it('writes every condition shown when the rule changes type', async () => {
   const user = userEvent.setup();
   await user.click(await screen.findByRole('combobox', { name: 'Type' }));
   await user.click(await screen.findByRole('option', { name: 'Pattern' }));
-  await user.type(screen.getByRole('textbox', { name: 'Event type' }), 'camera.motion');
+  await user.type(screen.getByRole('combobox', { name: 'Event type' }), 'camera.motion');
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(onSubmit.mock.calls[0][1].conditions).toEqual({
@@ -495,60 +498,57 @@ it('keeps a window stored as no whole number when it is changed and put back', a
 });
 
 it('keeps a stored channel that is off when a setting it lacked is typed and erased', async () => {
-  // the mention typed and erased stayed as an empty
+  // a setting typed and erased stayed as an empty
   // setting, the channel read as changed, and the channel that was off was dropped.
-  const channels = { slack: { enabled: false, channel: '#noc' } };
+  const channels = { slack: { enabled: false, mention: '@noc' } };
   const onSubmit = open({ ...stored, notification_channels: channels });
   const user = userEvent.setup();
   const slack = await screen.findByRole('switch', { name: 'Enable Slack' });
   await user.click(slack);
-  const mention = screen.getByRole('textbox', { name: 'Mention' });
-  await user.type(mention, '@oncall');
-  await user.clear(mention);
+  const channel = screen.getByRole('textbox', { name: 'Slack channel' });
+  await user.type(channel, '#ops');
+  await user.clear(channel);
   await user.click(slack);
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(onSubmit.mock.calls[0][0].notification_channels).toEqual(channels);
 });
 
-it('saves a stored channel whose setting was changed', async () => {
-  const channels = { slack: { enabled: true, channel: '#noc' } };
+it('saves a stored channel whose setting was changed, with a stored setting the form does not show', async () => {
+  const channels = { slack: { enabled: true, mention: '@noc' } };
   const onSubmit = open({ ...stored, notification_channels: channels });
   const user = userEvent.setup();
-  const mention = await screen.findByRole('textbox', { name: 'Mention' });
-  await user.type(mention, '@oncall');
+  await user.type(await screen.findByRole('textbox', { name: 'Slack channel' }), '#ops');
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(onSubmit.mock.calls[0][0].notification_channels).toEqual({
-    slack: { enabled: true, channel: '#noc', mention: '@oncall' },
+    slack: { enabled: true, channel: '#ops', mention: '@noc' },
   });
 });
 
-it('saves an SMS channel without a minimum severity changed to warning', async () => {
-  // the SMS field shows critical when none is stored, but
-  // every channel was compared as if it showed warning, so warning chosen was no change.
-  const onSubmit = open({ ...stored, notification_channels: { sms: { enabled: true, phone_numbers: '+15550100' } } });
+it('saves the first value entered for a setting an SMS channel lacked', async () => {
+  // what a field shows when nothing is stored must not
+  // hide a change (the minimum severity it was found on is gone: the server never read it).
+  const onSubmit = open({ ...stored, notification_channels: { sms: { enabled: true, min_severity: 'critical' } } });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole('combobox', { name: 'Minimum severity for SMS' }));
-  await user.click(await screen.findByRole('option', { name: 'Warning' }));
+  await user.type(await screen.findByRole('textbox', { name: 'Phone numbers (comma-separated)' }), '+15550100');
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(onSubmit.mock.calls[0][0].notification_channels).toEqual({
-    sms: { enabled: true, phone_numbers: '+15550100', min_severity: 'warning' },
+    sms: { enabled: true, phone_numbers: '+15550100', min_severity: 'critical' },
   });
 });
 
-it('keeps an SMS channel that is off when its severity is changed and put back', async () => {
-  const channels = { sms: { enabled: false, phone_numbers: '+15550100' } };
+it('keeps a Slack channel that is off when its channel is changed and put back', async () => {
+  const channels = { slack: { enabled: false, channel: '#noc' } };
   const onSubmit = open({ ...stored, notification_channels: channels });
   const user = userEvent.setup();
-  const sms = await screen.findByRole('switch', { name: 'Enable SMS' });
-  await user.click(sms);
-  await user.click(screen.getByRole('combobox', { name: 'Minimum severity for SMS' }));
-  await user.click(await screen.findByRole('option', { name: 'Warning' }));
-  await user.click(screen.getByRole('combobox', { name: 'Minimum severity for SMS' }));
-  await user.click(await screen.findByRole('option', { name: 'Critical only' }));
-  await user.click(sms);
+  const slack = await screen.findByRole('switch', { name: 'Enable Slack' });
+  await user.click(slack);
+  const channel = screen.getByRole('textbox', { name: 'Slack channel' });
+  fireEvent.change(channel, { target: { value: '#ops' } });
+  fireEvent.change(channel, { target: { value: '#noc' } });
+  await user.click(slack);
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(onSubmit.mock.calls[0][0].notification_channels).toEqual(channels);
@@ -574,45 +574,37 @@ it.each([
   expect(onSubmit.mock.calls[0][0].notification_channels).toEqual(channels);
 });
 
-it('keeps a stored list typed back when another setting of its channel changes', async () => {
+it('keeps a stored list typed back when its channel is switched on', async () => {
   // G04-1: once any setting changed, the channel was
   // sent with every setting as the form held it, and the list typed back went out as one
-  // string; a setting it lacked, typed back to its default, went out too.
+  // string.
   const onSubmit = open({
     ...stored,
-    notification_channels: { email: { enabled: true, recipients: ['a@example.test', 'b@example.test'] } },
+    notification_channels: { email: { enabled: false, recipients: ['a@example.test', 'b@example.test'] } },
   });
   const user = userEvent.setup();
+  await user.click(await screen.findByRole('switch', { name: 'Enable Email' }));
   const field = await screen.findByRole('textbox', { name: 'Recipients (comma-separated)' });
   fireEvent.change(field, { target: { value: 'c@example.test' } });
   fireEvent.change(field, { target: { value: 'a@example.test,b@example.test' } });
-  await user.click(screen.getByRole('combobox', { name: 'Minimum severity for email' }));
-  await user.click(await screen.findByRole('option', { name: 'Info' }));
-  await user.click(screen.getByRole('combobox', { name: 'Minimum severity for email' }));
-  await user.click(await screen.findByRole('option', { name: 'Warning' }));
-  await user.click(screen.getByRole('combobox', { name: 'Minimum severity for email' }));
-  await user.click(await screen.findByRole('option', { name: 'Critical' }));
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(onSubmit.mock.calls[0][0].notification_channels).toEqual({
-    email: { enabled: true, recipients: ['a@example.test', 'b@example.test'], min_severity: 'critical' },
+    email: { enabled: true, recipients: ['a@example.test', 'b@example.test'] },
   });
 });
 
-it('keeps a setting a channel lacked absent when it is typed back to its default and another changes', async () => {
-  const onSubmit = open({ ...stored, notification_channels: { sms: { enabled: true, phone_numbers: '+15550100' } } });
+it('keeps a setting a channel lacked absent when it is typed and erased and the channel is switched on', async () => {
+  const onSubmit = open({ ...stored, notification_channels: { sms: { enabled: false, min_severity: 'critical' } } });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole('combobox', { name: 'Minimum severity for SMS' }));
-  await user.click(await screen.findByRole('option', { name: 'Warning' }));
-  await user.click(screen.getByRole('combobox', { name: 'Minimum severity for SMS' }));
-  await user.click(await screen.findByRole('option', { name: 'Critical only' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Phone numbers (comma-separated)' }), {
-    target: { value: '+15550101' },
-  });
+  await user.click(await screen.findByRole('switch', { name: 'Enable SMS' }));
+  const numbers = screen.getByRole('textbox', { name: 'Phone numbers (comma-separated)' });
+  await user.type(numbers, '+15550101');
+  await user.clear(numbers);
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(onSubmit.mock.calls[0][0].notification_channels).toEqual({
-    sms: { enabled: true, phone_numbers: '+15550101' },
+    sms: { enabled: true, min_severity: 'critical' },
   });
 });
 
@@ -644,14 +636,14 @@ it.each([null, '', '='])('replaces a stored operator of %j when ">" is chosen at
 });
 
 it('keeps a channel stored without "enabled" without it when another setting changes', async () => {
-  // an edit of the mention added enabled: true.
-  const onSubmit = open({ ...stored, notification_channels: { slack: { channel: '#noc' } } });
+  // an edit of another setting added enabled: true.
+  const onSubmit = open({ ...stored, notification_channels: { slack: { mention: '@noc' } } });
   const user = userEvent.setup();
-  await user.type(await screen.findByRole('textbox', { name: 'Mention' }), '@oncall');
+  await user.type(await screen.findByRole('textbox', { name: 'Slack channel' }), '#ops');
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   expect(onSubmit.mock.calls[0][0].notification_channels).toEqual({
-    slack: { channel: '#noc', mention: '@oncall' },
+    slack: { channel: '#ops', mention: '@noc' },
   });
 });
 
@@ -723,7 +715,7 @@ it('saves a rename of a rule whose operator the worker refuses after a type swit
   const user = userEvent.setup();
   await user.click(await screen.findByRole('combobox', { name: 'Type' }));
   await user.click(await screen.findByRole('option', { name: 'Pattern' }));
-  await user.type(screen.getByRole('textbox', { name: 'Event type' }), 'camera.motion');
+  await user.type(screen.getByRole('combobox', { name: 'Event type' }), 'camera.motion');
   await user.click(screen.getByRole('combobox', { name: 'Type' }));
   await user.click(await screen.findByRole('option', { name: 'Threshold' }));
   const name = screen.getByRole('textbox', { name: 'Rule name *' });

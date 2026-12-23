@@ -7,13 +7,13 @@
       "auditLogs": "Registros de auditoría"
     },
     "actions": {
-      "export": "Exportar"
+      "export": "Exportar registro de auditoría"
     },
     "export": {
       "successTitle": "Exportación completada",
-      "successDescription": "Se ha descargado la exportación del registro de auditoría.",
+      "successDescription": "Se descargó el registro de auditoría. Se le aplica el filtro de acción, no la búsqueda ni el sitio.",
       "truncatedTitle": "Exportación truncada",
-      "truncatedDescription": "Se exportaron las primeras {{limit}} de {{total}} filas coincidentes. Reduzca el rango de fechas para exportar el resto.",
+      "truncatedDescription": "Se exportaron las primeras {{limit}} de {{total}} filas coincidentes. Elige una acción en la pestaña Registros de auditoría para exportar menos filas.",
       "errorTitle": "Error en la exportación",
       "errorDescription": "No se pudieron exportar los registros de auditoría."
     },
@@ -24,7 +24,9 @@
       "totalEvents": "Total de eventos",
       "critical": "Crítico",
       "highSeverity": "Severidad alta",
-      "unreviewed": "Sin revisar"
+      "failed": "Fallidos",
+      "amongShown_one": "En el {{count}} evento mostrado",
+      "amongShown_other": "Entre los {{count}} eventos mostrados"
     },
     "severity": {
       "all": "Toda la severidad",
@@ -46,11 +48,10 @@
       "severityPlaceholder": "Severidad",
       "emptyTitle": "Sin eventos de seguridad",
       "emptyDescription": "Aún no se ha registrado ningún evento de seguridad.",
-      "unreviewed": "Sin revisar",
-      "reviewed": "Revisado",
-      "pendingReview": "Revisión pendiente",
       "eventFrom": "Evento de {{source}}",
-      "unknownSource": "desconocido"
+      "unknownSource": "desconocido",
+      "failed": "Fallido",
+      "succeeded": "Correcto"
     },
     "audit": {
       "searchPlaceholder": "Buscar registros de auditoría…",

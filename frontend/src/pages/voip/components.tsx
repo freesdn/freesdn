@@ -38,7 +38,7 @@ export function PhoneStatusBadge({ status }: { status: PhoneStatus }) {
   const { t } = useTranslation('voip');
   const { icon: Icon, labelKey, className } = STATUS_CONFIG[status] || STATUS_CONFIG.unknown;
   return (
-    <Badge variant="outline" className={cn('gap-1', className)}>
+    <Badge variant="outline" className={cn('gap-1 whitespace-nowrap', className)}>
       <Icon className="h-3 w-3" />
       {t(`components.${labelKey}`)}
     </Badge>
@@ -63,7 +63,7 @@ export function LifecycleBadge({ state }: { state?: LifecycleState }) {
   if (!state) return null;
   const { icon: Icon, labelKey, className } = LIFECYCLE_CONFIG[state] || LIFECYCLE_CONFIG.discovered;
   return (
-    <Badge variant="outline" className={cn('gap-1', className)}>
+    <Badge variant="outline" className={cn('gap-1 whitespace-nowrap', className)}>
       <Icon className="h-3 w-3" />
       {t(`components.${labelKey}`)}
     </Badge>
@@ -87,7 +87,7 @@ export function ProvisionBadge({ status }: { status?: ProvisionStatus }) {
   const { t } = useTranslation('voip');
   if (!status) return null;
   const { labelKey, className } = PROVISION_CONFIG[status] || PROVISION_CONFIG.pending;
-  return <Badge variant="outline" className={cn('gap-1', className)}>{t(`components.${labelKey}`)}</Badge>;
+  return <Badge variant="outline" className={cn('gap-1 whitespace-nowrap', className)}>{t(`components.${labelKey}`)}</Badge>;
 }
 
 // =============================================================================
@@ -105,7 +105,7 @@ const SCAN_CONFIG: Record<string, { labelKey: string; className: string }> = {
 export function ScanStatusBadge({ status }: { status: ScanStatus }) {
   const { t } = useTranslation('voip');
   const { labelKey, className } = SCAN_CONFIG[status] || SCAN_CONFIG.pending;
-  return <Badge variant="outline" className={cn('gap-1', className)}>{t(`components.${labelKey}`)}</Badge>;
+  return <Badge variant="outline" className={cn('gap-1 whitespace-nowrap', className)}>{t(`components.${labelKey}`)}</Badge>;
 }
 
 // =============================================================================
@@ -145,7 +145,7 @@ export function CallStatusBadge({ status }: { status: string }) {
     failed: { label: t('components.callStatus.failed'), className: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
   };
   const { label, className } = cfg[status] || cfg.failed;
-  return <Badge variant="outline" className={cn('gap-1', className)}>{label}</Badge>;
+  return <Badge variant="outline" className={cn('gap-1 whitespace-nowrap', className)}>{label}</Badge>;
 }
 
 // =============================================================================
@@ -196,7 +196,7 @@ export function VendorLabel({ vendor }: { vendor?: string }) {
   // The maker's colour as a dot (from the shared registry); the name stays in the text colour, readable on both
   // themes (green and orange names were about 2:1 on the light card).
   return (
-    <span className="inline-flex items-center gap-1.5 font-medium">
+    <span className="inline-flex items-center gap-1.5 text-sm font-medium">
       <span className={cn('h-2 w-2 shrink-0 rounded-full bg-current', typeAccent(vendor))} aria-hidden="true" />
       {vendorLabel(vendor)}
     </span>

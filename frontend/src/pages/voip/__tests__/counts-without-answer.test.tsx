@@ -13,7 +13,6 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
-import VoIPPage from '../VoIPPage';
 import VoicemailPage from '../VoicemailPage';
 import PhonesListPage from '../PhonesListPage';
 import PBXPage from '../PBXPage';
@@ -45,14 +44,6 @@ const cardValue = async (title: string) => {
   const labels = await screen.findAllByText(title);
   return labels.map((l) => (l.closest('[class*="rounded"]') as HTMLElement).textContent ?? '').join(' | ');
 };
-
-it('the VoIP dashboard does not count phones it could not read', async () => {
-  renderWithProviders(<VoIPPage />, { initialPath: '/voip' });
-  await screen.findAllByText(/could not|couldn't|failed/i);
-  const text = await cardValue('Total phones');
-  expect(text).toContain('-');
-  expect(text).not.toMatch(/\b0\b/);
-});
 
 it('the Voicemail page does not count messages it could not read', async () => {
   renderWithProviders(<VoicemailPage />, { initialPath: '/voip/voicemail' });

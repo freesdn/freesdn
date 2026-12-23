@@ -28,6 +28,16 @@ class _Api:
         # Kea's own switch is on (its API answering is not enough any more).
         return {"kea_on": True, "dnsmasq_on": False}
 
+    async def get_interfaces(self) -> list[dict[str, Any]]:
+        return []  # the VLANs are bare: nobody else's scope can serve them
+
+    async def get_interface_statistics(self) -> dict[str, Any]:
+        return {}
+
+    async def post(self, path: str, body: Any = None, **_: Any) -> Any:
+        assert path == "/api/interfaces/vlan_settings/searchItem", path
+        return {"rows": []}
+
     async def get_kea_dhcpv4_subnets(self) -> dict[str, Any]:
         return {"rows": self.rows}
 

@@ -10,6 +10,10 @@ read ``AdapterResult.value`` (the field is ``data``), so the controller's id was
 never stored, and copied subnet, gateway and DHCP into the record of a
 controller that had only been sent a layer-2 VLAN. The UI then said
 "distributed successfully" whatever the per-controller results were.
+
+Omada kept the dict until SORT E249: the names in it for the subnet, gateway and DHCP
+are FreeSDN's, not the controller's, so Omada was sent a layer-2 VLAN as well while the
+record and the message claimed the rest.
 """
 
 from __future__ import annotations
@@ -57,14 +61,26 @@ class _Adapter:
         return self.result
 
 
-def _ctrl(kind: str) -> Any:
-    return SimpleNamespace(id=uuid4(), name=f"{kind}-ctrl", controller_type=kind)
+def _ctrl(kind: str, site: Any = None, mappings: dict[str, str] | None = None) -> Any:
+    return SimpleNamespace(
+        id=uuid4(),
+        name=f"{kind}-ctrl",
+        controller_type=kind,
+        site_id=site,
+        site_mappings=mappings,
+    )
 
 
-async def _distribute(monkeypatch: pytest.MonkeyPatch, adapters: dict[str, _Adapter]) -> Any:
+async def _distribute(
+    monkeypatch: pytest.MonkeyPatch,
+    adapters: dict[str, _Adapter],
+    *,
+    site: Any = None,
+    mappings: dict[str, str] | None = None,
+) -> Any:
     source = SimpleNamespace(
         id=uuid4(),
-        site_id=uuid4(),
+        site_id=site or uuid4(),
         name="cameras",
         vlan_id=30,
         description="",
@@ -77,7 +93,7 @@ async def _distribute(monkeypatch: pytest.MonkeyPatch, adapters: dict[str, _Adap
         dhcp_start="10.0.30.100",
         dhcp_end="10.0.30.200",
     )
-    ctrls = [_ctrl(kind) for kind in adapters]
+    ctrls = [_ctrl(kind, source.site_id, mappings) for kind in adapters]
     by_id = {c.id: adapters[c.controller_type] for c in ctrls}
     session = MagicMock()
     session.execute = AsyncMock(
@@ -86,6 +102,7 @@ async def _distribute(monkeypatch: pytest.MonkeyPatch, adapters: dict[str, _Adap
             SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: ctrls)),
         ]
     )
+    session.scalars = AsyncMock(return_value=[])  # no VLAN was read from a controller yet
     session.flush = AsyncMock()
     session.commit = AsyncMock()
     added: list[Any] = []
@@ -115,17 +132,28 @@ async def test_each_adapter_gets_the_call_shape_it_takes(monkeypatch: pytest.Mon
     mikrotik = _Adapter(AdapterResult.ok({"vlan_id": 30}, message="Bridge VLAN 30 created"))
     resp, added = await _distribute(monkeypatch, {"omada": omada, "mikrotik": mikrotik})
 
-    (omada_args,) = omada.calls
-    assert isinstance(omada_args[0], dict) and omada_args[0]["vlanId"] == 30
-    assert mikrotik.calls == [(30, "cameras")]
+    assert omada.calls == mikrotik.calls == [(30, "cameras")]
     assert resp.succeeded == 2 and resp.failed == 0
 
     omada_row, mikrotik_row = added  # targets are processed in order
     assert omada_row.external_id == "net-1"  # read from .data, not .value
-    assert omada_row.gateway == "10.0.30.1" and omada_row.dhcp_enabled is True
     assert mikrotik_row.gateway is None and mikrotik_row.dhcp_enabled is False
     l2 = next(r for r in resp.results if r.controller_name == "mikrotik-ctrl")
     assert "layer 2 only" in l2.message
+
+
+async def test_an_omada_vlan_claims_no_subnet_or_dhcp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E249: the record said the target had the source's gateway and DHCP range, and the
+    message only "VLAN created". Clients in that VLAN got no address."""
+    omada = _Adapter(AdapterResult.ok({"id": "net-1"}, message="VLAN created"))
+
+    resp, (row,) = await _distribute(monkeypatch, {"omada": omada})
+
+    assert (row.gateway, row.subnet, row.subnet_mask, row.cidr) == (None, None, None, None)
+    assert (row.dhcp_enabled, row.dhcp_start, row.dhcp_end) == (False, None, None)
+    assert row.vlan_id == 30 and row.name == "cameras"
+    message = resp.results[0].message
+    assert "layer 2 only" in message and "DHCP were not configured" in message
 
 
 async def test_a_refusing_controller_is_reported_with_its_reason(
@@ -201,3 +229,68 @@ async def test_a_vlan_the_controller_already_had_is_said_so(
     assert "remove it" not in kept.message
     (row,) = added
     assert row.network_metadata["freesdn_did_not_create"] is True
+
+
+class _TwoSites(_Adapter):
+    """An Omada controller with two of its sites mapped to the VLAN's site."""
+
+    async def get_sites(self) -> list[dict[str, str]]:
+        return [{"id": "o1"}, {"id": "o2"}]
+
+    def set_active_site(self, _site_id: str) -> None:
+        raise AssertionError("no site can be told")
+
+
+async def test_a_controller_whose_site_cannot_be_told_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review, point 8: the refusal of one controller, before anything was sent, left the
+    VLAN out of every other one, and its reason did not say what to do."""
+
+    created = AdapterResult.ok({"id": "net-1"}, message="VLAN created")
+    omada, mikrotik, opnsense = _TwoSites(created), _Adapter(created), _Adapter(created)
+
+    resp, added = await _distribute(
+        monkeypatch,
+        {"omada": omada, "mikrotik": mikrotik, "opnsense": opnsense},
+        site="here",
+        mappings={"o1": "here", "o2": "here"},
+    )
+
+    assert (omada.calls, mikrotik.calls, opnsense.calls) == (
+        [],
+        [(30, "cameras")],
+        [(30, "cameras")],
+    )
+    assert (resp.succeeded, resp.failed, len(added)) == (2, 1, 2)
+    refused = next(r for r in resp.results if r.controller_name == "omada-ctrl")
+    assert "keep only that one in the controller's site mapping" in refused.message
+
+
+async def test_a_controller_that_refuses_the_vlan_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review, point 8: those after it read "not applied: ... failed first"."""
+    created = AdapterResult.ok({"id": "net-1"}, message="VLAN created")
+    mikrotik = _Adapter(AdapterResult.fail("bridge refused", error_code="DEVICE_ERROR"))
+    opnsense, openwrt = _Adapter(created), _Adapter(created)
+
+    resp, _added = await _distribute(
+        monkeypatch, {"mikrotik": mikrotik, "opnsense": opnsense, "openwrt": openwrt}
+    )
+
+    assert [len(a.calls) for a in (mikrotik, opnsense, openwrt)] == [1, 1, 1]
+    assert [r.success for r in resp.results] == [False, True, True]
+    assert resp.results[0].message == "bridge refused"
+
+
+async def test_a_lost_answer_still_stops_the_distribution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As before: the controller may have made the VLAN, so the operator looks first."""
+    created = AdapterResult.ok({"id": "net-1"}, message="VLAN created")
+    mikrotik = _Adapter(AdapterResult.fail("no answer", error_code="OUTCOME_UNKNOWN"))
+    opnsense = _Adapter(created)
+
+    resp, _added = await _distribute(monkeypatch, {"mikrotik": mikrotik, "opnsense": opnsense})
+
+    assert opnsense.calls == []
+    assert (resp.succeeded, resp.failed) == (0, 2)

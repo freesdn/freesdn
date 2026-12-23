@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_db
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.db.session import get_logdb_session
 from app.services.vpn_orchestration import (
     TunnelRefused,
@@ -43,6 +43,12 @@ from app.services.vpn_orchestration import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+#: What ``confirmed`` answers, on each route that takes a tunnel off a router.
+CONFIRMED = (
+    "The answer to the 409 of type confirmation_required: the change may cut FreeSDN off "
+    "from a router it reaches through the tunnel (MikroTik) and is made all the same."
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -160,10 +166,143 @@ def _redact_sensitive(obj: Any) -> Any:
     camelCase ``presharedKey`` ...); this module's own exact set adds a bare
     ``key``. Six exact, case-sensitive names alone let ``server.privkey`` and
     ``peer.psk`` through to any ``vpn:read`` user.
+
+    A secret that is null stays null: there is nothing to hide, and shown as hidden it
+    could not be told from one that is set.
     """
     from app.core.redaction import redact_secrets
 
-    return redact_secrets(_redact_exact(obj))
+    return _nulls_shown(redact_secrets(_redact_exact(obj)), obj)
+
+
+def _nulls_shown(shown: Any, stored: Any) -> Any:
+    if stored is None:
+        return None
+    if isinstance(shown, dict) and isinstance(stored, dict):
+        return {k: _nulls_shown(v, stored[k]) for k, v in shown.items()}
+    if isinstance(shown, list) and isinstance(stored, list):
+        return [_nulls_shown(v, s) for v, s in zip(shown, stored, strict=True)]
+    return shown
+
+
+_MASK = "***"
+#: No stored value at all, which a stored null is not.
+_NOTHING = object()
+
+#: What tells one entry of a list from another (``_norm_key`` without its underscores).
+#: None of them is ever hidden.
+_IDENTIFYING_KEYS = frozenset(
+    {
+        "id", "uuid", "identifier", "name", "label", "description", "publickey", "pubkey",
+        "peerpublickey", "endpoint", "host", "hostname", "address", "ip", "ipaddress",
+        "serveraddress", "tunneladdress", "remote", "remotehost", "remoteaddress",
+        "peeraddress", "localid", "remoteid", "username", "serial", "allowedips",
+    }
+)  # fmt: skip
+
+
+def _holds_mask(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_holds_mask(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_holds_mask(v) for v in value)
+    return bool(value == _MASK)
+
+
+def _identity(entry: Any, at: tuple[str, ...] = ()) -> dict[tuple[str, ...], Any]:
+    """The identifying fields of a list's entry, by their place in it."""
+    from app.core.redaction import _norm_key
+
+    found: dict[tuple[str, ...], Any] = {}
+    for key, value in entry.items() if isinstance(entry, dict) else ():
+        if isinstance(value, dict):
+            found |= _identity(value, (*at, str(key)))
+        elif value not in (None, "", _MASK) and (
+            _norm_key(str(key)).replace("_", "") in _IDENTIFYING_KEYS
+        ):
+            found[(*at, str(key))] = value
+    return found
+
+
+def _stored_entries(new: list[Any], shown: list[Any]) -> dict[int, int]:
+    """Which stored entry each entry of ``new`` with a hidden value is, by index; one that
+    is not certain is left out.
+
+    Never by its place alone: with one entry taken out, one edited and one added, the list
+    is as long as before and an edited peer got another peer's key.
+    """
+    wanted = [i for i, item in enumerate(new) if _holds_mask(item)]
+    same: dict[int, int] = {}
+    # Sent back as shown. Entries that look alike are told apart by their order, while
+    # there are as many of them as before.
+    for i in wanted:
+        alike = [j for j, entry in enumerate(shown) if entry == new[i]]
+        sent = [k for k in wanted if new[k] == new[i]]
+        if alike and len(alike) == len(sent):
+            same[i] = alike[sent.index(i)]
+    # Edited: every identifying field that one stored entry alone has must name the same.
+    known = [_identity(entry) for entry in shown]
+    claims: dict[int, int] = {}
+    for i in wanted:
+        if i in same:
+            continue
+        mine = _identity(new[i])
+        named = set()
+        for field, value in mine.items():
+            having = [j for j, theirs in enumerate(known) if theirs.get(field) == value]
+            if len(having) == 1:
+                named.add(having[0])
+        if not mine and len(new) == len(shown) == 1 and not known[0]:
+            named.add(0)  # the only entry, and nothing in it has a name
+        if len(named) == 1:
+            claims[i] = named.pop()
+    taken = [*same.values(), *claims.values()]
+    return same | {i: j for i, j in claims.items() if taken.count(j) == 1}
+
+
+def _was_hidden(key: str, shown: Any) -> bool:
+    """Whether a reply hid the value of ``key``. A null in a secret's place counts: until
+    27.01 it was shown as hidden too, and a page that was open then may send that back."""
+    return bool(shown == _MASK or (shown is None and _redact_sensitive({key: "x"})[key] == _MASK))
+
+
+def _restore_hidden(new: Any, stored: Any = _NOTHING, path: str = "config_template") -> Any:
+    """``new`` with the stored value wherever it sends back the mask a reply showed for
+    it (``_redact_sensitive``): a template read, edited and saved stored "***" as its
+    keys, and the next tunnel was pushed with them.
+
+    A mask that belongs to no stored value for certain is refused (422, naming the
+    field): neither "***" nor another entry's secret is ever stored for it.
+    """
+    if isinstance(new, dict):
+        old = stored if isinstance(stored, dict) else {}
+        shown = _redact_sensitive(old)
+        return {
+            k: _restore_hidden(
+                v,
+                old[k] if k in old and (v != _MASK or _was_hidden(k, shown[k])) else _NOTHING,
+                f"{path}.{k}",
+            )
+            for k, v in new.items()
+        }
+    if isinstance(new, list):
+        entries = stored if isinstance(stored, list) else []
+        same = _stored_entries(new, _redact_sensitive(entries))
+        return [
+            _restore_hidden(item, entries[same[i]] if i in same else _NOTHING, f"{path}[{i}]")
+            for i, item in enumerate(new)
+        ]
+    if new != _MASK:
+        return new
+    if stored is _NOTHING or stored == _MASK:
+        raise HTTPException(
+            422,
+            detail=(
+                f"{path} was sent as {_MASK}, the sign for a hidden value, and it is not "
+                "certain which saved value that is. Enter the value again."
+            ),
+        )
+    return stored
 
 
 class SiteToSiteTunnelResponse(BaseModel):
@@ -265,6 +404,8 @@ async def create_template(
 ) -> Any:
     """Create a new VPN tunnel template."""
     org_id = _org_id(user)
+    # A copy of a template that was read: its hidden values are not in it.
+    _restore_hidden(body.config_template)
     service = VPNOrchestrationService(db)
     template = await service.create_template(
         org_id,
@@ -330,7 +471,7 @@ async def create_tunnel(
             created_by=user.id,
         )
     except TunnelRefused as exc:
-        raise HTTPException(status_code=400, detail=reply_text(str(exc)))
+        raise HTTPException(status_code=400, detail=reply_text(exc))
     except ValueError as exc:
         logger.error("VPN tunnel creation failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=400, detail="VPN tunnel creation failed")
@@ -364,7 +505,7 @@ async def create_mesh(
             created_by=user.id,
         )
     except TunnelRefused as exc:
-        raise HTTPException(status_code=400, detail=reply_text(str(exc)))
+        raise HTTPException(status_code=400, detail=reply_text(exc))
     except ValueError as exc:
         logger.error("VPN mesh creation failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=400, detail="VPN mesh creation failed")
@@ -387,6 +528,7 @@ async def teardown_tunnel(
         description="Remove only FreeSDN's record and leave both gateways unchanged "
         "(for a tunnel a gateway refuses to remove or that FreeSDN no longer reaches).",
     ),
+    confirmed: bool = Query(False, description=CONFIRMED),
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(require_permissions("vpn:write")),
 ) -> Any:
@@ -418,7 +560,9 @@ async def teardown_tunnel(
     _assert_tunnel_sites(user, _t.site_a_id, _t.site_b_id)
     service = VPNOrchestrationService(db)
     try:
-        deleted = await service.teardown_tunnel(tunnel_id, org_id, local_only=local_only)
+        deleted = await service.teardown_tunnel(
+            tunnel_id, org_id, local_only=local_only, confirmed=confirmed
+        )
     except TunnelTeardownError as exc:
         # Keep the tunnel, with the reason recorded on it.
         await db.commit()
@@ -432,8 +576,8 @@ async def teardown_tunnel(
                 "reason": (
                     reply_text(
                         f"The tunnel was not removed from every gateway, so FreeSDN kept it: "
-                        f"{exc}. To remove only FreeSDN's record, delete again with "
-                        "local_only=true."
+                        f"{exception_text(exc)}. To remove only FreeSDN's record, delete "
+                        "again with local_only=true."
                     )
                 ),
             },
@@ -489,6 +633,7 @@ class TunnelActionResponse(BaseModel):
 async def tunnel_action(
     tunnel_id: UUID,
     body: TunnelActionRequest,
+    confirmed: bool = Query(False, description=CONFIRMED),
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(require_permissions("vpn:write")),
 ) -> Any:
@@ -524,14 +669,20 @@ async def tunnel_action(
         tunnel.provisioned_at = None
         await db.flush()
         try:
-            return await VPNOrchestrationService(db)._reprovision_tunnel(tunnel)
+            return await VPNOrchestrationService(db)._reprovision_tunnel(
+                tunnel, confirmed=confirmed
+            )
+        except HTTPException:
+            # It would cut FreeSDN off from a router, or may: nothing was changed, and
+            # what is set above goes back with the request.
+            raise
         except Exception as exc:
             # Persist the error state for the tunnel, but do NOT mask the
             # failure: log it with a traceback and report success=False so the
             # client knows the push did not complete.
             logger.error("VPN tunnel %s push failed: %s", tunnel_id, exc, exc_info=True)
             tunnel.status = "error"
-            tunnel.error_message = reply_text(str(exc))[:500]
+            tunnel.error_message = reply_text(exc)[:500]
             return False
 
     # "active" means the config reached both gateways and FreeSDN has no
@@ -598,7 +749,7 @@ async def tunnel_action(
         message=message,
         tunnel_id=str(tunnel_id),
         new_status=tunnel.status,
-        error_message=None if success else tunnel.error_message,
+        error_message=reply_text(None if success else tunnel.error_message),
     )
 
 
@@ -711,6 +862,10 @@ async def update_template(
         raise HTTPException(status_code=404, detail="Template not found")
 
     updates = body.model_dump(exclude_none=True)
+    if "config_template" in updates:
+        updates["config_template"] = _restore_hidden(
+            updates["config_template"], template.config_template
+        )
     for key, value in updates.items():
         setattr(template, key, value)
 

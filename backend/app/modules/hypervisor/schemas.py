@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -20,8 +20,10 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    SerializerFunctionWrapHandler,
     StrictBool,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -645,6 +647,10 @@ class CephDetailResponse(BaseModel):
     mds: list[dict] | None = None
     fs: list[dict] | None = None
     crush_rules: list[dict] | None = None
+    unavailable: list[str] = Field(
+        default_factory=list,
+        description="The parts that could not be read (null here), by the name of their field",
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1008,6 +1014,9 @@ class BulkActionResult(BaseModel):
     success: bool
     upid: str | None = None
     error: str | None = None
+    # Why this target's change failed, as in VMActionResponse; ``error`` only says where
+    # to look.
+    failure_reason: str | None = None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1049,6 +1058,13 @@ class BackupJobSettings(BaseModel):
             raise ValueError("Invalid node name")
         return value
 
+    @model_serializer(mode="wrap")
+    def without_unsent_defaults(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """An update that leaves out the mode, the compression or ``enabled`` is stored
+        without it: the default read as a choice, so a new time switched the job off."""
+        data: dict[str, Any] = handler(self)
+        return {k: v for k, v in data.items() if k in self.model_fields_set}
+
 
 class BackupJobReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -1062,6 +1078,12 @@ class BackupJobReviewRequest(BaseModel):
             raise ValueError("New job IDs cannot contain a legacy separator")
         if (self.action == "delete") != (self.settings is None):
             raise ValueError("Create/update require settings; delete must not include settings")
+        if self.action == "create" and self.settings is not None:
+            # A new job has no values of its own to keep. Assigning marks the defaults as
+            # sent, so they are stored and reach Proxmox.
+            self.settings.mode = self.settings.mode
+            self.settings.compress = self.settings.compress
+            self.settings.enabled = self.settings.enabled
         return self
 
 
@@ -1320,60 +1342,22 @@ class RemoteMigrateRequest(BaseModel):
     @field_validator("target_host")
     @classmethod
     def validate_target_host(cls, v: str) -> str:
-        import ipaddress
-        import socket
+        """The shared adapter check: a private address is where another cluster lives.
+
+        It was refused here, so no cluster on the same network could be the target.
+        Loopback, link-local and metadata addresses still are.
+        """
+        from app.adapters.base import validate_host
 
         v = v.strip()
         if not v:
             raise ValueError("target_host is required")
         if len(v) > 253:
             raise ValueError("target_host too long")
-
-        def _check_addr(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
-            if (
-                addr.is_private
-                or addr.is_loopback
-                or addr.is_link_local
-                or addr.is_reserved
-                or addr.is_multicast
-            ):
-                raise ValueError(
-                    "target_host must not resolve to a private, loopback, link-local, reserved, or multicast address"
-                )
-            # Also block IPv4-mapped IPv6 addresses (::ffff:127.0.0.1)
-            if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
-                _check_addr(addr.ipv4_mapped)
-
-        # Try to parse as IP address first
-        try:
-            addr = ipaddress.ip_address(v)
-            _check_addr(addr)
-            return v
-        except ValueError as ip_err:
-            if "must not" in str(ip_err):
-                raise
-
-        # Not a valid IP — treat as hostname: resolve and validate all addresses
-        try:
-            resolved = socket.getaddrinfo(v, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        except socket.gaierror:
-            raise ValueError(f"target_host '{v}' could not be resolved")
-
-        if not resolved:
-            raise ValueError(f"target_host '{v}' resolved to no addresses")
-
-        for _family, _, _, _, sockaddr in resolved:
-            ip_str = sockaddr[0]
-            try:
-                addr = ipaddress.ip_address(ip_str)
-                _check_addr(addr)
-            except ValueError as e:
-                if "must not" in str(e):
-                    raise ValueError(
-                        f"target_host '{v}' resolves to blocked address {ip_str}"
-                    ) from e
-
-        return v
+        if "/" in v or "[" in v or v.count(":") == 1:
+            # The endpoint Proxmox is sent names host and port apart.
+            raise ValueError("target_host takes a host name or address; use target_port for a port")
+        return validate_host(v)
 
     @field_validator("target_token")
     @classmethod
@@ -1381,6 +1365,11 @@ class RemoteMigrateRequest(BaseModel):
         if len(v) > 512:
             raise ValueError("Token too long")
         return v
+
+
+class RemoteMigrateContainerRequest(RemoteMigrateRequest):
+    online: bool = Field(True, description="Not used: Proxmox cannot move a container live")
+    restart: bool = Field(False, description="Permit LXC shutdown, migration and restart")
 
 
 # ═══════════════════════════════════════════════════════════════════════════

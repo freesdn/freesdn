@@ -35,7 +35,7 @@ it('every node power code has its own text and tone, in every language', () => {
 
 it('a waiting row says it cannot be discarded; a shutdown nobody can watch holds later writes', () => {
   const discard = { en: 'cannot be discarded', es: 'no se puede descartar', zh: '无法放弃' };
-  const hold = { en: 'refuses further writes', es: 'rechaza las siguientes escrituras', zh: '拒绝对此 Proxmox 控制器的后续写入' };
+  const hold = { en: 'refuses further changes to this Proxmox controller', es: 'rechaza más cambios en este controlador Proxmox', zh: '拒绝对此 Proxmox 控制器的更多更改' };
   for (const lng of ['en', 'es', 'zh'] as const) {
     const common = load(lng, 'common');
     for (const code of WAITING) expect(at(common, providerTaskDetail(code).key), `${lng} ${code}`).toContain(discard[lng]);

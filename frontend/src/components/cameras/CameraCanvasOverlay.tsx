@@ -8,9 +8,10 @@
  *  - RectangleOverlay: privacy mask regions (draggable/resizable rectangles)
  *  - LineOverlay: line crossing rules (two-point lines with direction arrows)
  *  - PolygonOverlay: intrusion detection zones (multi-point polygon)
- *  - GridOverlay: motion detection grid (22×18 togglable cells)
+ *  - GridOverlay: motion detection grid (22 columns, 15 or 18 rows of togglable cells)
  *
- * All coordinates use the Hikvision ISAPI normalised 0-1000 range.
+ * All coordinates use the 0-10000 range of the API (the adapter scales the camera's own range to it),
+ * the same as RegionEditor.
  */
 
 import React, { useState, useCallback, useEffect, useMemo } from 'react';
@@ -27,8 +28,10 @@ export interface Point {
   y: number;
 }
 
-// Hikvision normalised coordinate space
-const NORM = 1000;
+// The coordinate space of the API: _COORD_NORM in the adapter, NORM in RegionEditor.
+const NORM = 10000;
+// A thousandth of the picture: line widths, dots and names are sized in it.
+const U = NORM / 1000;
 
 // Colour palette for up to 8 regions/rules
 const PALETTE = [
@@ -56,7 +59,7 @@ function getColor(index: number): string {
 
 interface CameraCanvasOverlayProps {
   cameraId: string;
-  /** SVG children rendered in normalised-space viewport (0-1000 × 0-1000) */
+  /** SVG children rendered in normalised-space viewport (0-10000 × 0-10000) */
   children?: React.ReactNode;
   className?: string;
   /** Width of the rendered overlay canvas */
@@ -168,16 +171,16 @@ export function RectangleOverlay({ regions, editable = false }: RectangleOverlay
               fill={region.enabled ? color : '#666'}
               fillOpacity={0.25}
               stroke={region.enabled ? color : '#666'}
-              strokeWidth={3}
-              strokeDasharray={region.enabled ? 'none' : '8 4'}
+              strokeWidth={3 * U}
+              strokeDasharray={region.enabled ? 'none' : `${8 * U} ${4 * U}`}
             />
             <text
-              x={x + 8}
-              y={y + 30}
+              x={x + 8 * U}
+              y={y + 30 * U}
               fill="white"
-              fontSize={24}
+              fontSize={24 * U}
               fontWeight="bold"
-              style={{ textShadow: '1px 1px 2px rgba(0,0,0,0.8)' }}
+              style={{ textShadow: `${U}px ${U}px ${2 * U}px rgba(0,0,0,0.8)` }}
             >
               {t('CameraCanvasOverlay.label.region', { id: region.id })}
             </text>
@@ -215,7 +218,7 @@ export function LineOverlay({ rules, editable = false }: LineOverlayProps) {
         const len = Math.sqrt(dx * dx + dy * dy) || 1;
         const nx = -dy / len;
         const ny = dx / len;
-        const arrowLen = 40;
+        const arrowLen = 40 * U;
 
         return (
           <g key={rule.id}>
@@ -226,13 +229,13 @@ export function LineOverlay({ rules, editable = false }: LineOverlayProps) {
               x2={p2.x}
               y2={p2.y}
               stroke={rule.enabled ? color : '#888'}
-              strokeWidth={4}
+              strokeWidth={4 * U}
               strokeLinecap="round"
               opacity={rule.enabled ? 1 : 0.5}
             />
             {/* Endpoints */}
-            <circle cx={p1.x} cy={p1.y} r={8} fill={color} stroke="white" strokeWidth={2} />
-            <circle cx={p2.x} cy={p2.y} r={8} fill={color} stroke="white" strokeWidth={2} />
+            <circle cx={p1.x} cy={p1.y} r={8 * U} fill={color} stroke="white" strokeWidth={2 * U} />
+            <circle cx={p2.x} cy={p2.y} r={8 * U} fill={color} stroke="white" strokeWidth={2 * U} />
 
             {/* Direction arrows */}
             {(rule.direction === 'left-to-right' || rule.direction === 'both') && (
@@ -242,7 +245,7 @@ export function LineOverlay({ rules, editable = false }: LineOverlayProps) {
                 x2={mx + nx * arrowLen}
                 y2={my + ny * arrowLen}
                 stroke={color}
-                strokeWidth={3}
+                strokeWidth={3 * U}
                 markerEnd="url(#arrowhead)"
               />
             )}
@@ -253,7 +256,7 @@ export function LineOverlay({ rules, editable = false }: LineOverlayProps) {
                 x2={mx - nx * arrowLen}
                 y2={my - ny * arrowLen}
                 stroke={color}
-                strokeWidth={3}
+                strokeWidth={3 * U}
                 markerEnd="url(#arrowhead)"
               />
             )}
@@ -261,12 +264,12 @@ export function LineOverlay({ rules, editable = false }: LineOverlayProps) {
             {/* Label */}
             <text
               x={p1.x}
-              y={p1.y - 14}
+              y={p1.y - 14 * U}
               fill="white"
-              fontSize={20}
+              fontSize={20 * U}
               fontWeight="bold"
               textAnchor="middle"
-              style={{ textShadow: '1px 1px 2px rgba(0,0,0,0.8)' }}
+              style={{ textShadow: `${U}px ${U}px ${2 * U}px rgba(0,0,0,0.8)` }}
             >
               {t('CameraCanvasOverlay.label.line', { id: rule.id })}
             </text>
@@ -322,9 +325,9 @@ export function PolygonOverlay({ zones, editable = false }: PolygonOverlayProps)
               fill={zone.enabled ? color : '#666'}
               fillOpacity={0.2}
               stroke={zone.enabled ? color : '#666'}
-              strokeWidth={3}
+              strokeWidth={3 * U}
               strokeLinejoin="round"
-              strokeDasharray={zone.enabled ? 'none' : '8 4'}
+              strokeDasharray={zone.enabled ? 'none' : `${8 * U} ${4 * U}`}
             />
             {/* Vertex dots */}
             {zone.coordinates.map((p, pi) => (
@@ -332,10 +335,10 @@ export function PolygonOverlay({ zones, editable = false }: PolygonOverlayProps)
                 key={pi}
                 cx={p.x}
                 cy={p.y}
-                r={6}
+                r={6 * U}
                 fill={color}
                 stroke="white"
-                strokeWidth={2}
+                strokeWidth={2 * U}
               />
             ))}
             {/* Label in center */}
@@ -343,11 +346,11 @@ export function PolygonOverlay({ zones, editable = false }: PolygonOverlayProps)
               x={centroid.x}
               y={centroid.y}
               fill="white"
-              fontSize={22}
+              fontSize={22 * U}
               fontWeight="bold"
               textAnchor="middle"
               dominantBaseline="central"
-              style={{ textShadow: '1px 1px 3px rgba(0,0,0,0.9)' }}
+              style={{ textShadow: `${U}px ${U}px ${3 * U}px rgba(0,0,0,0.9)` }}
             >
               {t('CameraCanvasOverlay.label.zone', { id: zone.id })}
             </text>
@@ -359,13 +362,13 @@ export function PolygonOverlay({ zones, editable = false }: PolygonOverlayProps)
 }
 
 // ---------------------------------------------------------------------------
-// GridOverlay, for motion detection (22×18 cell grid)
+// GridOverlay, for motion detection (22 columns, 15 or 18 rows)
 // ---------------------------------------------------------------------------
 
 interface GridOverlayProps {
   /**
    * Motion grid map encoded as a hex string.
-   * Each bit = one cell in the 22×18 grid.
+   * One bit per cell; see parseGridMap for the layout.
    */
   gridMap: string;
   /** Called when the grid map changes */
@@ -376,27 +379,29 @@ interface GridOverlayProps {
 }
 
 const GRID_COLS = 22;
-const GRID_ROWS = 18;
+// Hex characters per row: 22 cells need 22 bits, the camera sends 24.
+const HEX_PER_ROW = Math.ceil(GRID_COLS / 4);
+// The two bits a row has too many are its last ones: a full row reads "fffffc".
+const PAD_BITS = HEX_PER_ROW * 4 - GRID_COLS;
 const CELL_W = NORM / GRID_COLS;
-const CELL_H = NORM / GRID_ROWS;
 
 /**
  * Parse an ISAPI hex grid string into a 2D boolean array.
- * Hikvision uses rows of hex characters, separated by colons or as one block.
+ * Hikvision uses rows of hex characters, separated by colons or as one block. A camera has 15 or 18 rows; the
+ * length of what it sent says which, and the same number goes back.
  */
 function parseGridMap(hex: string): boolean[][] {
   const grid: boolean[][] = [];
   // Remove any non-hex separators and normalise
   const cleaned = hex.replace(/[^0-9a-fA-F]/g, '');
-  // Each row of 22 cells needs 22 bits = ceil(22/4) = 6 hex chars
-  const hexPerRow = Math.ceil(GRID_COLS / 4);
-  for (let row = 0; row < GRID_ROWS; row++) {
-    const rowHex = cleaned.slice(row * hexPerRow, (row + 1) * hexPerRow) || '0'.repeat(hexPerRow);
+  const rows = cleaned.length === 15 * HEX_PER_ROW ? 15 : 18;
+  for (let row = 0; row < rows; row++) {
+    const rowHex = cleaned.slice(row * HEX_PER_ROW, (row + 1) * HEX_PER_ROW).padEnd(HEX_PER_ROW, '0');
     const rowBits: boolean[] = [];
     const num = parseInt(rowHex, 16);
     for (let col = 0; col < GRID_COLS; col++) {
       // MSB first
-      const bit = (num >> (GRID_COLS - 1 - col)) & 1;
+      const bit = (num >> (PAD_BITS + GRID_COLS - 1 - col)) & 1;
       rowBits.push(!!bit);
     }
     grid.push(rowBits);
@@ -405,16 +410,15 @@ function parseGridMap(hex: string): boolean[][] {
 }
 
 function gridToHex(grid: boolean[][]): string {
-  const hexPerRow = Math.ceil(GRID_COLS / 4);
   const parts: string[] = [];
-  for (let row = 0; row < GRID_ROWS; row++) {
+  for (const cells of grid) {
     let num = 0;
     for (let col = 0; col < GRID_COLS; col++) {
-      if (grid[row]?.[col]) {
-        num |= 1 << (GRID_COLS - 1 - col);
+      if (cells[col]) {
+        num |= 1 << (PAD_BITS + GRID_COLS - 1 - col);
       }
     }
-    parts.push(num.toString(16).padStart(hexPerRow, '0'));
+    parts.push(num.toString(16).padStart(HEX_PER_ROW, '0'));
   }
   return parts.join('');
 }
@@ -427,6 +431,8 @@ export function GridOverlay({
 }: GridOverlayProps) {
   const { t } = useTranslation('common');
   const grid = useMemo(() => parseGridMap(gridMap), [gridMap]);
+  const rows = grid.length;
+  const cellHeight = NORM / rows;
   const [painting, setPainting] = useState(false);
   const [paintValue, setPaintValue] = useState(true);
   // Keyboard path (light-theme keyboard pass, 2026-12-19: the grid was mouse-only).
@@ -464,7 +470,7 @@ export function GridOverlay({
     if (move) {
       e.preventDefault();
       setCursor(({ r, c }) => ({
-        r: Math.min(GRID_ROWS - 1, Math.max(0, r + move[0])),
+        r: Math.min(rows - 1, Math.max(0, r + move[0])),
         c: Math.min(GRID_COLS - 1, Math.max(0, c + move[1])),
       }));
     } else if (e.key === ' ' || e.key === 'Enter') {
@@ -481,6 +487,7 @@ export function GridOverlay({
       aria-label={
         editable
           ? t('CameraCanvasOverlay.grid.label', {
+              rows,
               row: cursor.r + 1,
               col: cursor.c + 1,
               state: grid[cursor.r]?.[cursor.c] ? t('CameraCanvasOverlay.grid.on') : t('CameraCanvasOverlay.grid.off'),
@@ -496,13 +503,13 @@ export function GridOverlay({
           <rect
             key={`${ri}-${ci}`}
             x={ci * CELL_W}
-            y={ri * CELL_H}
+            y={ri * cellHeight}
             width={CELL_W}
-            height={CELL_H}
+            height={cellHeight}
             fill={active ? '#3b82f6' : 'transparent'}
             fillOpacity={active ? 0.35 : 0}
             stroke="#ffffff40"
-            strokeWidth={0.5}
+            strokeWidth={0.5 * U}
             style={{ cursor: editable ? 'pointer' : 'default' }}
             onMouseDown={(e) => {
               e.preventDefault();
@@ -523,12 +530,12 @@ export function GridOverlay({
         <rect
           data-grid-cursor=""
           x={cursor.c * CELL_W}
-          y={cursor.r * CELL_H}
+          y={cursor.r * cellHeight}
           width={CELL_W}
-          height={CELL_H}
+          height={cellHeight}
           fill="none"
           stroke="#ffffff"
-          strokeWidth={4}
+          strokeWidth={4 * U}
           style={{ pointerEvents: 'none' }}
         />
       )}

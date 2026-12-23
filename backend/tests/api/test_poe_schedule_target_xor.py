@@ -181,10 +181,14 @@ def _schedule(org_id: UUID, *, device_id: object = None, device_group_id: object
 
 
 def _session(*results: object) -> MagicMock:
-    """Successive ``execute()`` calls return ``results`` in order."""
+    """Successive ``execute()`` calls return ``results`` in order; the second one, whether a
+    pass of the schedule was killed, finds nothing."""
+    killed = MagicMock()
+    killed.scalars.return_value.all.return_value = []
     session = MagicMock()
-    session.execute = AsyncMock(side_effect=list(results))
+    session.execute = AsyncMock(side_effect=[results[0], killed, *results[1:]])
     session.commit = AsyncMock()
+    session.refresh = AsyncMock()
     return session
 
 

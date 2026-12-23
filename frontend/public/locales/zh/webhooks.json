@@ -30,10 +30,10 @@
       "verifySsl": "验证 TLS"
     },
     "deliveries": {
-      "title": "投递历史",
       "empty": "暂无投递记录",
       "attempt": "第 {{n}} 次尝试",
-      "response": "响应：{{code}}"
+      "response": "响应：{{code}}",
+      "titleNamed": "投递历史：{{name}}"
     },
     "toast": {
       "error": "错误",
@@ -130,7 +130,18 @@
         "confirmTitle_other": "删除 {{count}} 个 Webhook？",
         "confirmBody": "FreeSDN 将停止向它们发送事件，其投递记录也会被删除。此操作无法撤销。",
         "confirmAction": "删除 Webhook"
-      }
+      },
+      "allDone": "已完成 {{total}}/{{total}}",
+      "someFailed": "{{total}} 个中有 {{failed}} 个失败",
+      "noneEnabled": "所选的 Webhook 均未启用。"
+    },
+    "integration": {
+      "label": "集成：{{name}}",
+      "ownedTitle": "Webhook“{{name}}”属于某个集成",
+      "ownedBody": "集成“{{name}}”使用此 Webhook。请改为删除该集成，其 Webhook 会随之删除。",
+      "open": "打开集成",
+      "leftOut": "以下 Webhook 因被集成使用而略过：{{names}}。请改为删除相应集成。",
+      "notChecked": "无法检查是否有集成在使用它。如果有，该集成也可能被删除。"
     }
   }
 }

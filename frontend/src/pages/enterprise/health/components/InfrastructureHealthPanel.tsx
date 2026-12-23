@@ -18,6 +18,9 @@ const COMPONENT_ICONS: Record<string, React.ElementType> = {
   worker: Cog,
 };
 
+/** The server still names the cache "redis"; what runs is Valkey. */
+const componentName = (name: string): string => (name.toLowerCase() === 'redis' ? 'Valkey' : humanizeValue(name));
+
 function statusDot(status: string): string {
   switch (status) {
     case 'healthy':
@@ -110,7 +113,7 @@ export function InfrastructureHealthPanel() {
                   <div key={comp.name} className="rounded-lg border p-4">
                     <div className="flex items-center gap-2 mb-2">
                       <Icon className="h-4 w-4 text-muted-foreground" />
-                      <span className="text-sm font-medium">{humanizeValue(comp.name)}</span>
+                      <span className="text-sm font-medium">{componentName(comp.name)}</span>
                       <span className={cn('h-2 w-2 rounded-full ml-auto', statusDot(comp.status))} />
                     </div>
                     <div className="text-xs text-muted-foreground">{statusText(t, comp.status)}</div>

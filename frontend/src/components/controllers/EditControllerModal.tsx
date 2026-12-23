@@ -24,7 +24,10 @@ import {
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { useSyncFloor } from '@/hooks/useSyncFloor';
 import { controllersApi, sitePickerQuery } from '@/lib/api';
+import { shortestIntervalText } from '@/lib/syncFloor';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 
 interface Controller {
   id: string;
@@ -100,6 +103,7 @@ type EditFormValues = z.infer<ReturnType<typeof buildSchema>>;
 export function EditControllerModal({ controller, open, onOpenChange }: EditControllerModalProps) {
   const { t } = useTranslation('common');
   const queryClient = useQueryClient();
+  const syncFloor = useSyncFloor('controller');
   const secretKey = controller ? controllerSecretKey(controller) : 'password';
   // Only a secret the controller has stored blocks a move; one with none stored moves freely (as the backend does).
   const hasStoredSecret = !!controller?.config?.[secretKey];
@@ -118,10 +122,11 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
   const sites = sitesData?.items || [];
   const siteName = sites.find((s: { id: string; name: string }) => s.id === controller?.site_id)?.name || t('EditControllerModal.unknownSite');
 
+  const ask = useAskedRequest();
   const updateMutation = useMutation({
     mutationFn: async (data: EditFormValues) => {
       if (!controller) throw new Error('No controller selected');
-      return controllersApi.update(controller.id, {
+      return ask((confirmed) => controllersApi.update(controller.id, {
         name: data.name,
         description: data.description || null,
         host: data.host,
@@ -133,9 +138,11 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
         is_active: data.is_active,
         // Sent only with a move; an unchanged address keeps the stored secret.
         ...(data.secret && controllerEndpointChanged(controller, data) ? { [secretKey]: data.secret } : {}),
-      });
+      }, confirmed));
     },
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      // Asked about a public address, and the answer was no: the dialog keeps what was filled in.
+      if (!saved) return;
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
       // The controller's own page is cached for 5 minutes; without this it showed the old name and host.
       if (controller) queryClient.invalidateQueries({ queryKey: ['controller', controller.id] });
@@ -318,6 +325,11 @@ export function EditControllerModal({ controller, open, onOpenChange }: EditCont
                 <FormControl>
                   <Input type="number" min={60} {...field} />
                 </FormControl>
+                <FormDescription>
+                  {syncFloor === undefined
+                    ? t('common:syncFloor.controllerHelp')
+                    : shortestIntervalText(syncFloor, t)}
+                </FormDescription>
                 <FormMessage />
               </FormItem>
             )}

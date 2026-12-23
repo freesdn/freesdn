@@ -68,10 +68,7 @@ class GatewayOpnsenseDnsService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            overrides = await client.get_dns_overrides()
-        finally:
-            await client.close()  # Item 14
+        overrides = await client.get_dns_overrides()
         return {
             "controller_id": controller_id,
             "items": search_rows(overrides),
@@ -83,10 +80,7 @@ class GatewayOpnsenseDnsService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            overrides = await client.get_dns_domain_overrides()
-        finally:
-            await client.close()  # Item 14
+        overrides = await client.get_dns_domain_overrides()
         return {
             "controller_id": controller_id,
             "items": search_rows(overrides),
@@ -107,50 +101,46 @@ class GatewayOpnsenseDnsService(GatewayServiceBase):
         async def _apply(c: Any) -> Any:
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
-            try:
-                payload = c.payload or {}
-                target_id = c.target_id
+            payload = c.payload or {}
+            target_id = c.target_id
 
-                method_name = _APPLY.get((c.feature, c.operation))
-                if method_name is None:
-                    raise HTTPException(
-                        400,
-                        detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
-                    )
-                method = getattr(client, method_name, None)
-                if method is None:
-                    raise HTTPException(
-                        501,
-                        detail=(
-                            f"OPNsense adapter has no method {method_name!r}; "
-                            "missing implementation"
-                        ),
-                    )
+            method_name = _APPLY.get((c.feature, c.operation))
+            if method_name is None:
+                raise HTTPException(
+                    400,
+                    detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
+                )
+            method = getattr(client, method_name, None)
+            if method is None:
+                raise HTTPException(
+                    501,
+                    detail=(
+                        f"OPNsense adapter has no method {method_name!r}; missing implementation"
+                    ),
+                )
 
-                # Dispatch by feature/operation. Each call gets force=True
-                # so the read-only gate lets the write through — the
-                # operator already passed force=true at the apply
-                # endpoint, which is the high-level dual-gate.
-                if c.feature in (
-                    "opnsense.dns.host_override",
-                    "opnsense.dns.domain_override",
-                ):
-                    if c.operation == "create":
-                        return await method(payload, force=True)
-                    if c.operation == "delete":
-                        if not target_id:
-                            raise HTTPException(
-                                400,
-                                detail=(f"delete on {c.feature} requires target_id"),
-                            )
-                        # Defense-in-depth: re-validate at apply time.
-                        validate_id(str(target_id), label="target_id")
-                        return await method(target_id, force=True)
-                if c.feature == "opnsense.dns.apply":
-                    # No payload, no target — just commit.
-                    return await method(force=True)
-                raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
-            finally:
-                await client.close()  # Item 14
+            # Dispatch by feature/operation. Each call gets force=True
+            # so the read-only gate lets the write through: the
+            # operator already passed force=true at the apply
+            # endpoint, which is the high-level dual-gate.
+            if c.feature in (
+                "opnsense.dns.host_override",
+                "opnsense.dns.domain_override",
+            ):
+                if c.operation == "create":
+                    return await method(payload, force=True)
+                if c.operation == "delete":
+                    if not target_id:
+                        raise HTTPException(
+                            400,
+                            detail=(f"delete on {c.feature} requires target_id"),
+                        )
+                    # Defense-in-depth: re-validate at apply time.
+                    validate_id(str(target_id), label="target_id")
+                    return await method(target_id, force=True)
+            if c.feature == "opnsense.dns.apply":
+                # No payload, no target: just commit.
+                return await method(force=True)
+            raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
         return _apply

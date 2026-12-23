@@ -12,7 +12,6 @@
       "clickToCopy": "Clic para copiar"
     },
     "actions": {
-      "sync": "Sincronizar",
       "edit": "Editar",
       "retry": "Reintentar",
       "backToSites": "Volver a sitios",
@@ -30,13 +29,16 @@
       "subnetCount_other": "{{count}} subredes"
     },
     "stats": {
+      "unknown": "Desconocido",
+      "devicesUnknown_one": "{{count}} dispositivo desconocido",
+      "devicesUnknown_other": "{{count}} dispositivos desconocidos",
       "controllers": "Controladores",
       "devices": "Dispositivos",
       "online": "En línea",
-      "offline": "Sin conexión",
+      "notOnline": "No en línea",
       "health": "Estado",
-      "devicesOffline": "{{count}} dispositivo sin conexión",
-      "devicesOffline_other": "{{count}} dispositivos sin conexión"
+      "devicesNotOnline_one": "{{count}} dispositivo no está en línea",
+      "devicesNotOnline_other": "{{count}} dispositivos no están en línea"
     },
     "tabs": {
       "overview": "Resumen",
@@ -125,7 +127,7 @@
     },
     "deleteDialog": {
       "title": "¿Eliminar \"{{name}}\"?",
-      "description": "Esto eliminará de forma lógica el sitio y todos los controladores y dispositivos asociados.",
+      "description": "El sitio desaparece de FreeSDN y no se puede restaurar desde aquí. Elimina primero sus controladores y dispositivos: lo que quede en él puede ocultarse con el sitio, y FreeSDN seguiría contactando con esos controladores.",
       "deleting": "Eliminando…"
     },
     "network": {
@@ -180,7 +182,6 @@
       "addConfigTitle": "Agregar configuración de VPN",
       "addConfigDesc": "Agrega una conexión VPN adicional a este sitio",
       "enabled": "Habilitado",
-      "autoConnect": "Conexión automática",
       "createConfig": "Crear configuración",
       "connection": "Conexión VPN",
       "connectionDesc": "Configura la conectividad VPN para llegar a la red local de este sitio",
@@ -202,6 +203,7 @@
       "loadFailedTitle": "Error al cargar la configuración de VPN",
       "loadFailedDesc": "Verifica que la API de VPN sea accesible y luego intenta actualizar.",
       "preflight": {
+        "notChecked": "VPN no comprobada",
         "checking": "Comprobando conectividad VPN…",
         "directAccess": "Acceso directo (sin VPN)",
         "skipped": "Omitido",
@@ -246,7 +248,7 @@
         "hint": "Se admiten certificados incrustados (<ca>, <cert>, <key>). Las directivas de script (up/down/plugin) se rechazan por seguridad.",
         "profileLabel": "Perfil manual de OpenVPN existente",
         "automaticProfile": "Automático (un perfil coincidente o crear uno nuevo)",
-        "profileHint": "Si existen varios perfiles manuales, seleccione uno explícitamente. Se conservan los demás tipos de VPN y los perfiles gestionados por el controlador."
+        "profileHint": "Si existen varios perfiles manuales, selecciona uno explícitamente. Se conservan los demás tipos de VPN y los perfiles gestionados por el controlador."
       },
       "methods": {
         "title": "Métodos de conexión",
@@ -263,7 +265,11 @@
         "configTooLarge": "Configuración demasiado grande"
       },
       "toasts": {
+        "testNotChecked": "VPN no comprobada",
+        "testNotCheckedDesc": "FreeSDN no puede ver el estado de este túnel. Define una IP de comprobación de estado para probarlo.",
         "saved": "Configuración de VPN guardada",
+        "notClearedTitle": "Algunos campos no se vaciaron",
+        "notClearedDesc": "El servidor conservó el valor anterior de: {{fields}}. Todo lo demás se guardó.",
         "saveFailed": "Error al guardar la configuración de VPN",
         "testPassed": "Prueba de VPN exitosa",
         "latency": "Latencia: {{ms}}ms",
@@ -300,6 +306,8 @@
       "type": "Tipo",
       "ip": "IP",
       "latency": "Latencia",
+      "reachable": "Accesible",
+      "unreachable": "Inaccesible",
       "noDevices": "No se encontraron dispositivos en este sitio para comprobar la accesibilidad.",
       "instruction": "Haz clic en \"Comprobar accesibilidad\" para probar la conectividad con cada dispositivo de este sitio."
     },
@@ -314,50 +322,46 @@
       "lastSeen": "Visto por última vez: {{time}}",
       "approve": "Aprobar",
       "agentName": "Nombre del agente",
-      "register": "Registrar",
       "registerDialog": {
         "title": "Registrar nuevo agente",
-        "description": "Registra un agente FreeSDN para el sitio \"{{name}}\". El agente necesitará las credenciales de abajo para conectarse.",
+        "description": "Un agente se registra solo con un comando en su propio equipo. Aquí obtienes el comando para el sitio \"{{name}}\".",
         "generateWireguard": "Generar configuración de VPN WireGuard (sin intervención)",
         "wireguardHint": "Genera un par de claves y una configuración de WireGuard para que el agente se reconecte automáticamente a FreeSDN.",
         "serverPublicKey": "Clave pública del servidor",
         "serverPublicKeyPlaceholder": "Clave pública de WireGuard del servidor FreeSDN",
         "serverEndpoint": "Endpoint del servidor",
-        "agentVpnAddress": "Dirección VPN del agente"
+        "agentVpnAddress": "Dirección VPN del agente",
+        "showCommand": "Mostrar el comando"
       },
       "result": {
-        "saveCredentials": "Guarda estas credenciales ahora · la clave de API NO se mostrará de nuevo.",
-        "agentId": "ID del agente",
-        "apiKey": "Clave de API (de un solo uso)",
-        "websocketUrl": "URL de WebSocket",
         "wgPrivateKeyWarning": "Esta configuración contiene la clave privada de WireGuard del agente. Cópiala ahora y guárdala de forma segura · no se mostrará de nuevo.",
         "wgAgentConfig": "Configuración del agente WireGuard",
         "configCopied": "Configuración copiada",
         "addToServerConf": "Agregar al wg0.conf del servidor",
-        "peerBlockCopied": "Bloque de par copiado",
-        "copyField": "Copiar {{label}}"
+        "peerBlockCopied": "Bloque de par copiado"
       },
       "guide": {
         "title": "Guía de implementación del agente",
-        "step1": "Haz clic en \"Registrar agente\" arriba para obtener las credenciales",
+        "step1": "Haz clic en \"Registrar agente\" arriba para obtener el comando de este sitio",
         "step2Before": "Descarga el agente FreeSDN desde la",
         "step2Link": "página de descargas",
         "step3": "Instala el agente en cualquier equipo del sitio (Linux, Windows, macOS)",
-        "step4": "Configura con las credenciales:",
-        "step5": "Aprueba el agente y luego inicia escaneos de subredes desde la pestaña Red"
+        "step4": "Ejecuta allí el comando; pide un inicio de sesión de FreeSDN",
+        "step5": "Aprueba el agente e inícialo, y luego ejecuta escaneos de subredes desde la pestaña Red"
       },
       "toasts": {
-        "registered": "Agente registrado",
-        "registerFailed": "Error al registrar el agente",
         "approved": "Agente aprobado",
-        "approveFailed": "Error al aprobar el agente"
+        "approveFailed": "Error al aprobar el agente",
+        "wireguardFailed": "No se pudo crear la configuración de WireGuard"
       }
     },
     "settings": {
       "title": "Configuración del sitio",
       "siteIsActive": "El sitio está activo",
+      "formatsHint": "Ambos formatos se guardan con el sitio, pero las páginas de FreeSDN no los usan: las fechas y horas siguen tu idioma.",
       "saveChanges": "Guardar cambios",
       "autoAdopt": {
+        "noConfidence": "Ningún escáner informa todavía de una confianza, así que por ahora no se adopta nada automáticamente.",
         "heading": "Adopción automática de descubrimientos",
         "toggleLabel": "Adoptar automáticamente descubrimientos de alta confianza",
         "toggleDesc": "Omite el paso de Adopción para los hosts descubiertos que coincidan con un controlador de proveedor conocido (UniFi, MikroTik, Grandstream, Sangoma, etc.). Los hosts desconocidos aún requieren revisión manual. Desactivado de forma predeterminada.",
@@ -367,6 +371,7 @@
     }
   },
   "SitesPage": {
+    "unknownDevices": "{{count}} sin estado conocido",
     "header": {
       "title": "Sitios",
       "description": "Administra ubicaciones físicas y lógicas en toda tu organización."
@@ -462,11 +467,17 @@
       },
       "delete": {
         "title": "¿Eliminar \"{{name}}\"?",
-        "description": "Esto eliminará de forma lógica el sitio y todos sus controladores y dispositivos asociados. Un administrador puede revertir esta acción.",
+        "description": "El sitio desaparece de FreeSDN y no se puede restaurar desde aquí. Elimina primero sus controladores y dispositivos: lo que quede en él puede ocultarse con el sitio, y FreeSDN seguiría contactando con esos controladores.",
         "deleting": "Eliminando…",
         "confirm": "Eliminar sitio"
+      },
+      "bulkDelete": {
+        "title_one": "¿Eliminar {{count}} sitio?",
+        "title_other": "¿Eliminar {{count}} sitios?",
+        "description": "Los sitios seleccionados desaparecen de FreeSDN y no se pueden restaurar desde aquí. Elimina primero sus controladores y dispositivos: lo que quede en un sitio puede ocultarse con él, y FreeSDN seguiría contactando con esos controladores."
       }
     },
+    "onlineSplit": "{{online}} en línea, {{notOnline}} no en línea",
     "toasts": {
       "createFailed": {
         "title": "Error al crear",
@@ -483,10 +494,6 @@
       "export": {
         "title": "Exportar",
         "description": "Exportación masiva: aún no implementada."
-      },
-      "bulkDelete": {
-        "title": "Eliminación masiva",
-        "description": "Por seguridad, elimina los sitios de uno en uno."
       }
     },
     "errors": {

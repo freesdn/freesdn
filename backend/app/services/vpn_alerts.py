@@ -84,6 +84,9 @@ class VPNAlertService:
                     if priority != "normal"
                     else EventPriority.NORMAL,
                     payload=payload,
+                    # Webhooks, automation and the live updates read the owner
+                    # here, never in the payload (E122).
+                    organization_id=payload.get("organization_id"),
                 )
             )
         except Exception:

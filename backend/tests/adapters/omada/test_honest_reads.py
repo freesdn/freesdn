@@ -283,7 +283,7 @@ async def test_the_adapter_reads_the_6_3_controller(omada) -> None:
 async def test_the_dot1x_routes_answer_501_for_a_read_the_firmware_lacks(
     route, monkeypatch
 ) -> None:
-    from fastapi import HTTPException
+    from fastapi import HTTPException, Response
 
     from app.api.v1.endpoints import controllers as ep
 
@@ -299,7 +299,9 @@ async def test_the_dot1x_routes_answer_501_for_a_read_the_firmware_lacks(
         ep, "_get_controller_and_adapter", AsyncMock(return_value=(controller, adapter))
     )
     kwargs: dict[str, Any] = {"controller_id": "c", "session": None, "current_user": None}
-    if route in ("get_dot1x_auth_events", "get_dot1x_stats"):
+    if route in ("get_dot1x_config", "get_radius_servers"):
+        kwargs["response"] = Response()
+    else:
         kwargs["limit"] = 10
 
     with pytest.raises(HTTPException) as answered:

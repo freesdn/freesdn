@@ -163,6 +163,16 @@ class TestParseSnapshot:
         raw = {"id": "p@s", "created": 1700000000}
         assert parse_snapshot(raw).created_at is None
 
+    def test_the_creation_time_is_read_from_the_zfs_property(self):
+        # As TrueNAS 25.10 answers pool.snapshot.query; a snapshot without the property,
+        # or with one that is no number, has no time.
+        creation = {"value": "Sun Dec  6 18:33 2026", "rawvalue": "1796610780", "source": "NONE"}
+        raw = {"id": "tank/data@daily", "properties": {"creation": creation}}
+        assert parse_snapshot(raw).created_at == "2026-12-07T02:33:00+00:00"
+        creation["rawvalue"] = "-"
+        assert parse_snapshot(raw).created_at is None
+        assert parse_snapshot({"id": "tank/data@daily", "properties": {}}).created_at is None
+
 
 # ---------------------------------------------------------------------------
 # parse_disk

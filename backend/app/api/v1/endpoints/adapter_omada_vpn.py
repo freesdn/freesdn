@@ -10,8 +10,9 @@ extensible to OPNsense / pfSense later). All routes scope on
 
 Read paths talk live to the controller. Write paths stage every change
 in ``core.adapter_pending_changes`` and never push to the live device
-unless ``OMADA_READ_ONLY=false`` AND the apply call is made with
-``force=true``. Default-safe for production.
+unless read-only mode is off (the switch in Settings;
+``ADAPTER_READ_ONLY=true`` in the environment always wins) AND the apply
+call is made with ``force=true``.
 
 URL layout::
 
@@ -31,18 +32,22 @@ URL layout::
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+import functools
+from typing import Annotated, Any, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.controller_reach import request_time_left
 from app.core.dependencies import (
     CurrentUser,
     get_current_user,
     require_permissions,
 )
+from app.core.owned_async import complete_before_stop
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.db.session import get_session
 from app.schemas.gateway_vpn import (
     ApplyPendingChangeRequest,
@@ -197,6 +202,9 @@ _MIKROTIK_CONTROLLER_TIER_FEATURES = frozenset(
         "mikrotik.system.firmware.install",
         "mikrotik.system.package.uninstall",
         "mikrotik.system.backup.restore",
+        # A file of any name and content on the router (E546: staging asked for this,
+        # applying did not).
+        "mikrotik.system.backup.upload",
     }
 )
 
@@ -282,6 +290,8 @@ _CATASTROPHIC_FEATURE_PREFIXES = (
     "mikrotik.system.firmware.install",
     "mikrotik.system.package.uninstall",
     "mikrotik.system.backup.restore",
+    # A file of any name and content on the router, as when staging it (E546).
+    "mikrotik.system.backup.upload",
     # UniFi catastrophics — device-level destructive ops. Restart
     # cycles the AP/switch for 60-90s (effectively a single-device
     # outage); disable leaves it offline until manually re-enabled;
@@ -939,7 +949,7 @@ async def stage_vpn_change(
 ) -> Any:
     """Record a write intent. The change shows up in ``GET /changes`` and
     only touches the live controller if an operator later force-applies it
-    AND ``OMADA_READ_ONLY=false`` in the environment."""
+    while read-only mode is off."""
     if not feature.startswith("vpn."):
         from fastapi import HTTPException
 
@@ -1178,7 +1188,7 @@ async def discard_change(
 @router.post(
     "/changes/{change_id}/apply",
     response_model=PendingChangeResponse,
-    summary=("Apply a pending change — gated by OMADA_READ_ONLY + force flag"),
+    summary="Apply a pending change of any vendor (read-only mode off, force=true)",
 )
 async def apply_change(
     change_id: UUID,
@@ -1186,11 +1196,12 @@ async def apply_change(
     user: Annotated[CurrentUser, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
-    """Push a staged change to the live controller.
+    """Push a staged change, of any vendor, to the live controller or device.
 
-    Refused unless ``OMADA_READ_ONLY=false`` in the environment AND the
-    request body carries ``force=true``. Both must be set; the dual-gate
-    is intentional so a stray Apply click cannot mutate prod.
+    Refused while read-only mode is on, and without ``force=true`` in the
+    request body: a stray Apply click cannot change a device. Read-only mode
+    is the switch in Settings; ``ADAPTER_READ_ONLY=true`` in the environment
+    always wins, and ``force`` never lifts it.
 
     Permission check is dynamic: this single endpoint applies changes
     from every feature domain (vpn, firewall, system, network, ...),
@@ -1267,14 +1278,30 @@ async def apply_change(
         from app.services.hypervisor_operations import HypervisorOperationService
 
         applier = HypervisorOperationService(session, user).guard_applier(change, applier)
-    applied = await staging.apply_change(
+    # An OPNsense load or restart asks first when the firewall holds more than the change
+    # says (somebody's later save, a rule that cuts FreeSDN off).
+    ask = getattr(svc, "ask_first", None) if change.feature.startswith("opnsense.") else None
+    apply: Any = staging.apply_change
+    if change.feature == "pbx.extension.update":
+        from app.services.adapter_freepbx_extensions import (
+            FreePBXExtensionsService,
+            apply_and_keep,
+        )
+
+        # To its end, its record and FreeSDN's own copy, also when FreeSDN is stopped
+        # meanwhile: cut short it can leave the extension without its user (E587).
+        extensions = cast(FreePBXExtensionsService, svc)
+        apply = complete_before_stop(functools.partial(apply_and_keep, apply, extensions, change))
+    applied = await apply(
         change_id,
         force=body.force,
         confirmed=body.confirmed,
         applier=applier,
+        ask_first=functools.partial(ask, change) if ask is not None else None,
         actor_id=user.id,
     )
 
+    not_reloaded: str | None = None
     # A FreePBX config change just mutated the live PBX, so its synced view
     # is now stale. Refresh just that entity from the device so the operator
     # sees the change immediately (no manual re-sync). Best-effort: a refresh
@@ -1286,8 +1313,20 @@ async def apply_change(
         from app.modules.voip.service import VoIPService
 
         voip = VoIPService(session, organization_id=change.organization_id)
+
+        def _time_for_the_pbx() -> bool:
+            """Whether the request can ask the PBX once more: after a lost answer most of its
+            time is gone, and nginx would answer 504 for a change that was made (E587)."""
+            left = request_time_left()
+            return left is None or left >= 30
+
         try:
-            await voip.refresh_after_apply(change.controller_id, change.feature)
+            await voip.refresh_after_apply(
+                change.controller_id,
+                change.feature,
+                change.target_id,
+                ask_the_pbx=_time_for_the_pbx(),
+            )
         except Exception:
             _log.warning(
                 "post-apply synced-cache refresh failed for %s",
@@ -1300,23 +1339,35 @@ async def apply_change(
         # call-preserving, but we still skip it when calls are active as extra
         # caution and leave the "Apply Config" banner up. Best-effort: never
         # fails the apply that already succeeded.
-        if body.auto_reload:
+        if body.auto_reload and not _time_for_the_pbx():
+            not_reloaded = "the PBX answers slowly"
+        elif body.auto_reload:
             try:
+                # Raises for calls that could not be read: not an idle PBX (E187).
                 active = await voip.get_pbx_active_calls(change.controller_id)
                 if len(active) == 0:
                     await voip.reload_pbx_config(change.controller_id)
                     _log.info("auto-reload applied for %s", change.feature)
                 else:
+                    not_reloaded = f"{len(active)} call(s) are in progress"
                     _log.info(
                         "auto-reload skipped for %s: %d active call(s); banner left up",
                         change.feature,
                         len(active),
                     )
-            except Exception:
+            except Exception as exc:
+                not_reloaded = reply_text(getattr(exc, "detail", None) or exc) or "it failed"
                 _log.warning(
                     "auto-reload skipped for %s (reload/verify failed); banner left up",
                     change.feature,
                     exc_info=True,
                 )
 
-    return PendingChangeResponse.from_model(applied)
+    reply = PendingChangeResponse.from_model(applied)
+    if not_reloaded:
+        # Asked for and not done, and only the log knew (E187).
+        reply.auto_reload_note = (
+            f"The change is saved on the PBX but not in use yet: the reload did not run "
+            f"({not_reloaded}). Use Apply Config on the PBX page."
+        )
+    return reply

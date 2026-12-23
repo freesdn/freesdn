@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { useModuleNames } from '@/lib/moduleNames';
+import { useAuthStore } from '@/stores/authStore';
 import { useModuleStore, type ModuleManifest } from '@/stores/moduleStore';
 
 interface ModuleGuardProps {
@@ -75,6 +77,8 @@ function ModuleDisabledPage({
 }) {
   const navigate = useNavigate();
   const { t } = useTranslation('common');
+  const [named] = useModuleNames(module ? [module] : []);
+  const maySeeSettings = useAuthStore((s) => !s.user || s.hasPermission('settings:read'));
 
   return (
     <div className="flex items-center justify-center min-h-[60vh]">
@@ -89,10 +93,10 @@ function ModuleDisabledPage({
 
           {/* Title */}
           <div className="space-y-2">
-            <h2 className="text-xl font-semibold">{t('ModuleGuard.title')}</h2>
+            <h1 className="text-xl font-semibold">{t('ModuleGuard.title')}</h1>
             <p className="text-sm text-muted-foreground">
               {t('ModuleGuard.disabledMessage.before')}{' '}
-              <span className="font-medium text-foreground">{module?.name || moduleId}</span>{' '}
+              <span className="font-medium text-foreground">{named?.name || moduleId}</span>{' '}
               {t('ModuleGuard.disabledMessage.after')}
             </p>
             {module?.description && (
@@ -104,13 +108,12 @@ function ModuleDisabledPage({
 
           {/* Actions */}
           <div className="flex flex-col gap-2">
-            <Button asChild
-
-              className="w-full"
-            ><Link to="/settings/modules">
-              <Settings className="mr-2 h-4 w-4" />
-              {t('ModuleGuard.actions.goToSettings')}
-            </Link></Button>
+            {maySeeSettings && (
+              <Button asChild className="w-full"><Link to="/settings/modules">
+                <Settings className="mr-2 h-4 w-4" />
+                {t('ModuleGuard.actions.goToSettings')}
+              </Link></Button>
+            )}
             <Button
               variant="outline"
               onClick={() => navigate(-1)}

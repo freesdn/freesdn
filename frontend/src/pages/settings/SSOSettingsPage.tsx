@@ -5,7 +5,7 @@
  */
 
 import { distinctLabel } from '@/lib/distinctLabel';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useId } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ssoApi, type SSOProvider } from '@/lib/ssoApi';
@@ -21,7 +21,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import {
   Select,
@@ -31,6 +31,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {
+  AlertTriangle,
   Shield,
   Plus,
   Pencil,
@@ -58,9 +59,7 @@ interface FormData {
   client_id: string;
   client_secret: string;
   issuer_url: string;
-  authorization_endpoint: string;
-  token_endpoint: string;
-  userinfo_endpoint: string;
+  discovery_url: string;
   scopes: string;
   // SAML
   entity_id: string;
@@ -74,10 +73,21 @@ interface FormData {
   ldap_bind_password: string;
   ldap_user_filter: string;
   ldap_use_ssl: boolean;
+  ldap_ca_cert: string;
   // Behavior
   auto_create_users: boolean;
   default_role: string;
 }
+
+/** The filter the server uses when none is stored (`SSOProviderBase.ldap_user_search_filter`). */
+const DEFAULT_LDAP_FILTER = '(&(objectClass=user)(sAMAccountName={username}))';
+
+/** The server puts the sign-in name in place of `{username}`: without it, or with doubled braces, the search is wrong. */
+const ldapFilterOk = (filter: string) =>
+  !filter.trim() || (filter.includes('{username}') && !filter.includes('{{username}}'));
+
+/** An address without a scheme is ldap:// to the server (`_ldap_server`). */
+const isLdaps = (url: string) => /^\s*ldaps:\/\//i.test(url);
 
 const emptyForm: FormData = {
   name: '',
@@ -87,9 +97,7 @@ const emptyForm: FormData = {
   client_id: '',
   client_secret: '',
   issuer_url: '',
-  authorization_endpoint: '',
-  token_endpoint: '',
-  userinfo_endpoint: '',
+  discovery_url: '',
   scopes: 'openid profile email',
   entity_id: '',
   sso_url: '',
@@ -99,8 +107,9 @@ const emptyForm: FormData = {
   ldap_base_dn: '',
   ldap_bind_dn: '',
   ldap_bind_password: '',
-  ldap_user_filter: '(uid={{username}})',
+  ldap_user_filter: DEFAULT_LDAP_FILTER,
   ldap_use_ssl: true,
+  ldap_ca_cert: '',
   auto_create_users: true,
   default_role: 'viewer',
 };
@@ -133,6 +142,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
   const [view, setView] = useState<PageView>('list');
   const [providers, setProviders] = useState<SSOProvider[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ id: string; ok: boolean; msg: string } | null>(null);
@@ -145,12 +155,13 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
     try {
       const { data } = await ssoApi.listProviders();
       setProviders(data);
-    } catch {
-      setError(t('SSOSettingsPage.errors.loadFailed'));
+      setLoadError(null);
+    } catch (e: unknown) {
+      setLoadError(e ?? new Error());
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     loadProviders();
@@ -161,6 +172,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
 
   const openCreate = () => {
     setForm(emptyForm);
+    setError('');
     setEditId(null);
     setView('create');
   };
@@ -176,9 +188,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
       client_id: p.oidc_client_id || '',
       client_secret: '', // Never echoed from server
       issuer_url: p.oidc_issuer || '',
-      authorization_endpoint: '',
-      token_endpoint: '',
-      userinfo_endpoint: '',
+      discovery_url: p.oidc_discovery_url || '',
       scopes: p.oidc_scopes || '',
       entity_id: p.saml_entity_id || '',
       sso_url: p.saml_sso_url || '',
@@ -188,11 +198,13 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
       ldap_base_dn: p.ldap_base_dn || '',
       ldap_bind_dn: p.ldap_bind_dn || '',
       ldap_bind_password: '', // Never echoed
-      ldap_user_filter: p.ldap_user_search_filter || '(uid={{username}})',
+      ldap_user_filter: p.ldap_user_search_filter || '',
       ldap_use_ssl: p.ldap_use_tls ?? true,
+      ldap_ca_cert: '', // The reply does not say whether one is stored
       auto_create_users: p.jit_provisioning ?? true,
       default_role: p.default_role || 'viewer',
     });
+    setError('');
     setEditId(p.id);
     setView('edit');
   };
@@ -221,6 +233,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         payload.oidc_client_id = form.client_id;
         if (form.client_secret) payload.oidc_client_secret = form.client_secret;
         payload.oidc_issuer = form.issuer_url;
+        payload.oidc_discovery_url = form.discovery_url.trim() || null;
         payload.oidc_scopes = form.scopes || undefined;
       } else if (form.protocol === 'saml') {
         payload.saml_entity_id = form.entity_id;
@@ -232,8 +245,13 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
         payload.ldap_base_dn = form.ldap_base_dn;
         payload.ldap_bind_dn = form.ldap_bind_dn;
         if (form.ldap_bind_password) payload.ldap_bind_password = form.ldap_bind_password;
-        payload.ldap_user_search_filter = form.ldap_user_filter;
+        // Empty means the server's default; a provider that has none stored is left as it is.
+        const storedFilter = editId ? providers.find((p) => p.id === editId)?.ldap_user_search_filter : null;
+        const filter = form.ldap_user_filter.trim();
+        if (filter) payload.ldap_user_search_filter = filter;
+        else if (storedFilter) payload.ldap_user_search_filter = null;
         payload.ldap_use_tls = form.ldap_use_ssl;
+        if (form.ldap_ca_cert.trim()) payload.ldap_tls_ca_cert = form.ldap_ca_cert.trim();
       }
 
       if (editId) {
@@ -310,7 +328,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
           </>
         )}
         {embedded && (
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-lg font-semibold">{t('SSOSettingsPage.header.title')}</h3>
               <p className="text-sm text-muted-foreground">{t('SSOSettingsPage.header.subtitle')}</p>
@@ -340,6 +358,8 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
             <Skeleton className="h-16 w-full" />
             <Skeleton className="h-16 w-full" />
           </div>
+        ) : loadError ? (
+          <ErrorState message={getApiErrorMessage(loadError, t('SSOSettingsPage.errors.loadFailed'))} onRetry={loadProviders} variant="card" />
         ) : providers.length === 0 ? (
           <EmptyState
             icon={Shield}
@@ -480,6 +500,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               <Label>{t('SSOSettingsPage.fields.slug')}<RequiredMark /></Label>
               <Input required verbatim aria-required="true" aria-label={t('SSOSettingsPage.fields.slug')}
                 value={form.slug}
+                disabled={!!editId}
                 onChange={(e) => setField('slug', e.target.value)}
                 placeholder="company-azure-ad"
               />
@@ -488,7 +509,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label>{t('SSOSettingsPage.fields.protocol')}</Label>
+              <Label>{t('SSOSettingsPage.fields.protocol')}<RequiredMark /></Label>
               <Select
                 value={form.protocol}
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -503,7 +524,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
                   {/* SAML callback is not yet implemented (returns 501) - the XSW-safe
                       validator is still pending, so SAML is disabled to avoid offering a
                       login path that can't complete. OIDC + LDAP are fully working. */}
-                  <SelectItem value="saml" disabled>SAML 2.0 (coming soon)</SelectItem>
+                  <SelectItem value="saml" disabled>{t('SSOSettingsPage.saml.comingSoon')}</SelectItem>
                   <SelectItem value="ldap">LDAP / Active Directory</SelectItem>
                 </SelectContent>
               </Select>
@@ -531,9 +552,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               <Field label={t('SSOSettingsPage.oidc.clientSecret')} value={form.client_secret} onChange={(v) => setField('client_secret', v)} type="password" placeholder={editId ? t('SSOSettingsPage.placeholders.unchanged') : ''} />
               <Field required label={t('SSOSettingsPage.oidc.issuerUrl')} value={form.issuer_url} onChange={(v) => setField('issuer_url', v)} placeholder="https://accounts.google.com" />
               <Field label={t('SSOSettingsPage.oidc.scopes')} value={form.scopes} onChange={(v) => setField('scopes', v)} />
-              <Field label={t('SSOSettingsPage.oidc.authorizationEndpoint')} value={form.authorization_endpoint} onChange={(v) => setField('authorization_endpoint', v)} placeholder={t('SSOSettingsPage.placeholders.autoDiscoveredFromIssuer')} />
-              <Field label={t('SSOSettingsPage.oidc.tokenEndpoint')} value={form.token_endpoint} onChange={(v) => setField('token_endpoint', v)} placeholder={t('SSOSettingsPage.placeholders.autoDiscovered')} />
-              <Field label={t('SSOSettingsPage.oidc.userinfoEndpoint')} value={form.userinfo_endpoint} onChange={(v) => setField('userinfo_endpoint', v)} placeholder={t('SSOSettingsPage.placeholders.autoDiscovered')} />
+              <Field label={t('SSOSettingsPage.oidc.discoveryUrl')} value={form.discovery_url} onChange={(v) => setField('discovery_url', v)} placeholder="https://idp.example.com/.well-known/openid-configuration" hint={t('SSOSettingsPage.oidc.discoveryUrlHint')} />
             </div>
           </fieldset>
         )}
@@ -550,7 +569,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               <Field label={t('SSOSettingsPage.saml.sloUrl')} value={form.slo_url} onChange={(v) => setField('slo_url', v)} />
             </div>
             <div className="space-y-2">
-              <Label>{t('SSOSettingsPage.saml.certificate')}</Label>
+              <Label>{t('SSOSettingsPage.saml.certificate')}<RequiredMark /></Label>
               <Textarea spellCheck={false} aria-required="true" aria-label={t('SSOSettingsPage.saml.certificate')}
                 value={form.certificate}
                 onChange={(e) => setField('certificate', e.target.value)}
@@ -573,16 +592,46 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
               <Field required label={t('SSOSettingsPage.ldap.baseDn')} value={form.ldap_base_dn} onChange={(v) => setField('ldap_base_dn', v)} placeholder="dc=example,dc=com" />
               <Field required label={t('SSOSettingsPage.ldap.bindDn')} value={form.ldap_bind_dn} onChange={(v) => setField('ldap_bind_dn', v)} placeholder="cn=admin,dc=example,dc=com" />
               <Field label={t('SSOSettingsPage.ldap.bindPassword')} value={form.ldap_bind_password} onChange={(v) => setField('ldap_bind_password', v)} type="password" placeholder={editId ? t('SSOSettingsPage.placeholders.unchanged') : ''} />
-              <Field label={t('SSOSettingsPage.ldap.userFilter')} value={form.ldap_user_filter} onChange={(v) => setField('ldap_user_filter', v)} />
+              <Field label={t('SSOSettingsPage.ldap.userFilter')} value={form.ldap_user_filter} onChange={(v) => setField('ldap_user_filter', v)}
+                hint={t('SSOSettingsPage.ldap.userFilterHint')}
+                error={ldapFilterOk(form.ldap_user_filter) ? undefined : t('SSOSettingsPage.ldap.userFilterInvalid')} />
             </div>
-            <div className="flex items-center gap-2">
-              <Switch
-                aria-label={t('SSOSettingsPage.ldap.useSsl')}
-                checked={form.ldap_use_ssl}
-                onCheckedChange={(v) => setField('ldap_use_ssl', v)}
-              />
-              <Label>{t('SSOSettingsPage.ldap.useSsl')}</Label>
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Switch
+                  aria-label={t('SSOSettingsPage.ldap.useSsl')}
+                  checked={form.ldap_use_ssl}
+                  onCheckedChange={(v) => setField('ldap_use_ssl', v)}
+                />
+                <Label>{t('SSOSettingsPage.ldap.useSsl')}</Label>
+              </div>
+              {form.ldap_use_ssl ? (
+                <p className="text-xs text-muted-foreground">{t('SSOSettingsPage.ldap.useSslHint')}</p>
+              ) : form.ldap_url.trim() ? (
+                <p role="alert" className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+                  <span className="min-w-0 break-words">
+                    {t(isLdaps(form.ldap_url) ? 'SSOSettingsPage.ldap.certificateNotChecked' : 'SSOSettingsPage.ldap.notEncrypted')}
+                  </span>
+                </p>
+              ) : null}
             </div>
+            {form.ldap_use_ssl && (
+              <div className="space-y-2">
+                <Label>{t('SSOSettingsPage.ldap.caCert')}</Label>
+                <Textarea spellCheck={false} aria-label={t('SSOSettingsPage.ldap.caCert')}
+                  aria-describedby="ldap-ca-cert-hint"
+                  value={form.ldap_ca_cert}
+                  onChange={(e) => setField('ldap_ca_cert', e.target.value)}
+                  rows={5}
+                  className="font-mono text-xs"
+                  placeholder="-----BEGIN CERTIFICATE-----"
+                />
+                <p id="ldap-ca-cert-hint" className="text-xs text-muted-foreground">
+                  {t('SSOSettingsPage.ldap.caCertHint')}{editId ? ` ${t('SSOSettingsPage.ldap.caCertKept')}` : ''}
+                </p>
+              </div>
+            )}
           </fieldset>
         )}
 
@@ -626,7 +675,7 @@ export default function SSOSettingsPage({ embedded }: { embedded?: boolean } = {
           </Button>
           <Button
             onClick={handleSave}
-            disabled={saving || !form.name || !form.slug}
+            disabled={saving || !form.name || !form.slug || (form.protocol === 'ldap' && !ldapFilterOk(form.ldap_user_filter))}
           >
             {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
             {editId ? t('SSOSettingsPage.actions.updateProvider') : t('SSOSettingsPage.actions.createProvider')}
@@ -646,6 +695,8 @@ function Field({
   type = 'text',
   placeholder = '',
   required = false,
+  hint,
+  error,
 }: {
   label: string;
   value: string;
@@ -653,17 +704,27 @@ function Field({
   type?: string;
   placeholder?: string;
   required?: boolean;
+  hint?: string;
+  error?: string;
 }) {
+  const id = useId();
   return (
     <div className="space-y-2">
-      <Label>{label}</Label>
+      <Label>{label}{required && <RequiredMark />}</Label>
       <Input aria-label={label}
         aria-required={required || undefined}
+        aria-describedby={hint || error ? id : undefined}
+        aria-invalid={error ? true : undefined}
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
       />
+      {error ? (
+        <p id={id} role="alert" className="text-xs text-destructive">{error}</p>
+      ) : hint ? (
+        <p id={id} className="text-xs text-muted-foreground break-words">{hint}</p>
+      ) : null}
     </div>
   );
 }

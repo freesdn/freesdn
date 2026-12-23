@@ -58,6 +58,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -74,7 +75,7 @@ from app.core.site_access import (
     assert_can_probe_unsaved,
 )
 from app.core.url_secrets import reply_text
-from app.db import get_session
+from app.db import async_session_factory, get_session
 from app.db.session import get_logdb_session
 from app.models import Site
 from app.models.vpn import VPNConnectionRecord
@@ -277,6 +278,52 @@ async def _live_connect_status(manager: Any, record: "VPNConnectionRecord") -> s
         return "connected"
     live = await daemon_status(manager, record.vpn_type, record.id)
     return "connected" if live == "connected" else "connecting"
+
+
+async def _record_user_action(
+    session: AsyncSession, record: "VPNConnectionRecord", action: str
+) -> None:
+    """Write a connect or disconnect that the user asked for, and that the daemon
+    accepted, onto the connection's record.
+
+    HONEST STATUS: a successful "connect" REQUEST does not mean the tunnel is up (the
+    sidecar enacts openvpn asynchronously; netbird `up` can return 0 while still
+    NeedsLogin). Re-poll the live state and only record "connected" when the daemon
+    confirms it, otherwise "connecting".
+    """
+    from app.services.vpn_reconnect import VPNReconnectService
+
+    # The user acted: a drop the status sync alerted on is no longer pending,
+    # so its later "connected" is not announced as a restore, and the tunnel's
+    # last error belongs to the attempt before (the sync reads the new one).
+    stale = ("down_alert_at", "tunnel_reason")
+    if any(k in (record.extra_data or {}) for k in stale):
+        record.extra_data = {k: v for k, v in (record.extra_data or {}).items() if k not in stale}
+    if action == "connect":
+        live = await _live_connect_status(get_vpn_manager(), record)
+        record.status = live
+        record.connected_at = datetime.now(UTC) if live == "connected" else None
+    else:
+        # The user's choice: nothing retries it (see VPNReconnectService)
+        record.status = "disconnected"
+        record.connected_at = None
+    await VPNReconnectService(session).reset_reconnect_state(record.id)
+    await session.flush()
+
+
+async def _record_overlay_action(
+    session: AsyncSession, org_id: UUID | None, vpn_type: str, action: str
+) -> None:
+    """``_record_user_action`` for Tailscale or NetBird when no connection is named (the
+    Tailscale page, an applied Fabric change): one daemon serves every record of the type.
+
+    Without it the status sync read the user's own Disconnect as a drop: a false down
+    alert, and auto-reconnect brought the node back."""
+    if org_id is None:
+        return
+    for record in await svc.list_connections(session, organization_id=org_id):
+        if record.vpn_type == vpn_type:
+            await _record_user_action(session, record, action)
 
 
 def _org_id(user: Any) -> UUID:
@@ -682,7 +729,12 @@ async def update_connection(
     if hasattr(record, "updated_by"):
         record.updated_by = user.id
 
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        if "uq_vpn_connections_name_org" not in str(exc.orig):
+            raise
+        raise HTTPException(status_code=409, detail="Connection name already exists") from exc
 
     return VPNConnectionResponse(
         id=str(record.id),
@@ -835,30 +887,12 @@ async def connection_action(
         else:
             action_result = await manager.netbird.disconnect()
 
-    # Update status in DB. HONEST STATUS: a successful "connect" REQUEST does not
-    # mean the tunnel is up (the sidecar enacts openvpn asynchronously; netbird
-    # `up` can return 0 while still NeedsLogin). Re-poll the live state and only
-    # record "connected" when the daemon confirms it — otherwise "connecting".
     if action_result.get("success"):
-        # The user acted: a drop the status sync alerted on is no longer pending,
-        # so its later "connected" is not announced as a restore, and the tunnel's
-        # last error belongs to the attempt before (the sync reads the new one).
-        stale = ("down_alert_at", "tunnel_reason")
-        if any(k in (record.extra_data or {}) for k in stale):
-            record.extra_data = {
-                k: v for k, v in (record.extra_data or {}).items() if k not in stale
-            }
-        if data.action == "connect":
-            live = await _live_connect_status(manager, record)
-            record.status = live
-            record.connected_at = datetime.now(UTC) if live == "connected" else None
-        else:
-            record.status = "disconnected"
-        await session.flush()
+        await _record_user_action(session, record, data.action)
 
     return VPNConnectionActionResponse(
         success=action_result.get("success", False),
-        message=action_result.get("message", ""),
+        message=reply_text(action_result.get("message", "")),
         connection_id=str(connection_id),
     )
 
@@ -938,7 +972,7 @@ async def get_vpn_status_summary(
         "total_connections": row.total,
         "connected": row.connected,
         "disconnected": row.disconnected,
-        "error": row.errors,
+        "error": reply_text(row.errors),
         **live,
         "total_rx_bytes": int(row.total_rx or 0),
         "total_tx_bytes": int(row.total_tx or 0),
@@ -1140,7 +1174,8 @@ async def get_tailscale_setup_status(
     """Get comprehensive Tailscale agent setup status."""
     setup = get_tailscale_setup()
     result = await setup.get_setup_status()
-    return TailscaleSetupStatusResponse(**result)
+    exit_node = await setup.advertises_exit_node() if result["daemon_running"] else None
+    return TailscaleSetupStatusResponse(**result, advertise_exit_node=exit_node)
 
 
 @router.post("/tailscale/setup/start-daemon", response_model=TailscaleActionResponse)
@@ -1185,6 +1220,8 @@ async def tailscale_login_authkey(
         netfilter_mode=netfilter_mode,
         login_server=data.login_server,
     )
+    if result.get("success"):
+        await _record_overlay_action(session, _org_id(user), "tailscale", "connect")
     if netfilter_mode == "off" and result.get("message"):
         result["message"] += " (NetBird coexistence: Tailscale started with --netfilter-mode=off)"
     return TailscaleLoginResponse(**result)
@@ -1204,13 +1241,27 @@ async def tailscale_login_interactive(
     """
     assert_can_change_org_wide(user)
     setup = get_tailscale_setup()
-    netfilter_mode = await _resolve_tailscale_netfilter_mode(session, _org_id(user))
+    org_id = _org_id(user)
+    netfilter_mode = await _resolve_tailscale_netfilter_mode(session, org_id)
+
+    async def _logged_in() -> None:
+        # This request is long over: a session of its own.
+        async with async_session_factory() as own:
+            await _record_overlay_action(own, org_id, "tailscale", "connect")
+            await own.commit()
+
     result = await setup.login_interactive(
         hostname=data.hostname,
         accept_routes=data.accept_routes,
         netfilter_mode=netfilter_mode,
         login_server=data.login_server,
+        on_login=_logged_in,
     )
+    # With a URL the node is still logged out. Recorded as connecting now, the status
+    # sync read that as a drop: ten failed reconnects and a critical alert while the
+    # user was still in the browser.
+    if result.get("success") and result.get("state") == "connected":
+        await _record_overlay_action(session, org_id, "tailscale", "connect")
     return TailscaleLoginResponse(**result)
 
 
@@ -1229,18 +1280,22 @@ async def configure_tailscale(
         accept_dns=data.accept_dns,
         advertise_exit_node=data.advertise_exit_node,
         shields_up=data.shields_up,
+        confirm_exit_node_off=data.confirm_exit_node_off,
     )
     return TailscaleActionResponse(**result)
 
 
 @router.post("/tailscale/setup/disconnect", response_model=TailscaleActionResponse)
 async def disconnect_tailscale(
+    session: AsyncSession = Depends(get_session),
     user: CurrentUser = Depends(require_permissions("vpn:write")),
 ) -> Any:
     """Disconnect Tailscale (keeps auth -- can reconnect without re-login)."""
     assert_can_change_org_wide(user)
     setup = get_tailscale_setup()
     result = await setup.disconnect()
+    if result.get("success"):
+        await _record_overlay_action(session, user.organization_id, "tailscale", "disconnect")
     return TailscaleActionResponse(**result)
 
 
@@ -1256,17 +1311,22 @@ async def reconnect_tailscale(
     # netfilter mode and apply it on top (a NetBird link may postdate the login).
     netfilter_mode = await _resolve_tailscale_netfilter_mode(session, _org_id(user))
     result = await setup.reconnect(netfilter_mode=netfilter_mode)
+    if result.get("success"):
+        await _record_overlay_action(session, _org_id(user), "tailscale", "connect")
     return TailscaleActionResponse(**result)
 
 
 @router.post("/tailscale/setup/logout", response_model=TailscaleActionResponse)
 async def logout_tailscale(
+    session: AsyncSession = Depends(get_session),
     user: CurrentUser = Depends(require_permissions("vpn:write")),
 ) -> Any:
     """Fully deauthorize and remove this node from the Tailscale network."""
     assert_can_change_org_wide(user)
     setup = get_tailscale_setup()
     result = await setup.logout()
+    if result.get("success"):
+        await _record_overlay_action(session, user.organization_id, "tailscale", "disconnect")
     return TailscaleActionResponse(**result)
 
 
@@ -1447,7 +1507,11 @@ async def test_site_vpn(
     session: AsyncSession = Depends(get_session),
     user: CurrentUser = Depends(require_permissions("vpn:read")),
 ) -> Any:
-    """Test VPN connectivity for a site."""
+    """Test VPN connectivity for a site.
+
+    ``checked`` is false when there was nothing to look at: ``vpn_connected`` then says
+    nothing about the tunnel, and ``error`` says why and what to do about it.
+    """
     await _verify_site_org(session, site_id, user)
     config = await svc.get_site_config(session, site_id)
     if not config:
@@ -1456,29 +1520,39 @@ async def test_site_vpn(
     result: dict[str, Any] = {
         "site_id": str(site_id),
         "vpn_type": config.vpn_type,
+        "checked": True,
         "vpn_connected": False,
         "latency_ms": None,
+        "error": None,
     }
 
     manager = get_vpn_manager()
 
     from app.core.security_utils import is_ssrf_blocked_ip
+    from app.services.vpn_preflight import (
+        VPNPreflightService,
+        not_checked_reason,
+        site_health_address,
+    )
 
+    probed = False
+    address = site_health_address(config)
+    if not address:
+        # Nothing to ping: the tunnel's own state, when it can be seen from here
+        connected, latency = await VPNPreflightService(session)._check_provider_status(config)
+        probed = connected is not None
+        result["vpn_connected"] = bool(connected)
+        result["latency_ms"] = latency
     # An address no far side has is not pinged: its answer would say what the server
     # reaches (``app.tasks.vpn._health_target``).
-    if config.health_check_ip and not is_ssrf_blocked_ip(config.health_check_ip):
-        if config.vpn_type in ("tailscale", "generic"):
-            conn_result = await manager.tailscale.check_connectivity(config.health_check_ip)
+    elif not is_ssrf_blocked_ip(address):
+        probed = True
+        if config.vpn_type == "tailscale":
+            conn_result = await manager.tailscale.check_connectivity(address)
             result["vpn_connected"] = conn_result.get("reachable", False)
             result["latency_ms"] = conn_result.get("latency_ms")
         elif config.vpn_type == "netbird":
-            latency = await manager.netbird.ping(config.health_check_ip)
-            result["vpn_connected"] = latency is not None
-            result["latency_ms"] = latency
-        elif config.vpn_type == "openvpn":
-            # A plain ping across the tunnel: `tailscale ping` (used here) knows only
-            # tailnet devices, so an OpenVPN site always tested "disconnected".
-            latency = await icmp_ping(config.health_check_ip)
+            latency = await manager.netbird.ping(address)
             result["vpn_connected"] = latency is not None
             result["latency_ms"] = latency
         elif config.vpn_type == "wireguard" and config.wireguard_interface:
@@ -1488,15 +1562,29 @@ async def test_site_vpn(
             wg_health = await manager.wireguard.check_tunnel_health(
                 config.wireguard_interface,
             )
-            latency = await icmp_ping(config.health_check_ip)
+            latency = await icmp_ping(address)
             result["vpn_connected"] = bool(wg_health.get("healthy")) and latency is not None
             result["latency_ms"] = latency
+        else:
+            # A plain ping across the tunnel: `tailscale ping` (used here) knows only
+            # tailnet devices, so an OpenVPN site always tested "disconnected".
+            latency = await icmp_ping(address)
+            result["vpn_connected"] = latency is not None
+            result["latency_ms"] = latency
 
-    # Update status
-    new_status = "connected" if result["vpn_connected"] else "disconnected"
-    config.status = new_status
-    config.last_health_check = datetime.now(UTC)
-    await session.flush()
+    # Update status. A tunnel that was not probed is not known to be down.
+    if probed:
+        config.status = "connected" if result["vpn_connected"] else "disconnected"
+        config.last_health_check = datetime.now(UTC)
+        await session.flush()
+    else:
+        result["checked"] = False
+        result["error"] = (
+            f"Not checked: no device can have the health check IP {address}. Set it to an "
+            "address behind the tunnel."
+            if address
+            else not_checked_reason(config)
+        )
 
     return result
 
@@ -1728,7 +1816,7 @@ async def discover_brain_vpn_servers(
         svc_brain = BrainVPNService(session)
         return await svc_brain.discover_vpn_servers(controller_id, _org_id(current_user))
     except ValueError as exc:
-        raise HTTPException(400, detail=reply_text(str(exc)))
+        raise HTTPException(400, detail=reply_text(exc))
     except Exception:
         raise HTTPException(500, detail="Failed to discover VPN servers on brain")
 
@@ -1770,7 +1858,7 @@ async def import_brain_vpn(
             "remote_subnets": config.remote_subnets,
         }
     except ValueError as exc:
-        raise HTTPException(400, detail=reply_text(str(exc)))
+        raise HTTPException(400, detail=reply_text(exc))
     except Exception:
         raise HTTPException(500, detail="Failed to import VPN config from brain")
 
@@ -1801,7 +1889,7 @@ async def sync_brain_subnets(
             **result,
         }
     except ValueError as exc:
-        raise HTTPException(400, detail=reply_text(str(exc)))
+        raise HTTPException(400, detail=reply_text(exc))
     except Exception:
         raise HTTPException(500, detail="Failed to sync subnets from brain")
 
@@ -1843,7 +1931,7 @@ async def import_openvpn_config(
             "port": config.vpn_port,
         }
     except ValueError as exc:
-        raise HTTPException(400, detail=reply_text(str(exc)))
+        raise HTTPException(400, detail=reply_text(exc))
     except Exception:
         raise HTTPException(500, detail="Failed to import OpenVPN config")
 
@@ -1865,7 +1953,8 @@ async def get_health_history(
     logdb: AsyncSession = Depends(get_logdb_session),
     current_user: CurrentUser = Depends(require_permissions("vpn:read")),
 ) -> Any:
-    """Return time-series health data for a VPN connection."""
+    """Return time-series health data for a VPN connection, newest first: every check of
+    the period, or when there are more than ``limit``, that many spread evenly over it."""
     org_id = _org_id(current_user)
     # Verify connection belongs to user's org
     result = await session.execute(
@@ -2366,10 +2455,14 @@ async def update_health_config(
 
     org_id = _org_id(current_user)
     result = await session.execute(
-        select(SiteVPNConfiguration).where(
+        select(SiteVPNConfiguration)
+        .where(
             SiteVPNConfiguration.site_id == site_id,
             SiteVPNConfiguration.organization_id == org_id,
         )
+        # A site can have more than one: the same as PersistentVPNService.get_site_config
+        .order_by(SiteVPNConfiguration.is_primary.desc(), SiteVPNConfiguration.created_at.asc())
+        .limit(1)
     )
     config = result.scalar_one_or_none()
     if not config:
@@ -2540,9 +2633,11 @@ async def vpn_dashboard(
     try:
         site_stats = (
             await session.execute(
+                # Sites, not configs: a site may have several, and one that is up
+                # reaches it.
                 select(
-                    func.count().label("total"),
-                    func.count()
+                    func.count(SiteVPNConfiguration.site_id.distinct()).label("total"),
+                    func.count(SiteVPNConfiguration.site_id.distinct())
                     .filter(SiteVPNConfiguration.status == "connected")
                     .label("healthy"),
                 )
@@ -2818,6 +2913,12 @@ async def generate_tunnel_keys(
 async def push_tunnel_config(
     tunnel_id: UUID,
     side: str,
+    confirmed: bool = Query(
+        False,
+        description="The answer to the 409 of type confirmation_required: the push may cut "
+        "FreeSDN off from a router it reaches through the tunnel (MikroTik) and is made all "
+        "the same.",
+    ),
     session: AsyncSession = Depends(get_session),
     current_user: CurrentUser = Depends(require_permissions("vpn:write")),
 ) -> Any:
@@ -2831,4 +2932,5 @@ async def push_tunnel_config(
         tunnel_id=tunnel_id,
         org_id=_org_id(current_user),
         side=side,
+        confirmed=confirmed,
     )

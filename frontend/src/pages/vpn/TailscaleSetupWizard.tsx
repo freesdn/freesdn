@@ -29,11 +29,13 @@ import {
   Lock,
   Info,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -47,7 +49,7 @@ import {
   type TailscaleAuthKeyLogin,
   type TailscaleConfigureRequest,
 } from '@/lib/api';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { NewTabHint } from '@/components/ui/new-tab-hint';
 
 // ─── State Visual Mapping ────────────────────────────────────────────────────
@@ -105,6 +107,10 @@ const buildStateConfig = (
     description: t('TailscaleSetupWizard.states.error.description'),
   },
 });
+
+/** What the server adds to its fixed reply: which settings the login kept, and which it could not keep. */
+const loginRemark = (message: string | undefined, fixed: string) =>
+  message?.startsWith(fixed) ? message.slice(fixed.length).trim() : '';
 
 // ─── Setup Status Banner ─────────────────────────────────────────────────────
 
@@ -211,8 +217,8 @@ function ConnectedInfoPanel({ status }: { status: TailscaleSetupStatus }) {
 
           {/* Peer Count */}
           <div className="space-y-1">
-            <span className="text-xs text-muted-foreground uppercase tracking-wide">{t('TailscaleSetupWizard.nodeInfo.peers')}</span>
-            <span className="text-sm font-medium">{t('TailscaleSetupWizard.nodeInfo.peerCount', { count: status.peer_count ?? 0 })}</span>
+            <span className="block text-xs text-muted-foreground uppercase tracking-wide">{t('TailscaleSetupWizard.nodeInfo.peers')}</span>
+            <span className="block text-sm font-medium">{t('TailscaleSetupWizard.nodeInfo.peerCount', { count: status.peer_count ?? 0 })}</span>
           </div>
 
           {/* Additional IPs */}
@@ -233,11 +239,16 @@ function ConnectedInfoPanel({ status }: { status: TailscaleSetupStatus }) {
 function AuthKeyLoginForm({
   onLogin,
   isLoading,
+  offKeeps,
 }: {
   onLogin: (data: TailscaleAuthKeyLogin) => void;
   isLoading: boolean;
+  /** The server keeps what the node has where a switch is off (since it reports `advertise_exit_node`). */
+  offKeeps: boolean;
 }) {
   const { t } = useTranslation('vpn');
+  // The server's own rule for every change here (vpn.py).
+  const mayWrite = useMayWrite('vpn:write');
   const [authKey, setAuthKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [hostname, setHostname] = useState('freesdn-controller');
@@ -382,12 +393,13 @@ function AuthKeyLoginForm({
               </div>
               <Switch aria-label={t('TailscaleSetupWizard.options.shieldsUp.label')} checked={shieldsUp} onCheckedChange={setShieldsUp} />
             </div>
+            {offKeeps && <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.authKeyForm.offKeepsNote')}</p>}
           </motion.div>
         )}
       </AnimatePresence>
 
       {/* Submit */}
-      <Button type="submit" className="w-full" disabled={!authKey.trim() || isLoading || controlServerProblem(loginServer)}>
+      <Button type="submit" className="w-full" disabled={!mayWrite || !authKey.trim() || isLoading || controlServerProblem(loginServer)}>
         {isLoading ? (
           <>
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -408,15 +420,20 @@ function AuthKeyLoginForm({
 
 function InteractiveLoginPanel({
   loginUrl,
+  remark,
   onStartLogin,
   isLoading,
 }: {
   loginUrl?: string;
+  /** What the server said about the node's settings when it gave the link. */
+  remark?: string;
   onStartLogin: (login: { hostname?: string; login_server?: string }) => void;
   isLoading: boolean;
 }) {
   const { toast } = useToast();
   const { t } = useTranslation('vpn');
+  // The server's own rule for every change here (vpn.py).
+  const mayWrite = useMayWrite('vpn:write');
   const [hostname, setHostname] = useState('freesdn-controller');
   const [loginServer, setLoginServer] = useState('');
 
@@ -449,7 +466,7 @@ function InteractiveLoginPanel({
         <Button
           onClick={() => onStartLogin({ hostname: hostname.trim() || undefined, login_server: controlServerValue(loginServer) })}
           className="w-full"
-          disabled={isLoading || controlServerProblem(loginServer)}
+          disabled={!mayWrite || isLoading || controlServerProblem(loginServer)}
         >
           {isLoading ? (
             <>
@@ -469,6 +486,7 @@ function InteractiveLoginPanel({
             <Info className="h-4 w-4" />
             <AlertDescription>
               {t('TailscaleSetupWizard.interactive.openUrlInstruction')}
+              {remark && <p className="mt-1 break-words">{remark}</p>}
             </AlertDescription>
           </Alert>
 
@@ -524,6 +542,44 @@ function ControlServerField({ id, value, onChange }: { id: string; value: string
 
 // ─── Configure Panel (for connected state) ───────────────────────────────────
 
+type SettingChoice = 'keep' | 'on' | 'off';
+
+/** One on/off setting: it stays as it is unless one is chosen. The server reports the current value of few of them. */
+function SettingChoiceRow({
+  label,
+  description,
+  note,
+  value,
+  onChange,
+  canTurnOff = true,
+}: {
+  label: string;
+  description: string;
+  note?: string;
+  value: SettingChoice;
+  onChange: (value: SettingChoice) => void;
+  canTurnOff?: boolean;
+}) {
+  const { t } = useTranslation('vpn');
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+      <div className="min-w-0 flex-1 basis-48 space-y-0.5">
+        <Label className="text-sm">{label}</Label>
+        <p className="text-xs text-muted-foreground">{description}</p>
+        {note && <p className="break-words text-xs text-muted-foreground">{note}</p>}
+      </div>
+      <Select value={value} onValueChange={(v) => onChange(v as SettingChoice)}>
+        <SelectTrigger aria-label={label} className="w-40"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="keep">{t('TailscaleSetupWizard.configure.noChange')}</SelectItem>
+          <SelectItem value="on">{t('TailscaleSetupWizard.configure.turnOn')}</SelectItem>
+          {canTurnOff && <SelectItem value="off">{t('TailscaleSetupWizard.configure.turnOff')}</SelectItem>}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
 function ConfigurePanel({
   status,
   onConfigure,
@@ -534,23 +590,48 @@ function ConfigurePanel({
   isLoading: boolean;
 }) {
   const { t } = useTranslation('vpn');
+  // The server's own rule for every change here (vpn.py).
+  const mayWrite = useMayWrite('vpn:write');
+  const confirmAction = useConfirm();
+  // A server that does not report the exit node drops advertise_exit_node=false, so it offers no "Turn off".
+  const exitNode = status.advertise_exit_node;
+  // The status reply has the hostname, on newer servers the exit node, and none of the other settings. The form used
+  // to show fixed defaults for them and send them all, so renaming the node also turned Shields Up off. Only a setting
+  // chosen here is sent.
   const [hostname, setHostname] = useState(status.hostname || '');
-  const [acceptRoutes, setAcceptRoutes] = useState(true);
+  const [acceptRoutes, setAcceptRoutes] = useState<SettingChoice>('keep');
+  const [routesChoice, setRoutesChoice] = useState<'keep' | 'set' | 'none'>('keep');
   const [advertiseRoutes, setAdvertiseRoutes] = useState('');
-  const [acceptDns, setAcceptDns] = useState(true);
-  const [advertiseExitNode, setAdvertiseExitNode] = useState(false);
-  const [shieldsUp, setShieldsUp] = useState(false);
+  const [acceptDns, setAcceptDns] = useState<SettingChoice>('keep');
+  const [advertiseExitNode, setAdvertiseExitNode] = useState<SettingChoice>('keep');
+  const [shieldsUp, setShieldsUp] = useState<SettingChoice>('keep');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const routes = advertiseRoutes.split(',').map((r) => r.trim()).filter(Boolean);
+  const changes: TailscaleConfigureRequest = {};
+  if (hostname.trim() && hostname.trim() !== (status.hostname || '')) changes.hostname = hostname.trim();
+  if (acceptRoutes !== 'keep') changes.accept_routes = acceptRoutes === 'on';
+  if (routesChoice === 'none') changes.advertise_routes = [];
+  if (routesChoice === 'set' && routes.length > 0) changes.advertise_routes = routes;
+  if (acceptDns !== 'keep') changes.accept_dns = acceptDns === 'on';
+  if (advertiseExitNode !== 'keep') changes.advertise_exit_node = advertiseExitNode === 'on';
+  if (advertiseExitNode === 'off') changes.confirm_exit_node_off = true;
+  if (shieldsUp !== 'keep') changes.shields_up = shieldsUp === 'on';
+  const nothingToSend = Object.keys(changes).length === 0;
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onConfigure({
-      hostname: hostname.trim() || undefined,
-      accept_routes: acceptRoutes,
-      advertise_routes: advertiseRoutes ? advertiseRoutes.split(',').map(r => r.trim()).filter(Boolean) : undefined,
-      accept_dns: acceptDns,
-      advertise_exit_node: advertiseExitNode,
-      shields_up: shieldsUp,
-    });
+    if (nothingToSend) return;
+    // Asked first, because other devices may send their internet traffic through this node.
+    if (changes.confirm_exit_node_off) {
+      const ok = await confirmAction({
+        title: t('TailscaleSetupWizard.confirm.exitNodeOff'),
+        description: t('TailscaleSetupWizard.confirm.exitNodeOffBody'),
+        confirmLabel: t('TailscaleSetupWizard.configure.turnOff'),
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    onConfigure(changes);
   };
 
   return (
@@ -564,6 +645,9 @@ function ConfigurePanel({
       </CardHeader>
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            {exitNode === undefined ? t('TailscaleSetupWizard.configure.unknownNote') : t('TailscaleSetupWizard.configure.onlyChangesNote')}
+          </p>
           <div className="space-y-2">
             <Label>{t('TailscaleSetupWizard.fields.hostname')}</Label>
             <Input aria-label={t('TailscaleSetupWizard.fields.hostname')}
@@ -574,49 +658,71 @@ function ConfigurePanel({
             />
           </div>
 
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div className="space-y-0.5">
-              <Label className="text-sm">{t('TailscaleSetupWizard.options.acceptRoutes.label')}</Label>
-              <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.acceptRoutes.description')}</p>
+          <SettingChoiceRow
+            label={t('TailscaleSetupWizard.options.acceptRoutes.label')}
+            description={t('TailscaleSetupWizard.options.acceptRoutes.description')}
+            value={acceptRoutes}
+            onChange={setAcceptRoutes}
+          />
+
+          <div className="space-y-3 rounded-lg border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 basis-48 space-y-0.5">
+                <Label className="text-sm">{t('TailscaleSetupWizard.options.advertiseRoutes.label')}</Label>
+                <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.advertiseRoutes.description')}</p>
+              </div>
+              <Select value={routesChoice} onValueChange={(v) => setRoutesChoice(v as 'keep' | 'set' | 'none')}>
+                <SelectTrigger aria-label={t('TailscaleSetupWizard.options.advertiseRoutes.label')} className="w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="keep">{t('TailscaleSetupWizard.configure.noChange')}</SelectItem>
+                  <SelectItem value="set">{t('TailscaleSetupWizard.configure.setRoutes')}</SelectItem>
+                  <SelectItem value="none">{t('TailscaleSetupWizard.configure.stopRoutes')}</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
-            <Switch aria-label={t('TailscaleSetupWizard.options.acceptRoutes.label')} checked={acceptRoutes} onCheckedChange={setAcceptRoutes} />
+            {routesChoice === 'set' && (
+              <div className="space-y-1">
+                <Input verbatim aria-label={t('TailscaleSetupWizard.configure.routesToAdvertise')}
+                  value={advertiseRoutes}
+                  onChange={(e) => setAdvertiseRoutes(e.target.value)}
+                  className="font-mono text-sm"
+                  placeholder="10.0.0.0/24, 192.168.1.0/24"
+                />
+                <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.configure.setRoutesHelp')}</p>
+              </div>
+            )}
           </div>
 
-          <div className="space-y-2">
-            <Label>{t('TailscaleSetupWizard.options.advertiseRoutes.label')}</Label>
-            <Input verbatim aria-label={t('TailscaleSetupWizard.options.advertiseRoutes.label')}
-              value={advertiseRoutes}
-              onChange={(e) => setAdvertiseRoutes(e.target.value)}
-              className="font-mono text-sm"
-              placeholder="10.0.0.0/24, 192.168.1.0/24"
-            />
-          </div>
+          <SettingChoiceRow
+            label={t('TailscaleSetupWizard.options.acceptDns.label')}
+            description={t('TailscaleSetupWizard.options.acceptDns.description')}
+            value={acceptDns}
+            onChange={setAcceptDns}
+          />
 
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div className="space-y-0.5">
-              <Label className="text-sm">{t('TailscaleSetupWizard.options.acceptDns.label')}</Label>
-              <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.acceptDns.description')}</p>
-            </div>
-            <Switch aria-label={t('TailscaleSetupWizard.options.acceptDns.label')} checked={acceptDns} onCheckedChange={setAcceptDns} />
-          </div>
+          <SettingChoiceRow
+            label={t('TailscaleSetupWizard.options.exitNode.label')}
+            description={t('TailscaleSetupWizard.options.exitNode.description')}
+            note={exitNode === undefined
+              ? t('TailscaleSetupWizard.configure.exitNodeOffNote')
+              : exitNode === null
+                ? t('TailscaleSetupWizard.configure.exitNodeUnknown')
+                : exitNode
+                  ? t('TailscaleSetupWizard.configure.exitNodeOn')
+                  : t('TailscaleSetupWizard.configure.exitNodeOff')}
+            value={advertiseExitNode}
+            onChange={setAdvertiseExitNode}
+            canTurnOff={exitNode === true || exitNode === null}
+          />
 
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div className="space-y-0.5">
-              <Label className="text-sm">{t('TailscaleSetupWizard.options.exitNode.label')}</Label>
-              <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.exitNode.description')}</p>
-            </div>
-            <Switch aria-label={t('TailscaleSetupWizard.options.exitNode.label')} checked={advertiseExitNode} onCheckedChange={setAdvertiseExitNode} />
-          </div>
+          <SettingChoiceRow
+            label={t('TailscaleSetupWizard.options.shieldsUp.label')}
+            description={t('TailscaleSetupWizard.options.shieldsUp.description')}
+            value={shieldsUp}
+            onChange={setShieldsUp}
+          />
 
-          <div className="flex items-center justify-between rounded-lg border p-3">
-            <div className="space-y-0.5">
-              <Label className="text-sm">{t('TailscaleSetupWizard.options.shieldsUp.label')}</Label>
-              <p className="text-xs text-muted-foreground">{t('TailscaleSetupWizard.options.shieldsUp.description')}</p>
-            </div>
-            <Switch aria-label={t('TailscaleSetupWizard.options.shieldsUp.label')} checked={shieldsUp} onCheckedChange={setShieldsUp} />
-          </div>
-
-          <Button type="submit" disabled={isLoading} className="w-full">
+          <Button type="submit" disabled={!mayWrite || isLoading || nothingToSend || (routesChoice === 'set' && routes.length === 0)} className="w-full">
             {isLoading ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -642,14 +748,20 @@ export default function TailscaleSetupWizard() {
   const { toast } = useToast();
   const confirmAction = useConfirm();
   const { t } = useTranslation('vpn');
+  // The server's own rule for every change here (vpn.py).
+  const mayWrite = useMayWrite('vpn:write');
   const [loginUrl, setLoginUrl] = useState<string | undefined>();
+  const [remark, setRemark] = useState('');
   const [authMethod, setAuthMethod] = useState<'authkey' | 'browser'>('authkey');
+  // Counts applied configurations: the form starts again at "No change" after each.
+  const [configRound, setConfigRound] = useState(0);
 
   // ── Query: Tailscale setup status (polls every 5s) ──
   const {
     data: setupStatus,
     isLoading: statusLoading,
     isError: statusError,
+    error: statusErrorValue,
     refetch: refetchStatus,
   } = useQuery({
     queryKey: ['tailscaleSetupStatus'],
@@ -669,7 +781,7 @@ export default function TailscaleSetupWizard() {
   const startDaemonMutation = useMutation({
     mutationFn: async () => (await vpnApi.tailscale.setup.startDaemon()).data,
     onSuccess: (data) => {
-      toast({ title: data.success ? t('TailscaleSetupWizard.toast.daemonStarted') : t('TailscaleSetupWizard.toast.warning'), description: data.message });
+      toast({ title: data.success ? t('TailscaleSetupWizard.toast.daemonStarted') : t('TailscaleSetupWizard.toast.startDaemonFailed'), description: data.message, variant: data.success ? undefined : 'destructive' });
       refetchStatus();
     },
     onError: (err: any) => {
@@ -681,7 +793,9 @@ export default function TailscaleSetupWizard() {
     mutationFn: async (data: TailscaleAuthKeyLogin) => (await vpnApi.tailscale.setup.loginAuthKey(data)).data,
     onSuccess: (data) => {
       if (data.success) {
-        toast({ title: t('TailscaleSetupWizard.toast.connected'), description: t('TailscaleSetupWizard.toast.joinedTailnet', { hostname: data.hostname || 'freesdn-controller' }) });
+        const joined = t('TailscaleSetupWizard.toast.joinedTailnet', { hostname: data.hostname || 'freesdn-controller' });
+        const extra = loginRemark(data.message, 'Tailscale connected successfully.');
+        toast({ title: t('TailscaleSetupWizard.toast.connected'), description: extra ? `${joined} ${extra}` : joined });
         queryClient.invalidateQueries({ queryKey: ['tailscaleStatus'] });
       } else {
         toast({ title: t('TailscaleSetupWizard.toast.loginFailed'), description: data.message, variant: 'destructive' });
@@ -699,9 +813,12 @@ export default function TailscaleSetupWizard() {
     onSuccess: (data) => {
       if (data.login_url) {
         setLoginUrl(data.login_url);
+        setRemark(loginRemark(data.message, 'Open this URL in your browser to authorize this device.'));
         toast({ title: t('TailscaleSetupWizard.toast.loginUrlReady'), description: t('TailscaleSetupWizard.toast.loginUrlReadyDescription') });
       } else if (data.success) {
         toast({ title: t('TailscaleSetupWizard.toast.connected'), description: data.message });
+      } else {
+        toast({ title: t('TailscaleSetupWizard.toast.interactiveLoginFailed'), description: data.message, variant: 'destructive' });
       }
       refetchStatus();
     },
@@ -713,7 +830,8 @@ export default function TailscaleSetupWizard() {
   const configureMutation = useMutation({
     mutationFn: async (data: TailscaleConfigureRequest) => (await vpnApi.tailscale.setup.configure(data)).data,
     onSuccess: (data) => {
-      toast({ title: data.success ? t('TailscaleSetupWizard.toast.configured') : t('TailscaleSetupWizard.toast.warning'), description: data.message });
+      if (data.success) setConfigRound((n) => n + 1);
+      toast({ title: data.success ? t('TailscaleSetupWizard.toast.configured') : t('TailscaleSetupWizard.toast.configureFailed'), description: data.message, variant: data.success ? undefined : 'destructive' });
       refetchStatus();
       queryClient.invalidateQueries({ queryKey: ['tailscaleStatus'] });
     },
@@ -725,7 +843,8 @@ export default function TailscaleSetupWizard() {
   const disconnectMutation = useMutation({
     mutationFn: async () => (await vpnApi.tailscale.setup.disconnect()).data,
     onSuccess: (data) => {
-      toast({ title: t('TailscaleSetupWizard.toast.disconnected'), description: data.message });
+      // The route answers 200 with success:false when the command failed: the node is still connected then.
+      toast({ title: data.success ? t('TailscaleSetupWizard.toast.disconnected') : t('TailscaleSetupWizard.toast.disconnectFailed'), description: data.message, variant: data.success ? undefined : 'destructive' });
       refetchStatus();
       queryClient.invalidateQueries({ queryKey: ['tailscaleStatus'] });
     },
@@ -737,7 +856,7 @@ export default function TailscaleSetupWizard() {
   const reconnectMutation = useMutation({
     mutationFn: async () => (await vpnApi.tailscale.setup.reconnect()).data,
     onSuccess: (data) => {
-      toast({ title: data.success ? t('TailscaleSetupWizard.toast.reconnected') : t('TailscaleSetupWizard.toast.warning'), description: data.message });
+      toast({ title: data.success ? t('TailscaleSetupWizard.toast.reconnected') : t('TailscaleSetupWizard.toast.reconnectFailed'), description: data.message, variant: data.success ? undefined : 'destructive' });
       refetchStatus();
       queryClient.invalidateQueries({ queryKey: ['tailscaleStatus'] });
     },
@@ -749,8 +868,8 @@ export default function TailscaleSetupWizard() {
   const logoutMutation = useMutation({
     mutationFn: async () => (await vpnApi.tailscale.setup.logout()).data,
     onSuccess: (data) => {
-      toast({ title: t('TailscaleSetupWizard.toast.loggedOut'), description: data.message });
-      setLoginUrl(undefined);
+      toast({ title: data.success ? t('TailscaleSetupWizard.toast.loggedOut') : t('TailscaleSetupWizard.toast.logoutFailed'), description: data.message, variant: data.success ? undefined : 'destructive' });
+      if (data.success) setLoginUrl(undefined);
       refetchStatus();
       queryClient.invalidateQueries({ queryKey: ['tailscaleStatus'] });
     },
@@ -774,16 +893,19 @@ export default function TailscaleSetupWizard() {
   }
 
   if (statusError || !setupStatus) {
+    const forbidden = parseApiError(statusErrorValue).status === 403;
     return (
       <Card className="p-12">
         <div className="flex flex-col items-center justify-center text-center">
           <AlertTriangle className="h-8 w-8 text-muted-foreground/50 mb-4" />
-          <h3 className="text-lg font-semibold mb-2">{t('TailscaleSetupWizard.statusError.title')}</h3>
-          <p className="text-muted-foreground mb-4">{t('TailscaleSetupWizard.statusError.description')}</p>
-          <Button variant="outline" onClick={() => refetchStatus()}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            {t('TailscaleSetupWizard.actions.retry')}
-          </Button>
+          <h3 className="text-lg font-semibold mb-2">{forbidden ? t('TailscaleSetupWizard.forbidden.title') : t('TailscaleSetupWizard.statusError.title')}</h3>
+          <p className="max-w-md text-muted-foreground mb-4">{forbidden ? t('TailscaleSetupWizard.forbidden.description') : t('TailscaleSetupWizard.statusError.description')}</p>
+          {!forbidden && (
+            <Button variant="outline" onClick={() => refetchStatus()}>
+              <RefreshCw className="mr-2 h-4 w-4" />
+              {t('TailscaleSetupWizard.actions.retry')}
+            </Button>
+          )}
         </div>
       </Card>
     );
@@ -829,7 +951,7 @@ export default function TailscaleSetupWizard() {
             <Button
               size="lg"
               onClick={() => startDaemonMutation.mutate()}
-              disabled={startDaemonMutation.isPending}
+              disabled={!mayWrite || startDaemonMutation.isPending}
             >
               {startDaemonMutation.isPending ? (
                 <>
@@ -866,7 +988,7 @@ export default function TailscaleSetupWizard() {
             <Button
               size="lg"
               onClick={() => reconnectMutation.mutate()}
-              disabled={reconnectMutation.isPending}
+              disabled={!mayWrite || reconnectMutation.isPending}
             >
               {reconnectMutation.isPending ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -901,7 +1023,7 @@ export default function TailscaleSetupWizard() {
           </CardHeader>
           <CardContent>
             <Tabs value={authMethod} onValueChange={(v) => setAuthMethod(v as 'authkey' | 'browser')} className="w-full">
-              <TabsList className="grid w-full grid-cols-2 mb-4">
+              <TabsList className="grid w-full grid-cols-2">
                 <TabsTrigger value="authkey" className="flex items-center gap-1.5">
                   <Key className="h-3.5 w-3.5" />
                   {t('TailscaleSetupWizard.authenticate.authKeyTab')}
@@ -912,16 +1034,18 @@ export default function TailscaleSetupWizard() {
                 </TabsTrigger>
               </TabsList>
 
-              <TabsContent value="authkey">
+              <TabsContent value="authkey" className="mt-4">
                 <AuthKeyLoginForm
                   onLogin={authKeyLoginMutation.mutate}
                   isLoading={authKeyLoginMutation.isPending}
+                  offKeeps={setupStatus.advertise_exit_node !== undefined}
                 />
               </TabsContent>
 
-              <TabsContent value="browser">
+              <TabsContent value="browser" className="mt-4">
                 <InteractiveLoginPanel
                   loginUrl={loginUrl || setupStatus.login_url}
+                  remark={remark}
                   onStartLogin={(login) => interactiveLoginMutation.mutate(login)}
                   isLoading={interactiveLoginMutation.isPending}
                 />
@@ -985,7 +1109,7 @@ export default function TailscaleSetupWizard() {
                   if (!ok) return;
                   disconnectMutation.mutate();
                 }}
-                disabled={disconnectMutation.isPending}
+                disabled={!mayWrite || disconnectMutation.isPending}
               >
                 {disconnectMutation.isPending ? (
                   <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -1008,7 +1132,7 @@ export default function TailscaleSetupWizard() {
                   if (!ok) return;
                   logoutMutation.mutate();
                 }}
-                disabled={logoutMutation.isPending}
+                disabled={!mayWrite || logoutMutation.isPending}
               >
                 {logoutMutation.isPending ? (
                   <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -1023,6 +1147,7 @@ export default function TailscaleSetupWizard() {
 
         {/* Configuration */}
         <ConfigurePanel
+          key={configRound}
           status={setupStatus}
           onConfigure={configureMutation.mutate}
           isLoading={configureMutation.isPending}
@@ -1052,7 +1177,7 @@ export default function TailscaleSetupWizard() {
             <Button
               variant="outline"
               onClick={() => reconnectMutation.mutate()}
-              disabled={reconnectMutation.isPending}
+              disabled={!mayWrite || reconnectMutation.isPending}
             >
               {reconnectMutation.isPending ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />

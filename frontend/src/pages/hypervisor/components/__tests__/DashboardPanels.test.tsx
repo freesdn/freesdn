@@ -15,7 +15,7 @@ describe('cluster and fleet dashboard presentation', () => {
     // The stat card and the usage bar both carry it.
     expect(screen.getAllByText('0.0%')).toHaveLength(2);
     expect(screen.getAllByText('Node filesystem usage').length).toBeGreaterThan(0);
-    expect(screen.getByText('Visible HA services')).toBeInTheDocument();
+    expect(screen.getByText('HA services')).toBeInTheDocument();
     expect(screen.queryByText('Active')).not.toBeInTheDocument();
   });
   it('rounds an observed percentage in the stat card as it does in the usage bar', () => {
@@ -47,7 +47,7 @@ describe('cluster and fleet dashboard presentation', () => {
     expect(screen.getAllByText('25.0%')).toHaveLength(2);
     act(() => vi.advanceTimersByTime(90000));
     expect(screen.queryByText('25.0%')).not.toBeInTheDocument();
-    expect(screen.getByText(/Current values are hidden/)).toBeInTheDocument();
+    expect(screen.getByText(/The numbers are hidden/)).toBeInTheDocument();
   });
   it('keeps failed controllers visible without presenting complete fleet totals', () => {
     const data = dashboard({ coverage: 'partial', total_nodes: null, online_nodes: null, cpu_usage_percent: null, total_cpu_cores: null });
@@ -56,7 +56,7 @@ describe('cluster and fleet dashboard presentation', () => {
       clusters: [ { ...dashboard(), controller_name: 'Working registration', status: 'online', error: '' },
         { ...dashboard({ controller_id: 'failed', coverage: 'unavailable', observed_at: null }), controller_name: 'Failed registration', status: 'error', error: 'Failed to observe cluster' } ] };
     renderWithProviders(<FleetTab fleetLoading={false} fleetError={false} fleet={fleet} refetchFleet={vi.fn()} />);
-    expect(screen.getByText(/1 of 2 controllers observed; 1 failed/)).toBeInTheDocument();
+    expect(screen.getByText(/1 of 2 controllers read, 1 failed/)).toBeInTheDocument();
     expect(screen.getByText('Failed registration')).toBeInTheDocument();
     expect(screen.getByText('Failed to observe cluster')).toBeInTheDocument();
     // Only the working registration's own card and bar: the fleet CPU total stays unknown.

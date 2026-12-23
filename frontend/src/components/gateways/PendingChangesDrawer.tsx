@@ -16,17 +16,23 @@
  *   - Failed (only shown if non-empty): shows failure_reason.
  *
  * Safety:
- *   - Apply always sends ``{force: true}`` server-side. The other
- *     half of the dual-gate is the env var ``OMADA_READ_ONLY=false``,
- *     which we surface as a read-only banner when the server refuses.
+ *   - Apply always sends ``{force: true}``. That does not lift read-only
+ *     mode (the switch in Settings, or ``ADAPTER_READ_ONLY=true`` in the
+ *     server environment): the server refuses, and a banner says so.
  *   - Catastrophic features (reboot, backup restore, firmware install,
  *     destructive deletes) require a typed ``APPLY`` confirmation.
+ *   - A change the server asks about (409 confirmation_required) stays
+ *     pending: the dialog shows its question and takes the same typed
+ *     confirmation.
  *   - Bulk apply requires ``APPLY ALL`` typed, then runs sequentially
  *     and stops on first error so the operator sees exactly where it
- *     broke.
+ *     broke. A change the server asks about is no error: it is left
+ *     pending and named at the end.
  */
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { useMayWriteAt } from '@/components/auth/writeAccess';
 import { olderChangeFirst } from '@/lib/applyOrder';
 import {
   useMutation,
@@ -83,18 +89,38 @@ import { canResolveUnknownOutcome, payloadForDisplay, stagedOperationKind } from
 import { formatDateTime } from '@/lib/formatLocale';
 import { relativeTime } from '@/lib/relativeTime';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { applyPermission } from '@/lib/applyPermission';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { ProviderTaskDetailText } from './ProviderTaskDetailText';
 
 // ── Catastrophic feature prefixes ─────────────────────────────────────
 //
-// Mirror of backend ``_CATASTROPHIC_FEATURE_PREFIXES`` (the subset the
-// gateway tabs can stage). Used to gate apply behind a typed-confirm
-// dialog regardless of the operation column (delete is dangerous, but
-// so is a reboot/restore even though those are technically "create"
-// ops on a system feature).
+// What the backend calls catastrophic: the vendor pre-flights
+// (``adapter_*_preflight.py``) refuse these with a 409 unless the apply
+// carries ``confirmed``, and the apply endpoint's
+// ``_CATASTROPHIC_FEATURE_PREFIXES`` keeps them to admins. Every one of them
+// is listed, whether or not a page stages it: the API and the Fabric stage
+// changes too, and one missing here had an Apply that could never work.
+// ``catastrophicParity.test.ts`` compares the list with both backend sources.
+//
+// Used to gate apply behind a typed-confirm dialog regardless of the
+// operation column: a delete is caught below, but a reboot, a restore or a
+// firmware upgrade is staged as "create".
 
 const CATASTROPHIC_FEATURE_PREFIXES: readonly string[] = [
+  // Proxmox
+  'proxmox.vm.destroy',
+  'proxmox.vm.convert_to_template',
+  'proxmox.vm.guest_agent_exec',
+  'proxmox.vm.guest_agent_file_write',
+  'proxmox.vm.remote_migrate',
+  'proxmox.vm.cloudinit',
+  'proxmox.container.destroy',
+  'proxmox.container.remote_migrate',
+  'proxmox.snapshot.rollback',
+  'proxmox.snapshot.delete',
+  'proxmox.backup.restore',
+  'proxmox.backup.prune',
   'proxmox.backup.job',
   'proxmox.cluster.task_stop',
   'proxmox.firewall.operation',
@@ -107,6 +133,7 @@ const CATASTROPHIC_FEATURE_PREFIXES: readonly string[] = [
   'proxmox.node.shutdown',
   'proxmox.ha.resource',
   'proxmox.ha.group',
+  'proxmox.ha.rule',
   // MikroTik
   'mikrotik.system.reboot',
   'mikrotik.system.shutdown',
@@ -116,12 +143,14 @@ const CATASTROPHIC_FEATURE_PREFIXES: readonly string[] = [
   'mikrotik.system.firmware.install',
   'mikrotik.system.package.uninstall',
   'mikrotik.system.backup.restore',
+  'mikrotik.system.backup.upload',
   // OPNsense / pfSense
   'opnsense.system.reboot',
   'opnsense.system.halt',
   'opnsense.system.firmware_update',
   'opnsense.system.firmware_upgrade',
   'opnsense.system.backup_restore',
+  'opnsense.system.backup_delete',
   'opnsense.system.config_restore',
   'pfsense.system.reboot',
   'pfsense.system.halt',
@@ -129,18 +158,37 @@ const CATASTROPHIC_FEATURE_PREFIXES: readonly string[] = [
   'pfsense.system.firmware_upgrade',
   'pfsense.system.backup_restore',
   'pfsense.system.config_restore',
-  // UniFi, device-level destructive ops (audit,
-  // closure). Restart cycles the AP/switch for 60-90s; disable
-  // leaves it offline indefinitely; upgrade flashes firmware + reboots.
-  // All require typed-APPLY + site_admin per the backend gate
-  // (``adapter_unifi_preflight._CATASTROPHIC_FEATURES``). client.forget
-  // is a delete op so it's caught by the operation branch below.
+  // UniFi: a restart cycles the AP or switch for 60-90 s, a disable leaves it
+  // offline, an upgrade flashes firmware and reboots, a forget is not undoable.
   'unifi.devices.restart',
   'unifi.devices.disable',
   'unifi.devices.upgrade',
+  'unifi.clients.forget',
+  // Omada (the gateway tool pages; ``firmware.upgrade`` covers the batch too)
+  'firmware.upgrade',
+  'bulk.device.factory_reset',
+  'bulk.device.reboot',
+  'bulk.device.forget',
+  'system.admin',
+  'system.backup.restore',
+  'system.ssl_cert',
+  'system.controller_factory_reset',
 ];
 
+/**
+ * Stopping or restarting one of these can break the quorum of a Proxmox cluster, so the server refuses it without
+ * ``confirmed`` (``adapter_proxmox_node.py``). Starting and reloading go through, and so do the other services.
+ */
+const CLUSTER_CRITICAL_SERVICES: readonly string[] = ['corosync', 'pve-cluster', 'pve-ha-crm', 'pve-ha-lrm'];
+
 export function isCatastrophic(change: PendingChangeResponse): boolean {
+  // Since 27.01 the server says it on every change, from the same rules its apply step asks. The lists above are only
+  // for an older one. Should its "no" be wrong, the apply is refused with a question and the dialog asks then.
+  if (typeof change.requires_confirmation === 'boolean') return change.requires_confirmation;
+  if (change.feature === 'proxmox.node.service_action' && CLUSTER_CRITICAL_SERVICES.includes(change.target_id ?? '')) {
+    // An action that cannot be read is asked about, too.
+    return !['start', 'reload'].includes(String(change.payload?.action));
+  }
   if (CATASTROPHIC_FEATURE_PREFIXES.some((p) => change.feature.startsWith(p))) {
     return true;
   }
@@ -248,6 +296,10 @@ export function PendingChangesDrawer({
   // catastrophic change is in the queue; force the operator to apply
   // those one-by-one (with the per-row typed-APPLY confirm) so the
   // ordering and timing decisions are explicit.
+  // The server's own rule (adapter_omada_vpn.py): what the change is about decides the permission.
+  const mayWriteAt = useMayWriteAt();
+  const mayChange = (change: PendingChangeResponse) => mayWriteAt(applyPermission(change.feature), change.site_id);
+
   const bulkHasCatastrophic = useMemo(
     () => pending.some(isCatastrophic),
     [pending],
@@ -260,11 +312,16 @@ export function PendingChangesDrawer({
   const [confirmTarget, setConfirmTarget] =
     useState<PendingChangeResponse | null>(null);
   const [confirmText, setConfirmText] = useState('');
+  // What the server asked about a change it did not apply, by change id.
+  const [asked, setAsked] = useState<Record<string, string>>({});
+  // The question the open dialog got for its own request. Only that one is answered with ``confirmed: true``: an
+  // earlier one may ask about a state of the device that is gone, so the server is asked again first.
+  const [question, setQuestion] = useState<string | null>(null);
   const confirmRequiresTyped = confirmTarget
-    ? isCatastrophic(confirmTarget)
+    ? isCatastrophic(confirmTarget) || question !== null
     : false;
   const confirmReady = confirmRequiresTyped
-    ? confirmText === 'APPLY'
+    ? confirmText === TYPED_APPLY
     : true;
 
   // ── Discard dialog state ────────────────────────────────────────────
@@ -279,7 +336,10 @@ export function PendingChangesDrawer({
     current: number;
     total: number;
     error?: string;
+    /** The run is over, and these were left pending because the server asks about them. */
+    waiting?: { change: PendingChangeResponse; asks: string }[];
   } | null>(null);
+  const bulkOver = !!bulkProgress && (!!bulkProgress.error || !!bulkProgress.waiting);
 
   // ── Recently-applied collapsibles ───────────────────────────────────
   const [appliedOpen, setAppliedOpen] = useState(false);
@@ -296,11 +356,12 @@ export function PendingChangesDrawer({
 
   const applyMutation = useMutation({
     // Destructive/catastrophic changes (any delete + device restart/disable/
-    // upgrade + client forget) ride the typed-APPLY confirm above; passing
-    // ``confirmed: true`` for exactly those is the operator's apply-time sign-off
-    // the backend vendor pre-flights require. Non-destructive applies omit it.
-    mutationFn: (change: PendingChangeResponse) =>
-      applyPendingChange(change.id, { confirmed: isCatastrophic(change) }),
+    // upgrade + client forget) and those the server asked about ride the
+    // typed-APPLY confirm above; passing ``confirmed: true`` for exactly those
+    // is the operator's apply-time sign-off the backend requires.
+    // Non-destructive applies omit it.
+    mutationFn: ({ change, confirmed }: { change: PendingChangeResponse; confirmed: boolean }) =>
+      applyPendingChange(change.id, { confirmed }),
     onSuccess: (res) => {
       const accepted = !!res.data.provider_task;
       toast({
@@ -315,8 +376,15 @@ export function PendingChangesDrawer({
       setConfirmText('');
       setReadOnlyBanner(null);
     },
-    onError: (err) => {
+    onError: (err, { change, confirmed }) => {
       const info = describeApplyError(err);
+      if (info.asks && !confirmed) {
+        // Not applied and not failed: the dialog stays open with the question.
+        setAsked((all) => ({ ...all, [change.id]: info.asks! }));
+        setQuestion(info.asks);
+        setConfirmText('');
+        return;
+      }
       if (info.isReadOnly) {
         setReadOnlyBanner(info.message);
       }
@@ -366,10 +434,16 @@ export function PendingChangesDrawer({
     const ordered = [...pending]
       .reverse()
       .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+    const waiting: { change: PendingChangeResponse; asks: string }[] = [];
     setBulkProgress({ current: 0, total: ordered.length });
     for (let i = 0; i < ordered.length; i++) {
       const change = ordered[i];
       setBulkProgress({ current: i + 1, total: pending.length });
+      // The server refuses a change while an older one to the same object waits, and that one waits for an answer.
+      if (olderChangeFirst(change, waiting.map((w) => w.change))) {
+        waiting.push({ change, asks: t('PendingChangesDrawer.bulkApply.behindAsked') });
+        continue;
+      }
       try {
         // Bulk is disabled when any catastrophic change is queued, so these are
         // all non-destructive; pass confirmed for parity with the per-row path.
@@ -383,6 +457,11 @@ export function PendingChangesDrawer({
         }
       } catch (err) {
         const info = describeApplyError(err);
+        if (info.asks) {
+          waiting.push({ change, asks: info.asks });
+          setAsked((all) => ({ ...all, [change.id]: info.asks! }));
+          continue;
+        }
         if (info.isReadOnly) setReadOnlyBanner(info.message);
         setBulkProgress({
           current: i + 1,
@@ -394,6 +473,12 @@ export function PendingChangesDrawer({
         if (i > 0) onApplied?.();
         return;
       }
+    }
+    if (waiting.length > 0) {
+      setBulkProgress({ current: ordered.length, total: ordered.length, waiting });
+      invalidate();
+      if (waiting.length < ordered.length) onApplied?.();
+      return;
     }
     setBulkProgress(null);
     setBulkOpen(false);
@@ -453,11 +538,12 @@ export function PendingChangesDrawer({
                 onClick={() => {
                   setConfirmTarget(change);
                   setConfirmText('');
+                  setQuestion(null);
                 }}
                 aria-label={t('PendingChangesDrawer.change.applyAria', {
                   feature: change.feature,
                 })}
-                disabled={applyMutation.isPending || heldBy !== null}
+                disabled={!mayChange(change) || applyMutation.isPending || heldBy !== null}
               >
                 {t('PendingChangesDrawer.actions.apply')}
               </Button>
@@ -468,7 +554,7 @@ export function PendingChangesDrawer({
                 aria-label={t('PendingChangesDrawer.change.discardAria', {
                   feature: change.feature,
                 })}
-                disabled={discardMutation.isPending}
+                disabled={!mayChange(change) || discardMutation.isPending}
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>
@@ -481,6 +567,13 @@ export function PendingChangesDrawer({
             {t('PendingChangesDrawer.change.heldBy', {
               when: relativeTime(new Date(heldBy.created_at), { style: 'long' }),
             })}
+          </p>
+        )}
+
+        {kind === 'pending' && asked[change.id] && (
+          <p className="text-xs text-warning break-words" role="note">
+            <AlertTriangle className="inline h-3 w-3 mr-1" />
+            {t('PendingChangesDrawer.change.asked', { question: asked[change.id] })}
           </p>
         )}
 
@@ -523,6 +616,7 @@ export function PendingChangesDrawer({
             <Button
               size="sm"
               variant="outline"
+              disabled={!mayChange(change)}
               onClick={() => setResolveTarget(change)}
             >
               {t('PendingChangesDrawer.actions.resolve')}
@@ -559,7 +653,8 @@ export function PendingChangesDrawer({
         aria-describedby="pending-changes-description"
       >
         <SheetHeader className="border-b border-border pb-3">
-          <div className="flex items-center justify-between gap-2">
+          {/* pr-10: the sheet's own close button sits in this corner, over the refresh button. */}
+          <div className="flex items-center justify-between gap-2 pr-10">
             <SheetTitle className="flex items-center gap-2">
               <ClipboardList className="h-5 w-5" />
               {t('PendingChangesDrawer.title')}
@@ -594,12 +689,10 @@ export function PendingChangesDrawer({
               <AlertDescription className="space-y-1">
                 <p>{readOnlyBanner}</p>
                 <p className="text-xs">
-                  {t('PendingChangesDrawer.readOnly.setPrefix')}{' '}
-                  <code className="font-mono">ADAPTER_READ_ONLY=false</code>{' '}
-                  {t('PendingChangesDrawer.readOnly.legacyPrefix')}{' '}
-                  <code className="font-mono">OMADA_READ_ONLY=false</code>
-                  {t('PendingChangesDrawer.readOnly.middle')}{' '}
-                  <code className="font-mono">site_admin</code>.
+                  {t('PendingChangesDrawer.readOnly.hint')}{' '}
+                  <Link to="/settings/access" className="font-semibold underline underline-offset-2">
+                    {t('PendingChangesDrawer.readOnly.openSettings')}
+                  </Link>
                 </p>
               </AlertDescription>
             </Alert>
@@ -649,7 +742,7 @@ export function PendingChangesDrawer({
                         setBulkProgress(null);
                       }}
                       disabled={
-                        applyMutation.isPending || bulkHasCatastrophic || providerBusy
+                        applyMutation.isPending || bulkHasCatastrophic || providerBusy || !pending.every(mayChange)
                       }
                       title={
                         bulkHasCatastrophic
@@ -815,6 +908,7 @@ export function PendingChangesDrawer({
       {/* ── Per-row apply confirmation ───────────────────────────────── */}
       <AlertDialog
         open={confirmTarget !== null}
+        pending={applyMutation.isPending}
         onOpenChange={(o) => {
           if (!o) {
             setConfirmTarget(null);
@@ -837,40 +931,14 @@ export function PendingChangesDrawer({
                   <span className="font-medium">{gatewayName}</span>
                   {t('PendingChangesDrawer.confirmApply.bodyAfter')}
                 </p>
-                {confirmTarget && (
-                  <div className="rounded border border-border p-2 bg-muted">
-                    <div className="flex items-center gap-2 mb-1">
-                      <OperationBadge operation={confirmTarget.operation} feature={confirmTarget.feature} />
-                      <code className="text-xs font-mono">
-                        {confirmTarget.feature}
-                      </code>
-                    </div>
-                    {confirmTarget.target_id && (
-                      <p className="text-xs text-muted-foreground">
-                        {t('PendingChangesDrawer.change.targetLabel')}{' '}
-                        <code className="font-mono">
-                          {confirmTarget.target_id}
-                        </code>
-                      </p>
-                    )}
-                  </div>
-                )}
+                {confirmTarget && <StagedChangeSummary change={confirmTarget} />}
+                {question && <ServerQuestion text={question} />}
                 {confirmRequiresTyped && (
-                  <div className="space-y-1">
-                    <Label htmlFor="apply-confirm-text">
-                      {t('PendingChangesDrawer.confirmApply.typedBefore')}{' '}
-                      <code className="font-mono">APPLY</code>
-                      {t('PendingChangesDrawer.confirmApply.typedAfter')}
-                    </Label>
-                    <Input verbatim
-                      id="apply-confirm-text"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={confirmText}
-                      onChange={(e) => setConfirmText(e.target.value)}
-                      placeholder="APPLY"
-                    />
-                  </div>
+                  <TypedApplyConfirm
+                    value={confirmText}
+                    onChange={setConfirmText}
+                    asked={question !== null}
+                  />
                 )}
               </div>
             </AlertDialogDescription>
@@ -886,9 +954,11 @@ export function PendingChangesDrawer({
             </AlertDialogCancel>
             <AlertDialogAction
               disabled={!confirmReady || applyMutation.isPending}
-              onClick={() => {
+              onClick={(e) => {
+                // Stays open until the answer: the server may ask for the typed confirmation first.
+                e.preventDefault();
                 if (confirmTarget && confirmReady) {
-                  applyMutation.mutate(confirmTarget);
+                  applyMutation.mutate({ change: confirmTarget, confirmed: confirmRequiresTyped });
                 }
               }}
             >
@@ -1025,7 +1095,23 @@ export function PendingChangesDrawer({
                     </li>
                   ))}
                 </ul>
-                {bulkProgress ? (
+                {bulkProgress?.waiting ? (
+                  <div role="status" className="space-y-2 rounded border border-warning/40 bg-warning/10 p-2 text-xs text-foreground">
+                    <p>
+                      {t('PendingChangesDrawer.bulkApply.asked', {
+                        applied: bulkProgress.total - bulkProgress.waiting.length,
+                        count: bulkProgress.waiting.length,
+                      })}
+                    </p>
+                    <ul className="max-h-40 space-y-1 overflow-y-auto">
+                      {bulkProgress.waiting.map(({ change, asks }) => (
+                        <li key={change.id} className="break-words">
+                          <code className="font-mono">{change.feature}</code>: {asks}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : bulkProgress ? (
                   <div className="rounded border border-border p-2 bg-muted text-xs">
                     {bulkProgress.error ? (
                       <p className="text-destructive">
@@ -1067,8 +1153,8 @@ export function PendingChangesDrawer({
           <AlertDialogFooter>
             <AlertDialogCancel
               onClick={() => {
-                if (bulkProgress?.error) {
-                  // After an error, "Close" exits and leaves the rest pending.
+                if (bulkOver) {
+                  // After an error or a question, "Close" exits and leaves the rest pending.
                   setBulkOpen(false);
                   setBulkProgress(null);
                   setBulkConfirmText('');
@@ -1077,9 +1163,9 @@ export function PendingChangesDrawer({
                   setBulkConfirmText('');
                 }
               }}
-              disabled={!!bulkProgress && !bulkProgress.error}
+              disabled={!!bulkProgress && !bulkOver}
             >
-              {bulkProgress?.error
+              {bulkOver
                 ? t('PendingChangesDrawer.actions.close')
                 : t('PendingChangesDrawer.actions.cancel')}
             </AlertDialogCancel>
@@ -1094,7 +1180,7 @@ export function PendingChangesDrawer({
                 void runBulkApply();
               }}
             >
-              {bulkProgress && !bulkProgress.error ? (
+              {bulkProgress && !bulkOver ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
               ) : null}
               {t('PendingChangesDrawer.bulkApply.applyCount', {
@@ -1109,6 +1195,70 @@ export function PendingChangesDrawer({
 }
 
 // ── Small helpers ──────────────────────────────────────────────────────
+
+/** What a staged change is, for a confirm dialog: its operation, feature and target. */
+export function StagedChangeSummary({ change }: { change: PendingChangeResponse }) {
+  const { t } = useTranslation('common');
+  return (
+    <div className="rounded border border-border p-2 bg-muted">
+      <div className="flex items-center gap-2 mb-1">
+        <OperationBadge operation={change.operation} feature={change.feature} />
+        <code className="text-xs font-mono break-all">{change.feature}</code>
+      </div>
+      {change.target_id && (
+        <p className="text-xs text-muted-foreground">
+          {t('PendingChangesDrawer.change.targetLabel')}{' '}
+          <code className="font-mono break-all">{change.target_id}</code>
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** What the server asks before it applies a change (``ApplyErrorInfo.asks``), in its own words. */
+export function ServerQuestion({ text }: { text: string }) {
+  const { t } = useTranslation('common');
+  return (
+    <div role="alert" className="rounded border border-warning/40 bg-warning/10 p-2 text-sm text-foreground">
+      <p className="font-medium">{t('PendingChangesDrawer.confirmApply.askedTitle')}</p>
+      <p className="break-words">{text}</p>
+    </div>
+  );
+}
+
+/** The word a destructive change asks for; the dialog enables Apply when it is typed. */
+export const TYPED_APPLY = 'APPLY';
+
+/** The typed confirmation of a destructive change (see ``isCatastrophic``). */
+export function TypedApplyConfirm({
+  value,
+  onChange,
+  asked = false,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  /** The server asked about this change: its question is shown, and the change need not be destructive. */
+  asked?: boolean;
+}) {
+  const { t } = useTranslation('common');
+  return (
+    <div className="space-y-1">
+      <Label htmlFor="apply-confirm-text">
+        {t(asked ? 'PendingChangesDrawer.confirmApply.askedTypedBefore' : 'PendingChangesDrawer.confirmApply.typedBefore')}{' '}
+        <code className="font-mono">{TYPED_APPLY}</code>
+        {t('PendingChangesDrawer.confirmApply.typedAfter')}
+      </Label>
+      <Input verbatim
+        id="apply-confirm-text"
+        autoComplete="off"
+        spellCheck={false}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={TYPED_APPLY}
+      />
+    </div>
+  );
+}
 
 function OperationBadge({
   operation,

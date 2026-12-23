@@ -6,13 +6,15 @@
  * editable; they are now read-only there with the reason. An SSID without a controller keeps them editable.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import WifiNetworksPage from '../WifiNetworksPage';
 import { networkApi } from '@/lib/api';
 import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
+import { useAuthStore } from '@/stores/authStore';
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
@@ -63,4 +65,26 @@ describe('WiFi edit: fields a controller does not take from FreeSDN', () => {
     expect(within(dialog).getByRole('switch', { name: 'Client isolation' })).toBeEnabled();
     expect(within(dialog).queryByRole('note')).toBeNull();
   });
+});
+
+it('offers no change to an account that may only look', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['network:read', 'config:read', 'device:update'] }) });
+  vi.mocked(networkApi.wifi.list).mockResolvedValue({ data: { items: [BASE], total: 1 } } as never);
+  const note = 'Your access lets you view this page, but not change anything on it.';
+  try {
+    renderWithProviders(<WifiNetworksPage />);
+    await user.click(await screen.findByRole('button', { name: 'Actions for Guest' }));
+    for (const name of [/Disable/, /Edit/, /Delete/]) {
+      expect(await screen.findByRole('menuitem', { name })).toHaveAttribute('data-disabled');
+    }
+    expect(screen.getByText(note)).toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: /View details/ }));
+    expect(await screen.findByRole('button', { name: 'Disable' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled();
+    expect(screen.getByText(note)).toBeInTheDocument();
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
 });

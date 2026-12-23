@@ -48,6 +48,7 @@ def _session(ctrl: Controller) -> MagicMock:
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=ctrl))
     )
     session.commit = AsyncMock()
+    session.flush = AsyncMock()
     session.refresh = AsyncMock()
     return session
 

@@ -2,7 +2,7 @@
   "DiscoveryPage": {
     "header": {
       "title": "Descubrimiento de dispositivos",
-      "subtitle": "Escanee su red, consulte controladores o despache sondas de agente para encontrar y adoptar dispositivos"
+      "subtitle": "Escanea tu red, consulta controladores o despacha sondas de agente para encontrar y adoptar dispositivos"
     },
     "status": {
       "live": "En vivo",
@@ -27,7 +27,7 @@
     },
     "networkScan": {
       "title": "Escaneo de red",
-      "description": "Ingrese direcciones IP, subredes CIDR o rangos para escanear su red",
+      "description": "Ingresa direcciones IP, subredes CIDR o rangos para escanear tu red",
       "targetsPlaceholder": "p. ej. 192.168.1.0/24, 10.0.0.1-50",
       "fillFromSite": "Rellenar desde sitio…",
       "scan": "Escanear",
@@ -41,6 +41,7 @@
       "scanning": "Escaneando…"
     },
     "results": {
+      "adoptsTo": "Los dispositivos adoptados se añaden a {{site}}",
       "discovered": "Descubiertos",
       "manageable": "Administrables",
       "status": "Estado",
@@ -52,11 +53,11 @@
       "selectedOther": "{{count}} dispositivos seleccionados",
       "bulkAdopt": "Adoptar en lote",
       "emptyTitle": "No se encontraron dispositivos",
-      "emptyDescription": "No se encontraron dispositivos que coincidan con sus criterios. Intente ajustar los filtros o ejecutar un nuevo escaneo."
+      "emptyDescription": "No se encontraron dispositivos que coincidan con tus criterios. Intenta ajustar los filtros o ejecutar un nuevo escaneo."
     },
     "ready": {
       "title": "Listo para escanear",
-      "description": "Ingrese una subred o rango de IP de destino arriba y haga clic en Escanear. El escáner sondea puertos, identifica servicios y clasifica dispositivos."
+      "description": "Ingresa una subred o rango de IP de destino arriba y haz clic en Escanear. El escáner sondea puertos, identifica servicios y clasifica dispositivos."
     },
     "controllerStats": {
       "totalFound": "Total encontrados",
@@ -66,7 +67,7 @@
     },
     "controllerDiscovery": {
       "title": "Descubrimiento de controladores",
-      "description": "Descubra dispositivos desde sus controladores registrados (Omada, Hikvision, OPNsense, pfSense, MikroTik)",
+      "description": "Descubre dispositivos desde tus controladores registrados (Omada, Hikvision, OPNsense, pfSense, MikroTik)",
       "allControllers": "Todos los controladores",
       "searchPlaceholder": "Buscar controladores…",
       "discovering": "Descubriendo…",
@@ -75,7 +76,7 @@
     },
     "controllersTable": {
       "title": "Controladores ({{count}})",
-      "empty": "No se encontraron controladores. Agregue un controlador para comenzar a descubrir dispositivos.",
+      "empty": "No se encontraron controladores. Agrega un controlador para comenzar a descubrir dispositivos.",
       "never": "Nunca",
       "columns": {
         "name": "Nombre",
@@ -92,12 +93,12 @@
     },
     "agentScan": {
       "title": "Escaneo profundo basado en agente",
-      "description": "Despache tareas de escaneo a agentes remotos para sondas de nivel de SO L2/L3, incluyendo ARP, NDP, LLDP, CDP y escucha pasiva. Ofrece el descubrimiento de dispositivos más completo.",
+      "description": "Un agente en esa red la escanea desde dentro: ping, puertos abiertos y protocolos de dispositivos como ONVIF, mDNS, SSDP y SIP. Puede encontrar dispositivos a los que este servidor no llega.",
       "targetPlaceholder": "p. ej. 192.168.1.0/24",
       "agentLabel": "Agente",
-      "agentPlaceholder": "Seleccione un agente en línea…",
+      "agentPlaceholder": "Selecciona un agente en línea…",
       "noAgentsTitle": "No hay agentes en línea",
-      "noAgentsDescription": "Los escaneos de agente requieren un agente en línea. Instale y conecte un agente para este sitio e inténtelo de nuevo.",
+      "noAgentsDescription": "Los escaneos de agente requieren un agente en línea. Instala y conecta un agente para este sitio e inténtalo de nuevo.",
       "dispatch": "Despachar escaneo de agente",
       "inProgress": "Escaneo de agente en curso",
       "taskId": "ID de tarea: {{id}}",
@@ -136,7 +137,7 @@
       },
       "agentScanStarted": {
         "title": "Escaneo de agente iniciado",
-        "description": "Escaneo profundo despachado al agente"
+        "description": "El agente ya tiene el escaneo"
       },
       "agentScanFailed": {
         "title": "Error en el escaneo de agente",
@@ -156,7 +157,7 @@
       },
       "noTargets": {
         "title": "Sin objetivos",
-        "description": "Ingrese al menos una IP, CIDR o rango"
+        "description": "Ingresa al menos una IP, CIDR o rango"
       },
       "deviceAdopted": {
         "title": "Dispositivo adoptado",

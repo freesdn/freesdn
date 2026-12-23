@@ -114,6 +114,26 @@ describe('PortsTab table', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
+  it('calls a port that is switched off disabled, whatever its link says', () => {
+    renderTab({ ports: [port(1, { enabled: false, link_status: 'down' })] });
+    const row = within(screen.getByRole('table')).getAllByRole('row')[1];
+    expect(within(row).getByText('Disabled')).toBeInTheDocument();
+    expect(within(row).queryByText('Down')).toBeNull();
+  });
+
+  it('offers no PoE actions on an SFP port and does not call its PoE off', async () => {
+    const user = userEvent.setup();
+    renderTab({ ports: [port(1, { port_type: 'sfp', poe_enabled: null }), port(2, { poe_enabled: null })] });
+    expect(within(screen.getByRole('table')).queryByText('Off')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Actions for Port 1' }));
+    await screen.findByRole('menuitem', { name: 'Configure' });
+    expect(screen.queryByRole('menuitem', { name: /PoE/ })).toBeNull();
+    await user.keyboard('{Escape}');
+    // A copper port may have PoE that was not reported: the action stays.
+    await user.click(await screen.findByRole('button', { name: 'Actions for Port 2' }));
+    expect(await screen.findByRole('menuitem', { name: 'Enable PoE' })).toBeInTheDocument();
+  });
+
   it('gives the disabled control its reason', async () => {
     renderTab({ showPortControls: false, portDisabledReason: 'This switch is read-only' });
     const buttons = screen.getAllByRole('button', { name: 'This switch is read-only' });

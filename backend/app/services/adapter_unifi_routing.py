@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.services.adapter_unifi_common import GatewayUniFiServiceBase
 
 _APPLY: dict[tuple[str, str], str] = {
@@ -47,7 +47,8 @@ def _static_route(form: dict[str, Any]) -> dict[str, Any]:
         hop = ipaddress.ip_address(nexthop)
     except ValueError as exc:
         raise HTTPException(
-            422, detail=reply_text(f"unifi.routing.create: {exc}; nothing was staged")
+            422,
+            detail=reply_text(f"unifi.routing.create: {exception_text(exc)}; nothing was staged"),
         ) from exc
     if net.version != hop.version:
         raise HTTPException(

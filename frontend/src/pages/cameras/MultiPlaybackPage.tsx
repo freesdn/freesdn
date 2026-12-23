@@ -40,6 +40,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent } from '@/components/ui/card';
+import { DisabledReason } from '@/components/ui/disabled-reason';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
   Select,
@@ -74,7 +75,7 @@ import {
   nearestInstant,
   type Seg,
 } from '@/lib/recordingSegments';
-import { RecordingTimeline } from '@/components/cameras/RecordingTimeline';
+import { RecordingTimeline, type TimeRangePreset } from '@/components/cameras/RecordingTimeline';
 import { EvidenceExportPanel } from '@/components/cameras/EvidenceExportPanel';
 import { RecordedHlsPlayer } from '@/components/cameras/RecordedHlsPlayer';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
@@ -95,7 +96,6 @@ async function refusalDetail(res: Response): Promise<string> {
 // Types & constants
 // ---------------------------------------------------------------------------
 
-type TimeRangePreset = '1h' | '4h' | '12h' | '24h' | '3d' | '7d';
 type PlaybackSpeed = 0.25 | 0.5 | 1 | 2 | 4 | 8 | 16;
 /** How each cell renders the recording: smooth HLS video vs per-second JPEG stepping. */
 type PlaybackMode = 'smooth' | 'frames';
@@ -118,6 +118,7 @@ const MAX_CAMERAS = 4;
 
 export function PlaybackCell({
   camera,
+  range,
   playbackTime,
   mode,
   playFromIso,
@@ -129,6 +130,8 @@ export function PlaybackCell({
   onPlayheadTime,
 }: {
   camera: WallCamera;
+  /** The page's time range, for the tile's own timeline */
+  range?: TimeRangePreset;
   playbackTime: Date;
   /** Global render mode. In 'smooth' the cell renders HLS video unless it has fallen back. */
   mode: PlaybackMode;
@@ -188,7 +191,7 @@ export function PlaybackCell({
   // with no recording, which makes the NVR block until ffmpeg times out. When
   // the timeline is loaded and the playhead is NOT inside a segment, we render an
   // honest "no recording" state and skip the fetch entirely.
-  const { segments, loaded: segmentsLoaded } = useCameraSegments(camera.id, playbackTime, 4);
+  const { segments, loaded: segmentsLoaded, supported: searchSupported } = useCameraSegments(camera.id, playbackTime, 4);
   const inGap = isOnline && !useSmooth && segmentsLoaded && segmentAt(playbackSecond * 1000, segments) === null;
 
   // Build the RECORDED-frame URL at the playhead (GET /cameras/{id}/playback-frame
@@ -296,7 +299,7 @@ export function PlaybackCell({
       </div>
 
       {/* Video area */}
-      <div className="flex-1 min-h-0 flex items-center justify-center">
+      <div className="relative flex-1 min-h-0 flex items-center justify-center">
         {!isOnline ? (
           <div className="text-white/60 text-sm flex flex-col items-center gap-2">
             <Camera className="h-8 w-8" />
@@ -323,7 +326,8 @@ export function PlaybackCell({
           // No footage at this instant (timeline gap), honest, instant, no NVR hit.
           <div className="text-white/60 text-sm flex flex-col items-center gap-2">
             <Clock className="h-8 w-8" />
-            <span>{t('MultiPlaybackPage.cell.noRecording')}</span>
+            {/* A camera whose recordings cannot be searched is not one without recordings */}
+            <span className="px-4 text-center">{searchSupported ? t('MultiPlaybackPage.cell.noRecording') : t('MultiPlaybackPage.cell.notSearchable')}</span>
           </div>
         ) : error && clockRefusal !== null ? (
           // The recorder's own clock has not reached this time: say so, with the backend's reading of that clock.
@@ -348,13 +352,13 @@ export function PlaybackCell({
         ) : (
           <Loader2 className="h-6 w-6 animate-spin text-white/30" />
         )}
-      </div>
 
-      {/* Timestamp overlay */}
-      <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-1.5">
-        <span className="text-white/80 text-[11px] font-mono">
-          {formatDateTime(playbackTime)}
-        </span>
+        {/* Timestamp overlay, on the picture and not under the tile's timeline */}
+        <div className="pointer-events-none absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-1.5">
+          <span className="text-white/80 text-[11px] font-mono">
+            {formatDateTime(playbackTime)}
+          </span>
+        </div>
       </div>
 
       {/* Per-camera timeline */}
@@ -365,6 +369,7 @@ export function PlaybackCell({
           onSeek={onSeek}
           height={28}
           showControls={false}
+          range={range}
         />
       </div>
     </div>
@@ -399,7 +404,7 @@ function CameraPicker({
   );
 
   return (
-    <Card className="w-64 shrink-0">
+    <Card className="w-full shrink-0 md:w-64">
       <CardContent noOffset className="p-3 space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-sm font-medium">{t('MultiPlaybackPage.picker.title')}</span>
@@ -414,7 +419,7 @@ function CameraPicker({
           placeholder={t('MultiPlaybackPage.picker.searchPlaceholder')}
           resultCount={filtered.length}
         />
-        <ScrollArea className="h-[calc(100vh-400px)] min-h-[200px]">
+        <ScrollArea className="h-[200px] md:h-[calc(100vh-400px)] md:min-h-[200px]">
           <div className="space-y-1 pr-2">
             {filtered.map((cam) => {
               const isSelected = selectedIds.has(cam.id);
@@ -469,6 +474,7 @@ function PlaybackControls({
   cameraId,
   isPlaying,
   speed,
+  speedReason,
   rangePreset,
   onPlayPause,
   onSpeedChange,
@@ -480,6 +486,8 @@ function PlaybackControls({
   cameraId?: string;
   isPlaying: boolean;
   speed: PlaybackSpeed;
+  /** Why the speed cannot be chosen now, or undefined when it can */
+  speedReason?: string;
   rangePreset: TimeRangePreset;
   onPlayPause: () => void;
   onSpeedChange: (speed: PlaybackSpeed) => void;
@@ -534,13 +542,15 @@ function PlaybackControls({
 
           {/* Speed selector */}
           <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="h-8 text-xs gap-1">
-                <FastForward className="h-3 w-3" />
-                {speed}x
-                <ChevronDown className="h-3 w-3" />
-              </Button>
-            </DropdownMenuTrigger>
+            <DisabledReason reason={speedReason}>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="h-8 text-xs gap-1" disabled={!!speedReason} aria-label={t('MultiPlaybackPage.controls.speed', { speed: speedReason ? 1 : speed })}>
+                  <FastForward className="h-3 w-3" />
+                  {speedReason ? 1 : speed}x
+                  <ChevronDown className="h-3 w-3" />
+                </Button>
+              </DropdownMenuTrigger>
+            </DisabledReason>
             <DropdownMenuContent align="start">
               {SPEED_OPTIONS.map((s) => (
                 <DropdownMenuItem key={s} onClick={() => onSpeedChange(s)}>
@@ -607,6 +617,7 @@ function SharedTimeline({
               onSeek={onSeek}
               height={24}
               showControls={false}
+              range={rangePreset}
             />
           ))}
         </div>
@@ -691,13 +702,16 @@ export default function MultiPlaybackPage() {
   // Representative recording segments (first selected camera) drive gap-skip on
   // play and snap-to-footage on seek, so the shared playhead never crawls through
   // dead air or strands the whole grid on a no-recording instant.
-  const { segments: sharedSegments } = useCameraSegments(
+  const { segments: sharedSegments, from: segsFrom, to: segsTo } = useCameraSegments(
     selectedCameraIds[0],
     playbackTime,
     RANGE_PRESETS[rangePreset].hours,
   );
   const sharedSegmentsRef = useRef<Seg[]>([]);
   sharedSegmentsRef.current = sharedSegments;
+  // The times those segments were read for. Outside them "no segment" is not "no footage".
+  const segsWindowRef = useRef<{ from: number; to: number } | null>(null);
+  segsWindowRef.current = segsFrom !== null && segsTo !== null ? { from: segsFrom, to: segsTo } : null;
   const modeRef = useRef(mode);
   modeRef.current = mode;
 
@@ -749,10 +763,14 @@ export default function MultiPlaybackPage() {
         // jump to the next recording, or stop at the live edge if footage ran out.
         // (Smooth mode lets the HLS video own continuity; we don't jump its clock.)
         const segs = sharedSegmentsRef.current;
-        if (modeRef.current === 'frames' && speed > 0 && segs.length > 0 && segmentAt(next, segs) === null) {
+        const read = segsWindowRef.current;
+        if (modeRef.current === 'frames' && speed > 0 && segs.length > 0 && read && next < read.to && segmentAt(next, segs) === null) {
           const ns = nextSegmentStart(next, segs);
           if (ns !== null && ns < now) {
             next = ns;
+          } else if (read.to < now - 60_000) {
+            // Nothing more in what was read, but there is later footage to look at: go on from there.
+            next = read.to;
           } else {
             setIsPlaying(false);
             return new Date(now);
@@ -823,10 +841,13 @@ export default function MultiPlaybackPage() {
   // Seek is an explicit user action → re-anchor smooth playback at the sought instant.
   const handleSeek = useCallback((time: Date) => {
     const segs = sharedSegmentsRef.current;
+    const read = segsWindowRef.current;
     let target = Math.min(time.getTime(), Date.now());
     // Snap a click that lands in a gap to the nearest real footage (no-op when the
     // click is already inside a recorded segment), so a seek always shows video.
-    if (segs.length > 0) {
+    // Only within the times that were read: a day picked in the calendar was
+    // snapped to the footage around the old position.
+    if (segs.length > 0 && read && target >= read.from && target <= read.to) {
       const snapped = nearestInstant(target, segs);
       if (snapped !== null) target = Math.min(snapped, Date.now());
     }
@@ -865,17 +886,18 @@ export default function MultiPlaybackPage() {
   const gridClass = selectedCameras.length <= 1
     ? 'grid-cols-1'
     : selectedCameras.length <= 2
-      ? 'grid-cols-2'
-      : 'grid-cols-2 grid-rows-2';
+      ? 'grid-cols-1 sm:grid-cols-2'
+      : 'grid-cols-1 sm:grid-cols-2 sm:grid-rows-2';
 
   return (
-    <div className="space-y-3 p-4">
+    <div className="space-y-4">
       {selectedCameras.some((c) => !isNativeVendor(c.vendor)) && (
         <VendorCapabilityNote vendor="onvif" feature="playback" />
       )}
       <PageHeader
         title={t('MultiPlaybackPage.header.title')}
         description={t('MultiPlaybackPage.header.description')}
+        icon={Film}
         actions={
           <div className="flex items-center gap-2">
             {/* Playback-mode toggle: Frames (per-second JPEG, works on every NVR) vs Smooth (HLS video). */}
@@ -915,8 +937,8 @@ export default function MultiPlaybackPage() {
       />
 
       {isLoading && (
-        <div className="flex gap-4">
-          <Skeleton className="h-[480px] w-64 rounded-md" />
+        <div className="flex flex-col gap-4 md:flex-row">
+          <Skeleton className="h-[200px] w-full rounded-md md:h-[480px] md:w-64" />
           <div className="flex-1 grid grid-cols-2 gap-3">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="aspect-video rounded-md" />
@@ -933,8 +955,8 @@ export default function MultiPlaybackPage() {
       )}
 
       {!isLoading && !isError && (
-        <div className="flex gap-4">
-          {/* Camera Picker Sidebar */}
+        <div className="flex flex-col gap-4 md:flex-row">
+          {/* Camera Picker Sidebar, above the video on a phone */}
           <CameraPicker
             cameras={cameras}
             selectedIds={selectedSet}
@@ -954,16 +976,13 @@ export default function MultiPlaybackPage() {
               <>
                 {/* Playback Grid */}
                 <div
-                  className={cn('grid gap-2', gridClass)}
-                  style={{
-                    height: 'calc(100vh - 460px)',
-                    minHeight: 300,
-                  }}
+                  className={cn('grid gap-2 auto-rows-[240px] sm:auto-rows-auto sm:h-[calc(100vh-460px)] sm:min-h-[300px]', gridClass)}
                 >
                   {selectedCameras.map((cam, i) => (
                     <PlaybackCell
                       key={cam.id}
                       camera={cam}
+                      range={rangePreset}
                       playbackTime={playbackTime}
                       mode={mode}
                       playFromIso={playFrom.toISOString()}
@@ -991,6 +1010,7 @@ export default function MultiPlaybackPage() {
                   cameraId={selectedCameraIds[0]}
                   isPlaying={isPlaying}
                   speed={speed}
+                  speedReason={mode === 'smooth' ? t('MultiPlaybackPage.controls.speedSmooth') : undefined}
                   rangePreset={rangePreset}
                   onPlayPause={handlePlayPause}
                   onSpeedChange={setSpeed}

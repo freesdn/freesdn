@@ -11,6 +11,11 @@ interface ProtectedRouteProps {
   children: React.ReactNode;
   requiredPermissions?: string[];
   requireAnyPermission?: boolean;
+  /**
+   * For pages whose reads the server gives to organization admins and super admins by role. No permission says so:
+   * an organization admin does not hold `organization:read`, and a site admin holds `user:read` without the user list.
+   */
+  requireOrgAdmin?: boolean;
 }
 
 /**
@@ -40,10 +45,11 @@ export function ProtectedRoute({
   children,
   requiredPermissions = [],
   requireAnyPermission = false,
+  requireOrgAdmin = false,
 }: ProtectedRouteProps) {
   const location = useLocation();
   const { t } = useTranslation('common');
-  const { isAuthenticated, isLoading, _isHydrated, _isAuthInitialized, hasAnyPermission, hasAllPermissions } = useAuthStore();
+  const { user, isAuthenticated, isLoading, _isHydrated, _isAuthInitialized, hasAnyPermission, hasAllPermissions } = useAuthStore();
 
   // Wait for zustand hydration AND initAuth verification before making auth decisions.
   // This prevents the flash of dashboard → /login redirect when tokens are stale.
@@ -63,6 +69,10 @@ export function ProtectedRoute({
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
   
+  if (requireOrgAdmin && !(user?.is_superuser || user?.is_org_admin)) {
+    return <Navigate to="/unauthorized" state={{ from: location }} replace />;
+  }
+
   // Check permissions if required
   if (requiredPermissions.length > 0) {
     const hasAccess = requireAnyPermission

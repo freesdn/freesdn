@@ -30,7 +30,7 @@ describe('cluster operation review', () => {
     vi.mocked(hypervisorApi.rebootNode).mockResolvedValue(ok({ action: 'node.reboot', target: 'pve1', request_id: 'id', change_id: 'receipt', status: 'applied', message: 'Recorded', provider_task: { status: 'unknown' } }));
     const { user } = setup();
     expect(await screen.findByText(/qemu 101 database/)).toBeInTheDocument();
-    expect(screen.getByText(/independent management path/)).toBeInTheDocument();
+    expect(screen.getByText(/another way, such as its console/)).toBeInTheDocument();
     const button = screen.getByRole('button', { name: 'Submit reviewed operation' });
     expect(button).toBeDisabled();
     await user.type(screen.getByLabelText('Type the exact target to confirm: pve1'), 'pve1');

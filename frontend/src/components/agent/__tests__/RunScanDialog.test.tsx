@@ -78,6 +78,32 @@ describe('RunScanDialog', () => {
     ).toBeInTheDocument();
   });
 
+  it('takes a time limit of at most 600 s, where the agent ends every scan', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <RunScanDialog agentId={AGENT_ID} agentName="laptop_agent" agentStatus="online" supportedScanTypes={['quick']} />,
+    );
+    await user.click(screen.getByRole('button', { name: /Run scan now/i }));
+    const limit = await screen.findByLabelText(/Timeout/i);
+    await user.clear(limit);
+    await user.type(limit, '601');
+    expect(limit).toHaveAttribute('aria-invalid', 'true');
+    await user.clear(limit);
+    await user.type(limit, '600');
+    expect(limit).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('says that an older agent does a quick scan where a full one was asked for', async () => {
+    const user = userEvent.setup();
+    const note = 'This agent is older than 1.0.5, so it did a quick scan.';
+    vi.mocked(agentsApi.runScan).mockResolvedValue({ data: { task_id: TASK_ID, scan_type: 'quick', status: 'running', message: 'ok' } } as never);
+    vi.mocked(agentsApi.getScanStatus).mockResolvedValue({ data: baseTask({ status: 'completed', progress: 100, result: { total: 4, note } }) } as never);
+    renderWithProviders(<RunScanDialog agentId={AGENT_ID} agentName="laptop_agent" agentStatus="online" supportedScanTypes={['full']} />);
+    await user.click(screen.getByRole('button', { name: /Run scan now/i }));
+    await user.click(screen.getByRole('button', { name: /Start scan/i }));
+    expect(await screen.findByText(note)).toBeInTheDocument();
+  });
+
   it('dispatches a scan and shows the progress card', async () => {
     const user = userEvent.setup();
     (agentsApi.runScan as any).mockResolvedValue({

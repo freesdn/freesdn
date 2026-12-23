@@ -64,11 +64,14 @@ export interface SwitchPort {
   duplex?: string;
   auto_negotiation: boolean;
   mtu: number;
-  flow_control: boolean;
+  /** null (since 27.01): the switch did not say. */
+  flow_control: boolean | null;
   vlan_config?: {
     mode: string;
     native_vlan: number;
     tagged_vlans: number[];
+    /** "all": every VLAN of the controller; null: not known. Not sent by a server before 27.01. */
+    tagged_mode?: 'all' | 'none' | 'list' | null;
     // voice_vlan / guest_vlan removed: the port dialog collected them, the API
     // accepted them, and nothing ever pushed them to the controller.
   };
@@ -115,17 +118,28 @@ export interface SwitchPort {
     neighbor_ip?: string;
   };
   last_status_change?: string;
+  /** A write failed half way: the switch can differ from this until the next sync. Not sent by a server before 27.01. */
+  uncertain?: boolean;
+}
+
+/** A change to a port. `changed_fields` names the fields the user changed: exactly those are written. */
+export interface PortUpdate {
+  name?: string;
+  vlan_config?: { mode?: string; native_vlan?: number; tagged_vlans?: number[] };
+  changed_fields: ('name' | 'vlan_config')[];
 }
 
 export interface SwitchPortProfile {
   id: string;
   name: string;
-  description?: string;
+  description?: string | null;
   profile_type: string;
   site_id?: string;
   controller_id?: string;
   native_vlan?: number | null;
   tagged_vlans?: number[] | null;
+  /** What the list means: with "all" every VLAN is tagged and the list is empty. Not sent by every server version yet. */
+  tagged_mode?: 'all' | 'none' | 'list' | null;
   voice_vlan?: number | null;
   poe_enabled?: boolean | null;
   stp_enabled?: boolean | null;
@@ -264,6 +278,8 @@ export interface BandwidthControl {
   bandwidth_ctrl_type: number; // 0=off, 1=rate_limit
   ingress_rate?: number; // kbps
   egress_rate?: number; // kbps
+  /** Needed with type 0. A server before 27.01 ignores it. */
+  confirm_switch_off?: boolean;
 }
 
 export interface StormControl {
@@ -273,6 +289,8 @@ export interface StormControl {
   multicast_rate?: number;
   unknown_unicast_enabled: boolean;
   unknown_unicast_rate?: number;
+  /** Needed with all three off. A server before 27.01 ignores it. */
+  confirm_switch_off?: boolean;
 }
 
 export interface CableTestResult {
@@ -347,7 +365,10 @@ export interface OUIVlanApplyResult {
     vlan_id: number;
     description?: string;
   }>;
+  /** Without `results`: clients whose port was written. With them: ports. */
   applied?: number;
+  /** One row per port. Not sent by a server before 27.01. */
+  results?: Array<{ port: number; success: boolean; error?: string }>;
 }
 
 export interface CLIProfileApplyRequest {
@@ -438,9 +459,11 @@ export interface AccessPointDetail extends AccessPointSummary {
 
 export interface APRadio {
   band: string;
-  channel: number;
-  channel_width: number;
-  tx_power: number;
+  /** 0: chosen automatically. Null: not known, like the two below. */
+  channel: number | null;
+  /** In MHz. A server before 27.01 can send a code of the controller here, always below 20. */
+  channel_width: number | null;
+  tx_power: number | null;
   tx_power_mode: string | null;
   clients: number;
 }
@@ -738,6 +761,8 @@ export interface NVRImportResponse {
   cameras: Array<{ id: string; name: string; channel_id?: number }>;
   /** True when the NVR already existed and was re-synced (idempotent re-import). */
   synced?: boolean;
+  /** What to look at afterwards, in sentences: the same recorder may be here already on another port. */
+  warnings?: string[];
 }
 
 export interface NVRSyncResponse {
@@ -789,6 +814,8 @@ export interface ScanProgress {
   scan_id: string;
   status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
   progress: number;
+  /** The whole scan, 0 to 100. `phase_progress` is 100 after the first short phase already. */
+  progress_pct?: number;
   devices_found: number;
   current_activity?: string;
   errors?: string[];
@@ -904,6 +931,8 @@ export interface AdoptDeviceRequest {
   credential_id?: string;
   device_type?: string;
   mac_address?: string;
+  /** The user says that the host is this device: no new one is made. Needs `mac_address` and `device:update`. */
+  device_id?: string;
   controller_id?: string;
   tags?: string[];
   auto_provision?: boolean;
@@ -1032,6 +1061,7 @@ export interface Site {
   settings?: Record<string, unknown>;
   device_count: number;
   online_device_count: number;
+  unknown_device_count?: number;
   controller_count: number;
   created_at: string;
   updated_at: string;
@@ -1733,6 +1763,8 @@ export interface TailscaleSetupStatus {
   os?: string;
   login_url?: string;
   peer_count?: number;
+  /** Whether the node offers itself as an exit node; null when that could not be read. Missing on servers before 27.01. */
+  advertise_exit_node?: boolean | null;
   message?: string;
 }
 
@@ -1769,6 +1801,8 @@ export interface TailscaleConfigureRequest {
   advertise_routes?: string[];
   accept_dns?: boolean;
   advertise_exit_node?: boolean;
+  /** Without it the server leaves a running exit node on. */
+  confirm_exit_node_off?: boolean;
   shields_up?: boolean;
 }
 
@@ -2371,6 +2405,9 @@ export interface NotificationProvider {
    *  upgrade: it may have belonged to a deleted organization. It keeps
    *  working until a super administrator confirms or removes it. */
   owner_check_pending?: boolean;
+  /** Its place in the channel: 1 sends, 2, 3, … are the backups in that order,
+   *  null is off. Not sent by a server without backups. */
+  send_order?: number | null;
 }
 
 export interface NotificationTemplate {
@@ -2395,28 +2432,20 @@ export interface NotificationTemplate {
   updated_at: string;
 }
 
+/** GET /notifications/preferences. Hours are whole hours, UTC. */
 export interface NotificationPreference {
-  id: string;
-  user_id: string;
-  notifications_enabled: boolean;
-  email_enabled: boolean;
-  slack_enabled: boolean;
-  in_app_enabled: boolean;
-  notification_email?: string;
-  min_email_severity: string;
-  min_slack_severity: string;
-  min_in_app_severity: string;
-  subscriptions: Record<string, { email: boolean; slack: boolean; in_app: boolean }>;
-  quiet_hours_enabled: boolean;
-  quiet_hours_start?: string;
-  quiet_hours_end?: string;
-  quiet_hours_timezone: string;
-  quiet_hours_exceptions: string[];
-  digest_enabled: boolean;
-  digest_frequency: string;
-  digest_time: string;
-  created_at: string;
-  updated_at: string;
+  enabled_channels: string[];
+  quiet_hours: { start: number; end: number } | null;
+  /** Holds the muted categories. */
+  category_settings: Record<string, Record<string, unknown>>;
+}
+
+/** PUT /notifications/preferences: a field left out is reset, not kept. */
+export interface NotificationPreferenceUpdate {
+  enabled_channels: string[];
+  quiet_hours_start: number | null;
+  quiet_hours_end: number | null;
+  category_settings: Record<string, Record<string, unknown>>;
 }
 
 export interface InAppNotification {
@@ -2732,14 +2761,20 @@ export interface DashboardSummary {
 export interface EnterpriseAnalytics {
   timestamp: string;
   hours: number;
-  health_score: number;
+  /**
+   * With a site chosen: the numbers that are for the whole organization all the same, as "security.active_ip_blocks".
+   * Not sent by an older server, which counts security, audit and incidents for all sites.
+   */
+  organization_wide?: string[];
+  /** null: nothing to rate. Today's server sends a number even without devices, see `measured` in AnalyticsPage. */
+  health_score: number | null;
   fleet: {
     total: number;
     online: number;
     offline: number;
     degraded: number;
-    avg_cpu: number;
-    avg_memory: number;
+    avg_cpu: number | null;
+    avg_memory: number | null;
     avg_temp: number | null;
     max_cpu: number | null;
     max_memory: number | null;
@@ -2775,7 +2810,7 @@ export interface EnterpriseAnalytics {
     devices: number;
     online: number;
     offline: number;
-    health: number;
+    health: number | null;
   }>;
   total_sites: number;
   controllers: Array<{
@@ -2788,10 +2823,12 @@ export interface EnterpriseAnalytics {
     device_count: number;
   }>;
   security: {
-    failed_logins_window: number;
-    active_ip_blocks: number;
-    unresolved_anomalies: number;
-    total_security_events: number;
+    /** These two are platform-wide: 0 or null for everyone but super administrators. */
+    failed_logins_window: number | null;
+    active_ip_blocks: number | null;
+    /** null (since 27.01): the server could not count them. */
+    unresolved_anomalies: number | null;
+    total_security_events: number | null;
   };
   audit: {
     total_events: number;
@@ -3223,6 +3260,8 @@ export interface StorageLocation {
   description: string | null;
   storage_type: BackupStorageType;
   transport_security_review_required?: boolean;
+  /** A local or NFS path outside the folders the server allows: every backup and restore there is refused. */
+  local_path_review_required?: boolean;
   is_active: boolean;
   is_default: boolean;
   last_test_at: string | null;
@@ -3345,7 +3384,9 @@ export interface StorageTypeInfo {
 
 export interface StorageTypeField {
   name: string;
-  type: 'string' | 'number' | 'boolean' | 'password' | 'textarea';
+  type: 'string' | 'text' | 'number' | 'boolean' | 'password' | 'textarea' | 'controller';
+  /** For `type: 'controller'`: which controllers can be picked (the value is the controller's id). */
+  controller_type?: string;
   label: string;
   required: boolean;
   default?: unknown;
@@ -3548,7 +3589,7 @@ export interface WifiNetworkUpdate {
   ssid?: string;
   password?: string;
   security?: string;
-  vlan_id?: number;
+  vlan_id?: number | null;
   hidden?: boolean;
   enabled?: boolean;
   band?: string;
@@ -3556,8 +3597,8 @@ export interface WifiNetworkUpdate {
   band_steering?: boolean;
   fast_roaming?: boolean;
   rate_limit_enabled?: boolean;
-  rate_limit_up?: number;
-  rate_limit_down?: number;
+  rate_limit_up?: number | null;
+  rate_limit_down?: number | null;
 }
 
 export interface NetworkClient {
@@ -3990,6 +4031,8 @@ export interface DeviceConfig {
   push_error: string | null;
   running_synced_at: string | null;
   has_drift: boolean;
+  /** What the drift check found; an older server does not say. `has_drift` stays false when nothing was compared. */
+  drift_check?: 'drifted' | 'compliant' | 'not_checked';
   drift_details: Record<string, any> | null;
   drift_detected_at: string | null;
   drift_acknowledged: boolean;
@@ -4080,6 +4123,17 @@ export interface BulkOperation {
   started_at?: string | null;
   completed_at?: string | null;
   error_message?: string | null;
+  /** Each device's outcome; only one job read carries it, the list sends null. */
+  device_results?: BulkDeviceResult[] | null;
+}
+
+export interface BulkDeviceResult {
+  device_id: string;
+  /** The device's name now; null when it was deleted since. */
+  device_name?: string | null;
+  status: string;
+  error?: string | null;
+  duration_ms?: number | null;
 }
 
 export interface ReconcileResult {
@@ -4688,10 +4742,21 @@ export interface DriftSummaryResponse {
   resolved: number;
 }
 
+/** One thing a drift check could not compare (E446). `device` is null when the site has no gateway to ask. */
+export interface DriftNotChecked {
+  device_id: string | null;
+  device: string | null;
+  /** vlan, dhcp_scope, dns_record or dhcp. */
+  kind: string;
+  reason: string;
+}
+
 export interface DriftCheckResponse {
   site_id: string;
   new_events: number;
   events: DriftEventResponse[];
+  /** Absent on a server from before E446: then zero events may also mean that nothing was read. */
+  not_checked?: DriftNotChecked[];
 }
 
 export interface SuppressionRuleCreate {
@@ -4751,6 +4816,9 @@ export interface GatewayDashboardOverview {
 
 export interface ImportedFirewallRuleResponse {
   id: string;
+  /** The gateway and site of the row; absent on a server from before E448. */
+  site_id?: string;
+  device_id?: string;
   external_id: string;
   name: string;
   description: string | null;
@@ -4768,6 +4836,8 @@ export interface ImportedFirewallRuleResponse {
 
 export interface ImportedNATRuleResponse {
   id: string;
+  site_id?: string;
+  device_id?: string;
   external_id: string;
   name: string;
   description: string | null;
@@ -4781,6 +4851,8 @@ export interface ImportedNATRuleResponse {
 
 export interface ImportedVPNTunnelResponse {
   id: string;
+  site_id?: string;
+  device_id?: string;
   external_id: string;
   name: string;
   description: string | null;
@@ -4808,6 +4880,8 @@ export interface ImportedIDSEventResponse {
 
 export interface ImportedInterfaceResponse {
   id: string;
+  site_id?: string;
+  device_id?: string;
   external_id: string;
   name: string;
   description: string | null;
@@ -4816,6 +4890,8 @@ export interface ImportedInterfaceResponse {
   mtu: number | null;
   is_enabled: boolean;
   is_up: boolean;
+  /** up, down or unknown; `is_up` is false for both of the last two. Absent on an older server. */
+  status?: string;
   ipv4_address: string | null;
   ipv4_subnet: string | null;
   ipv6_address: string | null;

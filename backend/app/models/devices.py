@@ -8,6 +8,7 @@ Models for network devices discovered from controllers.
 """
 
 import logging
+import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -23,6 +24,7 @@ from sqlalchemy import (
     String,
     Text,
     event,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -102,6 +104,8 @@ _DEVICE_TYPE_ALIASES: dict[str, DeviceType] = {
     "access-point": DeviceType.ACCESS_POINT,
     "voip-phone": DeviceType.VOIP_PHONE,
     "access-control": DeviceType.ACCESS_CONTROL,
+    # The edge agent's scanners say "iot_device" (E344).
+    "iot_device": DeviceType.IOT,
 }
 
 
@@ -237,6 +241,49 @@ class DeviceStatus(StrEnum):
     ADOPTING = "adopting"
     PROVISIONING = "provisioning"
     ADOPTION_FAILED = "adoption_failed"
+
+
+#: How a device's row says that nobody could tell its state: neither online nor offline.
+STATE_NOT_KNOWN = (DeviceStatus.UNKNOWN.value, "")
+
+
+def device_was_seen(status: object) -> bool:
+    """Whether a status its controller gave means the device answered, so its
+    ``last_seen`` moves: not one reported offline or unknown."""
+    return normalize_device_status(status) not in (DeviceStatus.OFFLINE, DeviceStatus.UNKNOWN)
+
+
+def device_status_after(old: object, new: Any) -> Any:
+    """The status to store after a read: ``new``, but a device already offline stays
+    offline when the read could not tell (unknown). The stale sweep marks a device not
+    seen for 30 minutes offline; writing unknown over it changed it back at every read."""
+    unread = normalize_device_status(new) is DeviceStatus.UNKNOWN
+    return DeviceStatus.OFFLINE if unread and str(old) == DeviceStatus.OFFLINE else new
+
+
+_NOT_HEX = re.compile(r"[^0-9A-Fa-f]")
+_MAC_SHAPE = re.compile(
+    r"[0-9A-Fa-f]{2}([:-]?[0-9A-Fa-f]{2}){5}|([0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}"
+)
+
+
+def device_mac(value: str | None) -> str | None:
+    """The one spelling of a MAC on a core device: upper case, with colons.
+
+    ``uq_devices_mac_alive`` compares the text, so a phone imported in lower case and the
+    same phone found by a controller made two devices. What is no MAC (a hypervisor's
+    name) is kept as it is; an empty value is None."""
+    text_value = (value or "").strip()
+    if not _MAC_SHAPE.fullmatch(text_value):
+        return text_value or None
+    digits = _NOT_HEX.sub("", text_value).upper()
+    return ":".join(digits[i : i + 2] for i in range(0, 12, 2))
+
+
+def device_mac_column() -> Any:
+    """``Device.mac_address`` in the spelling of :func:`device_mac`, for a comparison: rows
+    from before 27.01 may hold lower case or dashes."""
+    return func.upper(func.replace(Device.mac_address, "-", ":"))
 
 
 class ConnectionType(StrEnum):

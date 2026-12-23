@@ -202,6 +202,10 @@ class MikroTikSnmpV3User(BaseModel):
     name: str | None = None
     auth_protocol: str | None = Field(default=None, alias="auth-protocol")
     encryption_protocol: str | None = Field(default=None, alias="encryption-protocol")
+    # Where the user may ask from, and the note on it (E542: the edit dialog showed both
+    # empty for a user that has them).
+    addresses: str | None = None
+    comment: str | None = None
     # Redacted fields — populated with ``"***"`` by the read service.
     auth_password: str | None = Field(default=None, alias="auth-password")
     encryption_password: str | None = Field(default=None, alias="encryption-password")

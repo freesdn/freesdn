@@ -32,6 +32,7 @@ vi.mock('@/lib/api', async () => {
   return {
     ...actual,
     mikrotikApi: {
+      getSnmpSettings: vi.fn(() => Promise.resolve({ data: { controller_id: 'c1', fetched_at: '', item: { enabled: 'false' } } })),
       getSnmpTrapTargets: vi.fn(),
       getSnmpV3Users: vi.fn(),
       addSnmpTrapTarget: vi.fn(),

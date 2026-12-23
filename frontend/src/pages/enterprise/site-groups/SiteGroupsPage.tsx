@@ -25,13 +25,14 @@ import {
   Layers,
   Users2,
 } from 'lucide-react';
+import { useMayWrite, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { FormDialog } from '@/components/ui/form-dialog';
-import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
+import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import {
   Select,
   SelectContent,
@@ -48,6 +49,8 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { enterpriseApi, type SiteGroup, type DeviceGroup } from '@/lib/api';
 import { changedChoice, changedDescription } from '@/lib/changedDescription';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { ScopeTargetSelect } from '../components/ScopeTargetSelect';
+import { SiteGroupSitesDialog } from './components/SiteGroupSitesDialog';
 
 const GROUP_TABS = ['site-groups', 'device-groups'] as const;
 
@@ -60,6 +63,7 @@ export default function SiteGroupsPage() {
   const setActiveTab = (v: string) => navigate(v === 'site-groups' ? '/groups' : `/groups/${v}`, { replace: true });
   const [showCreateSG, setShowCreateSG] = useState(false);
   const [editingSG, setEditingSG] = useState<SiteGroup | null>(null);
+  const [sitesOf, setSitesOf] = useState<SiteGroup | null>(null);
   const [showCreateDG, setShowCreateDG] = useState(false);
   const [editingDG, setEditingDG] = useState<DeviceGroup | null>(null);
   const [sgSearch, setSgSearch] = useState('');
@@ -71,6 +75,12 @@ export default function SiteGroupsPage() {
   const confirm = useConfirm();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const knownSites = useSiteStore((s) => s.sites);
+  // The server's own rule for every group change (enterprise.py).
+  const mayWrite = useMayWrite('config:write');
+  // A site group reaches every site in it: the server refuses it to an account limited to some sites. Putting a site it
+  // may change into a group stays possible (SiteGroupSitesDialog).
+  const siteLimited = useSiteLimited();
+  const mayWriteGroups = mayWrite && !siteLimited;
 
   // Surface backend 4xx through a toast, none of the 6 mutations below
   // had ``onError``, so destructive failures (delete denied, name
@@ -162,7 +172,7 @@ export default function SiteGroupsPage() {
     .object({
       name: z.string().min(1, t('SiteGroupsPage.validation.nameRequired')),
       description: z.string(),
-      site_id: z.string().min(1, t('SiteGroupsPage.validation.siteIdRequired')),
+      site_id: z.string().min(1, t('SiteGroupsPage.validation.siteRequired')),
       match_rules: z.string(),
     })
     .superRefine((data, ctx) => {
@@ -235,11 +245,15 @@ export default function SiteGroupsPage() {
       id: 'actions', header: '', sortable: false,
       cell: (r) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button aria-label={t('common:editNamed', { name: r.name })} variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditSG(r)}><Pencil className="h-4 w-4" /></Button>
+          <Button aria-label={t('SiteGroupsPage.members.title', { name: r.name })} variant="ghost" size="sm" onClick={() => setSitesOf(r)}>
+            {t('SiteGroupsPage.actions.sites')}
+          </Button>
+          <Button aria-label={t('common:editNamed', { name: r.name })} variant="ghost" size="icon" className="h-8 w-8" disabled={!mayWriteGroups} onClick={() => openEditSG(r)}><Pencil className="h-4 w-4" /></Button>
           <Button aria-label={t('common:deleteNamed', { name: r.name })}
             variant="ghost"
             size="icon"
             className="h-8 w-8 text-destructive"
+            disabled={!mayWriteGroups}
             onClick={async () => {
               // Bulk Delete confirms; row-level was a single click. Mirror
               // so a misclick can't wipe a group silently.
@@ -295,11 +309,12 @@ export default function SiteGroupsPage() {
       id: 'actions', header: '', sortable: false,
       cell: (r) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button aria-label={t('common:editNamed', { name: r.name })} variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEditDG(r)}><Pencil className="h-4 w-4" /></Button>
+          <Button aria-label={t('common:editNamed', { name: r.name })} variant="ghost" size="icon" className="h-8 w-8" disabled={!mayWrite} onClick={() => openEditDG(r)}><Pencil className="h-4 w-4" /></Button>
           <Button aria-label={t('common:deleteNamed', { name: r.name })}
             variant="ghost"
             size="icon"
             className="h-8 w-8 text-destructive"
+            disabled={!mayWrite}
             onClick={async () => {
               const ok = await confirm({
                 title: t('SiteGroupsPage.confirm.deleteDeviceGroup', { name: r.name }),
@@ -340,10 +355,15 @@ export default function SiteGroupsPage() {
         refreshing={sgLoading || dgLoading}
         primaryAction={
           activeTab === 'site-groups'
-            ? { label: t('SiteGroupsPage.actions.newSiteGroup'), icon: Plus, onClick: () => setShowCreateSG(true) }
-            : { label: t('SiteGroupsPage.actions.newDeviceGroup'), icon: Plus, onClick: () => setShowCreateDG(true) }
+            ? { label: t('SiteGroupsPage.actions.newSiteGroup'), icon: Plus, onClick: () => setShowCreateSG(true), disabled: !mayWriteGroups }
+            : { label: t('SiteGroupsPage.actions.newDeviceGroup'), icon: Plus, onClick: () => setShowCreateDG(true), disabled: !mayWrite }
         }
       />
+
+      <ViewOnlyNote show={!mayWrite} />
+      {mayWrite && siteLimited && activeTab === 'site-groups' && (
+        <p className="text-sm text-muted-foreground">{t('SiteGroupsPage.limitedNote')}</p>
+      )}
 
       <StatsGrid
         columns={4}
@@ -353,10 +373,10 @@ export default function SiteGroupsPage() {
         // 0 to N on the second response, visually janky.
         isLoading={sgLoading || dgLoading}
         stats={[
-          { title: t('SiteGroupsPage.stats.siteGroups.title'), value: allSiteGroups.length, icon: FolderTree, variant: 'default', description: t('SiteGroupsPage.stats.siteGroups.description') },
-          { title: t('SiteGroupsPage.stats.deviceGroups.title'), value: allDeviceGroups.length, icon: Users2, variant: 'default', description: t('SiteGroupsPage.stats.deviceGroups.description') },
-          { title: t('SiteGroupsPage.stats.rootGroups.title'), value: allSiteGroups.filter(sg => !sg.parent_id).length, icon: Layers, variant: 'default', description: t('SiteGroupsPage.stats.rootGroups.description') },
-          { title: t('SiteGroupsPage.stats.activeDeviceGroups.title'), value: allDeviceGroups.filter(dg => dg.is_active).length, icon: Server, variant: 'success', description: t('SiteGroupsPage.stats.activeDeviceGroups.description') },
+          { title: t('SiteGroupsPage.stats.siteGroups.title'), value: allSiteGroups.length, icon: FolderTree, variant: 'default', description: t('SiteGroupsPage.stats.siteGroups.description'), unavailable: sgError && !siteGroups },
+          { title: t('SiteGroupsPage.stats.deviceGroups.title'), value: allDeviceGroups.length, icon: Users2, variant: 'default', description: t('SiteGroupsPage.stats.deviceGroups.description'), unavailable: dgError && !deviceGroups },
+          { title: t('SiteGroupsPage.stats.rootGroups.title'), value: allSiteGroups.filter(sg => !sg.parent_id).length, icon: Layers, variant: 'default', description: t('SiteGroupsPage.stats.rootGroups.description'), unavailable: sgError && !siteGroups },
+          { title: t('SiteGroupsPage.stats.activeDeviceGroups.title'), value: allDeviceGroups.filter(dg => dg.is_active).length, icon: Server, variant: 'success', description: t('SiteGroupsPage.stats.activeDeviceGroups.description'), unavailable: dgError && !deviceGroups },
         ]}
       />
 
@@ -381,17 +401,21 @@ export default function SiteGroupsPage() {
               </Button>
             )}
           </PageToolbar>
-          <DataTable
-            data={filteredSG} searchQuery={sgSearch}
-            columns={sgColumns}
-            isLoading={sgLoading}
-            selectable
-            onSelectionChange={setSelectedSGs}
-            searchable={false}
-            paginated
-            getRowId={r => r.id}
-            itemName={t('SiteGroupsPage.itemName.siteGroups')}
-          />
+          {sgError && !siteGroups ? (
+            <ErrorState message={t('SiteGroupsPage.error.loadFailed')} onRetry={() => void sgRefetch()} />
+          ) : (
+            <DataTable
+              data={filteredSG} searchQuery={sgSearch}
+              columns={sgColumns}
+              isLoading={sgLoading}
+              selectable={mayWriteGroups}
+              onSelectionChange={setSelectedSGs}
+              searchable={false}
+              paginated
+              getRowId={r => r.id}
+              itemName={t('SiteGroupsPage.itemName.siteGroups')}
+            />
+          )}
           <BulkActionsBar
             selectedCount={selectedSGs.length}
             itemName={t('SiteGroupsPage.itemName.siteGroup')}
@@ -435,17 +459,21 @@ export default function SiteGroupsPage() {
               </Button>
             )}
           </PageToolbar>
-          <DataTable
-            data={filteredDG} searchQuery={dgSearch}
-            columns={dgColumns}
-            isLoading={dgLoading}
-            selectable
-            onSelectionChange={setSelectedDGs}
-            searchable={false}
-            paginated
-            getRowId={r => r.id}
-            itemName={t('SiteGroupsPage.itemName.deviceGroups')}
-          />
+          {dgError && !deviceGroups ? (
+            <ErrorState message={t('SiteGroupsPage.error.loadFailed')} onRetry={() => void dgRefetch()} />
+          ) : (
+            <DataTable
+              data={filteredDG} searchQuery={dgSearch}
+              columns={dgColumns}
+              isLoading={dgLoading}
+              selectable={mayWrite}
+              onSelectionChange={setSelectedDGs}
+              searchable={false}
+              paginated
+              getRowId={r => r.id}
+              itemName={t('SiteGroupsPage.itemName.deviceGroups')}
+            />
+          )}
           <BulkActionsBar
             selectedCount={selectedDGs.length}
             itemName={t('SiteGroupsPage.itemName.deviceGroup')}
@@ -474,6 +502,8 @@ export default function SiteGroupsPage() {
           />
         </TabsContent>
       </Tabs>
+
+      {sitesOf && <SiteGroupSitesDialog group={sitesOf} onClose={() => setSitesOf(null)} />}
 
       {/* Site Group Dialog */}
       <FormDialog<SGFormValues>
@@ -631,10 +661,8 @@ export default function SiteGroupsPage() {
               name="site_id"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>{t('SiteGroupsPage.fields.siteId.label')}</FormLabel>
-                  <FormControl>
-                    <Input placeholder={t('SiteGroupsPage.fields.siteId.placeholder')} {...field} />
-                  </FormControl>
+                  <FormLabel>{t('SiteGroupsPage.fields.site.label')}</FormLabel>
+                  <ScopeTargetSelect kind="site" value={field.value} onChange={field.onChange} label={t('SiteGroupsPage.fields.site.label')} />
                   <FormMessage />
                 </FormItem>
               )}
@@ -653,6 +681,7 @@ export default function SiteGroupsPage() {
                       {...field}
                     />
                   </FormControl>
+                  <FormDescription>{t('SiteGroupsPage.fields.matchRules.hint')}</FormDescription>
                   <FormMessage />
                 </FormItem>
               )}

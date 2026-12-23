@@ -178,6 +178,24 @@ describe('FormDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it.each([[undefined, 'sm:max-w-[480px]', 'max-w-2xl'], ['max-w-2xl', 'max-w-2xl', 'sm:max-w-[480px]']])(
+    'takes the width the page asks for (%s)',
+    (contentClassName, has, hasNot) => {
+      render(
+        <FormDialog
+          open onOpenChange={vi.fn()} title="Wide" schema={schema} defaultValues={{ name: '', port: 1 }}
+          onSubmit={vi.fn()} contentClassName={contentClassName}
+        >
+          {() => null}
+        </FormDialog>,
+      );
+      const classes = screen.getByRole('dialog').className.split(/\s+/);
+      expect(classes).toContain(has);
+      // Both together: from the `sm` breakpoint up the default would win.
+      expect(classes).not.toContain(hasNot);
+    },
+  );
+
   it('does not render dialog content when open=false', () => {
     render(<Harness open={false} />);
     expect(screen.queryByText('Add controller')).not.toBeInTheDocument();

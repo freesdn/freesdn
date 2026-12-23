@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.core import audit_state
 from app.core.audit_state import INITIAL_STATE, MAX_REVISION, decode_state, encode_state, sign_state
 
 
@@ -92,3 +93,46 @@ async def test_empty_retained_history_still_preserves_old_unsigned_disclosure():
     assert decode_state(0, INITIAL_STATE, None, key) is None
     with pytest.raises(ValueError):
         decode_state(1, INITIAL_STATE, None, key)
+
+
+def after_a_change():
+    """A state whose key was changed at its second row."""
+    state = value()
+    start = {**state["tail"], "id": str(uuid4()), "sequence": 2, "hash": "b" * 64}
+    segment = {"start": start, "key": "c" * 64}
+    return {**state, "v": 2, "tail": start, "live_rows": 2, "segment": segment}
+
+
+@pytest.mark.parametrize("name", ["c" * 64, None])
+@pytest.mark.parametrize("more", [{}, {"container": "2026-12-22T10:00:00.250000+00:00"}])
+async def test_the_name_of_an_earlier_key_is_part_of_the_seal(name, more):
+    state = after_a_change()
+    state["segment"] |= {"key": name, **more}
+    data = encode_state(state)
+    assert decode_state(1, data, sign_state(1, data, b"k"), b"k") == state
+
+
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("key", "short"),
+        ("key", "C" * 64),
+        ("key", True),
+        ("start", None),
+        ("more", 1),
+        ("container", None),
+        ("container", "2026-12-22T10:00:00"),
+    ],
+)
+async def test_an_invalid_change_of_the_key_is_refused(field, bad):
+    state = after_a_change()
+    state["segment"][field] = bad
+    with pytest.raises(ValueError):
+        encode_state(state)
+
+
+async def test_the_name_of_a_key_is_another_one_in_each_installation():
+    """Else names made once for many weak keys would find the key of any installation."""
+    names = [audit_state.name_key(key, epoch) for key in (b"k", b"l") for epoch in ("a", "b")]
+    assert len(set(names)) == 4
+    assert names[0] == audit_state.name_key(b"k", "a")

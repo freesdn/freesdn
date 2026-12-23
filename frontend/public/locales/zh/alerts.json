@@ -2,7 +2,7 @@
   "AlertsPage": {
     "header": {
       "title": "告警",
-      "description": "统一告警控制台 · 基于规则的告警、关联事件和安全事件"
+      "description": "统一告警控制台 · 基于规则的告警、关联事故和安全事件"
     },
     "actions": {
       "markAllRead": "全部标记为已读",
@@ -13,9 +13,9 @@
     "stats": {
       "activeAlerts": "活动告警",
       "critical": "严重",
-      "firingRules": "触发的规则",
-      "openIncidents": "未关闭事件",
-      "failedSecurity": "安全失败"
+      "openIncidents": "未解决事故",
+      "failedSecurity": "安全失败",
+      "firingAlerts": "触发中的规则告警"
     },
     "errors": {
       "partialLoad": "部分数据加载失败，结果可能不完整。"
@@ -45,7 +45,7 @@
     "tabs": {
       "all": "全部",
       "rules": "规则告警",
-      "incidents": "事件",
+      "incidents": "事故",
       "security": "安全"
     },
     "columns": {
@@ -57,7 +57,7 @@
     },
     "sources": {
       "rule": "告警规则",
-      "incident": "事件",
+      "incident": "事故",
       "security": "安全"
     },
     "empty": {
@@ -70,7 +70,7 @@
     },
     "engineCard": {
       "title": "告警规则引擎",
-      "description": "配置规则、通知渠道（电子邮件、Slack、SMS、Webhook）和严重程度阈值",
+      "description": "配置告警规则及其通知渠道（电子邮件、Slack、SMS、Webhook）",
       "activeRules": "{{count}} 条活动规则"
     },
     "detail": {
@@ -111,7 +111,9 @@
       "linkedEvents": "关联事件",
       "noLinkedEvents": "没有关联事件。",
       "unknownEventType": "未知",
-      "pattern": "模式：{{pattern}}"
+      "pattern": "模式：{{pattern}}",
+      "linkedEventsFailed": "无法加载关联事件。",
+      "anotherUser": "其他用户"
     },
     "securityDetail": {
       "eventType": "事件类型",
@@ -128,14 +130,20 @@
     "toast": {
       "errorTitle": "错误",
       "operationFailed": "操作失败",
-      "securityReviewUnavailable": "安全事件审核功能尚未提供"
+      "securityReviewUnavailable": "安全事件审核功能尚未提供",
+      "evaluatedTitle": "已评估规则",
+      "rulesChecked": "已检查 {{count}} 条规则",
+      "alertsFired": "触发 {{count}} 条告警",
+      "correlatedTitle": "关联分析已完成",
+      "incidentsCreated": "创建 {{count}} 个事故",
+      "incidentsUpdated": "更新 {{count}} 个"
     },
     "status": {
       "firing": "触发中",
       "acknowledged": "已确认",
       "resolved": "已解决",
       "suppressed": "已抑制",
-      "open": "未处理",
+      "open": "未解决",
       "investigating": "调查中",
       "mitigating": "缓解中",
       "closed": "已关闭",
@@ -148,7 +156,7 @@
       "unknownIp": "未知 IP"
     },
     "incidentRow": {
-      "fallbackDescription": "包含 {{count}} 个关联事件的事件"
+      "fallbackDescription": "包含 {{count}} 个关联事件的事故"
     },
     "severity": {
       "critical": "严重",

@@ -24,6 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import AdapterResult
 from app.adapters.proxmox.adapter import (
+    CEPH_NOT_INSTALLED,
+    CEPH_NOT_SET_UP,
     HA_GROUPS_REPLACED,
     HA_RULES_ABSENT,
     MISSING_PRIVILEGE,
@@ -34,6 +36,7 @@ from app.adapters.proxmox.models import (
     ProxmoxNodeInfo,
     ProxmoxVM,
 )
+from app.core.device_address import reached_address
 from app.core.url_secrets import reply_text
 from app.modules.hypervisor import dashboard_metrics
 from app.modules.hypervisor.models import ProxmoxNode
@@ -255,12 +258,15 @@ _DIRECT_BLOCKED_OPS: dict[str, str] = {
     # ops (VM/CT delete, snapshot rollback) are allowed on the direct path with an
     # explicit confirmed=true second factor instead (and still honor read-only).
     "delete_storage_volume": "storage volume delete (irreversible)",
-    # Backup restore OVERWRITES a live guest; prune PERMANENTLY deletes backup
+    # Backup restore writes a whole guest from an archive (Proxmox is not asked to
+    # overwrite one, so it refuses a VMID in use); prune PERMANENTLY deletes backup
     # archives. The staged proxmox.backup.* path runs the catastrophic pre-flight,
     # requires confirmed=true, and validates the archive volid allowlist
     # (_validate_archive). The direct path had NONE of that, so refuse it here and
     # steer operators to staging.
-    "restore_backup": "backup restore (overwrites a guest)",
+    "restore_backup": (
+        "backup restore (creates a guest from an archive; Proxmox refuses a VMID in use)"
+    ),
     "prune_backups": "backup prune (irreversible archive deletion)",
 }
 
@@ -274,6 +280,19 @@ def _unavailable(result: AdapterResult, message: str) -> ConnectionError:
     if isinstance(result.error, str) and result.error.startswith(MISSING_PRIVILEGE):
         return ConnectionError(result.error)
     return ConnectionError(message)
+
+
+def _ceph_unavailable(result: AdapterResult) -> Exception:
+    """A failed Ceph status read's error: a 404 that says why when the node has no Ceph.
+
+    Any other failure is a 502: read as "no Ceph", a revoked token or a node that is
+    offline looked like a cluster without it.
+    """
+    from fastapi import HTTPException
+
+    if (result.error or "").startswith((CEPH_NOT_INSTALLED, CEPH_NOT_SET_UP)):
+        return HTTPException(404, detail=reply_text(result.error))
+    return _unavailable(result, "Ceph status unavailable")
 
 
 def _refuse_direct_catastrophic(op: str) -> None:
@@ -346,7 +365,7 @@ def _remote_endpoint(request: Any) -> str:
     return endpoint
 
 
-def _remote_migration_record(node: str, vmid: int, request: Any) -> dict[str, Any]:
+def _remote_migration_record(node: str, vmid: int, request: Any, **how: bool) -> dict[str, Any]:
     """What the ledger keeps of a remote migration: never the target's API token."""
     return {
         "node": node,
@@ -356,7 +375,7 @@ def _remote_migration_record(node: str, vmid: int, request: Any) -> dict[str, An
         "target_user": request.target_user,
         "target_storage": request.target_storage,
         "target_bridge": request.target_bridge,
-        "online": request.online,
+        **(how or {"online": request.online}),
         "delete_source": request.delete_source,
     }
 
@@ -398,11 +417,12 @@ class HypervisorService:
         token_secret = decrypt_credential(token_secret_raw) if token_secret_raw else ""
         password = decrypt_credential(password_raw) if password_raw else ""
 
+        address = reached_address("proxmox", controller.host, controller.port or 8006, None)
         adapter = ProxmoxAdapter(
-            host=controller.host,
+            host=address.host,
             username=username,
             password=password,
-            port=controller.port or 8006,
+            port=address.port,
             use_ssl=controller.use_ssl if hasattr(controller, "use_ssl") else True,
             verify_ssl=controller.verify_ssl if hasattr(controller, "verify_ssl") else False,
             token_id=token_id,
@@ -427,13 +447,24 @@ class HypervisorService:
         classifies destructiveness and runs READ-ONLY device checks (running
         guests on a node, VM power state, volume size). Mutates NOTHING —
         returns the assessment so an operator can preview impact and learn
-        whether the write will require ``confirmed=true`` before staging it.
+        whether the write will require ``confirmed=true`` before staging it. The
+        apply is asked for that: the risk class alone said no for a backup job or
+        a corosync restart, which the apply refuses unconfirmed.
         """
+        from app.services.adapter_preflight_common import change_requires_confirmation
         from app.services.adapter_proxmox_preflight import assess
 
+        payload = payload or {}
         async with await self._get_adapter(controller) as adapter:
-            result = await assess(feature, operation, payload or {}, adapter=adapter)
-        return result.to_dict()
+            result = await assess(feature, operation, payload, adapter=adapter)
+        # A node service's name is the staged change's target.
+        target = str(payload.get("target_id") or payload.get("service") or "")
+        return {
+            **result.to_dict(),
+            "requires_confirmation": change_requires_confirmation(
+                feature, operation, payload, target
+            ),
+        }
 
     # ═══════════════════════════════════════════════════════════════════════
     # DASHBOARD
@@ -501,7 +532,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_cluster_status()
             if not result.success:
-                raise ValueError(result.error or "Failed to get cluster status")
+                raise _unavailable(result, "Cluster status unavailable")
 
             cs: ProxmoxClusterStatus = result.data
             return ClusterStatusResponse(
@@ -520,13 +551,16 @@ class HypervisorService:
     ) -> list[ClusterResourceItem]:
         """Get cluster resources."""
         async with await self._get_adapter(controller) as adapter:
-            result = await adapter.get_cluster_resources(resource_type)
+            # Proxmox filters by vm, storage, node or sdn; it refuses qemu and lxc, which
+            # are the types its guest rows carry.
+            guests = resource_type in ("qemu", "lxc")
+            result = await adapter.get_cluster_resources("vm" if guests else resource_type)
             if not result.success:
-                return []
+                raise _unavailable(result, "Cluster resources unavailable")
 
             items = []
             for r in result.data or []:
-                if not isinstance(r, dict):
+                if not isinstance(r, dict) or (guests and r.get("type") != resource_type):
                     continue
                 items.append(
                     ClusterResourceItem(
@@ -557,7 +591,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_nodes()
             if not result.success:
-                return []
+                raise _unavailable(result, "Node inventory unavailable")
 
             nodes = result.data or []
 
@@ -595,7 +629,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_all_vms()
             if not result.success:
-                return []
+                raise _unavailable(result, "Guest inventory unavailable")
 
             vms = [
                 self._vm_to_response(v)
@@ -609,7 +643,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_vms(node)
             if not result.success:
-                return []
+                raise _unavailable(result, "Guest inventory unavailable")
             return [self._vm_to_response(v) for v in (result.data or [])]
 
     async def get_node_containers(self, controller: Any, node: str) -> list[VMResponse]:
@@ -617,7 +651,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_containers(node)
             if not result.success:
-                return []
+                raise _unavailable(result, "Guest inventory unavailable")
             return [self._vm_to_response(v) for v in (result.data or [])]
 
     async def get_vm_config(
@@ -673,7 +707,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_snapshots(node, vmid, vm_type)
             if not result.success:
-                return []
+                raise _unavailable(result, "Snapshots unavailable")
             return [
                 SnapshotResponse(
                     name=s.name,
@@ -795,7 +829,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_storage(node)
             if not result.success:
-                return []
+                raise _unavailable(result, "Storage inventory unavailable")
             return [
                 StorageResponse(
                     storage=s.storage,
@@ -830,7 +864,7 @@ class HypervisorService:
                 vmid=vmid,
             )
             if not result.success:
-                return []
+                raise _unavailable(result, "Storage content unavailable")
             items = []
             for c in result.data or []:
                 if not isinstance(c, dict):
@@ -857,7 +891,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_node_network(node)
             if not result.success:
-                return []
+                raise _unavailable(result, "Node network unavailable")
             return [
                 NetworkInterfaceResponse(
                     iface=i.iface,
@@ -915,7 +949,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_node_rrd(node, timeframe)
             if not result.success:
-                return []
+                raise _unavailable(result, "Monitoring data unavailable")
             points = [
                 RRDPointResponse(
                     time=p.time,
@@ -949,7 +983,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_vm_rrd(node, vmid, timeframe)
             if not result.success:
-                return []
+                raise _unavailable(result, "Monitoring data unavailable")
             points = [
                 RRDPointResponse(
                     time=p.time,
@@ -1428,7 +1462,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_pools()
             if not result.success:
-                return []
+                raise _unavailable(result, "Resource pools unavailable")
             return [
                 ResourcePoolResponse(poolid=p.poolid, comment=p.comment)
                 for p in (result.data or [])
@@ -1438,12 +1472,12 @@ class HypervisorService:
     # CEPH
     # ═══════════════════════════════════════════════════════════════════════
 
-    async def get_ceph_status(self, controller: Any, node: str) -> CephStatusResponse | None:
-        """Get Ceph status (if available)."""
+    async def get_ceph_status(self, controller: Any, node: str) -> CephStatusResponse:
+        """Get Ceph status."""
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_ceph_status(node)
             if not result.success:
-                return None
+                raise _ceph_unavailable(result)
             cs = result.data
             return CephStatusResponse(
                 health=cs.health,
@@ -1459,9 +1493,16 @@ class HypervisorService:
             )
 
     async def get_ceph_detail(self, controller: Any, node: str) -> CephDetailResponse:
-        """Fetch full Ceph cluster detail: status + OSDs + pools + monitors + MDS + FS + CRUSH."""
+        """Fetch full Ceph cluster detail: status + OSDs + pools + monitors + MDS + FS + CRUSH.
+
+        A part that could not be read is null and named in ``unavailable``: null alone
+        read as a cluster without OSDs or pools. That goes for the status too, while another
+        part was read. A node without Ceph is a 404, and nothing read at all a 502.
+        """
+        from fastapi import HTTPException
+
         async with await self._get_adapter(controller) as adapter:
-            results = await asyncio.gather(
+            reads = await asyncio.gather(
                 adapter.get_ceph_status(node),
                 adapter.get_ceph_osd(node),
                 adapter.get_ceph_pools(node),
@@ -1471,30 +1512,21 @@ class HypervisorService:
                 adapter.get_ceph_crush_rules(node),
                 return_exceptions=True,
             )
+        names = ("status", "osds", "pools", "monitors", "mds", "fs", "crush_rules")
+        parts: dict[str, Any] = {
+            name: part.data
+            for name, part in zip(names, reads, strict=True)
+            if isinstance(part, AdapterResult) and part.success
+        }
+        status = reads[0]
+        if "status" in parts:
+            parts["status"] = parts["status"].raw
+        else:
+            failure = status if isinstance(status, BaseException) else _ceph_unavailable(status)
+            if not parts or isinstance(failure, HTTPException):
+                raise failure
         return CephDetailResponse(
-            status=results[0].data.raw
-            if isinstance(results[0], AdapterResult)
-            and results[0].success
-            and hasattr(results[0].data, "raw")
-            else None,
-            osds=results[1].data
-            if isinstance(results[1], AdapterResult) and results[1].success
-            else None,
-            pools=results[2].data
-            if isinstance(results[2], AdapterResult) and results[2].success
-            else None,
-            monitors=results[3].data
-            if isinstance(results[3], AdapterResult) and results[3].success
-            else None,
-            mds=results[4].data
-            if isinstance(results[4], AdapterResult) and results[4].success
-            else None,
-            fs=results[5].data
-            if isinstance(results[5], AdapterResult) and results[5].success
-            else None,
-            crush_rules=results[6].data
-            if isinstance(results[6], AdapterResult) and results[6].success
-            else None,
+            **parts, unavailable=[name for name in names if name not in parts]
         )
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -1514,50 +1546,53 @@ class HypervisorService:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_fleet_task_statistics(self, controllers: list[Any]) -> FleetTaskStatistics:
-        """Aggregate task stats across all controllers."""
+        """Aggregate task stats across all controllers.
+
+        Each online node keeps its own task list, so every one is read. A cluster none of
+        whose nodes could be read is left out of ``controllers``: zeros would say it ran
+        no tasks.
+        """
         fleet_stats = FleetTaskStatistics()
 
-        async def _fetch_one(ctrl: Any) -> tuple[str, TaskStatistics]:
+        async def _fetch_one(ctrl: Any) -> tuple[str, TaskStatistics] | None:
             stats = TaskStatistics()
+            answered = False
             try:
                 async with _fleet_semaphore:
                     adapter = await self._get_adapter(ctrl)
                     async with adapter:
                         nodes_result = await adapter.get_nodes()
-                        if not nodes_result.success or not nodes_result.data:
-                            return str(ctrl.id), stats
-                        # Get tasks from first online node
-                        first_node = None
-                        for n in nodes_result.data:
-                            if n.status == "online":
-                                first_node = n.node
-                                break
-                        if not first_node and nodes_result.data:
-                            first_node = nodes_result.data[0].node
-                        if not first_node:
-                            return str(ctrl.id), stats
-                        tasks_result = await adapter.get_tasks(first_node, limit=200)
-                        if not tasks_result.success:
-                            return str(ctrl.id), stats
-                        for t in tasks_result.data or []:
-                            stats.total += 1
-                            task_type = t.task_type
-                            stats.by_type[task_type] = stats.by_type.get(task_type, 0) + 1
-                            if t.is_running:
-                                stats.running += 1
-                            elif t.status and "OK" in t.status.upper():
-                                stats.ok += 1
-                            elif t.status and ("WARN" in t.status.upper()):
-                                stats.warning += 1
-                            elif t.status and (
-                                "ERROR" in t.status.upper() or "FAIL" in t.status.upper()
-                            ):
-                                stats.error += 1
-                            else:
-                                stats.ok += 1
+                        online = [
+                            n.node
+                            for n in (nodes_result.data or [] if nodes_result.success else [])
+                            if n.status == "online"
+                        ]
+                        reads = await asyncio.gather(
+                            *[adapter.get_tasks(node, limit=200) for node in online],
+                            return_exceptions=True,
+                        )
+                for node, read in zip(online, reads, strict=True):
+                    if isinstance(read, BaseException) or not read.success:
+                        logger.warning("Fleet task stats: no task list from node %s", node)
+                        continue
+                    answered = True
+                    for t in read.data or []:
+                        stats.total += 1
+                        task_type = t.task_type
+                        stats.by_type[task_type] = stats.by_type.get(task_type, 0) + 1
+                        # Proxmox ends a task with "OK", "WARNINGS: n" or the error's own
+                        # text, whatever words that holds.
+                        if t.is_running:
+                            stats.running += 1
+                        elif t.is_ok:
+                            stats.ok += 1
+                        elif t.status.startswith("WARNINGS"):
+                            stats.warning += 1
+                        else:
+                            stats.error += 1
             except Exception as e:
                 logger.error("Fleet task stats error for %s: %s", getattr(ctrl, "host", "?"), e)
-            return str(ctrl.id), stats
+            return (str(ctrl.id), stats) if answered else None
 
         results = await asyncio.gather(
             *[_fetch_one(c) for c in controllers],
@@ -1566,7 +1601,7 @@ class HypervisorService:
 
         aggregate = TaskStatistics()
         for r in results:
-            if isinstance(r, Exception):
+            if r is None or isinstance(r, BaseException):
                 continue
             ctrl_id, stats = r
             fleet_stats.controllers[ctrl_id] = stats
@@ -1801,7 +1836,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_container_rrd(node, vmid, timeframe)
             if not result.success:
-                return []
+                raise _unavailable(result, "Monitoring data unavailable")
             points = [
                 RRDPointResponse(
                     time=p.time,
@@ -1933,8 +1968,8 @@ class HypervisorService:
                     target_endpoint=target_endpoint,
                     target_storage=request.target_storage,
                     target_bridge=request.target_bridge,
-                    online=request.online,
                     delete_source=request.delete_source,
+                    restart=request.restart,
                 )
 
         return await write_controller_config(
@@ -1944,7 +1979,7 @@ class HypervisorService:
             feature="hypervisor.container.remote_migrate",
             operation="create",
             target_id=f"{node}/{vmid}",
-            payload=_remote_migration_record(node, vmid, request),
+            payload=_remote_migration_record(node, vmid, request, restart=request.restart),
             perform=_migrate,
         )
 
@@ -2199,17 +2234,24 @@ class HypervisorService:
                     self.db.add(row)
 
                 row.status = node_info.status
-                row.cpu_count = node_info.maxcpu
                 row.cpu_usage = node_info.cpu
-                row.memory_total = node_info.maxmem
                 row.memory_used = node_info.mem
-                row.storage_total = node_info.maxdisk
                 row.storage_used = node_info.disk
                 row.uptime = node_info.uptime
-                row.pve_version = node_info.pve_version
-                row.kernel_version = node_info.kernel_version
-                row.cpu_model = node_info.cpu_model
-                row.subscription_level = node_info.level
+                # An offline node is listed by name only, and a node's detail read can
+                # fail: what the reading does not say keeps its last known value.
+                for column, value in (
+                    ("cpu_count", node_info.maxcpu),
+                    ("memory_total", node_info.maxmem),
+                    ("storage_total", node_info.maxdisk),
+                    ("pve_version", node_info.pve_version),
+                    ("kernel_version", node_info.kernel_version),
+                    ("cpu_model", node_info.cpu_model),
+                ):
+                    if value:
+                        setattr(row, column, value)
+                if node_info.status == "online":  # "" is an answer here: no subscription
+                    row.subscription_level = node_info.level
                 row.last_seen = now
                 # Proxmox's node list returns the cluster node NAME, not
                 # its management IP — so ip_address would stay NULL and
@@ -2312,7 +2354,7 @@ class HypervisorService:
         unique: bool = True,
     ) -> dict:
         """Restore a VM/CT from a backup archive."""
-        # refuse on the direct path — restore overwrites a live
+        # refuse on the direct path: restore writes a whole
         # guest and skipped the staged pre-flight / confirmed=true / archive-volid
         # validation. Route through the staged proxmox.backup.restore endpoint.
         #
@@ -2333,7 +2375,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_storage_prune_backups(node, storage, vmid, **keeps)
             if not result.success:
-                raise ValueError(result.error or "Failed to get prune preview")
+                raise _unavailable(result, "Prune preview unavailable")
             return result.data if isinstance(result.data, list) else []
 
     async def prune_backups(
@@ -2376,7 +2418,7 @@ class HypervisorService:
         async with await self._get_adapter(controller) as adapter:
             result = await adapter.get_guest_cloudinit(node, vmid)
             if not result.success:
-                raise ValueError(result.error or "Failed to get CloudInit config")
+                raise _unavailable(result, "CloudInit config unavailable")
             return result.data if isinstance(result.data, dict) else {}
 
     async def update_cloudinit_config(

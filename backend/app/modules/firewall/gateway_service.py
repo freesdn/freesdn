@@ -37,16 +37,18 @@ from app.adapters.exceptions import (
     AdapterTimeoutError,
     CapabilityNotSupportedError,
 )
+from app.adapters.opnsense.rule_refs import UUID_RE
 from app.adapters.pfsense.refs import row_ref
 from app.adapters.registry import adapter_registry
 from app.adapters.trust_inventory import inventory_data, inventory_rows, inventory_settings
 from app.core.adapter_result import raise_for_adapter_result
 from app.core.crypto import decrypt_dict, encrypt_dict
 from app.core.stale_rows import changed_keys
+from app.core.tls_errors import tls_verify_failure, tls_words_in
 from app.core.url_secrets import reply_text
 from app.models.core import Organization, Site
 from app.modules.firewall.adapter_settings import gateway_adapter_settings
-from app.modules.firewall.gateway_bodies import vendor_body
+from app.modules.firewall.gateway_bodies import port_forward_edit, vendor_body
 from app.modules.firewall.gateway_credentials import (
     adapter_login,
     merged_credentials,
@@ -59,6 +61,7 @@ from app.modules.firewall.gateway_tables import (
     pfsense_rule_refs,
     table_count,
     table_rows,
+    with_interface_state,
 )
 from app.modules.firewall.models import (
     GatewayConnection,
@@ -122,6 +125,7 @@ def _gateway_moves(gw: Any, fields: dict[str, Any]) -> bool:
 #: Gateway writes to a VPN service the tunnel engine writes too: each applies the
 #: service, which puts what a tunnel's unsettled write left saved in effect (G10-20).
 _TUNNEL_SERVICES = frozenset({"wireguard", "openvpn"})
+_SERVICE_STARTS = frozenset({"start_service", "restart_service"})
 
 
 async def _refuse_while_a_tunnel_holds(db: Any, gw: Any) -> None:
@@ -168,6 +172,15 @@ class GatewayCertificateInventoryError(GatewayError):
     def __init__(self, status_code: int, message: str):
         super().__init__(message)
         self.status_code = status_code
+
+
+def _held_there(data: Any, field: str, read: int) -> dict[str, Any]:
+    """``field``: how many rows the firewall holds, by its own total when the read gives
+    one, and ``truncated``: more than the ``read`` ones listed. The number read was given
+    as the total, so rows past it were missing without a word (E541)."""
+    total = data.get("total") if isinstance(data, dict) else None
+    held = max(total, read) if type(total) is int else read
+    return {field: held, "truncated": held > read}
 
 
 def _gateway_certificate_rows(result: Any) -> list[dict[str, Any]]:
@@ -273,6 +286,9 @@ def _sanitize_adapter_error(exc: Exception) -> str:
     Internal details (stack traces, raw messages) are never returned to clients.
     Caller logging policy is separate; avoid emitting raw device diagnostics.
     """
+    certificate = tls_verify_failure(exc)
+    if certificate:
+        return f"Connection failed. {certificate}"
     if isinstance(exc, AdapterAuthenticationError):
         return "Authentication failed - check credentials"
     if isinstance(exc, AdapterConnectionError):
@@ -304,6 +320,9 @@ def _gateway_test_result_message(result: AdapterResult) -> str:
     """Expose fixed test outcomes, never arbitrary vendor diagnostics."""
     if result.success:
         return "Connection successful"
+    certificate = tls_words_in(result.error) or tls_words_in(result.message)
+    if certificate:
+        return f"Connection failed. {certificate}"
     messages = {
         "AUTH_FAILED": "Authentication failed - check credentials",
         "CONN_FAILED": "Connection failed - check host and port",
@@ -422,6 +441,63 @@ def _set_on_device(device_rule: dict[str, Any], field: str) -> bool:
     return False
 
 
+def _router_writes(
+    gw: Any, feature: str, operation: str, target_id: str | None, payload: dict[str, Any]
+) -> list[Any]:
+    """The writes a MikroTik gateway is sent for one of the page's, as its lockout check
+    knows them (``adapter_mikrotik_reach``). [] for what its adapter does not make."""
+    from app.services.adapter_mikrotik_reach import DirectWrite
+
+    rule, entry = "mikrotik.firewall.filter_rule", "mikrotik.firewall.address_list"
+    if feature == "firewall_rule":
+        update = operation == "update"
+        body: dict[str, Any] = {}
+        if operation != "delete":
+            body = GatewayService._translate_rule_to_vendor(gw.vendor, payload, update=update)
+        for cleared in _uncarried_clears(gw.vendor, payload, body) if update else ():
+            body[_RULE_EDIT_KEYS["mikrotik"][cleared][0]] = ""
+        return [DirectWrite(gw.id, rule, operation, target_id, body)]
+    if feature == "firewall_rule.bulk":
+        action = payload["action"]
+        ids = _bulk_order(gw.vendor, action, payload["rule_uuids"])
+        body = {} if action == "delete" else {"disabled": str(action == "disable").lower()}
+        return [
+            DirectWrite(gw.id, rule, operation, rid, body, done=tuple(ids[:made]))
+            for made, rid in enumerate(ids)
+        ]
+    if feature == "alias" and operation == "create":
+        alias = vendor_body(gw.vendor, "alias", payload)
+        return [
+            DirectWrite(gw.id, entry, "create", None, {"list": alias.get("name"), "address": a})
+            for a in alias.get("content") or ()
+        ]
+    if feature == "alias" and operation == "delete":
+        return [DirectWrite(gw.id, entry, "delete", target_id)]
+    return []
+
+
+async def _ask_before_cutting_off(
+    db: Any, gw: Any, adapter: Any, writes: list[Any], *, confirmed: bool
+) -> None:
+    """The check a staged MikroTik change passes, for a write made in the request: refused
+    (409) when it surely cuts FreeSDN off from the router, asked about (409, to be sent
+    again with ``confirmed=true``) when it may."""
+    from app.core.url_secrets import JudgedText
+    from app.services.adapter_mikrotik_reach import in_one_text, what_writing_could_cut
+    from app.services.adapter_preflight_common import confirmation_required
+
+    doubts = await what_writing_could_cut(db, adapter._api, writes, confirmed=confirmed)
+    if doubts:
+        # Only the reasons have the router's words; one that is hidden leaves the question.
+        raise confirmation_required(
+            JudgedText(
+                f"This could cut FreeSDN off from the router {reply_text(gw.name)}: "
+                f"{in_one_text(doubts)}. Nothing was changed; send it again with "
+                "confirmed=true to proceed"
+            )
+        )
+
+
 def _bulk_order(vendor: Any, action: str, rule_ids: list[str]) -> list[str]:
     """The order a bulk operation visits its rules, each once.
 
@@ -520,8 +596,14 @@ class GatewayService:
             **safe_extra,
         )
 
-    def _scope_filters(self, org_id: UUID) -> list[Any]:
-        """Apply current parent and site-grant scope equally to rows and totals."""
+    def _scope_filters(self, org_id: UUID, *, record_only: bool = False) -> list[Any]:
+        """Apply current parent and site-grant scope equally to rows and totals.
+
+        ``record_only``: to list, show, move or delete the record, never to contact the
+        gateway. A caller who is not limited to sites then also reaches one whose site was
+        deleted or is deactivated: it was on no page and answered 404, so nobody could
+        remove it or move it, and it kept a deactivated site from being deleted (E488).
+        """
         active_org = (
             select(Organization.id)
             .where(
@@ -531,13 +613,15 @@ class GatewayService:
             )
             .exists()
         )
+        site_in_use = [Site.deleted_at.is_(None), Site.is_active.is_(True)]
+        if record_only and self.accessible_site_ids is None:
+            site_in_use = []
         active_site = (
             select(Site.id)
             .where(
                 Site.id == GatewayConnection.site_id,
                 Site.organization_id == GatewayConnection.org_id,
-                Site.deleted_at.is_(None),
-                Site.is_active.is_(True),
+                *site_in_use,
             )
             .exists()
         )
@@ -550,13 +634,15 @@ class GatewayService:
             filters.append(GatewayConnection.site_id.in_(self.accessible_site_ids))
         return filters
 
-    async def _get_gw(self, gw_id: UUID, org_id: UUID) -> GatewayConnection:
+    async def _get_gw(
+        self, gw_id: UUID, org_id: UUID, *, record_only: bool = False
+    ) -> GatewayConnection:
         result = await self.db.execute(
             select(GatewayConnection)
             .where(
                 GatewayConnection.id == gw_id,
                 GatewayConnection.deleted_at.is_(None),
-                *self._scope_filters(org_id),
+                *self._scope_filters(org_id, record_only=record_only),
             )
             .execution_options(populate_existing=True)
         )
@@ -579,16 +665,17 @@ class GatewayService:
         offset: int = 0,
     ) -> tuple[list[GatewayConnection], int]:
         """List gateway connections with optional filters."""
+        scope = self._scope_filters(org_id, record_only=True)
         q = (
             select(GatewayConnection)
-            .where(GatewayConnection.deleted_at.is_(None), *self._scope_filters(org_id))
+            .where(GatewayConnection.deleted_at.is_(None), *scope)
             .options(selectinload(GatewayConnection.sync_logs))
             .order_by(GatewayConnection.created_at.desc())
         )
         count_q = (
             select(func.count())
             .select_from(GatewayConnection)
-            .where(GatewayConnection.deleted_at.is_(None), *self._scope_filters(org_id))
+            .where(GatewayConnection.deleted_at.is_(None), *scope)
         )
 
         if site_id:
@@ -602,8 +689,10 @@ class GatewayService:
         items = list((await self.db.execute(q.limit(limit).offset(offset))).scalars().all())
         return items, total
 
-    async def get_gateway(self, gw_id: UUID, org_id: UUID) -> GatewayConnection:
-        return await self._get_gw(gw_id, org_id)
+    async def get_gateway(
+        self, gw_id: UUID, org_id: UUID, *, record_only: bool = False
+    ) -> GatewayConnection:
+        return await self._get_gw(gw_id, org_id, record_only=record_only)
 
     async def _lock_assignment_parents(self, org_id: UUID, site_id: UUID | None) -> None:
         """Keep active assignment parents stable until this transaction ends."""
@@ -728,7 +817,7 @@ class GatewayService:
         """
         from app.services.adapter_base import GatewayServiceBase as GatewayFeatureService
 
-        gw = await self._get_gw(gw_id, org_id)
+        gw = await self._get_gw(gw_id, org_id, record_only=True)
 
         if fields.get("host") is not None:
             GatewayFeatureService._validate_controller_host(fields["host"])
@@ -740,7 +829,7 @@ class GatewayService:
             .where(
                 GatewayConnection.id == gw_id,
                 GatewayConnection.deleted_at.is_(None),
-                *self._scope_filters(org_id),
+                *self._scope_filters(org_id, record_only=True),
             )
             .with_for_update(of=GatewayConnection)
             .execution_options(populate_existing=True)
@@ -752,7 +841,18 @@ class GatewayService:
         if target_site_id is None:
             # Explicit null still has the existing no-change semantics.
             target_site_id = gw.site_id
-        await self._lock_assignment_parents(org_id, target_site_id)
+        try:
+            await self._lock_assignment_parents(org_id, target_site_id)
+        except GatewayNotFoundError:
+            if target_site_id != gw.site_id:
+                raise
+            from fastapi import HTTPException
+
+            raise HTTPException(
+                status_code=409,
+                detail="This gateway's site was deleted or is deactivated. Choose another site "
+                "for it in the same change.",
+            ) from None
         from app.core.device_slot import normalize_host
 
         if fields.get("host") is not None and normalize_host(fields["host"]) != normalize_host(
@@ -773,7 +873,7 @@ class GatewayService:
         except ValueError as exc:
             from fastapi import HTTPException
 
-            raise HTTPException(status_code=422, detail=reply_text(str(exc))) from None
+            raise HTTPException(status_code=422, detail=reply_text(exc)) from None
         if _gateway_moves(gw, fields):
             # S4 for gateways (2026-12-15): the stored secret went to the new address
             # at the next test or poll, so whoever may edit a gateway could have it
@@ -851,7 +951,7 @@ class GatewayService:
         assignment, and if the same gateway is later undeleted the
         role map silently re-activates.
         """
-        gw = await self._get_gw(gw_id, org_id)
+        gw = await self._get_gw(gw_id, org_id, record_only=True)
         # Not while a write is being sent to it, as a move: a paired controller row gave
         # the delete this lock only when the gateway had one.
         await self._lock_reach_for_save(gw)
@@ -889,6 +989,12 @@ class GatewayService:
             )
 
         await self.db.flush()
+
+        # Its open drift events are about nothing any more: no check looks at this
+        # gateway again, so they stayed open for good (E120).
+        from app.modules.gateway.services.drift_service import DriftService
+
+        await DriftService(self.db).close_obsolete_events(site_id=gw.site_id)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Connection Test
@@ -984,7 +1090,8 @@ class GatewayService:
         gateway's persisted ``host``/``port`` — never a caller-supplied
         destination — so this read-tier test cannot be used to exfiltrate the
         firewall's admin secrets to an attacker-chosen host. ``verify_ssl`` may
-        still be toggled (it does not redirect where the secret goes).
+        still be toggled (it does not redirect where the secret goes); a test with
+        another value than the saved one stores nothing.
         """
         gw = await self._get_gw(gw_id, org_id)
         initial_site_id = gw.site_id
@@ -999,7 +1106,7 @@ class GatewayService:
                 Organization.is_active.is_(True),
             )
         )
-        lock_models = (GatewayConnection, Organization)
+        parents = (Organization,)
         if initial_site_id is None:
             authority = authority.where(GatewayConnection.site_id.is_(None))
         else:
@@ -1009,7 +1116,7 @@ class GatewayService:
                 Site.deleted_at.is_(None),
                 Site.is_active.is_(True),
             )
-            lock_models = (*lock_models, Site)
+            parents = (*parents, Site)
         authority = authority.execution_options(populate_existing=True, autoflush=False)
         gw = (await self.db.execute(authority)).scalar_one_or_none()
         if gw is None:
@@ -1045,12 +1152,22 @@ class GatewayService:
             **_safe_gateway_adapter_settings(gw.vendor, gw.settings, gateway_id=gw.id),
         )
 
-        # Lock current resource authority only after device I/O has ended.
-        gw = (await self.db.execute(authority.with_for_update(of=lock_models))).scalar_one_or_none()
-        if gw is None:
-            raise GatewayNotFoundError(gw_id)
+        # Lock current resource authority only after device I/O has ended: the gateway as
+        # its UPDATE takes it, then its site and organization, which are only read. FOR
+        # UPDATE held up every row being added in the organization.
+        for locked in (
+            authority.with_for_update(of=GatewayConnection, key_share=True),
+            authority.with_for_update(of=parents, read=True),
+        ):
+            gw = (await self.db.execute(locked)).scalar_one_or_none()
+            if gw is None:
+                raise GatewayNotFoundError(gw_id)
         if snapshot(gw) != original:
             raise GatewayConnectionTestError("Gateway changed during its connection test")
+        if verify_ssl is not None and verify_ssl != gw.verify_ssl:
+            # Not the connection FreeSDN uses: a pass without the certificate check showed
+            # a gateway as online that FreeSDN cannot reach as it is saved (E540).
+            return result
 
         # Persist detected metadata on successful test
         if result.get("success"):
@@ -1109,6 +1226,8 @@ class GatewayService:
         payload: dict[str, Any],
         perform: Callable[[GatewayConnection, BaseAdapter], Awaitable[Any]],
         target_id: str | None = None,
+        confirmed: bool = False,
+        cut_off_confirmed: bool = False,
     ) -> Any:
         """A configuration write, staged and applied in this request.
 
@@ -1118,10 +1237,19 @@ class GatewayService:
         except that read-only mode now refuses before the device is contacted.
         The adapter's result comes back as it was, a refusal included, so the
         caller's ``_write_result`` raises with the same status as before.
+
+        A write to a MikroTik that could cut FreeSDN off from it is refused or asked
+        about first, as a staged one is; ``confirmed`` is the operator's answer.
+        ``cut_off_confirmed`` is it for one that makes an OPNsense reload its firewall rules
+        while it holds saved changes that cut FreeSDN off (``refuse_while_rules_wait``).
         """
         from fastapi import HTTPException
 
         from app.core.device_slot import gateway_address, gateway_slot_key
+        from app.services.adapter_opnsense_firewall import (
+            hand_down_restore_point,
+            settle_direct_load,
+        )
         from app.services.device_writes import request_actor_id, write_through_staging
 
         gw = await self._get_gw(gw_id, org_id)
@@ -1155,8 +1283,23 @@ class GatewayService:
                     )
                 if tunnel_service:
                     await _refuse_while_a_tunnel_holds(self.db, now)
+                writes = []
+                if now.vendor == GatewayVendor.MIKROTIK:
+                    writes = _router_writes(now, feature, operation, target_id, payload)
                 async with self._connected(now) as adapter:
-                    return await perform(now, adapter)
+                    if writes:
+                        await _ask_before_cutting_off(
+                            self.db, now, adapter, writes, confirmed=confirmed
+                        )
+                    if now.vendor != "opnsense":
+                        return await perform(now, adapter)
+                    # The load puts the staged writes waiting on this OPNsense into
+                    # effect too: what to put back is from before them (E208).
+                    await hand_down_restore_point(
+                        self.db, now.id, feature, adapter, confirmed=cut_off_confirmed
+                    )
+                    result = await perform(now, adapter)
+                    return await settle_direct_load(self.db, now.id, feature, adapter, result)
             finally:
                 if hold is not None:
                     await hold.release()
@@ -1169,7 +1312,7 @@ class GatewayService:
             feature=f"gateway.{feature}",
             operation=operation,
             target_id=target_id or str(gw.id),
-            payload={"gateway_id": str(gw.id), **payload},
+            payload={**payload, "gateway_id": str(gw.id)},
             perform=_on_device,
             force=True,
             actor_id=request_actor_id(),
@@ -1186,6 +1329,8 @@ class GatewayService:
         parameters: dict[str, Any],
         perform: Callable[[GatewayConnection, BaseAdapter], Awaitable[Any]],
         tunnel_service: bool = False,
+        restart_confirmed: bool | None = None,
+        cut_off_confirmed: bool = False,
     ) -> Any:
         """An operational action (reboot, service control, session kill...).
 
@@ -1193,10 +1338,19 @@ class GatewayService:
         then run in the device's turn, and audited (``device_action:<action>``)
         once the gateway accepts it. ``tunnel_service``: a start or restart of a VPN
         service the tunnel engine writes, which waits for the tunnel hold (A4).
+        ``restart_confirmed``: for a restart or halt of the gateway, whether the operator
+        accepts that it starts saved changes that cut FreeSDN off (``refuse_a_restart``).
+        ``cut_off_confirmed``: the same for a start of a service that makes OPNsense reload
+        its firewall rules (``refuse_while_rules_wait``).
         """
         from fastapi import HTTPException
 
         from app.core.device_slot import GATEWAY_MOVED, gateway_address, gateway_slot_key
+        from app.services.adapter_opnsense_firewall import (
+            refuse_a_restart,
+            refuse_while_rules_wait,
+            started_service_feature,
+        )
         from app.services.adapter_staging import AdapterStagingService
         from app.services.device_writes import audited_device_action, request_actor_id
 
@@ -1231,6 +1385,24 @@ class GatewayService:
                 if tunnel_service:
                     await _refuse_while_a_tunnel_holds(self.db, now)
                 async with self._connected(now) as adapter:
+                    if now.vendor == "opnsense" and action in _SERVICE_STARTS:
+                        # WireGuard, OpenVPN and the packet filter load the saved rules
+                        # (E503, E709).
+                        await refuse_while_rules_wait(
+                            self.db,
+                            now.id,
+                            started_service_feature(parameters.get("service")),
+                            getattr(adapter, "client", None),
+                            cut_off_confirmed,
+                        )
+                    if now.vendor == "opnsense" and restart_confirmed is not None:
+                        await refuse_a_restart(
+                            self.db,
+                            now.id,
+                            getattr(adapter, "client", None),
+                            restart_confirmed,
+                            action.removesuffix("_device"),
+                        )
                     return await perform(now, adapter)
             finally:
                 if hold is not None:
@@ -1294,22 +1466,23 @@ class GatewayService:
         whether it will require ``confirmed=true`` at apply time, WITHOUT staging
         anything or touching the device.
 
-        Mirrors the runtime gate: the catastrophic-op block
-        (``enforce_opnsense_preflight``) only acts on ``opnsense.*`` features, so
-        a non-opnsense feature previews as safe/not-gated — the preview reflects
-        exactly what apply will do.
+        The preview reflects what apply will do. Only OPNsense has an assessment of
+        its own; for another vendor's change the apply is asked whether it needs the
+        confirmation, and one that does is catastrophic.
         """
         from app.services.adapter_opnsense_preflight import assess
+        from app.services.adapter_preflight_common import change_requires_confirmation
 
         # Tenant-scope + existence (raises if the gateway isn't this org's).
         await self._get_gw(gw_id, org_id)
 
         if not (feature or "").startswith("opnsense."):
+            asks = change_requires_confirmation(feature, operation, payload)
             return {
                 "feature": feature,
                 "operation": operation,
-                "risk": "safe",
-                "requires_confirmation": False,
+                "risk": "catastrophic" if asks else "safe",
+                "requires_confirmation": asks,
                 "warnings": [],
                 "impact": {},
             }
@@ -1338,12 +1511,13 @@ class GatewayService:
             result = await adapter.get_firewall_rules()
             # A failed read is the answer, not "0 rules" (_read_data: 501 for no
             # such read, 504 on a timeout, else 502 with the device's reason).
-            rules = self._page_rows(gw, "firewall_rule", _read_data(result))
+            data = _read_data(result)
+            rules = self._page_rows(gw, "firewall_rule", data)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
                 "rules": rules,
-                "total": len(rules),
+                **_held_there(data, "total", len(rules)),
             }
 
     @staticmethod
@@ -1389,7 +1563,10 @@ class GatewayService:
         what = _STALE_WHAT[kind]
         vendor = str(getattr(gw.vendor, "value", gw.vendor) or "").lower()
         if kind == "firewall_rule":
-            result = await adapter.get_firewall_rules()
+            # A rule with a UUID is one of OPNsense's rules API: up to 25.x the whole
+            # config.xml, read for the old rules page's, says nothing about it.
+            own = vendor == GatewayVendor.OPNSENSE and UUID_RE.match(vendor_id)
+            result = await adapter.get_firewall_rules(**({"legacy_fallback": False} if own else {}))
         elif kind == "port_forward":
             result = await adapter.get_port_forwards()
         else:
@@ -1458,10 +1635,11 @@ class GatewayService:
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
             result = await adapter.get_interfaces()
             data = _read_data(result)
+            rows = data.get("interfaces", data) if isinstance(data, dict) else data
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
-                "interfaces": data.get("interfaces", data) if isinstance(data, dict) else data,
+                "interfaces": with_interface_state(rows, data),
                 "statistics": data.get("statistics", {}) if isinstance(data, dict) else {},
             }
 
@@ -1541,7 +1719,7 @@ class GatewayService:
             payload=payload,
             target_id=vendor_id,
             perform=lambda gw, adapter: adapter.update_dns_override(
-                vendor_id, vendor_body(gw.vendor, "dns_override", payload)
+                vendor_id, vendor_body(gw.vendor, "dns_override", payload, partial=True)
             ),
         )
         return self._write_result(result)
@@ -1649,6 +1827,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -1659,6 +1839,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.create_dhcp_static_mapping(
                 vendor_body(gw.vendor, "dhcp_static_mapping", payload)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -1668,6 +1849,8 @@ class GatewayService:
         org_id: UUID,
         vendor_id: str,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -1679,6 +1862,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.update_dhcp_static_mapping(
                 vendor_id, vendor_body(gw.vendor, "dhcp_static_mapping", payload)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -1687,6 +1871,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         vendor_id: str,
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -1696,6 +1882,7 @@ class GatewayService:
             payload={},
             target_id=vendor_id,
             perform=lambda _gw, adapter: adapter.delete_dhcp_static_mapping(vendor_id),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -1744,7 +1931,7 @@ class GatewayService:
             if stale is not None:
                 return stale
             return await adapter.update_port_forward(
-                vendor_id, vendor_body(gw.vendor, "port_forward", payload)
+                vendor_id, port_forward_edit(gw.vendor, payload, opened)
             )
 
         result = await self._gateway_write(
@@ -1830,6 +2017,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         payload: dict[str, Any],
+        *,
+        confirmed: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -1837,6 +2026,7 @@ class GatewayService:
             feature="alias",
             operation="create",
             payload=payload,
+            confirmed=confirmed,
             perform=lambda gw, adapter: adapter.create_alias(
                 vendor_body(gw.vendor, "alias", payload)
             ),
@@ -1858,7 +2048,7 @@ class GatewayService:
             payload=payload,
             target_id=vendor_id,
             perform=lambda gw, adapter: adapter.update_alias(
-                vendor_id, vendor_body(gw.vendor, "alias", payload)
+                vendor_id, vendor_body(gw.vendor, "alias", payload, partial=True)
             ),
         )
         return self._write_result(result)
@@ -1868,6 +2058,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         vendor_id: str,
+        *,
+        confirmed: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -1876,6 +2068,7 @@ class GatewayService:
             operation="delete",
             payload={},
             target_id=vendor_id,
+            confirmed=confirmed,
             perform=lambda _gw, adapter: adapter.delete_alias(vendor_id),
         )
         return self._write_result(result)
@@ -1908,6 +2101,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -1918,6 +2113,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.create_wireguard_server(
                 vendor_body(gw.vendor, "wireguard_server", payload)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -1926,6 +2122,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         vendor_id: str,
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -1935,6 +2133,7 @@ class GatewayService:
             payload={},
             target_id=vendor_id,
             perform=lambda _gw, adapter: adapter.delete_wireguard_server(vendor_id),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -1943,6 +2142,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -1953,6 +2154,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.create_wireguard_peer(
                 vendor_body(gw.vendor, "wireguard_peer", payload)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -1961,6 +2163,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         vendor_id: str,
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -1970,6 +2174,7 @@ class GatewayService:
             payload={},
             target_id=vendor_id,
             perform=lambda _gw, adapter: adapter.delete_wireguard_peer(vendor_id),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -1998,6 +2203,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -2008,6 +2215,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.create_openvpn_instance(
                 vendor_body(gw.vendor, "openvpn_instance", payload)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2016,6 +2224,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         vendor_id: str,
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -2025,6 +2235,7 @@ class GatewayService:
             payload={},
             target_id=vendor_id,
             perform=lambda _gw, adapter: adapter.delete_openvpn_instance(vendor_id),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2120,6 +2331,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -2130,6 +2343,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.create_static_route(
                 vendor_body(gw.vendor, "static_route", payload)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2138,6 +2352,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         vendor_id: str,
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -2147,6 +2363,7 @@ class GatewayService:
             payload={},
             target_id=vendor_id,
             perform=lambda _gw, adapter: adapter.delete_static_route(vendor_id),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2222,7 +2439,7 @@ class GatewayService:
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
                 "alerts": table_rows(data, "alerts"),
-                "count": table_count(data, "alerts"),
+                **_held_there(data, "count", table_count(data, "alerts")),
             }
 
     # --- Traffic Shaper ---------------------------------------------------
@@ -2598,6 +2815,8 @@ class GatewayService:
         org_id: UUID,
         service_name: str,
         action: str,
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
 
         async def _control(_gw: GatewayConnection, adapter: BaseAdapter) -> Any:
@@ -2619,18 +2838,22 @@ class GatewayService:
             # Starting OpenVPN or WireGuard applies what a tunnel's unsettled write left
             # saved on the gateway (A4, follow-up of G10-20).
             tunnel_service=starts_a_tunnel_service(verb, service_name),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
     # --- Reboot -----------------------------------------------------------
 
-    async def reboot_live_gateway(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
+    async def reboot_live_gateway(
+        self, gw_id: UUID, org_id: UUID, *, confirm_cut_off: bool = False
+    ) -> dict[str, Any]:
         result = await self._gateway_action(
             gw_id,
             org_id,
             action="reboot_device",
             parameters={},
             perform=lambda gw, adapter: adapter.reboot_device(str(gw.id)),
+            restart_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2702,6 +2925,8 @@ class GatewayService:
         org_id: UUID,
         vendor_id: str,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -2713,6 +2938,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.update_wireguard_server(
                 vendor_id, vendor_body(gw.vendor, "wireguard_server", payload, partial=True)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2722,6 +2948,8 @@ class GatewayService:
         org_id: UUID,
         vendor_id: str,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -2733,6 +2961,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.update_wireguard_peer(
                 vendor_id, vendor_body(gw.vendor, "wireguard_peer", payload, partial=True)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2744,6 +2973,8 @@ class GatewayService:
         org_id: UUID,
         vendor_id: str,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -2755,6 +2986,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.update_openvpn_instance(
                 vendor_id, vendor_body(gw.vendor, "openvpn_instance", payload, partial=True)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2766,6 +2998,8 @@ class GatewayService:
         org_id: UUID,
         vendor_id: str,
         payload: dict[str, Any],
+        *,
+        confirm_cut_off: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -2777,6 +3011,7 @@ class GatewayService:
             perform=lambda gw, adapter: adapter.update_static_route(
                 vendor_id, vendor_body(gw.vendor, "static_route", payload, partial=True)
             ),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2786,13 +3021,16 @@ class GatewayService:
 
     # --- System — halt ----------------------------------------------------
 
-    async def halt_live_gateway(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
+    async def halt_live_gateway(
+        self, gw_id: UUID, org_id: UUID, *, confirm_cut_off: bool = False
+    ) -> dict[str, Any]:
         result = await self._gateway_action(
             gw_id,
             org_id,
             action="halt_device",
             parameters={},
             perform=lambda gw, adapter: adapter.halt_device(str(gw.id)),
+            restart_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -2825,14 +3063,29 @@ class GatewayService:
         raise_for_adapter_result(result)
         return {"gateway_id": str(gw.id), "vendor": gw.vendor, "result": result.data or {}}
 
-    async def firmware_update(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
+    async def firmware_update(
+        self, gw_id: UUID, org_id: UUID, *, confirm_cut_off: bool = False
+    ) -> dict[str, Any]:
+        from app.services.adapter_opnsense_firewall import refuse_a_restart
+
+        async def _update(gw: GatewayConnection, adapter: BaseAdapter) -> Any:
+            if gw.vendor == "opnsense":
+                await refuse_a_restart(
+                    self.db,
+                    gw.id,
+                    getattr(adapter, "client", None),
+                    confirm_cut_off,
+                    "firmware_update",
+                )
+            return await adapter.firmware_update()
+
         result = await self._gateway_write(
             gw_id,
             org_id,
             feature="firmware",
             operation="update",
             payload={},
-            perform=lambda _gw, adapter: adapter.firmware_update(),
+            perform=_update,
         )
         return self._write_result(result)
 
@@ -3017,6 +3270,8 @@ class GatewayService:
         org_id: UUID,
         vendor_rule_id: str,
         enabled: bool = True,
+        *,
+        confirmed: bool = False,
     ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
@@ -3025,6 +3280,7 @@ class GatewayService:
             operation="update",
             payload={"enabled": enabled},
             target_id=vendor_rule_id,
+            confirmed=confirmed,
             perform=lambda _gw, adapter: adapter.toggle_firewall_rule(
                 vendor_rule_id, enabled=enabled
             ),
@@ -3039,6 +3295,7 @@ class GatewayService:
         payload: dict[str, Any],
         *,
         opened: dict[str, Any] | None = None,
+        confirmed: bool = False,
     ) -> dict[str, Any]:
         await self._refuse_unsupported_rule(gw_id, org_id, payload)
 
@@ -3064,6 +3321,7 @@ class GatewayService:
             operation="update",
             payload=payload,
             target_id=vendor_rule_id,
+            confirmed=confirmed,
             perform=_edit,
         )
         return self._write_result(result)
@@ -3115,7 +3373,9 @@ class GatewayService:
                 "status": _read_data(result),
             }
 
-    async def apply_live_ipsec_changes(self, gw_id: UUID, org_id: UUID) -> dict[str, Any]:
+    async def apply_live_ipsec_changes(
+        self, gw_id: UUID, org_id: UUID, *, confirm_cut_off: bool = False
+    ) -> dict[str, Any]:
         result = await self._gateway_write(
             gw_id,
             org_id,
@@ -3123,6 +3383,7 @@ class GatewayService:
             operation="update",
             payload={},
             perform=lambda _gw, adapter: adapter.apply_ipsec_changes(),
+            cut_off_confirmed=confirm_cut_off,
         )
         return self._write_result(result)
 
@@ -3142,21 +3403,28 @@ class GatewayService:
         self,
         gw_id: UUID,
         org_id: UUID,
+        *,
+        page: int | None = None,
+        page_size: int | None = None,
+        search: str | None = None,
     ) -> dict[str, Any]:
+        """The gateway's IDS rules, all that are read at once; with any of ``page`` (from
+        1), ``page_size`` and ``search`` that page of those that match (E541)."""
         async with await self._adapter_for(gw_id, org_id) as (gw, adapter):
-            # Takes no caller-supplied params by design: the adapter call is
-            # fixed, so there is no kwarg-injection surface. It used to accept
-            # a `params` dict under a comment claiming it filtered them to
-            # "known safe" keys -- it never filtered anything, because it
-            # never passed anything. Safe, but the comment described a guard
-            # that did not exist, which is worse than having no comment.
-            result = await adapter.get_ids_rules()
+            # Three named values, never a caller's own dict: there is no
+            # kwarg-injection surface.
+            if page is None and page_size is None and not search:
+                result = await adapter.get_ids_rules()
+            else:
+                result = await adapter.get_ids_rules(
+                    page=page or 1, page_size=page_size or 100, search=search or ""
+                )
             data = _read_data(result)
             return {
                 "gateway_id": str(gw.id),
                 "vendor": gw.vendor,
                 "rules": table_rows(data, "rules"),
-                "count": table_count(data, "rules"),
+                **_held_there(data, "count", table_count(data, "rules")),
             }
 
     async def toggle_live_ids_rule(
@@ -3411,6 +3679,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         rule: dict[str, Any],
+        *,
+        confirmed: bool = False,
     ) -> dict[str, Any]:
         """Push a vendor-normalised firewall rule to the gateway."""
         await self._refuse_unsupported_rule(gw_id, org_id, rule)
@@ -3426,6 +3696,7 @@ class GatewayService:
             feature="firewall_rule",
             operation="create",
             payload=rule,
+            confirmed=confirmed,
             # Translate normalised -> vendor-specific payload.
             perform=lambda gw, adapter: adapter.create_firewall_rule(_translated(gw)),
         )
@@ -3451,6 +3722,8 @@ class GatewayService:
         gw_id: UUID,
         org_id: UUID,
         vendor_rule_id: str,
+        *,
+        confirmed: bool = False,
     ) -> dict[str, Any]:
         """Delete a rule on the gateway by its vendor-native ID."""
         result = await self._gateway_write(
@@ -3460,6 +3733,7 @@ class GatewayService:
             operation="delete",
             payload={},
             target_id=vendor_rule_id,
+            confirmed=confirmed,
             perform=lambda _gw, adapter: adapter.delete_firewall_rule(vendor_rule_id),
         )
         # Same chokepoint parity as push_firewall_rule above: a rule the
@@ -3874,7 +4148,10 @@ class GatewayService:
         ):
             raise GatewayNotFoundError(site_id)
 
-        base_filter = [GatewayConnection.deleted_at.is_(None), *self._scope_filters(org_id)]
+        base_filter = [
+            GatewayConnection.deleted_at.is_(None),
+            *self._scope_filters(org_id, record_only=True),
+        ]
         # the summary stat cards ignored the selected site while
         # the gateway table below filtered by it — the counts mismatched.
         if site_id:
@@ -4261,6 +4538,8 @@ class GatewayService:
         org_id: UUID,
         action: str,
         rule_uuids: list[str],
+        *,
+        confirmed: bool = False,
     ) -> dict[str, Any]:
         """Execute a bulk operation (enable/disable/delete) on firewall rules.
 
@@ -4275,9 +4554,41 @@ class GatewayService:
         if action not in ("delete", "enable", "disable"):
             raise ValueError(f"Unknown action: {action}")
 
+        from app.adapters.exceptions import AdapterError
+        from app.services.adapter_opnsense_firewall import STOPS_A_BATCH, settle_direct_load
+        from app.services.device_writes import adapter_has
+
         async def _batch(gw: GatewayConnection, adapter: BaseAdapter) -> dict[str, Any]:
             results: dict[str, list[Any]] = {"success": [], "failed": []}
+            feature = "firewall_rule.bulk"
+            stopped_at: str | None = None
+            #: The rule of a MikroTik whose change failed. Whether the next one cuts FreeSDN
+            #: off was judged as if this one had been made: with a drop rule still on, the
+            #: accept rule above it was switched off too (E529).
+            failed_at: str | None = None
             for uuid in _bulk_order(gw.vendor, action, rule_uuids):
+                if failed_at is not None:
+                    results["failed"].append(
+                        {
+                            "uuid": uuid,
+                            "error": f"Not sent: the change of rule {failed_at} before it "
+                            "failed, and this one was checked as if that one had been made",
+                        }
+                    )
+                    continue
+                if stopped_at is not None:
+                    # The firewall holds a change that cuts FreeSDN off: every further one
+                    # would load it again, and the newest configuration to go back to
+                    # holds it.
+                    results["failed"].append(
+                        {
+                            "uuid": uuid,
+                            "error": f"Not tried: the change of rule {stopped_at} cut FreeSDN "
+                            "off from the firewall, or may have; see the reason given for that "
+                            "rule",
+                        }
+                    )
+                    continue
                 try:
                     if action == "delete":
                         result = await adapter.delete_firewall_rule(uuid)
@@ -4285,6 +4596,9 @@ class GatewayService:
                         result = await adapter.toggle_firewall_rule(uuid, enabled=True)
                     else:  # disable
                         result = await adapter.toggle_firewall_rule(uuid, enabled=False)
+                    # Each rule loads by itself: the staged writes waiting on an
+                    # OPNsense are loaded, or put back, with the first one (E208).
+                    result = await settle_direct_load(self.db, gw.id, feature, adapter, result)
 
                     # Public methods return AdapterResult (they don't raise on a
                     # device-side failure / read-only refusal), so honour .success
@@ -4292,10 +4606,21 @@ class GatewayService:
                     if getattr(result, "success", True):
                         results["success"].append(uuid)
                     else:
-                        results["failed"].append({"uuid": uuid, "error": "Operation failed"})
+                        why = getattr(result, "error", None) or "Operation failed"
+                        results["failed"].append({"uuid": uuid, "error": reply_text(why)})
+                        code = getattr(result, "error_code", None)
+                        if gw.vendor == "opnsense" and code in STOPS_A_BATCH:
+                            stopped_at = uuid
+                        if gw.vendor == GatewayVendor.MIKROTIK:
+                            failed_at = uuid
                 except Exception as exc:
+                    if gw.vendor == GatewayVendor.MIKROTIK:
+                        failed_at = uuid
                     logger.error("Bulk rule action failed for %s: %s", uuid, exc, exc_info=True)
-                    results["failed"].append({"uuid": uuid, "error": "Operation failed"})
+                    why = str(exc) if isinstance(exc, AdapterError) else ""
+                    results["failed"].append(
+                        {"uuid": uuid, "error": reply_text(why or "Operation failed")}
+                    )
 
             # Reconcile pending changes once after the batch. The per-rule public
             # methods already apply on most vendors; this is the trailing flush.
@@ -4303,11 +4628,13 @@ class GatewayService:
             # not a success, so surface it to the caller. Vendors that apply
             # immediately (e.g. MikroTik) expose no apply_firewall_changes(); for
             # them there is nothing to reconcile, so absence is not an error.
-            apply_error: str | None = None
-            apply_fn = getattr(adapter, "apply_firewall_changes", None)
-            if apply_fn is not None:
+            # Nor after a rule that cut FreeSDN off: it would load that one again.
+            apply_error: str | None = "apply_failed" if stopped_at is not None else None
+            if adapter_has(adapter, "apply_firewall_changes") and stopped_at is None:
                 try:
-                    apply_result = await apply_fn()
+                    apply_result = await settle_direct_load(
+                        self.db, gw.id, feature, adapter, await adapter.apply_firewall_changes()
+                    )
                     if not getattr(apply_result, "success", True):
                         apply_error = "apply_failed"
                 except Exception as exc:
@@ -4340,6 +4667,7 @@ class GatewayService:
             feature="firewall_rule.bulk",
             operation="delete" if action == "delete" else "update",
             payload={"action": action, "rule_uuids": list(rule_uuids)},
+            confirmed=confirmed,
             perform=_batch,
         )
 

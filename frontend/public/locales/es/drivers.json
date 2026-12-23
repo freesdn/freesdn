@@ -1,7 +1,7 @@
 {
   "DriversPage": {
     "title": "Controladores",
-    "description": "Explore el catálogo de controladores de dispositivos compatibles.",
+    "description": "Explora el catálogo de controladores de dispositivos compatibles.",
     "itemName": "controlador",
     "itemNamePlural": "controladores",
     "errors": {
@@ -43,18 +43,17 @@
       "allDeviceTypes": "Todos los tipos de dispositivo",
       "clearFilters": "Borrar filtros"
     },
-    "deviceTypes": {
-      "switches": "Conmutadores",
-      "routers": "Enrutadores",
-      "accessPoints": "Puntos de acceso",
-      "cameras": "Cámaras",
-      "nvrs": "NVR"
-    },
-    "toasts": {
-      "export": {
-        "title": "Exportar",
-        "description": "Exportación masiva: aún no implementada."
-      }
+    "capabilityNames": {
+      "discovery": "Descubrimiento",
+      "monitoring": "Supervisión",
+      "firmware": "Firmware",
+      "configuration": "Configuración",
+      "clients": "Clientes",
+      "streams": "Transmisiones de video",
+      "firewall_rules": "Reglas de firewall",
+      "vpn": "VPN",
+      "dhcp": "DHCP",
+      "inventory": "Inventario"
     },
     "dialog": {
       "versionLabel": "Versión {{version}}"

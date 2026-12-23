@@ -44,6 +44,9 @@ overrides:
   'postcss-selector-parser@>=7 <8': 7.1.6
   'browserslist@>=4 <5': 4.29.0
   'sanitize-html@>=2 <3': 2.18.1
+  # GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr (HIGH, domutils <=4.0.2): CPU use on
+  # deeply nested documents and feeds. Reached through sanitize-html.
+  'domutils@>=4 <5': 4.1.1
   'baseline-browser-mapping@>=2 <3': 2.11.25
   'source-map-js@>=1 <2': 1.2.2
   'moment@>=2 <3': 2.31.0

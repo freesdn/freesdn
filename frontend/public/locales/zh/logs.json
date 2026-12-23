@@ -23,7 +23,6 @@
       "api": "API",
       "auth": "身份验证",
       "device": "设备",
-      "database": "数据库",
       "system": "系统",
       "user": "用户操作",
       "network": "网络",
@@ -64,7 +63,8 @@
         "failedLogins24h": "登录失败 (24 小时)",
         "ipBlocksActive": "活动 IP 封锁",
         "avgResponse": "平均响应",
-        "p95Subtitle": "P95: {{ms}}"
+        "p95Subtitle": "P95: {{ms}}",
+        "platformOnly": "仅平台管理员可见"
       },
       "activity": {
         "title": "7 天活动",
@@ -107,7 +107,8 @@
       "request": "请求:",
       "device": "设备:",
       "site": "站点:",
-      "copyRequestId": "复制请求 ID"
+      "copyRequestId": "复制请求 ID",
+      "duration": "耗时:"
     },
     "allLogs": {
       "loadError": "无法加载日志数据。请重试。",
@@ -119,21 +120,27 @@
       "exportCsv": "CSV",
       "stats": {
         "totalEvents": "事件总数",
-        "errors": "错误",
+        "errors": "错误和严重",
         "warnings": "警告",
         "errorRate": "错误率",
         "avgResponse": "平均响应"
       },
       "charts": {
-        "hourlyActivity": "每小时活动",
-        "levelDistribution": "级别分布"
+        "eachDay": "每日活动",
+        "eachDayHelp": "按您的时区每天一个柱形，从最早到最近。没有事件的日期不显示。",
+        "eachHour": "每小时活动 (UTC)",
+        "eachHourHelp": "每小时一个柱形，从最早到最近。没有事件的小时不显示。",
+        "hourlyActivity": "按一天中的小时统计的活动 (UTC)",
+        "levelDistribution": "级别分布",
+        "hourlyHelp": "所选范围内的所有日期会合并计算。没有事件的小时不显示。"
       },
       "filters": {
         "label": "筛选条件:",
         "level": "级别: {{value}}",
         "source": "来源: {{value}}",
         "search": "搜索: {{value}}",
-        "clearAll": "全部清除"
+        "clearAll": "全部清除",
+        "remove": "移除筛选条件: {{filter}}"
       },
       "empty": {
         "title": "未找到日志条目",
@@ -144,6 +151,12 @@
         "previous": "上一页",
         "next": "下一页",
         "pageOf": "第 {{page}} 页，共 {{pages}} 页"
+      },
+      "exportCut": {
+        "early": "文件未包含所有行",
+        "earlyDescription": "文件包含最新的行：导出在达到 50,000 行、32 MB 或 40 秒时停止。请选择更短的时间范围或使用筛选条件来导出其余部分。",
+        "title": "文件未包含所有行（{{max}} / {{total}}）",
+        "description": "这是单次导出的上限。请选择更短的时间范围或使用筛选条件来导出其余部分。"
       }
     }
   }

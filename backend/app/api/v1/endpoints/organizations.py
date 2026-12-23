@@ -13,7 +13,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,7 @@ from app.core.site_access import site_scope_filter
 from app.core.user_lifecycle import lock_user_lifecycle
 from app.db import get_session
 from app.models import Controller, Device, Organization, Site, User, UserSiteAccess
+from app.models.devices import STATE_NOT_KNOWN
 from app.schemas import (
     OrganizationCreate,
     OrganizationDashboard,
@@ -41,6 +42,7 @@ from app.schemas import (
     UserSiteAccessCreate,
     UserSiteAccessResponse,
 )
+from app.services.audit import ResourceType, log_request_change
 
 router = APIRouter()
 
@@ -382,7 +384,7 @@ async def update_organization(
         # tokens dead if it is reactivated later. Reactivating revokes again:
         # an organization retired by a release that did not sign members out
         # still has live tokens from before, which must not come back.
-        await sign_out_organization_members(session, org.id)
+        await sign_out_organization_members(session, org.id, readmitted=org.is_active)
         # Committed before the sockets close, so their reconnect is refused.
         await session.commit()
         await close_retired_organization_sockets(org.id)
@@ -538,21 +540,22 @@ async def get_organization_dashboard(
         or 0
     )
 
-    online_device_count = (
-        await session.scalar(
-            select(func.count())
+    online_device_count, unknown_device_count = (
+        await session.execute(
+            select(
+                func.count().filter(Device.status == "online"),
+                func.count().filter(Device.status.in_(STATE_NOT_KNOWN)),
+            )
             .select_from(Device)
             .join(Site, Device.site_id == Site.id)
             .where(
                 Site.organization_id == org_id,
                 Device.deleted_at.is_(None),
                 Site.deleted_at.is_(None),
-                Device.status == "online",
                 site_scope_filter(current_user, Site.id),
             )
         )
-        or 0
-    )
+    ).one()
 
     # Recent 5 sites with per-site stats
     ctrl_sub = (
@@ -576,9 +579,20 @@ async def get_organization_dashboard(
         .scalar_subquery()
         .label("online_device_count")
     )
+    unknown_sub = (
+        select(func.count())
+        .where(
+            Device.site_id == Site.id,
+            Device.deleted_at.is_(None),
+            Device.status.in_(STATE_NOT_KNOWN),
+        )
+        .correlate(Site)
+        .scalar_subquery()
+        .label("unknown_device_count")
+    )
     recent_rows = (
         await session.execute(
-            select(Site, ctrl_sub, dev_sub, online_sub)
+            select(Site, ctrl_sub, dev_sub, online_sub, unknown_sub)
             .where(
                 Site.organization_id == org_id,
                 Site.deleted_at.is_(None),
@@ -595,8 +609,9 @@ async def get_organization_dashboard(
             controller_count=c or 0,
             device_count=d or 0,
             online_device_count=o or 0,
+            unknown_device_count=u or 0,
         )
-        for s, c, d, o in recent_rows
+        for s, c, d, o, u in recent_rows
     ]
 
     return OrganizationDashboard(
@@ -606,6 +621,7 @@ async def get_organization_dashboard(
         controller_count=controller_count,
         device_count=device_count,
         online_device_count=online_device_count,
+        unknown_device_count=unknown_device_count,
         recent_sites=recent_sites,
     )
 
@@ -624,13 +640,15 @@ async def _locked_site_access_parents(
     site_ids: list[UUID],
     *,
     missing_status: int,
-) -> None:
+    deleted_too: bool = False,
+) -> User:
     """Serialize built-in grant changes and refresh ownership after real waits.
 
     Reuse the qualified lifecycle/target/credential guard rather than calling
     API-key authentication, which would commit usage and release these locks.
     A second check covers the later Site waits as well. Core user-profile and
     account restoration join the same lifecycle boundary before resource locks.
+    Returns the target user, locked. ``deleted_too`` accepts deleted sites.
     """
     from app.api.v1.endpoints.users import _locked_mutation_target
 
@@ -641,9 +659,12 @@ async def _locked_site_access_parents(
         (
             await session.execute(
                 select(Site)
-                .where(Site.id.in_(site_ids), Site.deleted_at.is_(None))
+                .where(
+                    Site.id.in_(site_ids),
+                    true() if deleted_too else Site.deleted_at.is_(None),
+                )
                 .order_by(Site.id)
-                .with_for_update()
+                .with_for_update(read=True)
                 .execution_options(populate_existing=True)
             )
         )
@@ -654,11 +675,63 @@ async def _locked_site_access_parents(
     )
     # Refresh actual actor/key/JWT state after all parent-row lock waits. The
     # target and sites remain locked through the caller's commit or rollback.
-    await _locked_mutation_target(session, request, current_user, user_id)
+    target = await _locked_mutation_target(session, request, current_user, user_id)
     if len(sites) != len(site_ids) or any(site.organization_id != org_id for site in sites):
         raise HTTPException(
             missing_status, detail="One or more sites not found in this organization"
         )
+    return target
+
+
+# A user without a grant is not limited to any site, so taking the last one opens all of
+# them. Whoever takes a site away means the opposite, so that has to be asked for.
+_WOULD_OPEN_EVERY_SITE = (
+    "Certain sites are chosen for this user, who without any of them could use every site. "
+    "Choose the sites the user may use, or confirm all sites (all_sites=true)"
+)
+
+
+async def _would_open_every_site(
+    session: AsyncSession, user: User, *, taking: UUID | None = None
+) -> bool:
+    """Whether taking this grant, or without one all of them, ends the user's limit.
+
+    A grant on a deleted site counts: it limits the user, although it opens nothing. So
+    does one of an administrator, whom it limits again as soon as the role is taken away.
+    """
+    grants = select(UserSiteAccess.id).where(UserSiteAccess.user_id == user.id)
+    if taking is None:
+        return (await session.execute(grants.limit(1))).first() is not None
+    others = grants.where(UserSiteAccess.id != taking)
+    return (await session.execute(others.limit(1))).first() is None
+
+
+async def _record_site_access(
+    session: AsyncSession,
+    request: Request,
+    current_user: Any,
+    org_id: UUID,
+    user_id: UUID,
+    *,
+    old: dict[UUID, str | None],
+    new: dict[UUID, str | None],
+) -> None:
+    """The audit row of a change of a user's sites: site ids with their access levels."""
+    await log_request_change(
+        session,
+        request,
+        actor=current_user,
+        action="user.site_access",
+        resource_type=ResourceType.USER,
+        resource=await session.get_one(User, user_id),
+        organization_id=org_id,
+        changes={
+            "sites": {
+                "old": {str(site): level for site, level in old.items()},
+                "new": {str(site): level for site, level in new.items()},
+            }
+        },
+    )
 
 
 @router.get(
@@ -671,8 +744,15 @@ async def list_site_access(
     current_user: Annotated[User, Depends(get_current_active_user)],
     user_id: UUID | None = None,
     site_id: UUID | None = None,
+    include_deleted: bool = Query(
+        False, description="Also list entries on deleted sites, with site_deleted true."
+    ),
 ) -> Any:
-    """List site-access grants for an organisation, optionally filtered."""
+    """List site-access grants for an organisation, optionally filtered.
+
+    A user with no entry can use every site. One whose only sites were deleted can use
+    none, and has an empty list too: ``include_deleted=true`` tells them apart.
+    """
     # a SCOPED super_admin key is org-confined here — it must not
     # read/mutate an arbitrary tenant's user<->site authorization matrix.
     if not is_unscoped_superuser(current_user) and current_user.organization_id != org_id:
@@ -683,11 +763,16 @@ async def list_site_access(
     if not is_unscoped_org_admin(current_user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Admin privileges required")
 
+    # A deleted site keeps its grants, but it is no choice any more: the dialog sent it
+    # back with the next save, which was refused for a site that does not exist.
     query = (
-        select(UserSiteAccess)
+        select(UserSiteAccess, Site.deleted_at.isnot(None))
         .join(User, UserSiteAccess.user_id == User.id)
+        .join(Site, UserSiteAccess.site_id == Site.id)
         .where(User.organization_id == org_id, User.deleted_at.is_(None))
     )
+    if not include_deleted:
+        query = query.where(Site.deleted_at.is_(None))
     if user_id:
         query = query.where(UserSiteAccess.user_id == user_id)
     if site_id:
@@ -699,8 +784,11 @@ async def list_site_access(
     # stable result. (Full pagination would change the FE contract.)
     query = query.order_by(UserSiteAccess.created_at).limit(2000)
 
-    rows = (await session.execute(query)).scalars().all()
-    return [UserSiteAccessResponse.model_validate(r) for r in rows]
+    rows = (await session.execute(query)).tuples().all()
+    return [
+        UserSiteAccessResponse.model_validate(grant).model_copy(update={"site_deleted": deleted})
+        for grant, deleted in rows
+    ]
 
 
 @router.post(
@@ -762,6 +850,15 @@ async def grant_site_access(
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Access already granted") from exc
+    await _record_site_access(
+        session,
+        request,
+        current_user,
+        org_id,
+        payload.user_id,
+        old={},
+        new={grant.site_id: grant.access_level},
+    )
     await session.refresh(grant)
     return grant
 
@@ -777,13 +874,22 @@ async def bulk_set_site_access(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
 ) -> Any:
-    """Replace all site-access grants for a user with the given site list."""
+    """Replace all site-access grants for a user with the given site list.
+
+    A request that names no access level changes which sites, not how: a site that stays
+    keeps its level. One that names a level, null included, sets it for every site.
+
+    A user without a grant can use every site. So an empty list for a user who has one is
+    refused with 409; ``all_sites: true`` with an empty list removes the limit on purpose.
+    A grant on a deleted site counts too: a user who can reach no site would get all of
+    them by saving what the list shows. It goes with the first save that names a site.
+    """
     if not is_unscoped_org_admin(current_user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Admin privileges required")
     if not is_unscoped_superuser(current_user) and current_user.organization_id != org_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Cannot manage another organization")
 
-    await _locked_site_access_parents(
+    user = await _locked_site_access_parents(
         session,
         request,
         current_user,
@@ -793,21 +899,26 @@ async def bulk_set_site_access(
         missing_status=status.HTTP_400_BAD_REQUEST,
     )
 
-    # Delete existing grants for this user (scoped to org's sites)
+    if (
+        not payload.site_ids
+        and not payload.all_sites
+        and await _would_open_every_site(session, user)
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=_WOULD_OPEN_EVERY_SITE)
+    # Delete every existing grant for this user, those on deleted sites too
     existing = (
         (
             await session.execute(
-                select(UserSiteAccess)
-                .join(Site, UserSiteAccess.site_id == Site.id)
-                .where(
-                    UserSiteAccess.user_id == payload.user_id,
-                    Site.organization_id == org_id,
-                )
+                select(UserSiteAccess).where(UserSiteAccess.user_id == payload.user_id)
             )
         )
         .scalars()
         .all()
     )
+    # Read before the rows go: without this, saving the sites of a user with read access
+    # gave them the full access of their role.
+    kept_levels = {row.site_id: row.access_level for row in existing}
+    names_level = "access_level" in payload.model_fields_set
     for row in existing:
         await session.delete(row)
 
@@ -822,7 +933,7 @@ async def bulk_set_site_access(
         g = UserSiteAccess(
             user_id=payload.user_id,
             site_id=sid,
-            access_level=payload.access_level,
+            access_level=payload.access_level if names_level else kept_levels.get(sid),
             created_by=current_user.id,
         )
         session.add(g)
@@ -840,6 +951,15 @@ async def bulk_set_site_access(
         payload.site_ids,
         missing_status=status.HTTP_400_BAD_REQUEST,
     )
+    await _record_site_access(
+        session,
+        request,
+        current_user,
+        org_id,
+        payload.user_id,
+        old=kept_levels,
+        new={g.site_id: g.access_level for g in grants},
+    )
     for g in grants:
         await session.refresh(g)
 
@@ -853,8 +973,15 @@ async def revoke_site_access(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
+    all_sites: bool = Query(
+        False, description="Remove the user's last grant too, which opens every site to them."
+    ),
 ) -> None:
-    """Revoke a specific site-access grant."""
+    """Revoke a specific site-access grant.
+
+    The last one is refused with 409 unless ``all_sites=true``: a user without a grant can
+    use every site.
+    """
     if not is_unscoped_org_admin(current_user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Admin privileges required")
     if not is_unscoped_superuser(current_user) and current_user.organization_id != org_id:
@@ -875,6 +1002,7 @@ async def revoke_site_access(
         parents[0],
         [parents[1]],
         missing_status=status.HTTP_404_NOT_FOUND,
+        deleted_too=True,
     )
     grant = (
         await session.execute(
@@ -891,7 +1019,7 @@ async def revoke_site_access(
 
     # The grant itself may have waited after both parent locks and their
     # authority checks. Revalidate again before deleting under those locks.
-    await _locked_site_access_parents(
+    user = await _locked_site_access_parents(
         session,
         request,
         current_user,
@@ -899,7 +1027,18 @@ async def revoke_site_access(
         parents[0],
         [parents[1]],
         missing_status=status.HTTP_404_NOT_FOUND,
+        deleted_too=True,
     )
+    if not all_sites and await _would_open_every_site(session, user, taking=grant.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=_WOULD_OPEN_EVERY_SITE)
 
     await session.delete(grant)
-    await session.flush()
+    await _record_site_access(
+        session,
+        request,
+        current_user,
+        org_id,
+        parents[0],
+        old={grant.site_id: grant.access_level},
+        new={},
+    )

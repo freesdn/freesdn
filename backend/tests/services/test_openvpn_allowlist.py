@@ -202,8 +202,10 @@ def test_no_dangerous_directive_is_allowlisted() -> None:
 def test_refusal_names_the_directive_and_says_why() -> None:
     with pytest.raises(ValueError, match="Dangerous OpenVPN directive not allowed: up"):
         _assert_openvpn_config_safe("client\nsetenv opt up /bin/true\n")
-    with pytest.raises(ValueError, match="Unsupported OpenVPN directive not allowed: foo-bar"):
+    # a word on neither list may be a piece of a key: the line's number is enough
+    with pytest.raises(ValueError, match="line 2: this is not an OpenVPN directive") as unknown:
         _assert_openvpn_config_safe("client\nfoo-bar 1\n")
+    assert "foo-bar" not in str(unknown.value)
     with pytest.raises(ValueError, match="must be supplied inline"):
         _assert_openvpn_config_safe("client\nca /etc/shadow\n")
 
@@ -214,7 +216,7 @@ def test_a_remote_line_with_a_protocol_for_its_port_is_refused() -> None:
     tunnel said "connecting" for good while openvpn logged "Cannot resolve host
     address: 10.250.0.11:udp". Not a safety rule, so only the Python check has it."""
     with pytest.raises(
-        ValueError, match="'remote' has no port: 'udp'.*remote 10.250.0.11 <port> udp"
+        ValueError, match="line 3: .*'remote' has no port: 'udp'.*remote <host> <port> udp"
     ):
         _assert_openvpn_config_safe("client\ndev tun\nremote 10.250.0.11  udp\n" + CA)
     with pytest.raises(ValueError, match="'tcp-client' stands where the port goes"):

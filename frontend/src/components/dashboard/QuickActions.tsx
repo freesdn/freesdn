@@ -3,7 +3,7 @@
 /**
  * FreeSDN - Quick Actions Widget
  * 
- * Common actions with keyboard shortcuts
+ * Common actions
  */
 
 import { motion } from 'framer-motion';
@@ -16,6 +16,7 @@ import {
   Download,
   LucideIcon,
 } from 'lucide-react';
+import { ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -24,7 +25,6 @@ interface QuickAction {
   label: string;
   description?: string;
   icon: LucideIcon;
-  shortcut?: string;
   variant?: 'default' | 'secondary' | 'outline' | 'ghost';
   onClick: () => void;
 }
@@ -46,7 +46,6 @@ const buildDefaultActions = (
     label: t('QuickActions.actions.addDevice.label'),
     description: t('QuickActions.actions.addDevice.description'),
     icon: Plus,
-    shortcut: '⌘N',
     variant: 'default',
   },
   {
@@ -54,7 +53,6 @@ const buildDefaultActions = (
     label: t('QuickActions.actions.discovery.label'),
     description: t('QuickActions.actions.discovery.description'),
     icon: Radar,
-    shortcut: '⌘D',
     variant: 'outline',
   },
   {
@@ -62,7 +60,6 @@ const buildDefaultActions = (
     label: t('QuickActions.actions.sync.label'),
     description: t('QuickActions.actions.sync.description'),
     icon: RefreshCw,
-    shortcut: '⌘R',
     variant: 'outline',
   },
   {
@@ -91,11 +88,13 @@ export function QuickActions({
     'backup': onBackup,
   };
 
-  const resolvedActions = actions || buildDefaultActions(t).map(action => ({
-    ...action,
-    onClick: actionHandlers[action.id] || (() => {}),
-  }));
+  // An action without a handler is one this account may not use: it is left out.
+  const resolvedActions = actions || buildDefaultActions(t).flatMap((action) => {
+    const onClick = actionHandlers[action.id];
+    return onClick ? [{ ...action, onClick }] : [];
+  });
 
+  if (resolvedActions.length === 0) return <ViewOnlyNote show />;
   return (
     // Single column · narrow right-rail use case is the common one. Tiles
     // would overflow at 2 columns inside a 1/3-width sidebar Card.
@@ -124,11 +123,6 @@ export function QuickActions({
                 </p>
               )}
             </div>
-            {action.shortcut && (
-              <kbd className="hidden lg:inline-flex h-5 items-center gap-1 rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground shrink-0">
-                {action.shortcut}
-              </kbd>
-            )}
           </Button>
         </motion.div>
       ))}

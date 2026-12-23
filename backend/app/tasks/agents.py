@@ -16,7 +16,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 
 from app.core.celery_app import celery_app
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
@@ -41,6 +41,72 @@ def _get_logdb():
 # Stale Agent Cleanup
 # =============================================================================
 
+#: How far back a closed connection is still alerted on. Older ones are not news: the
+#: agents that were gone before this check existed would all alert after an upgrade.
+#: Longer than the longest ``offline_threshold_seconds`` (one day), or that agent's
+#: connection was too old by the time it counted as missing.
+_OFFLINE_ALERT_WINDOW = timedelta(days=2)
+
+#: How long a task waits for an agent that fetches its tasks over HTTP.
+_PENDING_TASK_LIFETIME = timedelta(days=1)
+
+
+def _api_uptime() -> Any:
+    """Since when agents can connect (``ApiUptime``); None while the API is down, or when
+    Valkey does not say (without it there is no broker to queue an alert either)."""
+    from app.core.api_uptime import read_api_uptime
+    from app.core.redis_client import get_sync_redis
+
+    try:
+        redis = get_sync_redis()
+        try:
+            return read_api_uptime(redis)
+        finally:
+            redis.close()
+    except Exception:
+        logger.warning("Could not read since when the API is up")
+        return None
+
+
+def _claim_offline_alert(agent_id: str, disconnected_at_iso: str) -> bool:
+    """Whether the alert for this offline period is still to be queued, once.
+
+    The agent's row says so only when the alert was delivered (``offline_notified_at``).
+    Until then every sweep finds the agent again, and with one failing channel the others
+    would get the alert every two minutes. Without Valkey there is no broker to queue the
+    alert either, so a later sweep tries again.
+
+    One key per agent names the period. It outlasts any window: with an end of its own the
+    same period was alerted again after a long downtime of FreeSDN.
+    """
+    from app.core.redis_client import get_sync_redis
+
+    try:
+        redis = get_sync_redis()
+        try:
+            key = f"agents:offline_alert:{agent_id}"
+            told = redis.set(key, disconnected_at_iso, ex=timedelta(days=365), get=True)
+            return told not in (disconnected_at_iso, disconnected_at_iso.encode())
+        finally:
+            redis.close()
+    except Exception:
+        logger.warning("Could not claim the offline alert of agent %s", agent_id)
+        return False
+
+
+def _release_offline_alert(agent_id: str) -> None:
+    """Undo the claim of an alert that could not be queued; the next sweep tries again."""
+    from app.core.redis_client import get_sync_redis
+
+    try:
+        redis = get_sync_redis()
+        try:
+            redis.delete(f"agents:offline_alert:{agent_id}")
+        finally:
+            redis.close()
+    except Exception:
+        logger.warning("Could not release the offline alert of agent %s", agent_id)
+
 
 @celery_app.task(
     bind=True, base=FreeSDNTask, name="agents.cleanup_stale", soft_time_limit=120, time_limit=180
@@ -63,27 +129,49 @@ def cleanup_stale_agents(
       ``agents.notify_offline`` so this task never blocks on SMTP/Slack
     - offline_notified_at = now, set by that task once the send succeeds
 
+    An agent whose socket closed is offline already (``_mark_agent_offline``), which
+    is how most agents go: it gets the same alert once it has been gone for its
+    threshold. One an administrator disabled or did not approve gets none.
+
+    FreeSDN's own downtime is not an agent's: while the API is down no alert is queued,
+    the last downtime does not count towards the threshold, and an agent that has not been
+    back since the API came up is given the time to return. One that does not is alerted
+    then, however long the downtime was.
+
     Runs on Celery Beat (every 60s recommended).
     """
 
     async def _run() -> dict[str, Any]:
+        from app.core.api_uptime import AGENT_RETURN_TIME
         from app.models.agents import RemoteAgent
 
         now = datetime.now(UTC)
+        api_up = _api_uptime()
+        oldest = now - _OFFLINE_ALERT_WINDOW - (api_up.downtime if api_up else timedelta(0))
 
         async with AsyncSessionLocal() as session:
             # Pull every online agent whose last_heartbeat is older than
             # the per-agent threshold. We do this in Python (instead of
             # one SQL UPDATE) because we need the row data for the
             # notification dispatch + to bump offline_notified_at.
+            # And every agent whose socket closed lately and that nobody was told about.
             q = await session.execute(
                 select(RemoteAgent).where(
-                    RemoteAgent.status == "online",
                     RemoteAgent.deleted_at.is_(None),
                     RemoteAgent.last_heartbeat.isnot(None),
+                    or_(
+                        RemoteAgent.status == "online",
+                        and_(
+                            RemoteAgent.status == "offline",
+                            RemoteAgent.offline_notified_at.is_(None),
+                            RemoteAgent.disconnected_at >= oldest,
+                            RemoteAgent.is_enabled.is_(True),
+                            RemoteAgent.is_approved.is_(True),
+                        ),
+                    ),
                 )
             )
-            online_agents = q.scalars().all()
+            agents = q.scalars().all()
 
             count_offline = 0
             # Collected during the scan, dispatched only AFTER the commit below:
@@ -91,21 +179,39 @@ def cleanup_stale_agents(
             # handing it the id while the transaction is still open races the
             # worker against our own uncommitted UPDATE.
             pending_alerts: list[list[Any]] = []
-            for agent in online_agents:
+            for agent in agents:
                 threshold = agent.offline_threshold_seconds or timeout_seconds
                 if agent.last_heartbeat is None:
                     continue
-                age = (now - agent.last_heartbeat).total_seconds()
-                if age < threshold:
+                already_offline = agent.status == "offline"
+                # A reconnect is a sign of life too. After an outage the last
+                # heartbeat is old until the first new one arrives.
+                last_sign = max(agent.last_heartbeat, agent.connected_at or agent.last_heartbeat)
+                seen = agent.disconnected_at if already_offline else last_sign
+                age = (now - seen).total_seconds()
+                ours = api_up.downtime_after(seen).total_seconds() if api_up else 0
+                if age - ours < threshold:
                     continue
-                # Transition to offline
-                agent.status = "offline"
-                agent.disconnected_at = now
-                count_offline += 1
+                if not already_offline:
+                    # Transition to offline
+                    agent.status = "offline"
+                    agent.disconnected_at = now
+                    count_offline += 1
+
+                # An agent that was not back since the API came up may still be waiting
+                # for its next try. A later sweep finds it offline and alerts then.
+                if api_up is None:
+                    continue
+                if last_sign < api_up.since and now - api_up.since < AGENT_RETURN_TIME:
+                    continue
 
                 # Queue the alert if channels configured + not already
                 # notified for THIS offline transition
                 if agent.notification_channels and agent.offline_notified_at is None:
+                    # A transition made just now is new, claimed or not.
+                    since = agent.disconnected_at.isoformat()
+                    if not _claim_offline_alert(str(agent.id), since) and already_offline:
+                        continue
                     pending_alerts.append(
                         [
                             str(agent.id),
@@ -114,7 +220,7 @@ def cleanup_stale_agents(
                             agent.last_heartbeat.isoformat(),
                             int(age),
                             agent.notification_channels,
-                            now.isoformat(),
+                            since,
                         ]
                     )
 
@@ -137,10 +243,9 @@ def cleanup_stale_agents(
                     count_queued += 1
                 except Exception:
                     # A broker outage must not cost us the offline transition,
-                    # which is already committed. The agent stays "offline" so
-                    # the next beat run will not re-select it; the alert for
-                    # this transition is lost, exactly as it was when an inline
-                    # dispatch raised.
+                    # which is already committed. With the claim gone, a later
+                    # sweep finds the agent offline and queues its alert.
+                    _release_offline_alert(args[0])
                     logger.warning("Failed to enqueue offline alert for agent %s", args[0])
 
             if count_offline > 0:
@@ -467,7 +572,8 @@ def cleanup_stuck_tasks(
 ) -> dict[str, Any]:
     """
     Mark running tasks as failed if they have been running
-    longer than the timeout period.
+    longer than the timeout period, and pending ones that nobody
+    fetched for a day.
 
     Runs on Celery Beat schedule (default: every 10 minutes).
 
@@ -495,6 +601,22 @@ def cleanup_stuck_tasks(
                 )
             )
             count = result.rowcount or 0  # type: ignore[attr-defined]
+            # A task refused because its agent was not connected, or lost with the agent,
+            # stayed "pending" for good: nothing sends it later.
+            result = await session.execute(
+                update(AgentTask)
+                .where(
+                    AgentTask.status == "pending",
+                    func.coalesce(AgentTask.scheduled_at, AgentTask.created_at)
+                    < now - _PENDING_TASK_LIFETIME,
+                )
+                .values(
+                    status="failed",
+                    error_message="The agent did not take or answer this task within a day.",
+                    completed_at=now,
+                )
+            )
+            count += result.rowcount or 0  # type: ignore[attr-defined]
             await session.commit()
 
             if count > 0:
@@ -558,6 +680,7 @@ def notify_offline_agent(
             RemoteAgent.site_id == expected_site,
             RemoteAgent.status == "offline",
             RemoteAgent.is_enabled.is_(True),
+            RemoteAgent.is_approved.is_(True),
             RemoteAgent.deleted_at.is_(None),
             RemoteAgent.last_heartbeat == heartbeat,
             RemoteAgent.disconnected_at == disconnected,
@@ -614,6 +737,8 @@ def notify_offline_agent(
                     title=title,
                     body=body,
                     organization_id=organization_id,
+                    site_id=expected_site,
+                    severity="critical",
                 )
                 completed = {DeliveryStatus.SENT, DeliveryStatus.DELIVERED}
                 accepted = completed | {DeliveryStatus.SKIPPED}

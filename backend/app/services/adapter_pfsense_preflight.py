@@ -26,8 +26,6 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from fastapi import HTTPException
-
 
 class Risk(StrEnum):
     SAFE = "safe"
@@ -84,14 +82,12 @@ def enforce_pfsense_preflight(
     """
     if not (feature or "").startswith("pfsense."):
         return
-    from app.services.adapter_preflight_common import payload_confirmed
+    from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 
     catastrophic = classify(feature or "", operation or "") is Risk.CATASTROPHIC
     if catastrophic and not payload_confirmed(payload):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{feature} ({operation}) is a catastrophic / irreversible pfSense "
-                "operation; re-stage the change with confirmed=true to proceed"
-            ),
+        raise confirmation_required(
+            f"{feature} ({operation}) is a catastrophic / irreversible pfSense "
+            "operation; re-apply with confirmed=true "
+            "(the Pending-Changes drawer's typed-APPLY step)"
         )

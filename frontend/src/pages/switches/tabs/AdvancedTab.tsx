@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import {
   Card,
   CardContent,
@@ -25,6 +26,8 @@ import { IntegerInput } from '@/components/ui/integer-input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { switchesApi } from '@/lib/api';
+import { getApiErrorMessage } from '@/lib/api/errors';
+import { parsePortList, refusedText } from '../vlanMatrix';
 
 const isValidOuiPrefix = (v: string): boolean =>
   /^[0-9A-Fa-f]{2}([:\-]?[0-9A-Fa-f]{2}){2}$/.test(v); // eslint-disable-line no-useless-escape
@@ -36,6 +39,8 @@ export interface AdvancedTabProps {
 
 export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
   const { t } = useTranslation('switches');
+  // The server's own rule for every change here (switches.py).
+  const mayWrite = useMayWrite('network:write');
 
   // OUI VLAN state
   const [ouiMappings, setOuiMappings] = useState<Array<{ oui: string; vlan: number; desc: string }>>([
@@ -50,6 +55,65 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
   const [cliConfig, setCliConfig] = useState('{\n  "spanningTreeEnable": true,\n  "lldpMedEnable": true\n}');
   const [cliResult, setCliResult] = useState<Record<string, unknown> | null>(null);
   const [cliLoading, setCliLoading] = useState(false);
+  const cliPorts = parsePortList(cliPortRange);
+
+  const runOui = async (dryRun: boolean) => {
+    if (!selectedSwitchId) return;
+    setOuiLoading(true);
+    try {
+      const { data } = await switchesApi.applyOuiVlan(selectedSwitchId, {
+        mappings: ouiMappings.filter(m => m.oui && isValidOuiPrefix(m.oui)).map(m => ({
+          oui_prefix: m.oui, vlan_id: m.vlan, description: m.desc || undefined,
+        })),
+        dry_run: dryRun,
+      });
+      setOuiResult(data as unknown as Record<string, unknown>);
+      const refused = refusedText(t, data);
+      const changes = data.changes ?? [];
+      if (dryRun) {
+        // Several clients can be behind one port.
+        toast({
+          title: t('AdvancedTab.oui.previewToast', { count: new Set(changes.map((c) => c.port)).size }),
+          ...(refused ? { description: refused } : {}),
+        });
+      } else {
+        const done = data.applied ?? 0;
+        // A server that names no ports counts the clients it wrote a port for.
+        const total = data.results?.length ?? changes.length;
+        toast(done < total || data.success === false
+          ? { title: t('AdvancedTab.common.partlyApplied', { done, total }), description: refused || undefined, variant: 'destructive' }
+          : { title: t('AdvancedTab.oui.appliedToast', { count: done }) });
+      }
+    } catch (err) {
+      const title = t(dryRun ? 'AdvancedTab.oui.previewFailed' : 'AdvancedTab.oui.applyFailed');
+      toast({ title, description: getApiErrorMessage(err, t('common:error')), variant: 'destructive' });
+    }
+    setOuiLoading(false);
+  };
+
+  const runCli = async () => {
+    if (!selectedSwitchId || cliPorts.ports.length === 0) return;
+    setCliLoading(true);
+    setCliResult(null);
+    try {
+      const { data } = await switchesApi.applyCLIProfile(selectedSwitchId, {
+        name: cliProfileName,
+        port_indices: cliPorts.ports,
+        config: JSON.parse(cliConfig),
+      });
+      setCliResult(data as unknown as Record<string, unknown>);
+      const total = cliPorts.ports.length;
+      const succeeded = data.succeeded ?? 0;
+      toast(succeeded < total
+        ? { title: t('AdvancedTab.common.partlyApplied', { done: succeeded, total }), description: refusedText(t, data) || undefined, variant: 'destructive' }
+        : { title: t('AdvancedTab.cli.appliedToast', { count: total, succeeded, total }) });
+    } catch (err) {
+      toast(err instanceof SyntaxError
+        ? { title: t('AdvancedTab.cli.invalidJson'), variant: 'destructive' }
+        : { title: t('AdvancedTab.cli.applyFailed'), description: getApiErrorMessage(err, t('common:error')), variant: 'destructive' });
+    }
+    setCliLoading(false);
+  };
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -121,43 +185,15 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
             <Button
               size="sm"
               variant="outline"
-              disabled={ouiLoading || !ouiMappings.some(m => m.oui && isValidOuiPrefix(m.oui))}
-              onClick={async () => {
-                if (!selectedSwitchId) return;
-                setOuiLoading(true);
-                try {
-                  const r = await switchesApi.applyOuiVlan(selectedSwitchId, {
-                    mappings: ouiMappings.filter(m => m.oui && isValidOuiPrefix(m.oui)).map(m => ({
-                      oui_prefix: m.oui, vlan_id: m.vlan, description: m.desc || undefined,
-                    })),
-                    dry_run: true,
-                  });
-                  setOuiResult(r.data as unknown as Record<string, unknown>);
-                  toast({ title: t('AdvancedTab.oui.previewToast', { count: (r.data as { changes?: unknown[] })?.changes?.length || 0 }) });
-                } catch { toast({ title: t('AdvancedTab.oui.previewFailed'), variant: 'destructive' }); }
-                setOuiLoading(false);
-              }}
+              disabled={!mayWrite || ouiLoading || !ouiMappings.some(m => m.oui && isValidOuiPrefix(m.oui))}
+              onClick={() => { void runOui(true); }}
             >
               {t('AdvancedTab.oui.preview')}
             </Button>
             <Button
               size="sm"
-              disabled={ouiLoading || !ouiMappings.some(m => m.oui && isValidOuiPrefix(m.oui))}
-              onClick={async () => {
-                if (!selectedSwitchId) return;
-                setOuiLoading(true);
-                try {
-                  const r = await switchesApi.applyOuiVlan(selectedSwitchId, {
-                    mappings: ouiMappings.filter(m => m.oui && isValidOuiPrefix(m.oui)).map(m => ({
-                      oui_prefix: m.oui, vlan_id: m.vlan, description: m.desc || undefined,
-                    })),
-                    dry_run: false,
-                  });
-                  setOuiResult(r.data as unknown as Record<string, unknown>);
-                  toast({ title: t('AdvancedTab.oui.appliedToast', { count: (r.data as { applied?: number })?.applied || 0 }) });
-                } catch { toast({ title: t('AdvancedTab.oui.applyFailed'), variant: 'destructive' }); }
-                setOuiLoading(false);
-              }}
+              disabled={!mayWrite || ouiLoading || !ouiMappings.some(m => m.oui && isValidOuiPrefix(m.oui))}
+              onClick={() => { void runOui(false); }}
             >
               {ouiLoading ? t('AdvancedTab.common.applying') : t('AdvancedTab.common.apply')}
             </Button>
@@ -188,10 +224,17 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
           <div className="space-y-2">
             <Label className="text-xs">{t('AdvancedTab.cli.portRangeLabel')}</Label>
             <Input verbatim aria-label={t('AdvancedTab.cli.portRangeLabel')}
-              placeholder="e.g. 1,2,3,4,5"
+              placeholder={t('AdvancedTab.cli.portRangePlaceholder')}
               value={cliPortRange}
               onChange={(e) => setCliPortRange(e.target.value)}
+              aria-invalid={cliPorts.bad !== undefined}
+              aria-describedby={cliPorts.bad !== undefined ? 'cli-ports-problem' : undefined}
             />
+            {cliPorts.bad !== undefined && (
+              <p id="cli-ports-problem" className="text-xs text-destructive">
+                {t('AdvancedTab.cli.badPort', { value: cliPorts.bad })}
+              </p>
+            )}
           </div>
           <div className="space-y-2">
             <Label className="text-xs">{t('AdvancedTab.cli.configLabel')}</Label>
@@ -208,26 +251,8 @@ export function AdvancedTab({ selectedSwitchId, toast }: AdvancedTabProps) {
           <Button
             size="sm"
             className="w-full"
-            disabled={cliLoading || !cliProfileName || !cliPortRange}
-            onClick={async () => {
-              if (!selectedSwitchId) return;
-              setCliLoading(true);
-              setCliResult(null);
-              try {
-                const ports = cliPortRange.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
-                const config = JSON.parse(cliConfig);
-                const r = await switchesApi.applyCLIProfile(selectedSwitchId, {
-                  name: cliProfileName,
-                  port_indices: ports,
-                  config,
-                });
-                setCliResult(r.data as unknown as Record<string, unknown>);
-                toast({ title: t('AdvancedTab.cli.appliedToast', { count: ports.length, succeeded: (r.data as { succeeded?: number })?.succeeded || 0, total: ports.length }) });
-              } catch (e) {
-                toast({ title: e instanceof SyntaxError ? t('AdvancedTab.cli.invalidJson') : t('AdvancedTab.cli.applyFailed'), variant: 'destructive' });
-              }
-              setCliLoading(false);
-            }}
+            disabled={!mayWrite || cliLoading || !cliProfileName || cliPorts.ports.length === 0}
+            onClick={() => { void runCli(); }}
           >
             {cliLoading ? t('AdvancedTab.common.applying') : t('AdvancedTab.cli.applyProfile')}
           </Button>

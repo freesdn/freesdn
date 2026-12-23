@@ -24,3 +24,6 @@ export function aliasFamilyLabel(family: unknown): string | null {
 
 /** OpenWrt aliases are fw4 address sets: the adapter refuses any type but these two. */
 export const OPENWRT_ALIAS_TYPES = ['host', 'network'] as const;
+
+/** pfSense's REST API takes these three (backend pfsense/adapter.py); it answers any other type with an error. */
+export const PFSENSE_ALIAS_TYPES = ['host', 'network', 'port'] as const;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { api } from './client';
+import { asked, deleteParams, type DeleteOptions } from './asked';
 import type {
   VPNConnection, VPNConnectionCreate, VPNConnectionUpdate,
   VPNProviderInfo, VPNStatusSummary, VPNSubnet, SiteVPNConfig,
@@ -36,6 +37,18 @@ export interface OverlayDiscoveryResult {
   mode: string; // 'off' | 'sidecar' | 'userspace'
 }
 
+/** The plain fields of a connection: null (or an empty list) in an update clears the stored value, a missing one keeps it. */
+type ClearableConnectionField =
+  | 'endpoint' | 'port' | 'local_ip' | 'remote_ip' | 'allowed_ips' | 'dns_servers' | 'netbird_management_url';
+
+/**
+ * An edit of a connection. The write-only secrets (WireGuard and OpenVPN config, NetBird setup key) are not nullable
+ * here on purpose: the server deletes the stored one on null.
+ */
+export type VPNConnectionPatch = Omit<VPNConnectionUpdate, ClearableConnectionField> & {
+  [K in ClearableConnectionField]?: VPNConnectionUpdate[K] | null;
+};
+
 export const vpnApi = {
   // Providers
   listProviders: () =>
@@ -55,7 +68,7 @@ export const vpnApi = {
   getConnection: (id: string) =>
     api.get<VPNConnection>(`/vpn/connections/${encodeURIComponent(id)}`),
 
-  updateConnection: (id: string, data: VPNConnectionUpdate) =>
+  updateConnection: (id: string, data: VPNConnectionPatch) =>
     api.put<VPNConnection>(`/vpn/connections/${encodeURIComponent(id)}`, data),
 
   deleteConnection: (id: string) =>
@@ -296,11 +309,12 @@ export const vpnApi = {
     createMesh: (data: { template_id: string; site_ids: string[] }) =>
       api.post<SiteToSiteTunnel[]>('/vpn/tunnels/mesh', data),
 
-    tunnelAction: (id: string, action: 'enable' | 'disable' | 'reprovision') =>
-      api.post<{ success: boolean; message: string; tunnel_id: string; new_status: string; error_message?: string | null }>(`/vpn/tunnels/${encodeURIComponent(id)}/action`, { action }),
+    tunnelAction: (id: string, action: 'enable' | 'disable' | 'reprovision', confirmed = false) =>
+      api.post<{ success: boolean; message: string; tunnel_id: string; new_status: string; error_message?: string | null }>(`/vpn/tunnels/${encodeURIComponent(id)}/action`, { action }, asked(confirmed)),
 
-    teardownTunnel: (id: string) =>
-      api.delete(`/vpn/tunnels/${encodeURIComponent(id)}`),
+    /** 204 when both gateways removed it; 200 with `success: false` and the reason when FreeSDN kept the tunnel. */
+    teardownTunnel: (id: string, options?: DeleteOptions) =>
+      api.delete<{ success: boolean; record_kept?: boolean; reason?: string } | ''>(`/vpn/tunnels/${encodeURIComponent(id)}`, deleteParams(options)),
 
     updateTemplate: (id: string, data: Partial<VPNTunnelTemplateCreate> & { mtu?: number; mss_clamp?: number }) =>
       api.put<VPNTunnelTemplate>(`/vpn/templates/${encodeURIComponent(id)}`, data),
@@ -308,8 +322,8 @@ export const vpnApi = {
     generateKeys: (tunnelId: string, params?: { site_a_endpoint?: string; site_b_endpoint?: string; site_a_port?: number; site_b_port?: number; mtu?: number }) =>
       api.post<VPNKeyExchangeResult>(`/vpn/tunnels/${encodeURIComponent(tunnelId)}/generate-keys`, null, { params }),
 
-    pushConfig: (tunnelId: string, side: 'a' | 'b') =>
-      api.post<{ success: boolean; message: string; device_id?: string }>(`/vpn/tunnels/${encodeURIComponent(tunnelId)}/push-config/${side}`),
+    pushConfig: (tunnelId: string, side: 'a' | 'b', confirmed = false) =>
+      api.post<{ success: boolean; message: string; device_id?: string }>(`/vpn/tunnels/${encodeURIComponent(tunnelId)}/push-config/${side}`, undefined, asked(confirmed)),
   },
 
   // Multi-VPN Per Site

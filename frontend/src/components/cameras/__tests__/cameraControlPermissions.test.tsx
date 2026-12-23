@@ -17,6 +17,7 @@ import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ToastProvider } from '@/components/ui/toast';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { useUIStore } from '@/stores';
@@ -66,7 +67,7 @@ const tour = {
 
 function renderWithClient(node: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><ToastProvider>{node}</ToastProvider></QueryClientProvider>);
 }
 
 beforeEach(() => {

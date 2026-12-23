@@ -20,17 +20,18 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.adapter_result import raise_for_adapter_result
-from app.core.crypto import decrypt_credential, is_encrypted
+from app.adapters.io_policy import time_left
+from app.core.adapter_result import controller_error, raise_for_adapter_result
 from app.core.dependencies import (
     get_current_active_user,
 )
 from app.core.site_access import assert_can_access_site
 from app.core.tenancy import tenant_filter
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.core import Site
 from app.models.devices import (
@@ -38,8 +39,19 @@ from app.models.devices import (
     DevicePort,
     DeviceType,
 )
-from app.services.adapter_factory import get_adapter
-from app.services.device_writes import device_action, within, write_device_config
+from app.services.adapter_factory import build_adapter_for_controller
+from app.services.device_writes import (
+    SWITCH_TURN_SECONDS,
+    device_action,
+    limit_page_writes,
+    mark_port_uncertain,
+    refuse_without_port_writes,
+    within,
+    write_device_config,
+    write_switch_ports,
+)
+from app.services.poe_metadata import is_poe_port, poe_value, refuse_unwritable_poe
+from app.services.poe_schedules import may_hold_ports_off, notice_a_killed_pass, owe_the_power_on
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -54,10 +66,12 @@ class PoESwitchSummaryOut(BaseModel):
     device_id: str
     device_name: str
     model: str | None = None
-    power_budget: float = 0.0
-    power_used: float = 0.0
-    power_available: float = 0.0
-    power_percentage: float = 0.0
+    #: Null for what the switch did not say (E643); ``power_used`` is the sum of the ports
+    #: whose draw was read.
+    power_budget: float | None = None
+    power_used: float | None = None
+    power_available: float | None = None
+    power_percentage: float | None = None
     total_poe_ports: int = 0
     active_poe_ports: int = 0
     disabled_poe_ports: int = 0
@@ -73,10 +87,11 @@ class PoEPortStatusOut(BaseModel):
     device_id: str
     device_name: str
     poe_enabled: bool = False
-    poe_mode: str = "auto"
+    #: Mode, draw and limit are null when the switch did not say (E643).
+    poe_mode: str | None = None
     poe_status: str = "disabled"
-    power_draw: float = 0.0
-    power_limit: float = 0.0
+    power_draw: float | None = None
+    power_limit: float | None = None
     power_class: int | None = None
     voltage: float | None = None
     current: float | None = None
@@ -151,6 +166,44 @@ def _org_site_filter(organization_id: UUID) -> Any:
     )
 
 
+def _power_draw(port: DevicePort) -> float | None:
+    """What a port gives in watts, or None when that was not read. The sync leaves the
+    column empty for a 0, and the port's metadata has it."""
+    if port.poe_power_watts is not None:
+        return port.poe_power_watts
+    draw: float | None = (port.port_metadata or {}).get("poe_power")
+    return draw
+
+
+def _switch_summary(d: Device, poe_ports: list[DevicePort]) -> PoESwitchSummaryOut:
+    """The PoE budget of a switch and what its ports take of it."""
+    budget = poe_value(d.device_metadata, "budget")
+    draws = [
+        draw if p.is_poe_enabled else 0.0 for p in poe_ports if (draw := _power_draw(p)) is not None
+    ]
+    used = sum(draws) if draws else None
+    known = budget is not None and used is not None
+    pct = used / budget * 100 if known else None
+
+    return PoESwitchSummaryOut(
+        device_id=str(d.id),
+        device_name=d.name,
+        model=d.model,
+        power_budget=budget,
+        power_used=used,
+        power_available=max(0, budget - used) if known else None,
+        power_percentage=round(pct, 1) if pct is not None else None,
+        total_poe_ports=len(poe_ports),
+        active_poe_ports=sum(
+            1 for p in poe_ports if p.is_poe_enabled and (p.poe_power_watts or 0) > 0
+        ),
+        disabled_poe_ports=sum(1 for p in poe_ports if not p.is_poe_enabled),
+        fault_poe_ports=sum(1 for p in poe_ports if poe_value(p.port_metadata, "fault")),
+        near_budget=pct is not None and 80 <= pct < 100,
+        over_budget=pct is not None and pct >= 100,
+    )
+
+
 def _build_port_status(port: DevicePort, device: Device) -> PoEPortStatusOut:
     meta = port.port_metadata or {}
     is_active = port.is_poe_enabled and (port.poe_power_watts or 0) > 0
@@ -158,7 +211,7 @@ def _build_port_status(port: DevicePort, device: Device) -> PoEPortStatusOut:
     poe_status = "disabled"
     if port.is_poe_enabled:
         poe_status = "delivering" if is_active else "searching"
-        if meta.get("poeFault"):
+        if poe_value(meta, "fault"):
             poe_status = "fault"
 
     return PoEPortStatusOut(
@@ -168,27 +221,15 @@ def _build_port_status(port: DevicePort, device: Device) -> PoEPortStatusOut:
         device_id=str(device.id),
         device_name=device.name,
         poe_enabled=port.is_poe_enabled,
-        poe_mode=meta.get("poeMode") or "auto",
+        poe_mode=poe_value(meta, "mode"),
         poe_status=poe_status,
-        power_draw=port.poe_power_watts or 0.0,
-        power_limit=meta.get("poePowerLimit") or 30.0,
+        power_draw=_power_draw(port),
+        power_limit=poe_value(meta, "power_limit"),
         power_class=port.poe_class,
-        voltage=meta.get("poeVoltage"),
-        current=meta.get("poeCurrent"),
+        voltage=poe_value(meta, "voltage"),
+        current=poe_value(meta, "current"),
         pd_type=meta.get("pdType"),
     )
-
-
-def _decrypt_if_needed(value: str | None) -> str:
-    """Return plaintext value for encrypted controller secrets."""
-    if not value:
-        return ""
-    if not is_encrypted(value):
-        return value
-    try:
-        return decrypt_credential(value)
-    except ValueError:
-        raise ValueError("Stored controller credential could not be decrypted") from None
 
 
 async def _get_adapter_for_device(device: Device) -> Any:
@@ -203,25 +244,9 @@ async def _get_adapter_for_device(device: Device) -> Any:
 
     await take_device_turn(controller_slot_key(ctrl))
 
-    cloud_kwargs: dict[str, Any] = {}
-    if ctrl.connection_mode == "cloud":
-        cloud_kwargs = {
-            "client_id": ctrl.client_id or "",
-            "client_secret": _decrypt_if_needed(ctrl.client_secret),
-            "omada_id": ctrl.omada_id or "",
-            "cloud_region": ctrl.cloud_region or "us",
-        }
-    return get_adapter(
-        controller_type=ctrl.controller_type,
-        host=ctrl.host,
-        username=ctrl.username or "",
-        password=_decrypt_if_needed(ctrl.password),
-        port=ctrl.port,
-        use_ssl=ctrl.use_ssl,
-        verify_ssl=ctrl.verify_ssl,
-        mode=ctrl.connection_mode or "local",
-        **cloud_kwargs,
-    )
+    # The shared builder: a copy of it here left out the site a UniFi controller is
+    # configured for, and Omada's site of this device.
+    return build_adapter_for_controller(ctrl, device)
 
 
 # =====================================================================
@@ -254,39 +279,11 @@ async def list_poe_switches(
     out: list[PoESwitchSummaryOut] = []
     for d in devices:
         ports = d.ports or []
-        poe_ports = [
-            p for p in ports if p.is_poe_enabled or (p.port_metadata or {}).get("poeSupported")
-        ]
+        poe_ports = [p for p in ports if is_poe_port(p)]
         if not poe_ports:
             continue
 
-        meta = d.device_metadata or {}
-        budget = meta.get("poeBudget") or meta.get("poeTotalPower") or meta.get("poe_budget") or 0
-        used = sum(p.poe_power_watts or 0 for p in poe_ports if p.is_poe_enabled)
-        available = max(0, budget - used)
-        pct = (used / budget * 100) if budget else 0
-
-        active = sum(1 for p in poe_ports if p.is_poe_enabled and (p.poe_power_watts or 0) > 0)
-        disabled = sum(1 for p in poe_ports if not p.is_poe_enabled)
-        fault = sum(1 for p in poe_ports if (p.port_metadata or {}).get("poeFault"))
-
-        out.append(
-            PoESwitchSummaryOut(
-                device_id=str(d.id),
-                device_name=d.name,
-                model=d.model,
-                power_budget=budget,
-                power_used=used,
-                power_available=available,
-                power_percentage=round(pct, 1),
-                total_poe_ports=len(poe_ports),
-                active_poe_ports=active,
-                disabled_poe_ports=disabled,
-                fault_poe_ports=fault,
-                near_budget=80 <= pct < 100,
-                over_budget=pct >= 100,
-            )
-        )
+        out.append(_switch_summary(d, poe_ports))
 
     return out
 
@@ -314,31 +311,8 @@ async def get_poe_switch(
     assert_can_access_site(_user, d.site_id, detail="Device not found")
 
     ports = d.ports or []
-    poe_ports = [
-        p for p in ports if p.is_poe_enabled or (p.port_metadata or {}).get("poeSupported")
-    ]
-    meta = d.device_metadata or {}
-    budget = meta.get("poeBudget") or meta.get("poeTotalPower") or 0
-    used = sum(p.poe_power_watts or 0 for p in poe_ports if p.is_poe_enabled)
-    pct = (used / budget * 100) if budget else 0
-
-    return PoESwitchSummaryOut(
-        device_id=str(d.id),
-        device_name=d.name,
-        model=d.model,
-        power_budget=budget,
-        power_used=used,
-        power_available=max(0, budget - used),
-        power_percentage=round(pct, 1),
-        total_poe_ports=len(poe_ports),
-        active_poe_ports=sum(
-            1 for p in poe_ports if p.is_poe_enabled and (p.poe_power_watts or 0) > 0
-        ),
-        disabled_poe_ports=sum(1 for p in poe_ports if not p.is_poe_enabled),
-        fault_poe_ports=sum(1 for p in poe_ports if (p.port_metadata or {}).get("poeFault")),
-        near_budget=80 <= pct < 100,
-        over_budget=pct >= 100,
-    )
+    poe_ports = [p for p in ports if is_poe_port(p)]
+    return _switch_summary(d, poe_ports)
 
 
 @router.get("/devices/{device_id}/ports", response_model=list[PoEPortStatusOut])
@@ -366,11 +340,7 @@ async def get_poe_device_ports(
         select(DevicePort).where(DevicePort.device_id == device_id).order_by(DevicePort.port_number)
     )
     ports = result.scalars().all()
-    return [
-        _build_port_status(p, device)
-        for p in ports
-        if p.is_poe_enabled or (p.port_metadata or {}).get("poeSupported")
-    ]
+    return [_build_port_status(p, device) for p in ports if is_poe_port(p)]
 
 
 @router.get("/ports", response_model=list[PoEPortStatusOut])
@@ -404,7 +374,7 @@ async def list_poe_ports(
 
     out = []
     for port, device in rows:
-        if not port.is_poe_enabled and not (port.port_metadata or {}).get("poeSupported"):
+        if not is_poe_port(port):
             continue
         ps = _build_port_status(port, device)
         if status and ps.poe_status != status:
@@ -414,7 +384,7 @@ async def list_poe_ports(
     return out
 
 
-@router.patch("/ports/{port_id}")
+@router.patch("/ports/{port_id}", dependencies=[Depends(limit_page_writes)])
 async def update_poe_port(
     port_id: str,
     data: PoEPortUpdateIn,
@@ -450,17 +420,15 @@ async def update_poe_port(
     # Per-user site grant: site-limited callers may not mutate sibling-site ports.
     assert_can_access_site(_user, device.site_id, detail="Port not found")
 
-    # Push to controller first
-    adapter = await _get_adapter_for_device(device)
-    omada_config: dict[str, Any] = {}
-    if data.poe_enabled is not None:
-        omada_config["poe"] = {"enable": data.poe_enabled}
-    if data.poe_mode is not None:
-        omada_config["poeMode"] = data.poe_mode
-    if data.power_limit is not None:
-        omada_config["poePowerLimit"] = data.power_limit
+    refuse_unwritable_poe(
+        port, mode=data.poe_mode, power_limit=data.power_limit, priority=data.priority
+    )
 
-    if omada_config:
+    # Push to controller first
+    if data.poe_enabled is not None:
+        adapter = await _get_adapter_for_device(device)
+        refuse_without_port_writes(adapter, "the PoE of a port")
+        change = {"poe_enabled": data.poe_enabled}
         try:
             poe_result = await write_device_config(
                 session,
@@ -468,11 +436,11 @@ async def update_poe_port(
                 actor_id=_user.id,
                 feature="switch.port.poe",
                 operation="update",
-                payload={"port": port.port_number, "config": omada_config},
+                payload={"port": port.port_number, "config": change},
                 perform=lambda: within(
                     adapter,
-                    lambda: adapter.configure_switch_port(
-                        device.mac_address, port.port_number, omada_config
+                    lambda: adapter.change_switch_port(
+                        device.mac_address, port.port_number, change
                     ),
                 ),
             )
@@ -480,7 +448,12 @@ async def update_poe_port(
             raise
         except Exception as e:
             logger.error("Failed to push PoE config to controller: %s", e, exc_info=True)
-            raise HTTPException(502, detail="Controller error")
+            mark_port_uncertain(port, e)
+            await session.commit()
+            raise controller_error(e) from e
+        if not poe_result.success:
+            mark_port_uncertain(port, poe_result)
+            await session.commit()
         # CONV2-001: a non-throwing AdapterResult(success=False) must not pass as a
         # successful PoE write (raise 502 before the DB is updated below).
         raise_for_adapter_result(poe_result)
@@ -488,15 +461,6 @@ async def update_poe_port(
     # Update DB after successful push
     if data.poe_enabled is not None:
         port.is_poe_enabled = data.poe_enabled
-
-    meta = dict(port.port_metadata or {})
-    if data.poe_mode is not None:
-        meta["poeMode"] = data.poe_mode
-    if data.power_limit is not None:
-        meta["poePowerLimit"] = data.power_limit
-    if data.priority is not None:
-        meta["poePriority"] = data.priority
-    port.port_metadata = meta
 
     await session.commit()
     return {"success": True}
@@ -549,14 +513,19 @@ async def cycle_poe_port(
         raise
     except Exception as e:
         logger.error("Failed to cycle PoE port: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        mark_port_uncertain(port, e)
+        await session.commit()
+        raise controller_error(e) from e
+    if not cycle_result.success:
+        mark_port_uncertain(port, cycle_result)
+        await session.commit()
     # CONV2-001: surface a non-throwing AdapterResult(success=False).
     raise_for_adapter_result(cycle_result)
 
     return {"success": True}
 
 
-@router.post("/ports/bulk")
+@router.post("/ports/bulk", dependencies=[Depends(limit_page_writes)])
 async def bulk_update_poe(
     data: PoEBulkUpdateIn,
     session: AsyncSession = Depends(get_session),
@@ -572,10 +541,15 @@ async def bulk_update_poe(
             DevicePort.id.in_(data.port_ids),
             tenant_filter(Device, _user),
         )
+        .order_by(Device.name, DevicePort.port_number)
     )
     ports = result.scalars().all()
     if not ports:
         raise HTTPException(404, detail="No matching ports found")
+    for port in ports:
+        refuse_unwritable_poe(port, mode=data.poe_mode, power_limit=data.power_limit)
+    if data.poe_enabled is None:
+        return {"success": True, "ports_updated": 0}
 
     # Group ports by device for batch push
     from collections import defaultdict
@@ -584,63 +558,64 @@ async def bulk_update_poe(
     for port in ports:
         device_ports[str(port.device_id)].append(port)
 
-    errors: list[str] = []
-    succeeded_device_ids: set[str] = set()
-    for device_id, device_port_list in device_ports.items():
+    results: list[dict[str, Any]] = []
+    change = {"poe_enabled": data.poe_enabled}
+    for device_port_list in device_ports.values():
         device = device_port_list[0].device
         if not device:
             continue
-        adapter = await _get_adapter_for_device(device)
-        try:
-            async with adapter:
-                for port in device_port_list:
-                    omada_config: dict[str, Any] = {}
-                    if data.poe_enabled is not None:
-                        omada_config["poe"] = {"enable": data.poe_enabled}
-                    if data.poe_mode is not None:
-                        omada_config["poeMode"] = data.poe_mode
-                    if data.power_limit is not None:
-                        omada_config["poePowerLimit"] = data.power_limit
-                    if omada_config:
-                        bulk_result = await write_device_config(
-                            session,
-                            device,
-                            actor_id=_user.id,
-                            feature="switch.port.poe.bulk",
-                            operation="update",
-                            payload={"port": port.port_number, "config": omada_config},
-                            perform=lambda adapter=adapter, mac=device.mac_address, n=port.port_number, cfg=omada_config: (  # noqa: E501
-                                adapter.configure_switch_port(mac, n, cfg)
-                            ),
-                        )
-                        # CONV2-001: a non-throwing AdapterResult(success=False)
-                        # must drop this device from the succeeded set (raises into
-                        # the except below), not be recorded as a success.
-                        raise_for_adapter_result(bulk_result)
-            succeeded_device_ids.add(device_id)
-        except Exception as e:
-            errors.append(f"Device {device.name}: controller push failed")
-            logger.warning("Bulk PoE push failed for device %s: %s", device.name, e)
-
-    # Update DB only for ports whose device push succeeded
-    updated_count = 0
-    for port in ports:
-        if str(port.device_id) not in succeeded_device_ids:
+        rows: list[dict[str, Any]] = [
+            {"port_id": str(port.id), "device": device.name, "port": port.port_number}
+            for port in device_port_list
+        ]
+        numbers = {port.port_number: port for port in device_port_list}
+        if (left := time_left()) is not None and left < SWITCH_TURN_SECONDS:
+            late = "The time for one request was over before its turn. Nothing was sent to it."
+            results += [row | {"success": False, "error": late} for row in rows]
             continue
-        if data.poe_enabled is not None:
-            port.is_poe_enabled = data.poe_enabled
-        meta = dict(port.port_metadata or {})
-        if data.poe_mode is not None:
-            meta["poeMode"] = data.poe_mode
-        if data.power_limit is not None:
-            meta["poePowerLimit"] = data.power_limit
-        port.port_metadata = meta
-        updated_count += 1
+        try:
+            adapter = await _get_adapter_for_device(device)
+            refuse_without_port_writes(adapter, "the PoE of a port")
+            async with adapter:
+                # A port that is refused stops neither the others, nor the record of those
+                # the switch has (E468).
+                done = await write_switch_ports(
+                    session,
+                    device,
+                    adapter,
+                    dict.fromkeys(numbers, change),
+                    actor_id=_user.id,
+                    feature="switch.port.poe.bulk",
+                    records=numbers,
+                )
+            for row in rows:
+                result = done[row["port"]]
+                row["success"] = result.success
+                if result.success:
+                    numbers[row["port"]].is_poe_enabled = data.poe_enabled
+                else:
+                    row["error"] = reply_text(str(result.error or result.message))
+        except Exception as e:
+            # Read-only mode is the answer of the whole request, not of one switch.
+            if isinstance(e, HTTPException) and e.status_code == 403:
+                raise
+            logger.warning("Bulk PoE push failed for device %s: %s", device.name, e)
+            reason = e.detail if isinstance(e, HTTPException) else e
+            for row in rows:
+                row |= {"success": False, "error": reply_text(reason)}
+        await session.commit()
+        results += rows
 
-    await session.commit()
-    resp: dict[str, Any] = {"success": len(errors) == 0, "ports_updated": updated_count}
-    if errors:
-        resp["warnings"] = errors
+    failed = [row for row in results if not row["success"]]
+    resp: dict[str, Any] = {
+        "success": not failed,
+        "ports_updated": len(results) - len(failed),
+        "results": results,
+    }
+    if failed:
+        resp["warnings"] = [
+            f"Device {row['device']}, port {row['port']}: {row['error']}" for row in failed
+        ]
     return resp
 
 
@@ -961,6 +936,44 @@ async def create_poe_schedule(
     )
 
 
+def _switch_on_what_an_edit_left(
+    session: AsyncSession,
+    schedule: Any,
+    *,
+    device_id: Any,
+    device_group_id: Any,
+    port_numbers: list[int],
+) -> None:
+    """After an edit made while the ports are off: nothing stays off by accident.
+
+    ``device_id``, ``device_group_id`` and ``port_numbers`` are what the schedule
+    covered before the edit. The evaluator only looks at what a schedule covers now,
+    so ports the edit dropped would never be switched on again. They go into a
+    deleted copy of the schedule, which the evaluator switches on, also when a switch
+    can only be reached later (``last_action_at`` empty, see app/tasks/poe.py).
+    """
+    same_target = (str(device_id or ""), str(device_group_id or "")) == (
+        str(schedule.device_id or ""),
+        str(schedule.device_group_id or ""),
+    )
+    covered = schedule.port_numbers if same_target else []
+    dropped = [port for port in port_numbers if port not in covered]
+    if dropped:
+        owe_the_power_on(
+            session, schedule, dropped, device_id=device_id, device_group_id=device_group_id
+        )
+    if not same_target:
+        # It has not acted on its new target yet: it starts over, like a new one. What the
+        # ledger has of it is older than this, also when this waited for a pass to end.
+        schedule.last_action = None
+        schedule.last_action_at = None
+        schedule.updated_at = func.clock_timestamp()
+    elif not schedule.enabled or sorted(covered) != sorted(port_numbers):
+        # Switched off: the evaluator switches its ports on. Ports added: they owe
+        # the action the others have taken.
+        schedule.last_action_at = None
+
+
 @router.put("/schedules/{schedule_id}", response_model=PoEScheduleDetailOut)
 async def update_poe_schedule(
     schedule_id: str,
@@ -976,11 +989,14 @@ async def update_poe_schedule(
     org_id = _org_id(_user)
 
     result = await session.execute(
-        select(PoESchedule).where(
+        select(PoESchedule)
+        .where(
             PoESchedule.id == schedule_id,
             PoESchedule.organization_id == org_id,
             PoESchedule.deleted_at.is_(None),
         )
+        # An evaluation may be switching its ports right now: wait for what it did.
+        .with_for_update()
     )
     schedule = result.scalar_one_or_none()
     if not schedule:
@@ -1006,6 +1022,14 @@ async def update_poe_schedule(
         )
         if not group_check.scalar_one_or_none():
             raise HTTPException(404, detail="Device group not found")
+
+    await notice_a_killed_pass(session, [schedule])
+    held_off = may_hold_ports_off(schedule)
+    before = {
+        "device_id": schedule.device_id,
+        "device_group_id": schedule.device_group_id,
+        "port_numbers": list(schedule.port_numbers or []),
+    }
 
     # Apply updates
     if data.name is not None:
@@ -1046,8 +1070,13 @@ async def update_poe_schedule(
         schedule.days_of_week = data.days_of_week
     if data.timezone is not None:
         schedule.timezone = data.timezone
+    if held_off:
+        _switch_on_what_an_edit_left(session, schedule, **before)
 
     await session.commit()
+    # The database sets updated_at on an update, so the reply has to read it back: without
+    # this every edit was saved and answered with a 500.
+    await session.refresh(schedule)
 
     return PoEScheduleDetailOut(
         id=str(schedule.id),
@@ -1082,16 +1111,24 @@ async def delete_poe_schedule(
     org_id = _org_id(_user)
 
     result = await session.execute(
-        select(PoESchedule).where(
+        select(PoESchedule)
+        .where(
             PoESchedule.id == schedule_id,
             PoESchedule.organization_id == org_id,
             PoESchedule.deleted_at.is_(None),
         )
+        # An evaluation may be switching its ports right now: wait for what it did.
+        .with_for_update()
     )
     schedule = result.scalar_one_or_none()
     if not schedule:
         raise HTTPException(404, detail="Schedule not found")
 
+    await notice_a_killed_pass(session, [schedule])
+    if may_hold_ports_off(schedule):
+        # Deleted while its ports are off: the evaluator switches them on first
+        # (app/tasks/poe.py). Without this they stayed off for good.
+        schedule.last_action_at = None
     schedule.deleted_at = datetime.now(UTC)
     await session.commit()
 

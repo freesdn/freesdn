@@ -75,8 +75,11 @@ from app.services.audit import AuditAction, AuditService, ResourceType
 from app.services.backup import (
     SUPPORTED_STORAGE_TYPES,
     BackupInputError,
+    BackupRecoveryError,
     BackupService,
+    StorageLocationInUse,
     backup_failure_detail,
+    require_storage_location,
 )
 from app.services.backup_download_authority import BackupDownloadAuthority
 from app.services.database_backup_status import read_database_backup_status
@@ -109,21 +112,15 @@ def _org_site_filter(organization_id: UUID) -> Any:
 
 
 def _scope_rows_to_grants(user: Any, rows: Any) -> list[Any]:
-    """Drop site-scoped rows the caller's per-user grant excludes.
+    """Drop the schedules the caller's per-user grant excludes.
 
-    The org-scoped list endpoints (``/`` backups, ``/schedules``) previously
-    returned every site in the org. A site-limited operator who omits the
-    ``site_id`` filter would still see sibling-site rows. This narrows an
-    already-fetched list to ``accessible_site_ids`` for site-limited callers,
-    and is a NO-OP for super_admin / org_admin / grant-less users (whose
-    ``is_site_limited`` is False) so org-wide views are unaffected. Rows with a
-    ``None`` site_id (org-level, no site) are always kept, matching
-    ``assert_can_access_site`` semantics.
+    A site-limited operator who omits the ``site_id`` filter would otherwise see those of
+    sibling sites. One of the whole organization (no site) is not shown to such a user
+    either, as its backups are not. A NO-OP for super_admin / org_admin / grant-less
+    users, whose ``is_site_limited`` is False.
     """
-    if not getattr(user, "is_site_limited", False):
-        return list(rows)
-    granted = user.accessible_site_ids or set()
-    return [r for r in rows if getattr(r, "site_id", None) is None or r.site_id in granted]
+    granted = reachable_site_ids(user)
+    return [r for r in rows if granted is None or r.site_id in granted]
 
 
 async def _assert_storage_in_org(
@@ -221,7 +218,7 @@ async def create_storage_location(
     except ValueError as exc:
         # _validate_endpoint_url SSRF rejection bubbles as ValueError.
         # Translate to 400 so the FE can show a clear error.
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc)))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(exc))
 
 
 @storage_router.patch("/{location_id}", response_model=StorageLocationResponse)
@@ -242,7 +239,7 @@ async def update_storage_location(
             location_id, **data.model_dump(exclude_unset=True)
         )
     except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))) from None
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(exc)) from None
     if not loc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Storage location not found")
     return loc
@@ -260,7 +257,10 @@ async def delete_storage_location(
     existing = await BackupService(session).get_storage_location(location_id)
     if not existing or existing.organization_id != org_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Storage location not found")
-    ok = await BackupService(session).delete_storage_location(location_id)
+    try:
+        ok = await BackupService(session).delete_storage_location(location_id)
+    except StorageLocationInUse as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc)) from None
     if not ok:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Storage location not found")
 
@@ -378,6 +378,10 @@ async def export_config(
     """
     Instant configuration export (pfSense-style).
     Returns a JSON file download.
+
+    Passwords, keys and other fields known to hold a secret are left out. Free text
+    (names, descriptions, the notes of a device, the names of subnets) is included as
+    typed, also when somebody wrote a password in it.
     """
     if not is_unscoped_org_admin(current_user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin required")
@@ -420,13 +424,18 @@ async def import_config(
     overwrite_existing: bool = Query(False),
 ) -> Any:
     """
-    Import a .fsdn configuration file.
+    Import sites, controllers, devices and user profiles from a configuration file.
 
-    NOTE H11: aligned with /restore — SUPER_ADMIN ONLY. Import is functionally
-    a restore-from-arbitrary-file (it INSERTs/UPDATEs Site, Controller, Device
-    and User rows) so the same privilege gate applies.
-    NOTE C5: only the .fsdn format (with SHA-256 verification) is accepted.
-    Use dry_run=true to preview what would be imported.
+    Accepted: a .fsdn snapshot of this installation, encrypted or not, and the JSON file
+    of Export, gzip-compressed or not. Not accepted: a Full backup (.fsdnvault), a .fsdn
+    encrypted by another installation, and a file with a record of another organization.
+
+    A record that was deleted here after the export is left out, with the records that
+    belong to it, and a stored credential that is gone is left out of its device. The
+    reply counts them, and `message` names them.
+
+    Use dry_run=true to preview what would be imported. Super administrators only, as
+    for a restore.
     """
     if not is_unscoped_superuser(current_user):  # scope-aware
         raise HTTPException(
@@ -482,7 +491,7 @@ async def import_config(
     if not result.get("success", False):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            result.get("message") or "Import rejected",
+            reply_text(result.get("message") or "Import rejected"),
         )
     return result
 
@@ -519,7 +528,10 @@ async def get_schedule(
     s = await BackupService(session).get_schedule_for_organization(schedule_id, org_id)
     if not s:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
-    # enforce the per-user site grant on the resolved schedule.
+    # enforce the per-user site grant on the resolved schedule. One of the whole
+    # organization is not shown to a site-limited user, as in the list.
+    if s.site_id is None and reachable_site_ids(current_user) is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
     assert_can_access_site(current_user, s.site_id, detail="Schedule not found")
     return s
 
@@ -548,7 +560,7 @@ async def create_schedule(
     try:
         return await BackupService(session).create_schedule(**dump)
     except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from exc
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(exc)) from exc
 
 
 @router.put("/schedules/{schedule_id}", response_model=BackupScheduleResponse)
@@ -573,7 +585,7 @@ async def update_schedule(
     try:
         s = await BackupService(session).update_schedule(schedule_id, **updates)
     except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from exc
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(exc)) from exc
     if not s:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
     return s
@@ -617,7 +629,7 @@ async def toggle_schedule(
     try:
         s = await BackupService(session).toggle_schedule(schedule_id, body.is_enabled)
     except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from exc
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(exc)) from exc
     if not s:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Schedule not found")
     return {"ok": True}
@@ -640,15 +652,6 @@ async def restore_backup(
     backup = await svc.get_backup_for_organization(data.backup_id, org_id)
     if not backup:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")
-    # Verify the target site belongs to the user's organization
-    if data.target_site_id:
-        target_site = await session.get(Site, data.target_site_id)
-        if (
-            not target_site
-            or target_site.organization_id != org_id
-            or target_site.deleted_at is not None
-        ):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Target site not found")
     try:
         return await svc.restore_from_backup(
             data.backup_id,
@@ -659,7 +662,6 @@ async def restore_backup(
             restore_automation=data.restore_automation,
             overwrite_existing=data.overwrite_existing,
             dry_run=data.dry_run,
-            target_site_id=data.target_site_id,
             organization_id=org_id,
             initiated_by_id=current_user.id,
             contributors=data.contributors,
@@ -718,7 +720,10 @@ async def get_restore_job(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
 ) -> Any:
-    """Get status of a restore job."""
+    """Get status of a restore job. Super-admin only (same gate as restore, since its
+    report names accounts and records of the whole organization)."""
+    if not is_unscoped_superuser(current_user):  # scope-aware
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Super admin required for restore")
     org_id = _org_id(current_user)
     job = await BackupService(session).get_restore_job_for_organization(job_id, org_id)
     if not job:
@@ -779,7 +784,10 @@ async def get_backup(
     backup = await BackupService(session).get_backup_for_organization(backup_id, org_id)
     if not backup:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")
-    # enforce the per-user site grant on the resolved backup.
+    # enforce the per-user site grant on the resolved backup. One of the whole organization
+    # is not shown to a site-limited user, as in the list.
+    if backup.site_id is None and reachable_site_ids(current_user) is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Backup not found")
     assert_can_access_site(current_user, backup.site_id, detail="Backup not found")
     return backup
 
@@ -821,6 +829,8 @@ async def create_backup(
     await _assert_storage_in_org(session, data.storage_location_id, org_id)
 
     try:
+        # Before a vault's one-time permission is used up or a failed row is written.
+        require_storage_location(data.storage_type, data.storage_location_id)
         if data.include_secrets:
             _browser_context(request, current_user)
             return await create_confirmed_vault(session, request, current_user, data)
@@ -864,10 +874,10 @@ async def create_backup(
             current_user.id,
             type(exc).__name__,
         )
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "Backup creation failed",
-        ) from None
+        detail = "Backup creation failed"
+        if isinstance(exc, BackupRecoveryError) and exc.reply:
+            detail = reply_text(exc.reply)
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail) from None
 
 
 @router.get(
@@ -940,7 +950,7 @@ async def download_backup(
     except HTTPException:
         raise
     except (BackupInputError, BackupArtifactError) as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc))) from None
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc)) from None
     except Exception as exc:
         log.error("Backup download failed for org=%s (%s)", org_id, type(exc).__name__)
         raise HTTPException(

@@ -77,6 +77,18 @@ class ModuleService:
         result = await self.db.execute(query)
         return list(result.scalars().all())
 
+    async def running_module_ids(self, organization_id: UUID) -> set[str]:
+        """The modules that serve this organization, as the route gate has it
+        (``app/modules/enablement.py``): each one no row switches off, and never a
+        preview. A module without a row was listed as disabled while it ran (E484)."""
+        rows = await self.get_org_modules(organization_id, include_disabled=True)
+        off = {row.module_id for row in rows if not row.is_enabled}
+        return {
+            module.id
+            for module in self.registry.modules.values()
+            if module.manifest.is_core or not (module.manifest.coming_soon or module.id in off)
+        }
+
     async def get_org_module(
         self,
         organization_id: UUID,
@@ -491,8 +503,7 @@ class ModuleService:
         Returns:
             Set of enabled module IDs
         """
-        org_modules = await self.get_org_modules(organization_id, include_disabled=False)
-        enabled_ids = {om.module_id for om in org_modules}
+        enabled_ids = await self.running_module_ids(organization_id)
 
         self.registry.set_enabled_modules(organization_id, enabled_ids)
 

@@ -38,10 +38,6 @@ async def _sync_gateway(gateway_id: str) -> dict[str, Any]:
         return result
 
 
-#: Hard floor under any configuration: a full gateway sync is a dozen API calls.
-_HARD_FLOOR_SECONDS = 300
-
-
 def _effective_interval(interval_seconds: int | None) -> int:
     """The gateway's own interval, never below the platform floor.
 
@@ -50,10 +46,9 @@ def _effective_interval(interval_seconds: int | None) -> int:
     implicit 300 s, and the 2026-11 soak showed a 5-minute full sync is too
     much for a struggling OPNsense.
     """
-    from app.core.config import settings
+    from app.modules.firewall.sync_interval import interval_that_applies
 
-    floor = max(_HARD_FLOOR_SECONDS, int(settings.GATEWAY_SYNC_MIN_INTERVAL_SECONDS))
-    return max(int(interval_seconds or floor), floor)
+    return interval_that_applies(int(interval_seconds or 0))
 
 
 def _jitter_seconds(gateway_id: Any, interval: int) -> int:
@@ -101,7 +96,7 @@ async def _sync_all_brain_gateways() -> dict[str, Any]:
     """
     from app.modules.firewall.models import GatewayConnection
     from app.modules.gateway.services.sync_service import SyncService
-    from app.modules.poll_gate import module_not_disabled
+    from app.modules.poll_gate import module_not_disabled, site_not_deleted
 
     async with AsyncSessionLocal() as session:
         now = datetime.now(UTC)
@@ -115,6 +110,7 @@ async def _sync_all_brain_gateways() -> dict[str, Any]:
                 GatewayConnection.deleted_at.is_(None),
                 # Disabling the Firewall module stops its polling.
                 module_not_disabled(GatewayConnection.org_id, "firewall"),
+                site_not_deleted(GatewayConnection.site_id),
             )
         )
         due_ids = {gid for gid, last, interval in enabled.all() if _due(last, interval, now, gid)}

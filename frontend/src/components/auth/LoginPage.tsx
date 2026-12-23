@@ -8,11 +8,15 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Card, CardContent } from '../ui/card';
-import { Network, Eye, EyeOff, Loader2, AlertCircle, Shield } from 'lucide-react';
+import { Network, Eye, EyeOff, Info, Loader2, AlertCircle, Shield } from 'lucide-react';
 import { isDemoMode } from '@/demo/mode';
 import SSOLoginButtons from './SSOLoginButtons';
 import { returnPathAfterLogin } from '@/lib/returnPath';
+import { signInNotice } from './useSignInAgain';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+
+/** Six digits from an authenticator app, or a ten-character backup code (always upper case). */
+const MFA_CODE = /^(?:\d{6}|[A-Z0-9]{10})$/;
 
 export function LoginPage() {
   const { t } = useTranslation('common');
@@ -35,6 +39,7 @@ export function LoginPage() {
   
   // The page to return to, with its tab, filters and site (see lib/returnPath).
   const from = returnPathAfterLogin(location.state, location.search);
+  const notice = signInNotice(location.state);
 
   // Check if setup is needed · redirect to /setup on fresh install
   useEffect(() => {
@@ -146,19 +151,15 @@ export function LoginPage() {
                     id="mfaCode"
                     autoComplete="one-time-code"
                     type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    placeholder="000000"
                     value={mfaCode}
-                    onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ''))}
+                    onChange={(e) => setMfaCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
                     className="text-center text-2xl tracking-widest font-mono"
                     autoFocus
                     required
                   />
                 </div>
                 
-                <Button type="submit" className="w-full" disabled={isLoading || mfaCode.length !== 6}>
+                <Button type="submit" className="w-full" disabled={isLoading || !MFA_CODE.test(mfaCode)}>
                   {isLoading ? (
                     <>
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -215,6 +216,13 @@ export function LoginPage() {
                   {t('LoginPageComponent.login.subtitle')}
                 </p>
               </div>
+
+              {notice && !error && (
+                <div role="status" className="flex items-start gap-2 p-3 rounded-lg bg-info/10 text-sm">
+                  <Info className="h-4 w-4 flex-shrink-0 mt-0.5 text-info" />
+                  <span>{t(`LoginPageComponent.notices.${notice}`)}</span>
+                </div>
+              )}
               
               {error && (
                 <div className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
@@ -321,14 +329,6 @@ export function LoginPage() {
             <SSOLoginButtons onError={setSsoError} />
           </CardContent>
         </Card>
-        
-        {/* Footer */}
-        <p className="text-center text-xs text-muted-foreground">
-          {t('LoginPageComponent.footer.agreePrefix')}{' '}
-          <a href="#" className="hover:text-primary transition-colors">{t('LoginPageComponent.footer.termsOfService')}</a>
-          {' '}{t('LoginPageComponent.footer.and')}{' '}
-          <a href="#" className="hover:text-primary transition-colors">{t('LoginPageComponent.footer.privacyPolicy')}</a>
-        </p>
       </div>
     </div>
   );

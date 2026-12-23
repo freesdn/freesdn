@@ -31,6 +31,7 @@ import {
   Power,
   AlertTriangle,
 } from 'lucide-react';
+import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -50,12 +51,12 @@ import {
   AlertDialogAction,
 } from '@/components/ui/alert-dialog';
 import { useToast } from '@/hooks/use-toast';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 import { useGatewayConfigDownload } from '@/hooks/use-gateway-config-download';
 import { useAuthStore } from '@/stores/authStore';
 import {
   gatewayApi,
   throwIfSyncFailed,
-  sitesApiV2,
   type GatewayConnection,
   type GatewayWriteResponse,
   type Site,
@@ -122,6 +123,7 @@ import { OpenWrtTab } from './openwrt-tabs/OpenWrtTab';
 import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
 import { ErrorState, StaleReadBanner } from '@/components/ui/empty-state';
 import { isDeviceBusyError, liveReadQueryOptions, pollUntilFinal } from '@/lib/api/liveRead';
+import { everySite } from '@/lib/api/everyRow';
 import { LiveReadStatus } from '@/components/ui/live-read-status';
 import { useUnsupportedGatewayReads } from './gateway-tabs/unsupportedGatewayReads';
 import { formatDateTime } from '@/lib/formatLocale';
@@ -129,6 +131,7 @@ import { zonedTime } from '@/lib/zonedTime';
 import { statusText } from '@/lib/statusText';
 import { formatElapsedMs } from '@/lib/duration';
 import { testResultLine } from './gatewayTestResultLine';
+import { hostOverrideName, reservationName } from './gateway-tabs/gatewayRowNames';
 
 // ─── Component ─────────────────────────────────────────────────────────
 
@@ -138,8 +141,17 @@ export default function GatewayDetailPage() {
   const unsupportedReads = useUnsupportedGatewayReads(id);
   const navigate = useNavigate();
   const { t } = useTranslation('firewall');
+  // The server's own rules (modules/firewall/gateway_api.py); MikroTik and OpenWrt changes go through their own routes.
+  const mayWrite = useMayWrite('firewall.manage_rules');
+  const mayAdmin = useMayWrite('firewall.admin');
+  // A test or a ping takes no more of the role than looking, but "write" at the gateway's site.
+  const mayTest = useMayWrite('firewall.view', undefined, 'write');
+  const mayWriteNetwork = useMayWrite('network:write');
+  const mayWriteFirewall = useMayWrite('firewall:write');
+  const viewOnly = !mayWrite && !mayAdmin && !mayWriteNetwork && !mayWriteFirewall;
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const ask = useAskedRequest();
   const configDownload = useGatewayConfigDownload(id);
   const canExportOpenWrtConfig = useAuthStore((state) =>
     state.user?.role === 'super_admin' && state.hasPermission('controller:write'),
@@ -224,10 +236,10 @@ export default function GatewayDetailPage() {
   const [showShaperRuleForm, setShowShaperRuleForm] = useState(false);
   const [showIdsSettings, setShowIdsSettings] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState<{
-    open: boolean; label: string; name: string; fn: () => Promise<any>; keys: string[];
+    open: boolean; label: string; name: string; fn: (confirmed: boolean) => Promise<any>; keys: string[];
     backupInventory?: GatewayBackupMetadata[];
   }>({ open: false, label: '', name: '', fn: async () => {}, keys: [] });
-  const openDelete = (label: string, name: string, fn: () => Promise<any>, keys: string[], backupInventory?: GatewayBackupMetadata[]) =>
+  const openDelete = (label: string, name: string, fn: (confirmed: boolean) => Promise<any>, keys: string[], backupInventory?: GatewayBackupMetadata[]) =>
     setDeleteDialog({ open: true, label, name, fn, keys, backupInventory });
 
   // ─── Gateway data ─────────────────────────────────────────────────
@@ -240,12 +252,13 @@ export default function GatewayDetailPage() {
   });
 
   const gw: GatewayConnection | undefined = gwData?.data;
+  usePageSite(gw?.site_id);
 
   // ─── Sites (for site name display) ────────────────────────────────
 
   const { data: sitesData } = useQuery({
     queryKey: ['sites-list'],
-    queryFn: async () => (await sitesApiV2.list({ page_size: 200 })).data,
+    queryFn: everySite,
     staleTime: 60_000,
   });
   const sites: Site[] = sitesData?.items ?? [];
@@ -773,14 +786,15 @@ export default function GatewayDetailPage() {
 
   // Generic write helper with toast + invalidation
   const writeOp = (
-    mutationFn: () => Promise<any>,
+    mutationFn: (confirmed: boolean) => Promise<any>,
     successMsg: string,
     invalidateKeys: string[],
   ) => {
     const reread = () =>
       invalidateKeys.forEach((k) => queryClient.invalidateQueries({ queryKey: ['gateways', id, k] }));
-    mutationFn()
+    ask(mutationFn)
       .then((res) => {
+        if (res === undefined) return;
         const r: GatewayWriteResponse = res.data;
         if (r.success) {
           toast({ title: successMsg, description: r.message });
@@ -799,8 +813,9 @@ export default function GatewayDetailPage() {
 
   const serviceControlMutation = useMutation({
     mutationFn: ({ serviceName, action }: { serviceName: string; action: 'start' | 'stop' | 'restart' }) =>
-      gatewayApi.controlService(id!, serviceName, { action }),
+      ask((confirmed) => gatewayApi.controlService(id!, serviceName, { action }, confirmed)),
     onSuccess: (res) => {
+      if (res === undefined) return;
       const r: GatewayWriteResponse = res.data;
       toast({ title: r.success ? t('GatewayDetailPage.toasts.serviceUpdated') : t('GatewayDetailPage.toasts.failed'), description: r.message, variant: r.success ? 'default' : 'destructive' });
       queryClient.invalidateQueries({ queryKey: ['gateways', id, 'services'] });
@@ -811,8 +826,9 @@ export default function GatewayDetailPage() {
   });
 
   const rebootMutation = useMutation({
-    mutationFn: () => gatewayApi.rebootGateway(id!),
-    onSuccess: () => {
+    mutationFn: () => ask((confirmed) => gatewayApi.rebootGateway(id!, confirmed)),
+    onSuccess: (res) => {
+      if (res === undefined) return;
       toast({ title: t('GatewayDetailPage.toasts.rebootInitiated'), description: t('GatewayDetailPage.toasts.rebootInitiatedDesc') });
       setShowRebootDialog(false);
     },
@@ -946,7 +962,7 @@ export default function GatewayDetailPage() {
           title={gw.name}
           subtitle={`${t('GatewayDetailPage.header.subtitle', { vendor: mtkVendorLabel, host: gw.host, port: gw.port })}${siteName ? ` · ${siteName}` : ''}`}
           actions={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button asChild variant="outline" size="sm"><Link to="/firewall/gateways">
                 <ArrowLeft className="h-4 w-4 mr-2" /> {t('GatewayDetailPage.actions.back')}
               </Link></Button>
@@ -960,7 +976,7 @@ export default function GatewayDetailPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => syncMutation.mutate()}
-                disabled={syncMutation.isPending}
+                disabled={!mayWrite || syncMutation.isPending}
               >
                 {syncMutation.isPending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -972,6 +988,7 @@ export default function GatewayDetailPage() {
             </div>
           }
         />
+        <ViewOnlyNote show={viewOnly} />
         <PendingChangesDrawer
           open={pendingDrawerOpen}
           onOpenChange={setPendingDrawerOpen}
@@ -979,6 +996,7 @@ export default function GatewayDetailPage() {
           gatewayId={id!}
           gatewayName={gw.name}
         />
+        <StaleReadBanner show={gwError} updatedAt={gwUpdatedAt} onRetry={() => void refetchGw()} />
 
         <StatsGrid
           columns={3}
@@ -1205,10 +1223,16 @@ export default function GatewayDetailPage() {
           title={gw.name}
           subtitle={`${t('GatewayDetailPage.header.subtitle', { vendor: owrtVendorLabel, host: gw.host, port: gw.port })}${siteName ? ` · ${siteName}` : ''}`}
           actions={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button asChild variant="outline" size="sm"><Link to="/firewall/gateways">
                 <ArrowLeft className="h-4 w-4 mr-2" /> {t('GatewayDetailPage.actions.back')}
               </Link></Button>
+              <PendingChangesBadge
+                vendor={gw.vendor}
+                gatewayId={id!}
+                open={pendingDrawerOpen}
+                onOpenChange={setPendingDrawerOpen}
+              />
               {canExportOpenWrtConfig && (
                 <Button
                   variant="outline"
@@ -1224,7 +1248,7 @@ export default function GatewayDetailPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => syncMutation.mutate()}
-                disabled={syncMutation.isPending}
+                disabled={!mayWrite || syncMutation.isPending}
               >
                 {syncMutation.isPending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1236,6 +1260,7 @@ export default function GatewayDetailPage() {
             </div>
           }
         />
+        <ViewOnlyNote show={viewOnly} />
 
         <StatsGrid
           columns={3}
@@ -1275,8 +1300,16 @@ export default function GatewayDetailPage() {
           ]}
         />
 
+        <StaleReadBanner show={gwError} updatedAt={gwUpdatedAt} onRetry={() => void refetchGw()} />
         <LiveReadStatus deviceId={id} />
         <OpenWrtTab controllerId={id!} />
+        <PendingChangesDrawer
+          open={pendingDrawerOpen}
+          onOpenChange={setPendingDrawerOpen}
+          vendor={gw.vendor}
+          gatewayId={id!}
+          gatewayName={gw.name}
+        />
       </div>
     );
   }
@@ -1341,7 +1374,7 @@ export default function GatewayDetailPage() {
               variant="outline"
               size="sm"
               onClick={() => testMutation.mutate()}
-              disabled={testMutation.isPending}
+              disabled={!mayTest || testMutation.isPending}
             >
               {testMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4 mr-1" />}
               {t('GatewayDetailPage.actions.test')}
@@ -1350,7 +1383,7 @@ export default function GatewayDetailPage() {
               variant="outline"
               size="sm"
               onClick={() => syncMutation.mutate()}
-              disabled={syncMutation.isPending}
+              disabled={!mayWrite || syncMutation.isPending}
             >
               {syncMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />}
               {t('GatewayDetailPage.actions.sync')}
@@ -1358,6 +1391,7 @@ export default function GatewayDetailPage() {
             <Button
               variant="destructive"
               size="sm"
+              disabled={!mayAdmin}
               onClick={() => setShowRebootDialog(true)}
             >
               <Power className="h-4 w-4 mr-1" /> {t('GatewayDetailPage.actions.reboot')}
@@ -1365,6 +1399,7 @@ export default function GatewayDetailPage() {
           </div>
         }
       />
+      <ViewOnlyNote show={viewOnly} />
       <StaleReadBanner show={gwError} updatedAt={gwUpdatedAt} onRetry={() => void refetchGw()} />
       <PendingChangesDrawer
         open={pendingDrawerOpen}
@@ -1463,12 +1498,13 @@ export default function GatewayDetailPage() {
         <TabsContent value="rules" className="mt-6">
           <GatewayRulesTab
             rules={rules}
+            total={rulesData?.data?.total}
             rulesLoading={rulesLoading}
             vendor={gw.vendor}
             vendorLabel={vendorLabel}
             onAddRule={() => { setEditingRule(null); setShowRuleForm(true); }}
             onEditRule={(rule, vid) => { setEditingRule({ rule, vid }); setShowRuleForm(true); }}
-            onDeleteRule={(r, vid) => openDelete(t('GatewayDetailPage.resources.firewallRule'), r.description || r.descr || vid, () => gatewayApi.deleteVendorRule(id!, vid), ['firewall-rules'])}
+            onDeleteRule={(r, vid) => openDelete(t('GatewayDetailPage.resources.firewallRule'), r.description || r.descr || vid, (confirmed) => gatewayApi.deleteVendorRule(id!, vid, confirmed), ['firewall-rules'])}
           />
         </TabsContent>
 
@@ -1501,20 +1537,20 @@ export default function GatewayDetailPage() {
             onAddWgPeer={() => { setEditingWgPeer(null); setShowWgPeerForm(true); }}
             onEditWgServer={gw?.vendor === 'opnsense' || gw?.vendor === 'pfsense' ? (r) => { setEditingWgServer(r); setShowWgServerForm(true); } : undefined}
             onEditWgPeer={gw?.vendor === 'opnsense' || gw?.vendor === 'pfsense' ? (r) => { setEditingWgPeer(r); setShowWgPeerForm(true); } : undefined}
-            onDeleteWgServer={(r, vid) => openDelete(t('GatewayDetailPage.resources.wireguardServer'), r.name || vid, () => gatewayApi.deleteWireGuardServer(id!, vid), ['wireguard'])}
-            onDeleteWgPeer={(r, vid) => openDelete(t('GatewayDetailPage.resources.wireguardPeer'), r.name || vid, () => gatewayApi.deleteWireGuardPeer(id!, vid), ['wireguard'])}
+            onDeleteWgServer={(r, vid) => openDelete(t('GatewayDetailPage.resources.wireguardServer'), r.name || vid, (confirmed) => gatewayApi.deleteWireGuardServer(id!, vid, confirmed), ['wireguard'])}
+            onDeleteWgPeer={(r, vid) => openDelete(t('GatewayDetailPage.resources.wireguardPeer'), r.name || vid, (confirmed) => gatewayApi.deleteWireGuardPeer(id!, vid, confirmed), ['wireguard'])}
             ovpnInstances={ovpnInstances}
             ovpnSessions={ovpnSessions}
             ovpnLoading={ovpnLoading}
             onAddOvpn={() => { setEditingOvpn(null); setShowOvpnForm(true); }}
             onEditOvpnInstance={gw?.vendor === 'opnsense' || gw?.vendor === 'pfsense' ? (inst) => { setEditingOvpn(inst); setShowOvpnForm(true); } : undefined}
-            onDeleteOvpnInstance={(inst) => openDelete(t('GatewayDetailPage.resources.openvpnInstance'), inst.description || inst.name || '', () => gatewayApi.deleteOpenVPNInstance(id!, inst.uuid || inst.id), ['openvpn'])}
+            onDeleteOvpnInstance={(inst) => openDelete(t('GatewayDetailPage.resources.openvpnInstance'), inst.description || inst.name || String(inst.uuid || inst.id), (confirmed) => gatewayApi.deleteOpenVPNInstance(id!, inst.uuid || inst.id, confirmed), ['openvpn'])}
             onKillOvpnSession={(s) => writeOp(() => gatewayApi.killOpenVPNSession(id!, s.id || s.common_name), t('GatewayDetailPage.success.sessionKilled'), ['openvpn'])}
             ipsecPhase1={ipsecPhase1}
             ipsecPhase2={ipsecPhase2}
             ipsecLoading={ipsecLoading}
             ipsecStatusData={ipsecStatusData}
-            onApplyIpsec={ifGatewayCan(gw?.vendor, 'ipsecApply', () => writeOp(() => gatewayApi.applyIPsecChanges(id!), t('GatewayDetailPage.success.ipsecApplied'), ['ipsec', 'ipsec-status']))}
+            onApplyIpsec={ifGatewayCan(gw?.vendor, 'ipsecApply', () => writeOp((confirmed) => gatewayApi.applyIPsecChanges(id!, confirmed), t('GatewayDetailPage.success.ipsecApplied'), ['ipsec', 'ipsec-status']))}
             onConnectIpsec={(vid) => writeOp(() => gatewayApi.connectIPsecTunnel(id!, vid), t('GatewayDetailPage.success.tunnelConnected'), ['ipsec'])}
             onDisconnectIpsec={(vid) => writeOp(() => gatewayApi.disconnectIPsecTunnel(id!, vid), t('GatewayDetailPage.success.tunnelDisconnected'), ['ipsec'])}
             tailscaleData={tailscaleData}
@@ -1549,7 +1585,7 @@ export default function GatewayDetailPage() {
             ndpLoading={ndpLoading}
             bridgesData={bridgesData}
             bridgesLoading={bridgesLoading}
-            onFlushArp={() => writeOp(() => gatewayApi.flushARPTable(id!), t('GatewayDetailPage.success.arpFlushed'), ['arp'])}
+            onFlushArp={ifGatewayCan(gw?.vendor, 'flushArp', () => writeOp(() => gatewayApi.flushARPTable(id!), t('GatewayDetailPage.success.arpFlushed'), ['arp']))}
           />
         </TabsContent>
 
@@ -1572,7 +1608,7 @@ export default function GatewayDetailPage() {
             dhcpRelayLoading={dhcpRelayLoading}
             onAddStatic={() => { setEditingDhcpStatic(null); setShowDhcpStaticForm(true); }}
             onEditStatic={(r) => { setEditingDhcpStatic(r); setShowDhcpStaticForm(true); }}
-            onDeleteStatic={(r, vid) => openDelete(t('GatewayDetailPage.resources.staticMapping'), `${r.mac} → ${r.ipaddr || r.ip}`, () => gatewayApi.deleteDHCPStaticMapping(id!, vid), ['dhcp-static'])}
+            onDeleteStatic={(r, vid) => openDelete(t('GatewayDetailPage.resources.staticMapping'), reservationName(r) || vid, (confirmed) => gatewayApi.deleteDHCPStaticMapping(id!, vid, confirmed), ['dhcp-static'])}
           />
         </TabsContent>
 
@@ -1588,10 +1624,10 @@ export default function GatewayDetailPage() {
             dyndnsLoading={dyndnsLoading}
             onAddOverride={() => { setEditingDns(null); setShowDnsForm(true); }}
             onEditOverride={(r) => { setEditingDns(r); setShowDnsForm(true); }}
-            onDeleteOverride={(r, vid) => openDelete(t('GatewayDetailPage.resources.dnsOverride'), `${r.host}.${r.domain}`, () => gatewayApi.deleteDNSOverride(id!, vid), ['dns-overrides'])}
+            onDeleteOverride={(r, vid) => openDelete(t('GatewayDetailPage.resources.dnsOverride'), hostOverrideName(r) || vid, () => gatewayApi.deleteDNSOverride(id!, vid), ['dns-overrides'])}
             onAddDomain={() => { setEditingDnsDomain(null); setShowDnsDomainForm(true); }}
             onEditDomain={(r) => { setEditingDnsDomain(r); setShowDnsDomainForm(true); }}
-            onDeleteDomain={(r, vid) => openDelete(t('GatewayDetailPage.resources.domainOverride'), r.domain, () => gatewayApi.deleteDNSDomainOverride(id!, vid), ['dns-domain-overrides'])}
+            onDeleteDomain={(r, vid) => openDelete(t('GatewayDetailPage.resources.domainOverride'), r.domain || vid, () => gatewayApi.deleteDNSDomainOverride(id!, vid), ['dns-domain-overrides'])}
           />
         </TabsContent>
 
@@ -1603,7 +1639,7 @@ export default function GatewayDetailPage() {
             aliasesLoading={aliasesLoading}
             onAddAlias={() => { setEditingAlias(null); setShowAliasForm(true); }}
             onEditAlias={(r) => { setEditingAlias(r); setShowAliasForm(true); }}
-            onDeleteAlias={(r, vid) => openDelete(t('GatewayDetailPage.resources.alias'), r.name, () => gatewayApi.deleteAlias(id!, vid), ['aliases'])}
+            onDeleteAlias={(r, vid) => openDelete(t('GatewayDetailPage.resources.alias'), r.name || vid, (confirmed) => gatewayApi.deleteAlias(id!, vid, confirmed), ['aliases'])}
           />
         </TabsContent>
 
@@ -1618,7 +1654,7 @@ export default function GatewayDetailPage() {
             arpLoading={arpLoading}
             onAddRoute={() => { setEditingRoute(null); setShowRouteForm(true); }}
             onEditRoute={gw?.vendor === 'opnsense' || gw?.vendor === 'pfsense' ? (r) => { setEditingRoute(r); setShowRouteForm(true); } : undefined}
-            onDeleteRoute={(r, vid) => openDelete(t('GatewayDetailPage.resources.staticRoute'), r.network, () => gatewayApi.deleteStaticRoute(id!, vid), ['static-routes', 'routing-table'])}
+            onDeleteRoute={(r, vid) => openDelete(t('GatewayDetailPage.resources.staticRoute'), r.network || vid, (confirmed) => gatewayApi.deleteStaticRoute(id!, vid, confirmed), ['static-routes', 'routing-table'])}
           />
         </TabsContent>
 
@@ -1628,6 +1664,8 @@ export default function GatewayDetailPage() {
             idsStatusData={idsStatusData}
             idsSettings={idsSettings}
             idsAlerts={idsAlerts}
+            idsAlertsCount={idsAlertsData?.data?.count}
+            idsAlertsTruncated={idsAlertsData?.data?.truncated}
             idsAlertsLoading={idsAlertsLoading}
             idsRulesetsData={idsRulesetsData}
             idsRulesData={idsRulesData}
@@ -1725,8 +1763,8 @@ export default function GatewayDetailPage() {
         <TabsContent value="diagnostics" className="mt-6 space-y-6">
           <GatewayDiagnosticsTab
             ping={pingMutation}
-            traceroute={traceMutation}
-            dnsLookup={dnsLookupMutation}
+            traceroute={ifGatewayCan(gw?.vendor, 'traceroute', traceMutation)}
+            dnsLookup={ifGatewayCan(gw?.vendor, 'dnsLookup', dnsLookupMutation)}
             connectionsData={connectionsData}
             connectionsLoading={connectionsLoading}
           />
@@ -1786,7 +1824,7 @@ export default function GatewayDetailPage() {
             onCheckUpdates={ifGatewayCan(gw?.vendor, 'firmwareCheck', () => writeOp(() => gatewayApi.firmwareCheck(id!), t('GatewayDetailPage.success.firmwareCheckComplete'), ['firmware']))}
             onDownloadConfig={ifGatewayCan(gw?.vendor, 'configDownload', () => { void configDownload.download(); })}
             isDownloadingConfig={configDownload.isDownloading}
-            onHaltGateway={() => writeOp(() => gatewayApi.haltGateway(id!), t('GatewayDetailPage.success.gatewayHalted'), [])}
+            onHaltGateway={() => writeOp((confirmed) => gatewayApi.haltGateway(id!, confirmed), t('GatewayDetailPage.success.gatewayHalted'), [])}
           />
         </TabsContent>
 
@@ -1828,7 +1866,7 @@ export default function GatewayDetailPage() {
         gatewayId={id!}
         resourceLabel={deleteDialog.label}
         resourceName={deleteDialog.name}
-        deleteFn={() => backupDeleteCurrent ? deleteDialog.fn() : Promise.reject(new Error('Backup inventory is no longer current'))}
+        deleteFn={(confirmed) => backupDeleteCurrent ? deleteDialog.fn(confirmed) : Promise.reject(new Error('Backup inventory is no longer current'))}
         queryKeys={deleteDialog.keys}
       />
       <FirewallRuleFormDialog open={showRuleForm} onOpenChange={setShowRuleForm} gatewayId={id!} vendor={gw.vendor} rule={editingRule?.rule} vendorRuleId={editingRule?.vid} />

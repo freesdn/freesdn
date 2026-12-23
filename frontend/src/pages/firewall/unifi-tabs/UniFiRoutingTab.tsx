@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Plus, RefreshCw, Route, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -103,6 +104,8 @@ export function UniFiRoutingTab({
   isActive,
 }: UniFiRoutingTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_routing.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [form, setForm] = useState<CreateForm>(BLANK);
@@ -249,7 +252,7 @@ export function UniFiRoutingTab({
             <Button
               size="sm"
               onClick={() => setConfirm({ kind: 'create', form })}
-              disabled={!canStage}
+              disabled={!mayWrite || !canStage}
             >
               <Plus className="h-4 w-4 mr-1" />{' '}
               {t('UniFiRoutingTab.actions.stageCreate')}
@@ -309,7 +312,7 @@ export function UniFiRoutingTab({
                           label,
                         })
                       }
-                      disabled={stageMut.isPending}
+                      disabled={!mayWrite || stageMut.isPending}
                       className="text-destructive hover:bg-destructive/10"
                     >
                       <Trash2 className="h-4 w-4" />

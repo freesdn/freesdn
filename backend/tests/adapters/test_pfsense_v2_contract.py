@@ -205,6 +205,8 @@ class FakePfSense:
     #: GET /interface/apply answers "not applied yet" this many times (pfREST
     #: applies interface changes in the background).
     interface_apply_polls: int = 0
+    #: Interfaces whose saved changes wait for an apply.
+    waiting: list[str] = field(default_factory=list)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -239,7 +241,9 @@ class FakePfSense:
             if self.interface_apply_polls > 0:
                 self.interface_apply_polls -= 1
                 return 200, {"applied": False, "pending_interfaces": ["opt1"]}
-            return 200, {"applied": True, "pending_interfaces": []}
+            return 200, {"applied": not self.waiting, "pending_interfaces": self.waiting}
+        if method == "POST" and path == "/interface/apply":
+            self.waiting = []
         for single, plural in _INDEXED.items():
             items = self.indexed.setdefault(plural, [])
             if method == "GET" and path == plural:
@@ -1139,6 +1143,52 @@ async def test_an_unknown_service_writes_nothing(writes_on) -> None:
     assert box.writes() == []
 
 
+def _openvpn(description: str) -> dict[str, Any]:
+    return {**_service("openvpn"), "description": description}
+
+
+async def test_openvpn_instances_are_told_apart_by_their_description(writes_on) -> None:
+    """E543: pfSense names every OpenVPN instance ``openvpn``, so with two of them none
+    could be started, stopped or restarted. Each is listed under a name of its own, and
+    an action on it finds the instance wherever it is in the list by then."""
+    office, homes = _openvpn("OpenVPN server: Office"), _openvpn("OpenVPN server: Homes")
+    box = FakePfSense(services=[_service("unbound"), office, homes])
+    adapter = make_adapter(box)
+    listed = (await adapter.get_services()).data
+    assert [s["description"] for s in listed][1:] == [office["description"], homes["description"]]
+    assert listed[0]["name"] == "unbound"
+    names = [s["name"] for s in listed[1:]]
+    assert len(set(names)) == 2 and all(n.startswith("openvpn.") for n in names)
+
+    box.services.insert(0, _service("dpinger"))
+    done = await adapter.restart_service(names[1])
+
+    assert done.success, done.error
+    assert box.last("POST", "/status/service").body == {"id": 3, "action": "restart"}
+    # By the name they share it is refused, with the names to use instead.
+    shared = await adapter.restart_service("openvpn")
+    assert not shared.success and shared.error_code == "CONFLICT", shared
+    assert f"{names[0]} (OpenVPN server: Office)" in (shared.error or "")
+
+
+async def test_one_openvpn_instance_keeps_its_name(writes_on) -> None:
+    box = FakePfSense(services=[_service("unbound"), _openvpn("OpenVPN server: Office")])
+    adapter = make_adapter(box)
+    assert [s["name"] for s in (await adapter.get_services()).data] == ["unbound", "openvpn"]
+    assert (await adapter.restart_service("openvpn")).success
+
+
+async def test_openvpn_instances_described_alike_say_what_to_do(writes_on) -> None:
+    """E543: nothing in pfSense's list tells these apart (its ``id`` is a place in the
+    list, which another instance can have a moment later)."""
+    box = FakePfSense(services=[_openvpn("OpenVPN server: "), _openvpn("OpenVPN server: ")])
+    adapter = make_adapter(box)
+    assert [s["name"] for s in (await adapter.get_services()).data] == ["openvpn", "openvpn"]
+    result = await adapter.restart_service("openvpn")
+    assert not result.success and "nothing tells them apart" in (result.error or "")
+    assert "its own description" in (result.error or "") and box.writes() == []
+
+
 async def test_reboot_and_halt(writes_on) -> None:
     box = FakePfSense()
     c = make_client(box)
@@ -1340,6 +1390,165 @@ async def test_adapter_creates_a_vlan_interface(writes_on) -> None:
     assert again.success and len(box.writes()) == before
 
 
+@pytest.mark.parametrize(
+    ("interface", "has"),
+    [
+        (None, "is not assigned to an interface"),
+        ({"ipaddr": "192.0.2.1", "subnet": 24}, "is interface opt1 with 192.0.2.1/24"),
+        ({"ipaddr": "10.100.0.1", "subnet": 25}, "is interface opt1 with 10.100.0.1/25"),
+        ({"ipaddr": None, "subnet": None}, "is interface opt1 with no address"),
+    ],
+    ids=["unassigned", "another-address", "another-size", "no-address"],
+)
+async def test_a_vlan_without_the_gateway_address_is_not_already_there(
+    writes_on, interface: dict[str, Any] | None, has: str
+) -> None:
+    """E214: any VLAN with the tag on the parent was "already there", so a distribution
+    reported a gateway that no interface had, and the VLAN's clients had none."""
+    box = _lab_box()
+    box.indexed["/interface/vlans"] = [_vlan("igb1", 100)]
+    if interface is not None:
+        box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest_WiFi", **interface)
+    result = await make_adapter(box).create_vlan_interface(
+        100, name="Guest WiFi", subnet="10.100.0.0/24", gateway_ip="10.100.0.1"
+    )
+    assert not result.success and result.error_code == "VLAN_EXISTS", result
+    assert has in (result.error or "") and "10.100.0.1/24" in (result.error or "")
+    assert "nothing was changed" in (result.error or "") and box.writes() == []
+
+
+async def test_a_vlan_with_the_gateway_address_is_already_there(writes_on) -> None:
+    """E214: the operator's routed VLAN is used, and the undo leaves it. Nothing of it
+    waits to be applied, so nothing is: a change the operator saved on another interface
+    and did not apply yet went live with it."""
+    box = _lab_box()
+    box.indexed["/interface/vlans"] = [_vlan("igb1", 100)]
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest", ipaddr="10.100.0.1")
+    box.waiting = ["opt3"]
+    result = await make_adapter(box).create_vlan_interface(
+        100, name="Guest WiFi", subnet="10.100.0.0/24", gateway_ip="10.100.0.1"
+    )
+    assert result.success and result.data["already_existed"] is True, result
+    assert box.writes() == [] and box.waiting == ["opt3"]
+
+
+async def test_a_vlan_saved_beside_others_changes_is_not_applied(writes_on) -> None:
+    """E214: pfSense applies every waiting interface at once, an operator's too."""
+    box = _lab_box()
+    box.indexed["/interface/vlans"] = [_vlan("igb1", 100)]
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest", ipaddr="10.100.0.1")
+    box.waiting = ["opt1", "opt3"]
+    result = await make_adapter(box).create_vlan_interface(
+        100, name="Guest WiFi", subnet="10.100.0.0/24", gateway_ip="10.100.0.1"
+    )
+    assert not result.success and result.error_code == "CONFLICT", result
+    assert "changes to opt3" in (result.error or "") and "Nothing was applied" in result.error
+    assert box.writes() == [] and box.waiting == ["opt1", "opt3"]
+
+
+async def test_a_new_vlan_does_not_apply_somebody_elses_changes(writes_on) -> None:
+    """E642: pfSense applies every waiting interface at once. A VLAN made while an operator
+    had saved changes to another interface put those into effect, half made or not."""
+    box = _lab_box()
+    box.waiting = ["opt3"]
+    ask = {"name": "Guest WiFi", "subnet": "10.100.0.0/24", "gateway_ip": "10.100.0.1"}
+
+    refused = await make_adapter(box).create_vlan_interface(100, **ask)
+
+    assert not refused.success and refused.error_code == "CONFLICT", refused
+    assert "Changes to opt3" in (refused.error or "")
+    assert box.writes() == [] and box.waiting == ["opt3"]
+    box.waiting = []  # applied by the operator
+    assert (await make_adapter(box).create_vlan_interface(100, **ask)).success
+
+
+@pytest.mark.parametrize("undo", [False, True], ids=["delete", "undo"])
+async def test_a_removed_vlan_does_not_apply_somebody_elses_changes(writes_on, undo: bool) -> None:
+    """E642: the same for a VLAN's removal, and a distribution's undo. Its own interface
+    waiting (an apply that failed before) is no reason to refuse."""
+    box = _lab_box()
+    box.indexed["/interface/vlans"] = [_vlan("igb1", 100)]
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest", ipaddr="10.100.0.1")
+    box.waiting = ["opt1", "opt3"]
+    made = {"parent_if": "igb1", "assigned_as": "opt1"} if undo else {}
+
+    refused = await make_adapter(box).delete_vlan_interface(100, **made)
+
+    assert not refused.success and refused.error_code == "CONFLICT", refused
+    assert "Changes to opt3" in (refused.error or "")
+    assert box.writes() == [] and box.waiting == ["opt1", "opt3"]
+    box.waiting = ["opt1"]
+    done = await make_adapter(box).delete_vlan_interface(100, **made)
+    assert done.success, done.error
+    assert box.writes()[-1] == ("DELETE", "/interface/vlan")
+
+
+async def test_an_interface_removed_by_its_id_does_not_apply_others_changes(writes_on) -> None:
+    """E642."""
+    box = _lab_box()
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest")
+    box.waiting = ["opt3"]
+
+    refused = await make_adapter(box).delete_vlan_interface(iface_id="opt1")
+
+    assert not refused.success and refused.error_code == "CONFLICT", refused
+    assert box.writes() == []
+
+
+async def test_a_retry_applies_the_address_the_first_run_only_saved(writes_on) -> None:
+    """E214: pfSense saved the interface and its apply failed. The retry found the address
+    in the configuration and answered "already there"; no interface ever had it."""
+    box = _lab_box()
+    box.errors[("POST", "/interface/apply")] = (500, "apply failed")
+    ask = {"name": "Guest WiFi", "subnet": "10.100.0.0/24", "gateway_ip": "10.100.0.1"}
+    first = await make_adapter(box).create_vlan_interface(100, **ask)
+    assert not first.success
+    box.waiting = ["opt2"]
+    before = len(box.writes())
+
+    refused = await make_adapter(box).create_vlan_interface(100, **ask)
+    assert not refused.success, "an apply that fails again is a failure again"
+    box.errors.clear()
+    again = await make_adapter(box).create_vlan_interface(100, **ask)
+
+    assert again.success, again.error
+    assert box.writes()[before:] == [("POST", "/interface/apply")] * 2
+
+
+async def test_freesdns_vlan_without_its_interface_is_finished(writes_on) -> None:
+    """E214: a create whose assignment pfSense refused left the VLAN; making it again said
+    "already there" and it never got its interface."""
+    from app.modules.gateway.services.distribution_service import _made_item
+
+    box = _lab_box()
+    box.errors[("POST", "/interface")] = (500, "assignment failed")
+    adapter = make_adapter(box)
+    ask = {
+        "name": "Guest WiFi",
+        "subnet": "10.100.0.0/24",
+        "gateway_ip": "10.100.0.1",
+        "description": "[FreeSdn:managed] Guest WiFi",
+    }
+    first = await adapter.create_vlan_interface(100, **ask)
+    assert not first.success
+    left = box.indexed["/interface/vlans"][0]["descr"]
+    box.errors.clear()
+    before = len(box.writes())
+
+    again = await adapter.create_vlan_interface(100, **ask)
+
+    assert again.success and not again.data.get("already_existed"), again
+    assert box.writes()[before:] == [("POST", "/interface"), ("POST", "/interface/apply")]
+    assigned = box.last("POST", "/interface").body
+    assert (assigned["if"], assigned["ipaddr"], assigned["subnet"]) == (
+        "igb1.100",
+        "10.100.0.1",
+        24,
+    )
+    # The undo finds the VLAN by the description it carries.
+    assert _made_item(again)["descr"] == left
+
+
 async def test_adapter_dhcp_scope_for_a_vlan_creates_then_updates(writes_on) -> None:
     box = _lab_box()
     box.indexed["/interface/vlans"] = [_vlan("igb1", 100)]
@@ -1367,6 +1576,153 @@ async def test_adapter_dhcp_scope_for_a_vlan_creates_then_updates(writes_on) -> 
     patch = box.last("PATCH", "/services/dhcp_server").body
     assert (patch["id"], patch["enable"], patch["range_from"]) == ("opt1", True, "10.100.0.20")
     assert box.writes()[-1] == ("POST", "/services/dhcp_server/apply")
+
+
+async def test_a_scope_with_other_options_says_what_it_keeps(writes_on) -> None:
+    """E527: the same range with other DNS servers, domain or lease time was answered
+    "already hands out" and nothing more. pfSense does not say who made its server, so it
+    is left as it is, and the step says what differs."""
+    box = _lab_box()
+    box.indexed["/interface/vlans"] = [_vlan("igb1", 100)]
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest_WiFi")
+    held = {
+        "enable": True,
+        "range_from": "10.100.0.10",
+        "range_to": "10.100.0.200",
+        "dnsserver": ["192.0.2.99"],
+        "domain": "",
+        "defaultleasetime": 7200,
+    }
+    box.keyed["/services/dhcp_servers"] = {"opt1": dict(held)}
+    ask: dict[str, Any] = {
+        "gateway": "10.100.0.1",
+        "dns_servers": ["192.0.2.53"],
+        "domain_name": "lab.example",
+        "lease_time": 3600,
+    }
+    span = ("vlan100", "10.100.0.10", "10.100.0.200")
+
+    other = await make_adapter(box).create_dhcp_scope(*span, **ask)
+
+    assert other.success and other.data["already_existed"] is True, other
+    for said in (
+        "was left as it is",
+        "lease time 7200 s (asked for: 3600 s)",
+        "DNS servers 192.0.2.99 (asked for: 192.0.2.53)",
+        "domain the router's own (asked for: lab.example)",
+    ):
+        assert said in other.data["left_in_place"] and said in (other.message or "")
+    asked_alike = {**ask, "dns_servers": ["192.0.2.99"], "domain_name": "", "lease_time": 7200}
+    same = await make_adapter(box).create_dhcp_scope(*span, **asked_alike)
+    assert "left_in_place" not in same.data and "nothing changed" in (same.message or "")
+    assert box.writes() == []
+
+    # Not given is not asked for: what was set by hand is no difference.
+    unset: dict[str, Any] = {"dns_servers": None, "domain_name": None, "lease_time": None}
+    same = await make_adapter(box).create_dhcp_scope(*span, gateway="10.100.0.1", **unset)
+    assert "left_in_place" not in same.data and box.writes() == []
+
+
+@pytest.mark.parametrize("domain", [None, "", "lab.example"], ids=["not-set", "cleared", "set"])
+@pytest.mark.parametrize("dns", [None, [], ["192.0.2.53"]], ids=["not-set", "cleared", "set"])
+async def test_pfsense_is_sent_what_was_set_or_cleared(
+    writes_on, dns: list[str] | None, domain: str | None
+) -> None:
+    """E527: None is not set and is not sent; empty is cleared, and was dropped; each by
+    itself. A lease of a day replaced the one there."""
+    box = _lab_box()
+    box.indexed["/interface/vlans"] = [_vlan("igb1", 100)]
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest_WiFi")
+    span = ("vlan100", "10.100.0.10", "10.100.0.200")
+    ask: dict[str, Any] = {
+        "gateway": "10.100.0.1",
+        "dns_servers": dns,
+        "domain_name": domain,
+        "lease_time": None,
+    }
+    sent = {key: v for key, v in (("dnsserver", dns), ("domain", domain)) if v is not None}
+    options = ("dnsserver", "domain", "defaultleasetime", "maxleasetime")
+    a_day = {"defaultleasetime": 86400, "maxleasetime": 172800}  # for a new one only
+    held = {
+        "range_from": "10.100.0.10",
+        "range_to": "10.100.0.200",
+        "dnsserver": ["192.0.2.99"],
+        "domain": "by.hand",
+        "defaultleasetime": 7200,
+    }
+    # None there; one that is switched off, FreeSDN's to switch on.
+    for method, there in (("POST", None), ("PATCH", {**held, "enable": False})):
+        box.keyed["/services/dhcp_servers"] = {"opt1": there} if there else {}
+        result = await make_adapter(box).create_dhcp_scope(*span, **ask)
+        assert result.success and "left_in_place" not in result.data, result
+        body = box.last(method, "/services/dhcp_server").body
+        expected = sent if there else {**sent, **a_day}
+        assert {key: body[key] for key in options if key in body} == expected
+
+    # The firewall's own scope is left, and the step says what that did not set or clear.
+    writes = len(box.writes())
+    box.keyed["/services/dhcp_servers"] = {"opt1": {**held, "enable": True}}
+    result = await make_adapter(box).create_dhcp_scope(*span, **ask)
+    assert result.success and len(box.writes()) == writes, result
+    said = result.data.get("left_in_place", "")
+    asked_dns = "192.0.2.53" if dns else "the router itself"
+    assert (f"DNS servers 192.0.2.99 (asked for: {asked_dns})" in said) is (dns is not None)
+    asked_domain = domain or "the router's own"
+    assert (f"domain by.hand (asked for: {asked_domain})" in said) is (domain is not None)
+    assert "lease time" not in said
+
+
+async def test_pfsense_names_what_its_server_no_longer_has(writes_on) -> None:
+    """E527: a distribution sends a cleared value again until the gateway says that it is
+    gone, and no answer said so. A server that was left as it is keeps what it has. A lease
+    time is gone when it is a day, or pfSense's own."""
+    box = _lab_box()
+    box.indexed["/interface/vlans"] = [_vlan("igb1", 100)]
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest_WiFi")
+    span = {"range_from": "10.100.0.10", "range_to": "10.100.0.200"}
+    none = {"dnsserver": None, "domain": "", "defaultleasetime": 86400}
+    by_hand = {"dnsserver": ["192.0.2.99"], "domain": "", "defaultleasetime": 7200}
+    clears: dict[str, Any] = {"dns_servers": [], "domain_name": "", "lease_time": 86400}
+    names = ["dns_servers", "domain_name", "lease_time"]
+    for there, cleared in (
+        (None, names),
+        ({**span, **by_hand, "enable": False}, names),
+        ({**span, **none, "enable": True}, names),
+        ({**span, **none, "defaultleasetime": None, "enable": True}, names),
+        ({**span, **by_hand, "enable": True}, ["domain_name"]),
+    ):
+        servers = {"opt1": there} if there else {}
+        box.keyed["/services/dhcp_servers"] = copy.deepcopy(servers)
+        create = make_adapter(box).create_dhcp_scope
+        ask = ("vlan100", span["range_from"], span["range_to"])
+        result = await create(*ask, gateway="10.100.0.1", **clears)
+        assert result.success and result.data["cleared"] == cleared, (there, result)
+        box.keyed["/services/dhcp_servers"] = copy.deepcopy(servers)
+        result = await create(*ask, gateway="10.100.0.1", lease_time=3600)
+        assert result.success and "cleared" not in result.data
+
+
+async def test_the_dhcp_servers_are_listed_for_the_drift_checks() -> None:
+    """E527: the adapter had no scope read, so drift checks and the import scan saw no
+    DHCP on a pfSense: a VLAN's scope switched off there went unseen."""
+    box = _lab_box()
+    box.indexed["/interface/vlans"] = [_vlan("igb1", 100)]
+    box.keyed["/interfaces"]["opt1"] = _iface("igb1.100", "Guest_WiFi")
+    span = {"range_from": "10.100.0.10", "range_to": "10.100.0.200"}
+    box.keyed["/services/dhcp_servers"] = {
+        "lan": {"enable": False, "range_from": "", "range_to": ""},
+        "opt1": {"enable": True, **span},
+    }
+
+    result = await make_adapter(box).get_dhcp_scopes()
+
+    assert result.success and result.data["count"] == 2, result
+    lan, guests = result.data["scopes"]
+    assert (lan["interface"], lan["names"], lan["enabled"]) == ("lan", ["lan", "igb1"], False)
+    assert (guests["names"], guests["enabled"]) == (["opt1", "igb1.100", "vlan100"], True)
+    assert (guests["range_start"], guests["range_end"]) == ("10.100.0.10", "10.100.0.200")
+    box.errors[("GET", "/services/dhcp_servers")] = (500, "no answer")
+    assert not (await make_adapter(box).get_dhcp_scopes()).success
 
 
 async def test_a_distribution_undo_removes_the_vlan_and_dhcp_it_made(writes_on) -> None:

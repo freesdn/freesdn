@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2024-2026 FreeSDN
+/**
+ * The controller page says only what the server knows: a failed metadata read is not "0 clients" or an old controller
+ * version, a firmware version nobody compared is not "current", and a list of the first 50 devices says so.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+
+import ControllerDetailPage from '../ControllerDetailPage';
+import { controllersApi } from '@/lib/api';
+import { api } from '@/lib/api/client';
+import { useAuthStore } from '@/stores/authStore';
+import { useModuleStore } from '@/stores/moduleStore';
+import { renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
+
+const notify = vi.hoisted(() => ({ toast: vi.fn() }));
+vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: notify.toast }) }));
+vi.mock('@/lib/api/controllers', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/api/controllers')>('@/lib/api/controllers');
+  return {
+    ...actual,
+    controllersApi: { ...actual.controllersApi, getById: vi.fn(), getMetadata: vi.fn(), sync: vi.fn(), test: vi.fn(), getRemoteSites: vi.fn() },
+  };
+});
+
+const controller = (type: string) => ({
+  id: 'c-1', name: 'Voice', description: null, controller_type: type, host: 'pbx.example.invalid', port: 443,
+  status: 'connected', last_sync: null, last_error: null, is_active: true, use_ssl: true, verify_ssl: true,
+  sync_enabled: true, sync_interval_seconds: 300, site_id: 's-1', connection_mode: 'local',
+  created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z',
+});
+const device = (i: number) => ({ id: `d-${i}`, name: `Device ${i}`, type: 'switch', status: 'online', mac: `aa:${i}`, ip: null, model: null });
+const fwRow = (name: string, needs: boolean | null, latest: string | null = null) => ({
+  mac: `mac-of-${name}`, name, current: '1.0', latest, needs_upgrade: needs,
+});
+const metadata = (over: Record<string, unknown> = {}) => ({
+  device_counts: { total: 1, online: 1, offline: 0, switches: 1, access_points: 0, gateways: 0 },
+  client_count: 0, runtime_status: {}, devices: [device(1)],
+  sync: { last_sync: null, last_sync_duration_seconds: null, last_error: null, error_history: [] },
+  poe_budget: { total_budget_watts: 0, total_consumed_watts: 0, total_remaining_watts: 0, switches_with_poe: 0 },
+  firmware: { total_devices: 0, up_to_date: 0, needs_upgrade: 0, devices: [] },
+  ...over,
+});
+
+function mount(type: string, meta: unknown, tab = 'overview') {
+  vi.mocked(controllersApi.getById).mockResolvedValue({ data: controller(type) } as never);
+  if (meta instanceof Error) vi.mocked(controllersApi.getMetadata).mockRejectedValue(meta);
+  else vi.mocked(controllersApi.getMetadata).mockResolvedValue({ data: meta } as never);
+  return renderWithProviders(<ControllerDetailPage />, {
+    initialPath: `/controllers/c-1/${tab}`, routePath: '/controllers/:id/:tab',
+  });
+}
+const statCard = (label: string) => screen.getAllByText(label)[0].closest('.rounded-lg, [class*="card"]') as HTMLElement;
+
+beforeEach(() => vi.clearAllMocks());
+
+describe('ControllerDetailPage after a failed metadata read', () => {
+  it('shows no client count and does not blame the controller version', async () => {
+    mount('omada', new Error('503'));
+    await screen.findByRole('heading', { name: 'Voice' });
+    await waitFor(() => expect(screen.getAllByText('Failed to load device data.').length).toBeGreaterThan(0));
+    expect(statCard('Clients').textContent).not.toMatch(/0/);
+    expect(screen.queryByText(/unavailable for this controller version/)).not.toBeInTheDocument();
+  });
+});
+
+describe('ControllerDetailPage and the UniFi page', () => {
+  const link = () => screen.queryByRole('link', { name: 'Open UniFi page' });
+  beforeEach(() => useModuleStore.setState({ enabledModules: ['firewall'] }));
+
+  it('leads to the UniFi page, which no menu item opens', async () => {
+    mount('unifi', metadata());
+    await screen.findByRole('heading', { name: 'Voice' });
+    expect(link()).toHaveAttribute('href', '/firewall/unifi/c-1');
+  });
+
+  it('offers it for no other controller, nor while the firewall module is off', async () => {
+    const omada = mount('omada', metadata());
+    await screen.findByRole('heading', { name: 'Voice' });
+    expect(link()).toBeNull();
+    omada.unmount();
+    useModuleStore.setState({ enabledModules: [] });
+    mount('unifi', metadata());
+    await screen.findByRole('heading', { name: 'Voice' });
+    expect(link()).toBeNull();
+  });
+});
+
+describe('ControllerDetailPage firmware', () => {
+  const unknownRow = { total_devices: 1, up_to_date: 1, needs_upgrade: 0, devices: [fwRow('PBX', false)] };
+
+  it('does not call a version current when nobody compared it (every type but Omada today)', async () => {
+    mount('freepbx', metadata({ firmware: unknownRow }), 'firmware');
+    expect(await screen.findByText('PBX')).toBeInTheDocument();
+    expect(screen.queryByText('Current')).not.toBeInTheDocument();
+    expect(screen.queryByText('1/1')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Unknown').length).toBeGreaterThan(0);
+  });
+
+  it('reads a null verdict as unknown on Omada, and keeps the ones the controller confirmed', async () => {
+    mount('omada', metadata({
+      firmware: { total_devices: 3, up_to_date: 1, needs_upgrade: 1, devices: [fwRow('SW1', false), fwRow('SW2', null), fwRow('SW3', true, '2.0')] },
+    }), 'firmware');
+    expect(await screen.findByText('SW1')).toBeInTheDocument();
+    expect(screen.getAllByText('Current')).toHaveLength(1);
+    expect(screen.getAllByText('Upgrade')).toHaveLength(1);
+    expect(screen.getAllByText('Unknown')).toHaveLength(1);
+    expect(screen.getByText('1/3')).toBeInTheDocument();
+  });
+});
+
+describe('ControllerDetailPage site mapping', () => {
+  const S1 = '11111111-1111-4111-8111-111111111111';
+  const S2 = '22222222-2222-4222-8222-222222222222';
+  const remote = (mappings: Record<string, string>) => vi.mocked(controllersApi.getRemoteSites).mockResolvedValue({
+    data: {
+      controller_id: 'c-1', current_mappings: mappings,
+      remote_sites: [{ id: 'om-1', name: 'Head office' }, { id: 'om-2', name: 'Warehouse' }],
+      freesdn_sites: [{ id: S1, name: 'HQ' }, { id: S2, name: 'Depot' }],
+    },
+  } as never);
+  const as = (admin: boolean) => useAuthStore.setState({ user: { id: 'u', is_org_admin: admin, is_superuser: false, permissions: ['controller:*'] } as never });
+  const open = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole('button', { name: 'Edit mapping' }));
+    await screen.findByText('Head office');
+  };
+  const pick = async (user: ReturnType<typeof userEvent.setup>, row: RegExp, option: string) => {
+    await user.click(screen.getByRole('combobox', { name: row }));
+    await user.click(await screen.findByRole('option', { name: option }));
+  };
+  beforeEach(() => as(true));
+
+  it('maps a site, and sends the whole map without a wrapper', async () => {
+    const user = userEvent.setup();
+    const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } } as never);
+    remote({ 'om-1': S1, 'om-gone': S2 });
+    mount('omada', metadata({ site_mappings: {} }), 'settings');
+    expect(await screen.findByText('No site is mapped yet.')).toBeInTheDocument();
+    await open(user);
+    expect(screen.getByRole('combobox', { name: /Head office/ })).toHaveTextContent('HQ');
+    expect(screen.getByText('The controller did not list this site.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await pick(user, /Warehouse/, 'Depot');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith(
+      '/controllers/c-1/site-mappings', { 'om-1': S1, 'om-2': S2, 'om-gone': S2 },
+    ));
+    await waitFor(() => expect(notify.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Site mapping saved' })));
+    put.mockRestore();
+  });
+
+  it('keeps the dialog open with the reason when the server refuses', async () => {
+    const user = userEvent.setup();
+    const put = vi.spyOn(api, 'put').mockRejectedValue(
+      Object.assign(new Error('400'), { isAxiosError: true, response: { status: 400, data: { detail: 'FreeSdn site(s) not found' } } }),
+    );
+    remote({ 'om-1': S1 });
+    mount('omada', metadata(), 'settings');
+    await open(user);
+    await pick(user, /Head office/, 'Not mapped');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('FreeSdn site(s) not found');
+    expect(put).toHaveBeenCalledWith('/controllers/c-1/site-mappings', {});
+    expect(notify.toast).not.toHaveBeenCalled();
+    put.mockRestore();
+  });
+
+  it('says that the controller did not answer instead of listing no sites', async () => {
+    const user = userEvent.setup();
+    vi.mocked(controllersApi.getRemoteSites).mockRejectedValue(
+      Object.assign(new Error('502'), { isAxiosError: true, response: { status: 502, data: { detail: 'Failed to fetch sites' } } }),
+    );
+    mount('omada', metadata(), 'settings');
+    await user.click(await screen.findByRole('button', { name: 'Edit mapping' }));
+    expect(await screen.findByText('Failed to fetch sites')).toBeInTheDocument();
+    expect(screen.queryByText('The controller listed no sites.')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+
+  it('is not offered to somebody who may not see every site, nor for another controller type', async () => {
+    as(false);
+    const omada = mount('omada', metadata(), 'settings');
+    expect(await screen.findByRole('button', { name: 'Edit mapping' })).toBeDisabled();
+    omada.unmount();
+    as(true);
+    mount('unifi', metadata(), 'settings');
+    await screen.findByRole('heading', { name: 'Voice' });
+    expect(screen.queryByRole('button', { name: 'Edit mapping' })).toBeNull();
+  });
+});
+
+describe('ControllerDetailPage devices and names', () => {
+  it('counts every device in the title and says that only the first 50 are listed', async () => {
+    mount('omada', metadata({
+      device_counts: { total: 120, online: 100, offline: 20, switches: 120, access_points: 0, gateways: 0 },
+      devices: Array.from({ length: 50 }, (_, i) => device(i)),
+    }), 'devices');
+    expect(await screen.findByText('Managed devices (120)')).toBeInTheDocument();
+    expect(screen.getByRole('note')).toHaveTextContent('50');
+    expect(screen.getByRole('note')).toHaveTextContent('120');
+  });
+
+  it('names the type as the rest of the app does, and the connection mode in words', async () => {
+    mount('freepbx', metadata(), 'settings');
+    expect(await screen.findByText(/FreePBX · pbx\.example\.invalid/)).toBeInTheDocument();
+    expect(screen.queryByText('freepbx')).not.toBeInTheDocument();
+    expect(screen.getByText('Local controller')).toBeInTheDocument();
+  });
+
+  it('says that a sync was started', async () => {
+    const user = userEvent.setup();
+    vi.mocked(controllersApi.sync).mockResolvedValue({ data: {} } as never);
+    mount('omada', metadata());
+    await user.click(await screen.findByRole('button', { name: 'Sync now' }));
+    await waitFor(() => expect(notify.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Sync started' })));
+  });
+});
+
+it('offers no change to an account that may only look', async () => {
+  const before = useAuthStore.getState().user;
+  useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['controller:read'] }) });
+  try {
+    mount('omada', metadata(), 'settings');
+    await screen.findByRole('heading', { name: 'Voice' });
+    expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
+    for (const name of ['Sync now', 'Test connection', /^Delete/]) expect(screen.getByRole('button', { name })).toBeDisabled();
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+});

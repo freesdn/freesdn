@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.endpoints.discovery import get_agent_scan_status
-from app.tasks.bulk_operations import _resolve_device_ids
+from app.tasks.bulk_operations import bulk_target_devices
 
 
 @pytest.mark.asyncio
@@ -17,23 +17,41 @@ async def test_resolve_device_ids_device_list_filters_to_org() -> None:
     owned_device_id = uuid4()
     foreign_device_id = uuid4()
 
+    owned = SimpleNamespace(
+        id=owned_device_id,
+        site_id=uuid4(),
+        device_type="switch",
+        status="online",
+        lifecycle_state="managed",
+        deleted_at=None,
+        is_active=True,
+        is_managed=True,
+        is_adopted=True,
+        controller_id=None,
+        device_metadata={},
+    )
     mock_result = MagicMock()
-    mock_result.all.return_value = [(owned_device_id,)]
+    mock_result.scalars.return_value.all.return_value = [owned]
 
     mock_db = AsyncMock()
     mock_db.execute.return_value = mock_result
 
-    resolved = await _resolve_device_ids(
+    resolved = await bulk_target_devices(
         mock_db,
         {
             "scope": "device_list",
             "device_ids": [str(owned_device_id), str(foreign_device_id)],
         },
         org_id,
+        "reboot",
     )
 
-    assert resolved == [owned_device_id]
+    assert [device.id for device in resolved.devices] == [owned_device_id]
+    assert resolved.left_out == {foreign_device_id: "it does not exist (any more)"}
+    assert resolved.site_ids == {owned.site_id}
     mock_db.execute.assert_awaited_once()
+    statement = mock_db.execute.await_args.args[0]
+    assert "organization_id" in str(statement.compile()).split("WHERE", 1)[1]
 
 
 @pytest.mark.asyncio
@@ -106,12 +124,12 @@ async def test_resolve_device_ids_normalises_the_tag_scope(raw: str, expected: s
     Fails before the fix: the WHERE clause carries 'Production'.
     """
     mock_result = MagicMock()
-    mock_result.all.return_value = []
+    mock_result.scalars.return_value.all.return_value = []
 
     mock_db = AsyncMock()
     mock_db.execute.return_value = mock_result
 
-    await _resolve_device_ids(mock_db, {"scope": "tag", "tag": raw}, uuid4())
+    await bulk_target_devices(mock_db, {"scope": "tag", "tag": raw}, uuid4(), "reboot")
 
     statement = mock_db.execute.await_args.args[0]
     sql = str(statement.compile(compile_kwargs={"literal_binds": True}))

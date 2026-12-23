@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 const SRC = resolve(process.cwd(), 'src');
 const ALLOWED: Record<string, number> = {
   'components/agent/RunScanDialog.tsx': 1,
-  'components/layout/TopBar.tsx': 2,
+  'components/layout/TopBar.tsx': 1,
   'components/ui/destructive-confirm-dialog.tsx': 1,
   'pages/agents/AgentsPage.tsx': 1,
   'pages/alerts/AlertsPage.tsx': 1,

@@ -38,7 +38,7 @@ from app.modules.hypervisor.schemas import (
     CertificateReviewRequest,
 )
 from app.schemas.gateway_vpn import ProviderTaskResponse
-from app.services.adapter_preflight_common import payload_confirmed
+from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
 from app.services.hypervisor_operations import _REQUEST_NAMESPACE, HypervisorOperationService
 
@@ -439,7 +439,7 @@ def matches_task(upid: Any, node: str) -> bool:
 async def apply_certificate(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise HTTPException(409, detail="Certificate changes require explicit confirmation")
+        raise confirmation_required("Certificate changes require explicit confirmation")
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -616,7 +616,7 @@ class HypervisorCertificateService:
                 403, detail="Certificate changes require ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise HTTPException(409, detail="Certificate changes require explicit confirmation")
+            raise confirmation_required("Certificate changes require explicit confirmation")
         _, site = await self.ops._target(controller_id)
         change_id = uuid5(
             _REQUEST_NAMESPACE, f"{site.organization_id}:{self.ops.user.id}:{body.request_id}"

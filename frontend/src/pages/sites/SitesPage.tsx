@@ -7,7 +7,7 @@
  * DataTable + BulkActionsBar). Mirrors ControllersPage.
  */
 
-import { useState, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -40,6 +40,7 @@ import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicato
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
 import { PageHeader, PageToolbar } from '@/components/layout';
+import { ViewOnlyNote } from '@/components/auth/writeAccess';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -71,12 +72,15 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { sitesApi, api } from '@/lib/api';
+import { siteAllows } from '@/lib/siteAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { cn } from '@/lib/utils';
+import { deviceCounts } from '@/lib/deviceCounts';
 import { useToast } from '@/hooks/use-toast';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { formatDateTime } from '@/lib/formatLocale';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { readAllPages } from '@/lib/api/readAllPages';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { localDate } from '@/lib/localInput';
 
@@ -101,6 +105,7 @@ interface Site {
   controller_count: number;
   device_count: number;
   online_device_count: number;
+  unknown_device_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -149,6 +154,9 @@ const EMPTY_FORM: SiteFormData = {
 
 function toSlug(name: string) {
   return name
+    // "é" becomes "e" plus a combining mark; the mark goes, the letter stays.
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
@@ -379,6 +387,13 @@ export default function SitesPage() {
   const [selectedSites, setSelectedSites] = useState<Site[]>([]);
 
   const isSuperAdmin = user?.is_superuser ?? false;
+  // The server's own rules (sites.py): it asks the role. Adding a site takes an organization admin, changing or
+  // deleting one also a site admin.
+  const mayCreate = !user || user.is_superuser || user.is_org_admin;
+  const mayChange = mayCreate || user?.role === 'site_admin';
+  // A user limited to some sites also needs the "admin" level at the site itself.
+  const siteAccess = user?.site_access;
+  const mayChangeSite = useCallback((id: string) => mayChange && siteAllows(siteAccess, 'admin', id), [mayChange, siteAccess]);
 
   // Fetch organisations for filter (super_admin only)
   const { data: orgs = [] } = useQuery<{ id: string; name: string; slug: string }[]>({
@@ -400,12 +415,8 @@ export default function SitesPage() {
   } = useQuery<Site[]>({
     queryKey: ['sites', selectedOrgId],
     queryFn: async () => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const params: Record<string, any> = { per_page: 100 };
-      if (selectedOrgId) params.organization_id = selectedOrgId;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const r = await sitesApi.getAll(params as any);
-      return r.data.items ?? [];
+      const organization = selectedOrgId ? { organization_id: selectedOrgId } : {};
+      return readAllPages<Site>(100, (page) => sitesApi.getAll({ page, per_page: 100, ...organization }));
     },
     refetchInterval: 30_000,
   });
@@ -424,8 +435,8 @@ export default function SitesPage() {
       queryClient.invalidateQueries({ queryKey: ['sites'] });
       setCreateOpen(false);
     },
-    onError: () => {
-      toast({ title: t('SitesPage.toasts.createFailed.title'), description: t('SitesPage.toasts.createFailed.description'), variant: 'destructive' });
+    onError: (err: unknown) => {
+      toast({ title: t('SitesPage.toasts.createFailed.title'), description: getApiErrorMessage(err, t('SitesPage.toasts.createFailed.description')), variant: 'destructive' });
     },
   });
 
@@ -436,8 +447,8 @@ export default function SitesPage() {
       queryClient.invalidateQueries({ queryKey: ['sites'] });
       setEditSite(null);
     },
-    onError: () => {
-      toast({ title: t('SitesPage.toasts.updateFailed.title'), description: t('SitesPage.toasts.updateFailed.description'), variant: 'destructive' });
+    onError: (err: unknown) => {
+      toast({ title: t('SitesPage.toasts.updateFailed.title'), description: getApiErrorMessage(err, t('SitesPage.toasts.updateFailed.description')), variant: 'destructive' });
     },
   });
 
@@ -447,8 +458,9 @@ export default function SitesPage() {
       queryClient.invalidateQueries({ queryKey: ['sites'] });
       setDeleteSite(null);
     },
-    onError: () => {
-      toast({ title: t('SitesPage.toasts.deleteFailed.title'), description: t('SitesPage.toasts.deleteFailed.description'), variant: 'destructive' });
+    // The server says what is still on the site.
+    onError: (err: unknown) => {
+      toast({ title: t('SitesPage.toasts.deleteFailed.title'), description: getApiErrorMessage(err, t('SitesPage.toasts.deleteFailed.description')), variant: 'destructive' });
     },
   });
 
@@ -512,7 +524,13 @@ export default function SitesPage() {
     } else {
       toast({
         title: t('SitesPage.toasts.deleteFailed.title'),
-        description: `${t('SitesPage.actions.delete')}: ${ok} / ${results.length}`,
+        // Which ones stayed, and why: "1 / 3" alone sends the reader through the list.
+        description: [
+          `${t('SitesPage.actions.delete')}: ${ok} / ${results.length}`,
+          ...results.flatMap((r, i) => r.status === 'rejected'
+            ? [`${targets[i].name}: ${getApiErrorMessage(r.reason, t('SitesPage.toasts.deleteFailed.description'))}`]
+            : []),
+        ].join(' · '),
         variant: 'destructive',
       });
     }
@@ -612,24 +630,30 @@ export default function SitesPage() {
         cell: (s) => {
           const total = s.device_count;
           const online = s.online_device_count;
-          const offline = total - online;
+          // Offline, degraded and adopting devices; those nobody has asked yet are "unknown".
+          const { notOnline, unknown } = deviceCounts(s);
+          const split = t('SitesPage.onlineSplit', { online, notOnline })
+            + (unknown > 0 ? `, ${t('SitesPage.unknownDevices', { count: unknown })}` : '');
           return (
             <div className="flex items-center gap-1.5">
               <span className="inline-flex h-7 min-w-[28px] items-center justify-center rounded-md bg-muted px-1.5 text-sm font-medium">
                 {total}
               </span>
               {total > 0 && (
-                <div className="flex gap-1 text-xs">
-                  <span className="text-success font-medium">{online}</span>
-                  <span className="text-muted-foreground">/</span>
+                <div className="flex gap-1 text-xs" title={split}>
+                  <span className="sr-only">{split}</span>
+                  <span aria-hidden="true" className="text-success font-medium">{online}</span>
+                  <span aria-hidden="true" className="text-muted-foreground">/</span>
                   <span
+                    aria-hidden="true"
                     className={cn(
                       'font-medium',
-                      offline > 0 ? 'text-destructive' : 'text-muted-foreground',
+                      notOnline > 0 ? 'text-warning' : 'text-muted-foreground',
                     )}
                   >
-                    {offline}
+                    {notOnline}
                   </span>
+                  {unknown > 0 && <span aria-hidden="true" className="text-muted-foreground">/ {unknown}</span>}
                 </div>
               )}
             </div>
@@ -682,13 +706,14 @@ export default function SitesPage() {
                   <Eye className="mr-2 h-4 w-4" />
                   {t('SitesPage.actions.viewDetails')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setEditSite(s)}>
+                <DropdownMenuItem disabled={!mayChangeSite(s.id)} onClick={() => setEditSite(s)}>
                   <Edit className="mr-2 h-4 w-4" />
                   {t('SitesPage.actions.editSite')}
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-destructive focus:text-destructive"
+                  disabled={!mayChangeSite(s.id)}
                   onClick={() => setDeleteSite(s)}
                 >
                   <Trash2 className="mr-2 h-4 w-4" />
@@ -700,7 +725,7 @@ export default function SitesPage() {
         ),
       },
     ],
-    [navigate, t],
+    [navigate, mayChangeSite, t],
   );
 
   if (error) {
@@ -739,8 +764,11 @@ export default function SitesPage() {
           label: t('SitesPage.actions.addSite'),
           icon: Plus,
           onClick: () => setCreateOpen(true),
+          disabled: !mayCreate,
         }}
       />
+
+      <ViewOnlyNote show={!mayChange} />
 
       {/* Stats */}
       <StatsGrid
@@ -857,6 +885,7 @@ export default function SitesPage() {
             icon: Trash2,
             variant: 'destructive',
             onClick: () => setBulkDeleteOpen(true),
+            disabled: !selectedSites.every((s) => mayChangeSite(s.id)),
           },
         ]}
       />
@@ -916,9 +945,9 @@ export default function SitesPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('SitesPage.toasts.bulkDelete.title')}</AlertDialogTitle>
+            <AlertDialogTitle>{t('SitesPage.dialogs.bulkDelete.title', { count: selectedSites.length })}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t('SitesPage.dialogs.delete.description')}
+              {t('SitesPage.dialogs.bulkDelete.description')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

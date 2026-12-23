@@ -24,6 +24,7 @@ from app.core.security_utils import decrypt_field, encrypt_field
 from app.schemas.alert_rules import AlertRuleCreate, AlertRuleResponse, AlertRuleUpdate
 from app.services import notification_helpers
 from app.services.automation import ActionType, AutomationEngine, AutomationRule, TriggerType
+from app.services.notification import DeliveryResult, DeliveryStatus, NotificationChannel
 from app.services.notification_helpers import recipient_key
 
 HOOK = "https://hooks.example.invalid/services/T01/B02/r20-hidden"
@@ -353,13 +354,16 @@ async def test_a_webhook_action_posts_to_the_opened_address(monkeypatch) -> None
 
         async def send(self, **values: Any) -> Any:
             sent.update(values)
-            return SimpleNamespace(success=True, error=None)
+            return DeliveryResult(True, NotificationChannel.WEBHOOK, DeliveryStatus.SENT)
 
     class _Session:
         async def __aenter__(self) -> Any:
             return self
 
         async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+        async def commit(self) -> None:
             return None
 
     monkeypatch.setattr("app.services.notification.NotificationService", _Notifications)

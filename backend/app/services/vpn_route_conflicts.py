@@ -39,6 +39,11 @@ class VPNRouteConflictService:
         # connection's allowed IPs: the report counted the tunnel against itself
         # ("subset", a warning that never goes away; fsdn-lab 2026-12-10).
         self._tunnel_keys: list[str | None] = []
+        # The networks of the sites that site-to-site tunnels join, and each one's site.
+        # Compared with each other only: they are routed on the sites' gateways, and a
+        # connection of FreeSDN's own to one of these sites names the same networks.
+        self._site_networks: list[tuple[str, str, str]] = []
+        self._site_keys: list[str | None] = []
 
     async def detect_conflicts(self, org_id: UUID) -> dict:
         """
@@ -55,10 +60,11 @@ class VPNRouteConflictService:
         """
         sources = await self._collect_sources(org_id)
         conflicts = self._find_conflicts(sources, self._tunnel_keys)
+        conflicts += self._find_conflicts(self._site_networks, self._site_keys)
         return {
             "conflicts": conflicts,
             "total": len(conflicts),
-            "scanned_sources": len(sources),
+            "scanned_sources": len(sources) + len(self._site_networks),
         }
 
     # ------------------------------------------------------------------
@@ -93,6 +99,7 @@ class VPNRouteConflictService:
         granted_site_ids = site_ids_for_request()
         sources: list[tuple[str, str, str]] = []
         self._tunnel_keys = keys = []
+        self._site_networks, self._site_keys = [], []
 
         # 1. VPN connections — allowed_ips JSONB
         try:
@@ -179,6 +186,7 @@ class VPNRouteConflictService:
                     )
                 )
             result = await self._session.execute(tun_q)
+            seen: set[tuple[Any, str]] = set()
             for tunnel in result.scalars().all():
                 tunnel_label = f"tunnel:{str(tunnel.id)[:8]}"
                 # config_a describes site_a's network, config_b describes
@@ -187,12 +195,23 @@ class VPNRouteConflictService:
                 # subnets would leak the ungranted sibling site's network. So for
                 # a site-limited caller emit only the granted side(s); an admin /
                 # grant-less caller (granted_set is None) sees both sides.
-                for side_cfg, side_tag, side_site_id in [
-                    (tunnel.config_a, "a", tunnel.site_a_id),
-                    (tunnel.config_b, "b", tunnel.site_b_id),
+                for side_cfg, far_cfg, side_tag, side_site_id in [
+                    (tunnel.config_a, tunnel.config_b, "a", tunnel.site_a_id),
+                    (tunnel.config_b, tunnel.config_a, "b", tunnel.site_b_id),
                 ]:
                     if granted_set is not None and side_site_id not in granted_set:
                         continue
+                    # generate-keys: what the other side sends into the tunnel is this
+                    # site's networks. A site in several tunnels names them in each.
+                    far_ips = far_cfg.get("allowed_ips") if isinstance(far_cfg, dict) else None
+                    for cidr in far_ips or []:
+                        cidr_s = str(cidr).strip()
+                        if cidr_s and (side_site_id, cidr_s) not in seen:
+                            seen.add((side_site_id, cidr_s))
+                            self._site_networks.append(
+                                (cidr_s, f"{tunnel_label}:{side_tag}", "tunnel")
+                            )
+                            self._site_keys.append(f"site:{side_site_id}")
                     if not isinstance(side_cfg, dict):
                         continue
                     for cidr in side_cfg.get("subnets", []):

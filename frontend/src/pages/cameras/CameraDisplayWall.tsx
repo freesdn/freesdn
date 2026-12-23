@@ -65,6 +65,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { clampPage } from '@/lib/paging';
 import { useSiteStore } from '@/stores/siteStore';
+import { CameraLiveViewModal } from '@/components/cameras/CameraLiveViewModal';
 import { WallCell } from '@/components/cameras/wall/WallCell';
 import { useSnapshotEngine } from '@/components/cameras/wall/useSnapshotEngine';
 import { getTargetFps } from '@/components/cameras/wall/useCanvasStream';
@@ -158,7 +159,6 @@ export default function CameraDisplayWall() {
   const [highlightedCells] = useState<Record<number, CellHighlight>>({});
   const [replayState] = useState<Record<number, CellReplay>>({});
 
-  const containerRef = useRef<HTMLElement>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const mouseActiveRef = useRef(false);
 
@@ -267,7 +267,7 @@ export default function CameraDisplayWall() {
   const snapshotEngine = useSnapshotEngine(
     currentCameraIds,
     activeCellCount,
-    streamMode === 'live' || !!focusedCameraId,
+    streamMode === 'live',
     cameraMap,
   );
 
@@ -282,14 +282,20 @@ export default function CameraDisplayWall() {
   useEffect(() => {
     const handler = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', handler);
-    return () => document.removeEventListener('fullscreenchange', handler);
+    return () => {
+      document.removeEventListener('fullscreenchange', handler);
+      // Leaving the wall leaves its fullscreen
+      if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
+    };
   }, []);
 
+  // The whole document, not the wall element: menus and dialogs are attached to the body, and only what is inside the
+  // fullscreen element is painted.
   const toggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) {
-      document.exitFullscreen();
+      document.exitFullscreen().catch(() => {});
     } else {
-      containerRef.current?.requestFullscreen();
+      document.documentElement.requestFullscreen().catch(() => {});
     }
   }, []);
 
@@ -337,12 +343,12 @@ export default function CameraDisplayWall() {
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      // The live view on top has its own keys
+      if (focusedCameraId) return;
 
       switch (e.key) {
         case 'Escape':
-          if (focusedCameraId) {
-            setFocusedCameraId(null);
-          } else if (isFullscreen) {
+          if (isFullscreen) {
             document.exitFullscreen();
           }
           break;
@@ -380,9 +386,7 @@ export default function CameraDisplayWall() {
   }, [focusedCameraId, isFullscreen, page, pageCount, toggleFullscreen, setPage]);
 
   // ── Cell handlers ──
-  const handleFocusCamera = useCallback((cameraId: string) => {
-    setFocusedCameraId((prev) => (prev === cameraId ? null : cameraId));
-  }, []);
+  const enlargedCamera = focusedCameraId ? cameraMap.get(focusedCameraId) : undefined;
 
   const handleRemoveCell = useCallback((index: number) => {
     const next = [...cameraIds];
@@ -432,7 +436,6 @@ export default function CameraDisplayWall() {
     <TooltipProvider delayDuration={300}>
       {/* Kiosk page without MainLayout: it is its own main landmark, so screen readers can jump to it. */}
       <main
-        ref={containerRef}
         className="h-screen w-screen on-dark bg-black text-white overflow-hidden select-none relative"
         onMouseMove={toolbarVisible ? undefined : showToolbar}
       >
@@ -677,7 +680,6 @@ export default function CameraDisplayWall() {
                   snapshotLoading={snapshotEngine.isLoading(cameraId)}
                   snapshotError={snapshotEngine.hasError(cameraId)}
                   index={i}
-                  focused={camera?.id === focusedCameraId}
                   streamQuality={streamQuality}
                   streamMode={streamMode}
                   showLabel={showLabels}
@@ -685,21 +687,22 @@ export default function CameraDisplayWall() {
                   compact={compact}
                   highlighted={highlightedCells[i] || null}
                   replay={replayState[i] || null}
-                  onFocus={handleFocusCamera}
+                  onFocus={setFocusedCameraId}
                   onRemove={handleRemoveCell}
                   onOpenDetail={handleOpenDetail}
                   onCameraAssign={handleCameraAssign}
                   targetFps={targetFps}
                   staggerMs={i * 150}
                   withinLiveBudget={i < liveBudget && i < MAX_LIVE_CELLS}
+                  liveLimit={streamMode === 'live' && i >= MAX_LIVE_CELLS ? MAX_LIVE_CELLS : undefined}
                 />
               </div>
             );
           })}
         </div>
 
-        {/* ── Error overlay (camera list failed to load) ── */}
-        {isError && (
+        {/* ── Error overlay (camera list never loaded; a failed refresh keeps the wall) ── */}
+        {isError && !camerasData && (
           <div className="absolute inset-0 flex items-center justify-center z-40 pointer-events-none">
             <div className="text-center pointer-events-auto">
               <AlertTriangle className="h-12 w-12 text-destructive/60 mx-auto mb-3" />
@@ -709,7 +712,7 @@ export default function CameraDisplayWall() {
         )}
 
         {/* ── Empty state (no cameras assigned) ── */}
-        {activeCellCount === 0 && !isLoading && !isError && (
+        {activeCellCount === 0 && !isLoading && !(isError && !camerasData) && (
           <div className="absolute inset-0 flex items-center justify-center z-30 pointer-events-none">
             <div className="text-center pointer-events-auto">
               <MonitorPlay className="h-12 w-12 text-white/15 mx-auto mb-3" />
@@ -727,6 +730,13 @@ export default function CameraDisplayWall() {
           </div>
         )}
       </main>
+      {enlargedCamera && (
+        <CameraLiveViewModal
+          camera={{ ...enlargedCamera, has_ptz: enlargedCamera.has_ptz ?? false, has_audio: enlargedCamera.has_audio ?? false }}
+          open
+          onOpenChange={(open) => { if (!open) setFocusedCameraId(null); }}
+        />
+      )}
     </TooltipProvider>
   );
 }

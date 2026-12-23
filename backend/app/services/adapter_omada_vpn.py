@@ -446,14 +446,14 @@ class GatewayVPNService(GatewayServiceBase):
         """Return an awaitable that knows how to push ``change`` to the
         controller. Used by :meth:`AdapterStagingService.apply_change`.
 
-        Refused unless OMADA_READ_ONLY=false AND force=true at the call
-        site — see ``AdapterStagingService.apply_change`` for the gate.
+        Refused while read-only mode is on, and without force=true at the call
+        site: see ``AdapterStagingService.apply_change`` for the gate.
         """
 
         async def _apply(c: Any) -> Any:
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
-            omada_site_id = c.omada_site_id or ""
+            omada_site_id = await self._omada_site_of_change(ctrl, client, c)
 
             feature = c.feature
             operation = c.operation

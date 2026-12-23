@@ -22,9 +22,10 @@
  * entry per remote site, populated post-probe).
  */
 
+import { useWritableSites } from '@/components/auth/writeAccess';
 import { distinctLabel } from '@/lib/distinctLabel';
 import { asClause, humanizeValue } from '@/lib/statusText';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useSiteStore } from '@/stores/siteStore';
@@ -49,6 +50,9 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { controllersApi, sitePickerQuery } from '@/lib/api';
 import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
+import { CONTROLLER_SYNC_FLOOR } from '@/lib/syncFloor';
+import { FailedRead } from '@/components/ui/empty-state';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 
 interface AddControllerModalProps {
   open: boolean;
@@ -163,7 +167,7 @@ const defaultValues: ControllerFormValues = {
   use_ssl: true,
   verify_ssl: true,
   sync_enabled: true,
-  sync_interval_seconds: 300,
+  sync_interval_seconds: CONTROLLER_SYNC_FLOOR,
   connection_mode: 'local',
   client_id: '',
   client_secret: '',
@@ -212,14 +216,20 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
   const [siteMappings, setSiteMappings] = useState<Record<string, string>>({});
 
   // Fetch sites for dropdown
-  const { data: sitesData } = useQuery({
+  const { data: sitesData, isError: sitesIsError, error: sitesError, refetch: refetchSites } = useQuery({
     ...sitePickerQuery,
     enabled: open,
   });
-  const sites = useMemo(() => sitesData?.items ?? [], [sitesData]);
+  const sitesNotice = useMemo(
+    () => <FailedRead read={{ data: sitesData, isError: sitesIsError, error: sitesError, refetch: refetchSites }} />,
+    [sitesData, sitesIsError, sitesError, refetchSites],
+  );
+  const allSites = useMemo(() => sitesData?.items ?? [], [sitesData]);
+  const sites = useWritableSites<{ id: string; name: string }>(allSites);
 
+  const ask = useAskedRequest();
   const createMutation = useMutation({
-    mutationFn: async (payload: Record<string, unknown>) => controllersApi.create(payload),
+    mutationFn: (payload: Record<string, unknown>) => ask((confirmed) => controllersApi.create(payload, confirmed)),
   });
 
   const handleOpenChange = (next: boolean) => {
@@ -252,6 +262,7 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
           showPassword={showPassword}
           setShowPassword={setShowPassword}
           sites={sites}
+          sitesNotice={sitesNotice}
           isTesting={isTesting}
           testResult={testResult}
           testError={testError}
@@ -317,6 +328,7 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
           siteMappings={siteMappings}
           setSiteMappings={setSiteMappings}
           sites={sites}
+          sitesNotice={sitesNotice}
         />
       ),
     };
@@ -327,6 +339,7 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
     isOmadaType,
     showPassword,
     sites,
+    sitesNotice,
     isTesting,
     testResult,
     testError,
@@ -367,7 +380,8 @@ export function AddControllerModal({ open, onOpenChange }: AddControllerModalPro
           payload.site_id = values.site_id || Object.values(activeMappings)[0] || '';
         }
 
-        await createMutation.mutateAsync(payload);
+        // Asked about a public address, and the answer was no: the dialog keeps what was filled in.
+        if (!(await createMutation.mutateAsync(payload))) return;
         queryClient.invalidateQueries({ queryKey: ['controllers'] });
         handleOpenChange(false);
       }}
@@ -382,6 +396,8 @@ interface ConnectionDetailsStepProps {
   showPassword: boolean;
   setShowPassword: (v: boolean) => void;
   sites: Array<{ id: string; name: string }>;
+  /** Says why the site list is empty when it did not load. */
+  sitesNotice: React.ReactNode;
   isTesting: boolean;
   testResult: TestResult | null;
   testError: string | null;
@@ -396,6 +412,7 @@ function ConnectionDetailsStep({
   showPassword,
   setShowPassword,
   sites,
+  sitesNotice,
   isTesting,
   testResult,
   testError,
@@ -426,6 +443,19 @@ function ConnectionDetailsStep({
     if (controllerType !== undefined) setCurrentType(controllerType);
   }, [controllerType, setCurrentType]);
 
+  // A test speaks of the connection it was run with: any change to it (not to the name or the site) drops the result,
+  // also of a test still under way.
+  const connectionChanges = useRef(0);
+  useEffect(() => {
+    const subscription = form.watch((_values, { name }) => {
+      if (name === 'name' || name === 'site_id') return;
+      connectionChanges.current += 1;
+      setTestResult(null);
+      setTestError(null);
+    });
+    return () => subscription.unsubscribe();
+  }, [form, setTestResult, setTestError]);
+
   const { maturityFor } = useAdapterMaturity();
   const selectedType = CONTROLLER_TYPES.find((t) => t.value === controllerType);
   const isCloudMode = connectionMode === 'cloud';
@@ -433,7 +463,7 @@ function ConnectionDetailsStep({
   const supportsMultiSite = controllerType === 'omada';
 
   const handleTypeChange = (value: string) => {
-    form.setValue('controller_type', value);
+    form.setValue('controller_type', value, { shouldValidate: true });
     const type = CONTROLLER_TYPES.find((t) => t.value === value);
     if (type) {
       form.setValue('port', type.defaultPort);
@@ -480,6 +510,7 @@ function ConnectionDetailsStep({
     setIsTesting(true);
     setTestResult(null);
     setTestError(null);
+    const tested = connectionChanges.current;
     try {
       const payload: Record<string, unknown> = {
         controller_type: controllerType,
@@ -496,11 +527,13 @@ function ConnectionDetailsStep({
         cloud_region: cloudRegion,
       };
       const response = await controllersApi.testConnection(payload);
+      if (tested !== connectionChanges.current) return;
       setTestResult(response.data);
       if (!response.data.success) {
         setTestError(response.data.error || response.data.message || t('AddControllerModal.testErrors.failed'));
       }
     } catch (err: unknown) {
+      if (tested !== connectionChanges.current) return;
       const detail = getApiErrorMessage(err, t('AddControllerModal.testErrors.failed'));
       setTestResult({ success: false, message: detail, error: detail });
       setTestError(detail);
@@ -553,6 +586,7 @@ function ConnectionDetailsStep({
                   ))}
                 </SelectContent>
               </Select>
+              {sitesNotice}
               <FormMessage />
             </FormItem>
           )}
@@ -966,6 +1000,8 @@ interface SiteBindingStepProps {
   siteMappings: Record<string, string>;
   setSiteMappings: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   sites: Array<{ id: string; name: string }>;
+  /** Says why the site list is empty when it did not load. */
+  sitesNotice: React.ReactNode;
 }
 
 function SiteBindingStep({
@@ -973,6 +1009,7 @@ function SiteBindingStep({
   siteMappings,
   setSiteMappings,
   sites,
+  sitesNotice,
 }: SiteBindingStepProps) {
   const { t } = useTranslation('common');
   return (
@@ -987,6 +1024,8 @@ function SiteBindingStep({
           ? t('AddControllerModal.siteBinding.summaryOne')
           : t('AddControllerModal.siteBinding.summaryMany', { count: remoteSites.length })}
       </p>
+
+      {sitesNotice}
 
       <div className="space-y-3">
         {remoteSites.map((rs) => (

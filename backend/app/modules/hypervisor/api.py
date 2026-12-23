@@ -107,6 +107,7 @@ from app.modules.hypervisor.schemas import (
     PreflightRequest,
     PreflightResponse,
     PruneBackupsRequest,
+    RemoteMigrateContainerRequest,
     RemoteMigrateRequest,
     ResizeDiskRequest,
     ResourcePoolResponse,
@@ -142,6 +143,7 @@ from app.modules.hypervisor.sdn_schemas import (
     SdnInspection,
 )
 from app.modules.hypervisor.service import HypervisorService, evaluate_with_hysteresis
+from app.services.adapter_preflight_common import confirmation_required
 from app.services.hypervisor_sdn import HypervisorSdnService
 
 logger = logging.getLogger(__name__)
@@ -245,7 +247,7 @@ async def get_dashboard(
         svc = HypervisorService(session)
         return await svc.get_dashboard(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (conn->502, read-only->403); AdapterConnectionError is NOT a builtin ConnectionError
     except Exception as e:
@@ -281,7 +283,7 @@ async def preflight_preview(
         result = await svc.preflight_preview(ctrl, body.feature, body.operation, body.payload)
         return PreflightResponse(**result)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (conn->502, read-only->403)
     except Exception as e:
@@ -309,7 +311,9 @@ async def get_cluster_status(
         svc = HypervisorService(session)
         return await svc.get_cluster_status(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
+    except (AdapterError, HTTPException):
+        raise  # app-level handlers map these (conn->502, read-only->403)
     except Exception as e:
         logger.error("Cluster status error: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch cluster status")
@@ -333,7 +337,7 @@ async def get_cluster_resources(
         svc = HypervisorService(session)
         return await svc.get_cluster_resources(ctrl, type)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -361,7 +365,7 @@ async def get_nodes(
         svc = HypervisorService(session)
         return await svc.get_nodes(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -385,9 +389,9 @@ async def get_node_detail(
         svc = HypervisorService(session)
         return await svc.get_node_detail(ctrl, node)
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(str(e)))
+        raise HTTPException(status_code=404, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -416,7 +420,7 @@ async def get_all_vms(
         svc = HypervisorService(session)
         return await svc.get_all_vms(ctrl, type)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -440,7 +444,7 @@ async def get_node_vms(
         svc = HypervisorService(session)
         return await svc.get_node_vms(ctrl, node)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -464,7 +468,7 @@ async def get_node_containers(
         svc = HypervisorService(session)
         return await svc.get_node_containers(ctrl, node)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -497,9 +501,9 @@ async def get_vm_config(
         # operator-supplied VM custom fields.
         return redact_secrets(config) if isinstance(config, dict) else config
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(str(e)))
+        raise HTTPException(status_code=404, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -536,9 +540,9 @@ async def vm_action(
             force=body.force,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -569,7 +573,7 @@ async def get_snapshots(
         svc = HypervisorService(session)
         return await svc.get_snapshots(ctrl, node, vmid, vm_type)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -608,9 +612,9 @@ async def create_snapshot(
             force=body.force,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -655,9 +659,9 @@ async def rollback_snapshot(
             force=body.force,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -698,9 +702,9 @@ async def delete_snapshot(
             force=force,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -729,7 +733,7 @@ async def get_storage(
         svc = HypervisorService(session)
         return await svc.get_storage(ctrl, node)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -758,7 +762,7 @@ async def get_storage_content(
         svc = HypervisorService(session)
         return await svc.get_storage_content(ctrl, node, storage, content, vmid=vmid)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -787,7 +791,7 @@ async def get_node_network(
         svc = HypervisorService(session)
         return await svc.get_node_network(ctrl, node)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -817,7 +821,7 @@ async def get_tasks(
         svc = HypervisorService(session)
         return await svc.get_tasks(ctrl, node, limit)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -848,7 +852,7 @@ async def get_node_rrd(
         svc = HypervisorService(session)
         return await svc.get_node_rrd(ctrl, node, timeframe, max_points=max_points)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -875,7 +879,7 @@ async def get_vm_rrd(
         svc = HypervisorService(session)
         return await svc.get_vm_rrd(ctrl, node, vmid, timeframe, max_points=max_points)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -903,7 +907,7 @@ async def get_backup_jobs(
         svc = HypervisorService(session)
         return await svc.get_backup_jobs(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -942,9 +946,9 @@ async def run_backup(
             force=body.force,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -991,9 +995,9 @@ async def clone_vm(
             force=body.force,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1032,9 +1036,9 @@ async def migrate_vm(
             force=body.force,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1062,9 +1066,9 @@ async def resize_disk(
         svc = HypervisorService(session)
         return await svc.resize_disk(ctrl, node, vmid, body, vm_type, current_user=current_user)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1092,9 +1096,9 @@ async def update_config(
         svc = HypervisorService(session)
         return await svc.update_config(ctrl, node, vmid, body, vm_type, current_user=current_user)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1124,9 +1128,9 @@ async def convert_to_template(
             ctrl, node, vmid, body, vm_type, current_user=current_user
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1158,9 +1162,9 @@ async def get_console_proxy(
         svc = HypervisorService(session)
         return await svc.get_console_proxy(ctrl, node, vmid, vm_type, console_type)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1190,9 +1194,9 @@ async def get_task_status(
         svc = HypervisorService(session)
         return await svc.get_task_status(ctrl, node, upid)
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(str(e)))
+        raise HTTPException(status_code=404, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1219,7 +1223,7 @@ async def get_task_log(
         svc = HypervisorService(session)
         return await svc.get_task_log(ctrl, node, upid, start, limit)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1296,7 +1300,7 @@ async def get_cluster_firewall_rules(
         svc = HypervisorService(session)
         return await svc.get_firewall_rules(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1320,7 +1324,7 @@ async def get_node_firewall_rules(
         svc = HypervisorService(session)
         return await svc.get_firewall_rules(ctrl, node=node)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1389,7 +1393,7 @@ async def get_node_services(
         svc = HypervisorService(session)
         return await svc.get_node_services(ctrl, node)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1413,7 +1417,7 @@ async def get_node_disks(
         svc = HypervisorService(session)
         return await svc.get_node_disks(ctrl, node)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1439,7 +1443,7 @@ async def get_node_syslog(
         svc = HypervisorService(session)
         return await svc.get_node_syslog(ctrl, node, limit, start)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1512,7 +1516,7 @@ async def get_ha_resources(
         svc = HypervisorService(session)
         return await svc.get_ha_resources(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1535,7 +1539,7 @@ async def get_ha_groups(
         svc = HypervisorService(session)
         return await svc.get_ha_groups(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1558,7 +1562,7 @@ async def get_ha_rules(
         svc = HypervisorService(session)
         return await svc.get_ha_rules(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1586,7 +1590,7 @@ async def get_pools(
         svc = HypervisorService(session)
         return await svc.get_pools(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1613,14 +1617,11 @@ async def get_ceph_status(
     ctrl = await _get_controller(controller_id, session, current_user)
     try:
         svc = HypervisorService(session)
-        result = await svc.get_ceph_status(ctrl, node)
-        if result is None:
-            raise HTTPException(status_code=404, detail="Ceph not available on this node")
-        return result
+        return await svc.get_ceph_status(ctrl, node)
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1648,9 +1649,9 @@ async def get_next_vmid(
         svc = HypervisorService(session)
         return await svc.get_next_vmid(ctrl)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1932,7 +1933,7 @@ async def bulk_action(
         )
         return [BulkActionResult(**r) for r in results]
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -1966,7 +1967,7 @@ async def bulk_migrate(
         )
         return [BulkActionResult(**r) for r in results]
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2021,7 +2022,7 @@ async def get_guest_agent_info(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2134,7 +2135,7 @@ async def get_container_rrd(
         svc = HypervisorService(session)
         return await svc.get_container_rrd(ctrl, node, vmid, timeframe, max_points=max_points)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2413,7 +2414,7 @@ async def get_node_apt_updates(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2444,7 +2445,7 @@ async def refresh_node_apt(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2475,7 +2476,7 @@ async def get_node_apt_versions(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2515,7 +2516,7 @@ async def get_node_certificates(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2609,7 +2610,7 @@ async def get_node_subscription(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2640,12 +2641,9 @@ async def remote_migrate_vm(
     # confirmed — never silent. (The default is now delete_source=false; this
     # guards the case where an operator sets delete_source=true.)
     if body.delete_source and not body.confirmed:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Remote migration with delete_source=true permanently destroys the "
-                "source VM after transfer; resubmit with confirmed=true to proceed."
-            ),
+        raise confirmation_required(
+            "Remote migration with delete_source=true permanently destroys the "
+            "source VM after transfer; resubmit with confirmed=true to proceed."
         )
     try:
         svc = HypervisorService(session)
@@ -2658,7 +2656,7 @@ async def remote_migrate_vm(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2673,7 +2671,7 @@ async def remote_migrate_vm(
 )
 async def remote_migrate_container(
     controller_id: UUID,
-    body: RemoteMigrateRequest,
+    body: RemoteMigrateContainerRequest,
     node: str = Path(..., min_length=1, max_length=63, pattern=r"^[a-zA-Z0-9._-]+$"),
     vmid: int = Path(..., ge=100, le=999999999),
     session: AsyncSession = Depends(get_db),
@@ -2684,12 +2682,9 @@ async def remote_migrate_container(
     # confirmed — never silent. (The default is now delete_source=false; this
     # guards the case where an operator sets delete_source=true.)
     if body.delete_source and not body.confirmed:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Remote migration with delete_source=true permanently destroys the "
-                "source container after transfer; resubmit with confirmed=true to proceed."
-            ),
+        raise confirmation_required(
+            "Remote migration with delete_source=true permanently destroys the "
+            "source container after transfer; resubmit with confirmed=true to proceed."
         )
     try:
         svc = HypervisorService(session)
@@ -2702,7 +2697,7 @@ async def remote_migrate_container(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2776,7 +2771,7 @@ async def get_sdn_zones(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2806,7 +2801,7 @@ async def get_sdn_vnets(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2839,7 +2834,7 @@ async def get_sdn_controllers(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2888,7 +2883,7 @@ async def agent_exec(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2923,7 +2918,7 @@ async def agent_exec_status(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -2959,7 +2954,7 @@ async def agent_file_read(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3000,7 +2995,7 @@ async def agent_file_write(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3045,7 +3040,7 @@ async def get_vm_pending_config(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3085,7 +3080,7 @@ async def get_container_pending_config(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3122,7 +3117,7 @@ async def get_cluster_options(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3153,7 +3148,7 @@ async def get_cluster_log(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3183,7 +3178,7 @@ async def get_cluster_config_nodes(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3213,7 +3208,7 @@ async def get_cluster_replication(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3244,7 +3239,7 @@ async def get_replication_log(
     except HTTPException:
         raise
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except AdapterError:
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3275,7 +3270,7 @@ async def get_guest_firewall_rules(
         svc = HypervisorService(session)
         return await svc.get_guest_firewall_rules(ctrl, node, vm_type, vmid)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3301,7 +3296,7 @@ async def get_guest_firewall_options(
         svc = HypervisorService(session)
         return await svc.get_guest_firewall_options(ctrl, node, vm_type, vmid)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3324,7 +3319,7 @@ async def get_cluster_fw_options(
         svc = HypervisorService(session)
         return await svc.get_cluster_firewall_options(ctrl)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3392,7 +3387,7 @@ async def get_ceph_detail(
         svc = HypervisorService(session)
         return await svc.get_ceph_detail(ctrl, node)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3422,9 +3417,9 @@ async def get_node_sensors(
         data = await svc.get_node_sensors(ctrl, node)
         return NodeSensors(**data)
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(str(e)))
+        raise HTTPException(status_code=404, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3480,9 +3475,9 @@ async def get_disk_smart(
         svc = HypervisorService(session)
         return await svc.get_disk_smart(ctrl, node, disk)
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=reply_text(str(e)))
+        raise HTTPException(status_code=404, detail=reply_text(e))
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
     except (AdapterError, HTTPException):
         raise  # app-level handlers map these (read-only->403, conn->502); HTTPExceptions pass through
     except Exception as e:
@@ -3511,7 +3506,9 @@ async def get_backup_age_report(
         svc = HypervisorService(session)
         return await svc.get_backup_age_report(ctrl, threshold_hours)
     except ConnectionError as e:
-        raise HTTPException(status_code=502, detail=reply_text(str(e)))
+        raise HTTPException(status_code=502, detail=reply_text(e))
+    except (AdapterError, HTTPException):
+        raise  # app-level handlers map these (conn->502, read-only->403)
     except Exception as e:
         logger.error("Backup age report error: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to generate backup age report")
@@ -3549,7 +3546,9 @@ async def restore_backup(
         )
         return result
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
+    except (AdapterError, HTTPException):
+        raise  # app-level handlers map these (conn->502, read-only->403)
     except Exception:
         logger.exception("Failed to restore backup")
         raise HTTPException(status_code=500, detail="Failed to restore backup")
@@ -3599,6 +3598,10 @@ async def get_prune_preview(
             keep_monthly=keep_monthly,
             keep_yearly=keep_yearly,
         )
+    except ConnectionError as e:
+        raise HTTPException(status_code=502, detail=reply_text(e))
+    except (AdapterError, HTTPException):
+        raise  # app-level handlers map these (conn->502, read-only->403)
     except Exception:
         logger.exception("Failed to get prune preview")
         raise HTTPException(status_code=500, detail="Failed to get prune preview")
@@ -3634,7 +3637,9 @@ async def prune_backups(
             body.vmid,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
+    except (AdapterError, HTTPException):
+        raise  # app-level handlers map these (conn->502, read-only->403)
     except Exception:
         logger.exception("Failed to prune backups")
         raise HTTPException(status_code=500, detail="Failed to prune backups")
@@ -3666,6 +3671,10 @@ async def get_cloudinit(
         # inline credentials. redact_secrets() centralizes the
         # strip-list + handles the ipconfig prefix-match pattern.
         return redact_secrets(cfg) if isinstance(cfg, dict) else cfg
+    except ConnectionError as e:
+        raise HTTPException(status_code=502, detail=reply_text(e))
+    except (AdapterError, HTTPException):
+        raise  # app-level handlers map these (conn->502, read-only->403)
     except Exception:
         logger.exception("Failed to get CloudInit config")
         raise HTTPException(status_code=500, detail="Failed to get CloudInit config")
@@ -3693,11 +3702,14 @@ async def update_cloudinit(
         svc = HypervisorService(session)
         config = {k: v for k, v in body.model_dump().items() if v is not None}
         return await svc.update_cloudinit_config(ctrl, node, vmid, config)
-    except HTTPException:
-        # Read-only mode, device busy, controller not found: already the answer.
+    except ConnectionError as e:
+        raise HTTPException(status_code=502, detail=reply_text(e))
+    except (AdapterError, HTTPException):
+        # Read-only mode, device busy, controller not found: already the answer. An
+        # adapter's error is mapped by the app-level handlers.
         raise
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=reply_text(str(e)))
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except Exception:
         logger.exception("Failed to update CloudInit config")
         raise HTTPException(status_code=500, detail="Failed to update CloudInit config")
@@ -3720,9 +3732,14 @@ async def regenerate_cloudinit(
         ctrl = await _get_controller(controller_id, session, current_user)
         svc = HypervisorService(session)
         return await svc.regenerate_cloudinit(ctrl, node, vmid)
-    except HTTPException:
-        # Read-only mode, device busy: already the answer.
+    except ConnectionError as e:
+        raise HTTPException(status_code=502, detail=reply_text(e))
+    except (AdapterError, HTTPException):
+        # Read-only mode, device busy: already the answer. An adapter's error is
+        # mapped by the app-level handlers.
         raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=reply_text(e))
     except Exception:
         logger.exception("Failed to regenerate CloudInit drive")
         raise HTTPException(status_code=500, detail="Failed to regenerate CloudInit drive")

@@ -19,6 +19,16 @@ CANARY = "qualification-only-private-detail"
 DETAIL = "postgresql://synthetic:" + CANARY + "@fixture.invalid/db payload=" + CANARY
 
 
+@pytest.fixture(autouse=True)
+def _module_is_on(monkeypatch):
+    """These cases have no database behind them, and the executor asks it whether the
+    operation's module is switched off (E415). That question is pinned in
+    test_fabric_module_disabled.py."""
+    monkeypatch.setattr(
+        "app.modules.enablement.is_module_explicitly_disabled", AsyncMock(return_value=False)
+    )
+
+
 def operation(*, write=False, overlay=False, plugin=False, handler=None):
     return Operation(
         id="plugin.probe.read" if plugin else "probe.read",

@@ -75,6 +75,7 @@ import { resourceTypeText, statusText } from '@/lib/statusText';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useAuthStore } from '@/stores/authStore';
 import { formatPercent } from '@/lib/number';
 import { typeLabel } from '@/components/ui/type-badge';
 
@@ -128,19 +129,60 @@ function withoutId<T extends { id?: unknown }>(rows: T[]): Omit<T, 'id'>[] {
   return rows.map(({ id: _id, ...rest }) => rest);
 }
 
+/**
+ * The reply with "nothing measured" as null. Today's server rates an installation without devices 60, a site without
+ * devices 100, and counts a load that no device reports as 0; the empty lists beside those numbers tell.
+ */
+function measured(d: EnterpriseAnalytics): EnterpriseAnalytics {
+  return {
+    ...d,
+    health_score: d.fleet.total > 0 ? d.health_score : null,
+    fleet: {
+      ...d.fleet,
+      avg_cpu: d.top_devices_cpu.length > 0 ? d.fleet.avg_cpu : null,
+      avg_memory: d.top_devices_memory.length > 0 ? d.fleet.avg_memory : null,
+    },
+    sites: d.sites.map((s) => (s.devices > 0 ? s : { ...s, health: null })),
+  };
+}
+
+type SignalRating = 'excellent' | 'good' | 'fair' | 'weak' | 'poor';
+
+/** The limits of the server's signal_distribution, so a tile and the chart beside it agree. */
+function signalRating(dbm: number): SignalRating {
+  if (dbm > -45) return 'excellent';
+  if (dbm > -55) return 'good';
+  if (dbm > -65) return 'fair';
+  if (dbm > -75) return 'weak';
+  return 'poor';
+}
+
+/** The tones of the chart: green, blue, cyan, amber, red. */
+const SIGNAL_VARIANT = {
+  excellent: 'success', good: 'primary', fair: 'info', weak: 'warning', poor: 'destructive',
+} as const satisfies Record<SignalRating, StatItem['variant']>;
+const SIGNAL_TEXT: Record<SignalRating, string> = {
+  excellent: 'text-success', good: 'text-primary', fair: 'text-info', weak: 'text-warning', poor: 'text-destructive',
+};
+const SIGNAL_BADGE = {
+  excellent: 'success', good: 'default', fair: 'default', weak: 'warning', poor: 'destructive',
+} as const;
+
 function getHealthColor(score: number): string {
   if (score >= 80) return COLORS.success;
   if (score >= 60) return COLORS.warning;
   return COLORS.danger;
 }
 
-function getHealthVariant(score: number): 'success' | 'warning' | 'destructive' {
+function getHealthVariant(score: number | null): 'default' | 'success' | 'warning' | 'destructive' {
+  if (score === null) return 'default';
   if (score >= 80) return 'success';
   if (score >= 60) return 'warning';
   return 'destructive';
 }
 
-function getResourceVariant(pct: number): 'success' | 'warning' | 'destructive' | 'default' {
+function getResourceVariant(pct: number | null): 'success' | 'warning' | 'destructive' | 'default' {
+  if (pct === null) return 'default';
   if (pct >= 85) return 'destructive';
   if (pct >= 70) return 'warning';
   if (pct > 0) return 'success';
@@ -154,7 +196,8 @@ function HealthGauge({
   label,
   size = 'md',
 }: {
-  score: number;
+  /** null: nothing to rate, an empty ring with a dash. */
+  score: number | null;
   label?: string;
   size?: 'sm' | 'md' | 'lg';
 }) {
@@ -167,8 +210,7 @@ function HealthGauge({
   const strokeWidth = size === 'sm' ? 6 : size === 'md' ? 8 : 10;
   const radius = (width - strokeWidth) / 2;
   const circumference = radius * 2 * Math.PI;
-  const offset = circumference - (score / 100) * circumference;
-  const color = getHealthColor(score);
+  const offset = circumference - ((score ?? 0) / 100) * circumference;
 
   return (
     <div className="flex flex-col items-center">
@@ -183,21 +225,23 @@ function HealthGauge({
             fill="none"
             className="text-muted/30"
           />
-          <circle
-            cx={width / 2}
-            cy={width / 2}
-            r={radius}
-            stroke={color}
-            strokeWidth={strokeWidth}
-            fill="none"
-            strokeDasharray={circumference}
-            strokeDashoffset={offset}
-            strokeLinecap="round"
-            className="transition-all duration-500"
-          />
+          {score !== null && (
+            <circle
+              cx={width / 2}
+              cy={width / 2}
+              r={radius}
+              stroke={getHealthColor(score)}
+              strokeWidth={strokeWidth}
+              fill="none"
+              strokeDasharray={circumference}
+              strokeDashoffset={offset}
+              strokeLinecap="round"
+              className="transition-all duration-500"
+            />
+          )}
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className={cn(fontSize, 'font-bold text-foreground tabular-nums')}>{score}</span>
+          <span className={cn(fontSize, 'font-bold text-foreground tabular-nums')}>{score ?? '-'}</span>
         </div>
       </div>
       {label && <span className="text-sm text-muted-foreground mt-2">{label}</span>}
@@ -260,10 +304,12 @@ function MiniPie({
   );
 }
 
-/** Time range segmented selector · drop-in replacement for the prior bg-muted pill row. */
+/** Time range segmented selector. Only the security and audit events have a period; the rest are current values. */
 function TimeRangeSelector({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { t } = useTranslation('analytics');
+  const label = t('AnalyticsPage.timeRange');
   return (
-    <div className="inline-flex items-center rounded-lg border bg-card p-0.5">
+    <div role="group" aria-label={label} title={label} className="inline-flex items-center rounded-lg border bg-card p-0.5">
       {TIME_RANGES.map((r) => (
         <button
           aria-pressed={value === r.value}
@@ -328,7 +374,7 @@ function ChartCard({
 
 // ─── OVERVIEW TAB ────────────────────────────────────────────────────────────
 
-function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
+function OverviewTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected: boolean }) {
   const { t } = useTranslation('analytics');
   const fleet = d.fleet;
 
@@ -354,19 +400,23 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
     () => d.sites.map((s) => ({ name: s.name, health: s.health, devices: s.devices, online: s.online })),
     [d.sites],
   );
+  // A site without devices has no bar; without a word it would look like 0%.
+  const unratedSites = siteData.filter((s) => s.health === null).map((s) => s.name).join(', ');
 
   const headlineStats: StatItem[] = [
     {
       title: t('AnalyticsPage.overview.stats.healthScore'),
-      value: d.health_score,
+      value: d.health_score ?? '-',
       icon: Activity,
       variant: getHealthVariant(d.health_score),
       description:
-        d.health_score >= 80
-          ? t('AnalyticsPage.overview.healthStatus.healthy')
-          : d.health_score >= 60
-            ? t('AnalyticsPage.overview.healthStatus.degraded')
-            : t('AnalyticsPage.overview.healthStatus.critical'),
+        d.health_score === null
+          ? t('AnalyticsPage.common.noData')
+          : d.health_score >= 80
+            ? t('AnalyticsPage.overview.healthStatus.healthy')
+            : d.health_score >= 60
+              ? t('AnalyticsPage.overview.healthStatus.degraded')
+              : t('AnalyticsPage.overview.healthStatus.critical'),
     },
     {
       title: t('AnalyticsPage.overview.stats.devices'),
@@ -386,28 +436,31 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
       description: t('AnalyticsPage.overview.stats.networkClientsDesc', { online: d.clients.online }),
     },
     {
-      title: t('AnalyticsPage.overview.stats.activeAlerts'),
+      title: t('AnalyticsPage.overview.stats.activeIncidents'),
       value: d.incidents.open + d.incidents.investigating,
       icon: AlertTriangle,
       variant: d.incidents.open > 0 ? 'warning' : 'success',
-      description: t('AnalyticsPage.overview.stats.activeAlertsDesc', { count: d.incidents.total, total: d.incidents.total }),
+      // An older server, which names nothing here, counts incidents for the whole organization while a site is selected.
+      description: siteSelected && (d.organization_wide?.some((name) => name.startsWith('incidents.')) ?? true)
+        ? t('AnalyticsPage.allSitesShort')
+        : t('AnalyticsPage.overview.stats.activeIncidentsDesc', { count: d.incidents.total, total: d.incidents.total }),
     },
   ];
 
   const resourceStats: StatItem[] = [
     {
       title: t('AnalyticsPage.overview.stats.avgCpu'),
-      value: `${formatPercent(fleet.avg_cpu)}`,
+      value: fleet.avg_cpu === null ? '-' : `${formatPercent(fleet.avg_cpu)}`,
       icon: Cpu,
       variant: getResourceVariant(fleet.avg_cpu),
-      description: fleet.max_cpu != null ? t('AnalyticsPage.overview.peak', { value: fleet.max_cpu }) : '-',
+      description: fleet.max_cpu != null ? t('AnalyticsPage.overview.peak', { value: fleet.max_cpu }) : t('AnalyticsPage.overview.noTelemetry'),
     },
     {
       title: t('AnalyticsPage.overview.stats.avgMemory'),
-      value: `${formatPercent(fleet.avg_memory)}`,
+      value: fleet.avg_memory === null ? '-' : `${formatPercent(fleet.avg_memory)}`,
       icon: MemoryStick,
       variant: getResourceVariant(fleet.avg_memory),
-      description: fleet.max_memory != null ? t('AnalyticsPage.overview.peak', { value: fleet.max_memory }) : '-',
+      description: fleet.max_memory != null ? t('AnalyticsPage.overview.peak', { value: fleet.max_memory }) : t('AnalyticsPage.overview.noTelemetry'),
     },
     {
       title: t('AnalyticsPage.overview.stats.avgTemperature'),
@@ -461,8 +514,8 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
         <ChartCard
           title={t('AnalyticsPage.overview.siteHealth.title')}
           description={t('AnalyticsPage.overview.siteHealth.description')}
-          isEmpty={siteData.length === 0}
-          emptyText={t('AnalyticsPage.overview.siteHealth.empty')}
+          isEmpty={siteData.every((s) => s.health === null)}
+          emptyText={siteData.length === 0 ? t('AnalyticsPage.overview.siteHealth.empty') : undefined}
           className="lg:col-span-2"
         >
           <div className="h-64">
@@ -480,12 +533,17 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
                 <Tooltip contentStyle={tooltipStyle} formatter={(v) => [`${Number(v)}%`, t('AnalyticsPage.overview.siteHealth.tooltip')]} />
                 <Bar dataKey="health" name={t('AnalyticsPage.overview.siteHealth.barName')} radius={[4, 4, 0, 0]}>
                   {siteData.map((s, i) => (
-                    <Cell key={i} fill={getHealthColor(s.health)} />
+                    <Cell key={i} fill={s.health === null ? COLORS.muted : getHealthColor(s.health)} />
                   ))}
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
           </div>
+          {unratedSites && (
+            <p title={unratedSites} className="mt-2 line-clamp-2 text-xs text-muted-foreground">
+              {t('AnalyticsPage.overview.siteHealth.noData', { sites: unratedSites })}
+            </p>
+          )}
         </ChartCard>
       </div>
 
@@ -558,7 +616,7 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
                     <div className="min-w-0">
                       <p title={c.name} className="text-sm font-medium truncate">{c.name}</p>
                       <p className="text-xs text-muted-foreground truncate font-mono">
-                        {c.type} · {c.host}
+                        {typeLabel(c.type)} · {c.host}
                       </p>
                     </div>
                   </div>
@@ -659,20 +717,25 @@ function OverviewTab({ d }: { d: EnterpriseAnalytics }) {
 
 // ─── INSIGHTS TAB ────────────────────────────────────────────────────────────
 
-function InsightsTab({ d }: { d: EnterpriseAnalytics }) {
+function InsightsTab({ d, siteSelected }: { d: EnterpriseAnalytics; siteSelected: boolean }) {
   const { t } = useTranslation('analytics');
-  const totalTraffic =
-    d.clients.total_tx_bytes +
-    d.clients.total_rx_bytes +
-    d.ports.total_tx_bytes +
-    d.ports.total_rx_bytes;
+  // The server keeps failed sign-ins and IP blocks from everyone but platform admins and sends 0 or null for them.
+  const seesPlatform = useAuthStore((s) => s.user?.is_superuser === true);
+  const failedLogins = seesPlatform ? d.security.failed_logins_window : null;
+  const ipBlocks = seesPlatform ? d.security.active_ip_blocks : null;
+  const withheld = seesPlatform ? undefined : t('AnalyticsPage.insights.security.platformOnly');
+  // The clients' bytes pass through these ports: adding them would count them twice.
+  const totalTraffic = d.ports.total_tx_bytes + d.ports.total_rx_bytes;
 
-  const auditLevelData = useMemo(
+  // The server fills `by_level` with the result of each event: success, failure.
+  const auditResultData = useMemo(
     () =>
-      Object.entries(d.audit.by_level).map(([level, count], i) => ({
-        name: statusText(t, level),
+      Object.entries(d.audit.by_level).map(([result, count], i) => ({
+        name: statusText(t, result),
         value: count,
-        color: CHART_COLORS[i % CHART_COLORS.length],
+        color: /^(success|ok)/i.test(result)
+          ? COLORS.success
+          : /fail|error|denied/i.test(result) ? COLORS.danger : CHART_COLORS[i % CHART_COLORS.length],
       })),
     [d.audit.by_level, t],
   );
@@ -701,7 +764,7 @@ function InsightsTab({ d }: { d: EnterpriseAnalytics }) {
   const headlineStats: StatItem[] = [
     {
       title: t('AnalyticsPage.insights.stats.healthScore'),
-      value: d.health_score,
+      value: d.health_score ?? '-',
       icon: Activity,
       variant: getHealthVariant(d.health_score),
     },
@@ -729,42 +792,36 @@ function InsightsTab({ d }: { d: EnterpriseAnalytics }) {
       title: t('AnalyticsPage.insights.stats.avgClientSignal'),
       value: d.clients.avg_signal_dbm != null ? `${d.clients.avg_signal_dbm} dBm` : '-',
       icon: Signal,
-      variant:
-        d.clients.avg_signal_dbm == null
-          ? 'default'
-          : d.clients.avg_signal_dbm > -55
-            ? 'success'
-            : d.clients.avg_signal_dbm > -70
-              ? 'warning'
-              : 'destructive',
+      variant: d.clients.avg_signal_dbm == null ? 'default' : SIGNAL_VARIANT[signalRating(d.clients.avg_signal_dbm)],
     },
   ];
 
   const securityStats: StatItem[] = [
     {
       title: t('AnalyticsPage.insights.security.failedLogins'),
-      value: d.security.failed_logins_window,
+      value: failedLogins ?? '-',
       icon: Lock,
-      variant: d.security.failed_logins_window > 10 ? 'destructive' : 'success',
-      description: t('AnalyticsPage.insights.security.lastHours', { hours: d.hours }),
+      variant: failedLogins === null ? 'default' : failedLogins > 10 ? 'destructive' : 'success',
+      description: withheld ?? t('AnalyticsPage.insights.security.lastHours', { hours: d.hours }),
     },
     {
       title: t('AnalyticsPage.insights.security.activeIpBlocks'),
-      value: d.security.active_ip_blocks,
+      value: ipBlocks ?? '-',
       icon: ShieldAlert,
-      variant: d.security.active_ip_blocks > 0 ? 'warning' : 'success',
+      variant: ipBlocks === null ? 'default' : ipBlocks > 0 ? 'warning' : 'success',
+      description: withheld,
     },
     {
       title: t('AnalyticsPage.insights.security.unresolvedAnomalies'),
-      value: d.security.unresolved_anomalies,
+      value: d.security.unresolved_anomalies ?? '-',
       icon: Eye,
-      variant: d.security.unresolved_anomalies > 0 ? 'destructive' : 'success',
+      variant: d.security.unresolved_anomalies == null ? 'default' : d.security.unresolved_anomalies > 0 ? 'destructive' : 'success',
     },
     {
       title: t('AnalyticsPage.insights.security.securityEvents'),
-      value: d.security.total_security_events,
+      value: d.security.total_security_events ?? '-',
       icon: Shield,
-      variant: 'info',
+      variant: d.security.total_security_events == null ? 'default' : 'info',
       description: t('AnalyticsPage.insights.security.lastHours', { hours: d.hours }),
     },
   ];
@@ -778,16 +835,21 @@ function InsightsTab({ d }: { d: EnterpriseAnalytics }) {
           {t('AnalyticsPage.insights.securityPosture')}
         </h2>
         <StatsGrid columns={4} stats={securityStats} />
+        {siteSelected && d.organization_wide?.length !== 0 && (
+          <p className="mt-3 text-sm text-muted-foreground">
+            {t(d.organization_wide ? 'AnalyticsPage.insights.allSitesSecurity' : 'AnalyticsPage.insights.allSites')}
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <ChartCard
-          title={t('AnalyticsPage.insights.auditByLevel.title')}
-          description={t('AnalyticsPage.insights.auditByLevel.description', { count: d.audit.total_events })}
-          isEmpty={auditLevelData.length === 0}
-          emptyText={t('AnalyticsPage.insights.auditByLevel.empty')}
+          title={t('AnalyticsPage.insights.auditByResult.title')}
+          description={t('AnalyticsPage.insights.auditByResult.description', { count: d.audit.total_events, hours: d.hours })}
+          isEmpty={auditResultData.length === 0}
+          emptyText={t('AnalyticsPage.insights.auditByResult.empty')}
         >
-          <MiniPie data={auditLevelData} total={d.audit.total_events} label={t('AnalyticsPage.insights.eventsLabel')} />
+          <MiniPie data={auditResultData} total={d.audit.total_events} label={t('AnalyticsPage.insights.eventsLabel')} />
         </ChartCard>
 
         <ChartCard
@@ -879,13 +941,14 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
   );
 
   const wifiRadar = useMemo(() => {
-    const sigScore = c.avg_signal_dbm != null ? Math.max(0, Math.min(100, (c.avg_signal_dbm + 90) * 2)) : 50;
+    // Without a wireless client or a signal reading there is nothing to score.
+    if (wireless === 0 || c.avg_signal_dbm == null) return [];
+    const sigScore = Math.max(0, Math.min(100, (c.avg_signal_dbm + 90) * 2));
     const excellentGood =
       (c.signal_distribution['excellent'] || 0) + (c.signal_distribution['good'] || 0);
-    const qualityScore = wireless > 0 ? Math.round((excellentGood / wireless) * 100) : 50;
-    const bandDiversityScore =
-      wireless > 0 ? Math.round(((c.band_5g + c.band_6g) / wireless) * 100) : 50;
-    const onlineScore = c.total > 0 ? Math.round((c.online / c.total) * 100) : 100;
+    const qualityScore = Math.round((excellentGood / wireless) * 100);
+    const bandDiversityScore = Math.round(((c.band_5g + c.band_6g) / wireless) * 100);
+    const onlineScore = c.total > 0 ? Math.round((c.online / c.total) * 100) : 0;
     return [
       { subject: t('AnalyticsPage.wifi.radar.signalStrength'), A: Math.round(sigScore) },
       { subject: t('AnalyticsPage.wifi.radar.signalQuality'), A: qualityScore },
@@ -906,14 +969,7 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
       title: t('AnalyticsPage.wifi.stats.avgSignal'),
       value: c.avg_signal_dbm != null ? `${c.avg_signal_dbm} dBm` : '-',
       icon: Signal,
-      variant:
-        c.avg_signal_dbm == null
-          ? 'default'
-          : c.avg_signal_dbm > -55
-            ? 'success'
-            : c.avg_signal_dbm > -70
-              ? 'warning'
-              : 'destructive',
+      variant: c.avg_signal_dbm == null ? 'default' : SIGNAL_VARIANT[signalRating(c.avg_signal_dbm)],
     },
     {
       title: t('AnalyticsPage.wifi.stats.clientUpload'),
@@ -993,6 +1049,8 @@ function WifiTab({ d }: { d: EnterpriseAnalytics }) {
         <ChartCard
           title={t('AnalyticsPage.wifi.healthProfile.title')}
           description={t('AnalyticsPage.wifi.healthProfile.description')}
+          isEmpty={wifiRadar.length === 0}
+          emptyText={t('AnalyticsPage.wifi.healthProfile.empty')}
         >
           <div className="h-52">
             <ResponsiveContainer width="100%" height="100%">
@@ -1087,14 +1145,7 @@ function ClientsTab({ d }: { d: EnterpriseAnalytics }) {
     { title: t('AnalyticsPage.common.wireless'), value: wireless, icon: Wifi, variant: 'info' },
   ];
 
-  const signalRating =
-    c.avg_signal_dbm == null
-      ? t('AnalyticsPage.common.noData')
-      : c.avg_signal_dbm > -55
-        ? t('AnalyticsPage.clients.signalRating.excellent')
-        : c.avg_signal_dbm > -70
-          ? t('AnalyticsPage.clients.signalRating.fair')
-          : t('AnalyticsPage.clients.signalRating.poor');
+  const rating = c.avg_signal_dbm == null ? null : signalRating(c.avg_signal_dbm);
 
   return (
     <div className="space-y-6">
@@ -1183,30 +1234,14 @@ function ClientsTab({ d }: { d: EnterpriseAnalytics }) {
           emptyText={t('AnalyticsPage.clients.avgSignalStrength.empty')}
         >
           <div className="flex flex-col items-center py-4">
-            <Signal
-              className={cn(
-                'h-16 w-16 mb-3',
-                c.avg_signal_dbm != null && c.avg_signal_dbm > -55
-                  ? 'text-success'
-                  : c.avg_signal_dbm != null && c.avg_signal_dbm > -70
-                    ? 'text-warning'
-                    : 'text-destructive',
-              )}
-            />
+            <Signal className={cn('h-16 w-16 mb-3', rating && SIGNAL_TEXT[rating])} />
             <span className="text-4xl font-bold tabular-nums">{c.avg_signal_dbm}</span>
             <span className="text-sm text-muted-foreground mt-1">{t('AnalyticsPage.clients.avgSignalStrength.dbmAverage')}</span>
-            <Badge
-              variant={
-                c.avg_signal_dbm != null && c.avg_signal_dbm > -55
-                  ? 'default'
-                  : c.avg_signal_dbm != null && c.avg_signal_dbm > -70
-                    ? 'secondary'
-                    : 'destructive'
-              }
-              className="mt-2"
-            >
-              {signalRating}
-            </Badge>
+            {rating && (
+              <Badge variant={SIGNAL_BADGE[rating]} className="mt-2">
+                {t(`AnalyticsPage.clients.signalRating.${rating}`)}
+              </Badge>
+            )}
           </div>
         </ChartCard>
       </div>
@@ -1222,7 +1257,7 @@ interface SiteRow {
   devices: number;
   online: number;
   offline: number;
-  health: number;
+  health: number | null;
 }
 
 function TrafficTab({ d }: { d: EnterpriseAnalytics }) {
@@ -1313,14 +1348,16 @@ function TrafficTab({ d }: { d: EnterpriseAnalytics }) {
     {
       id: 'health',
       header: t('AnalyticsPage.traffic.siteColumns.health'),
-      cell: (s) => (
+      cell: (s) => (s.health === null ? (
+        <span className="text-muted-foreground">-</span>
+      ) : (
         <Badge
           variant={s.health >= 80 ? 'default' : s.health >= 60 ? 'secondary' : 'destructive'}
           className="font-mono tabular-nums"
         >
           {formatPercent(s.health)}
         </Badge>
-      ),
+      )),
     },
   ];
 
@@ -1472,7 +1509,7 @@ export default function AnalyticsPage() {
     queryFn: async () => {
       // Pass siteId so the global site filter actually scopes the response
       const r = await analyticsApi.getEnterpriseAnalytics(hours, selectedSiteId || undefined);
-      return r.data as EnterpriseAnalytics;
+      return measured(r.data as EnterpriseAnalytics);
     },
     refetchInterval: 60000,
     staleTime: 30000,
@@ -1481,7 +1518,6 @@ export default function AnalyticsPage() {
   const subtitle = data
     ? t('AnalyticsPage.subtitle.updated', {
         timestamp: formatDateTime(new Date(data.timestamp), 'dayTime'),
-        window: TIME_RANGES.find((r) => r.value === timeRange)?.label,
       })
     : t('AnalyticsPage.subtitle.default');
 
@@ -1494,7 +1530,7 @@ export default function AnalyticsPage() {
           <BarChart3 className="h-3.5 w-3.5" /> {t('AnalyticsPage.tabs.overview')}
         </span>
       ),
-      content: data ? <OverviewTab d={data} /> : <AnalyticsSkeleton />,
+      content: data ? <OverviewTab d={data} siteSelected={selectedSiteId !== null} /> : <AnalyticsSkeleton />,
     },
     {
       value: 'insights',
@@ -1503,7 +1539,7 @@ export default function AnalyticsPage() {
           <TrendingUp className="h-3.5 w-3.5" /> {t('AnalyticsPage.tabs.insights')}
         </span>
       ),
-      content: data ? <InsightsTab d={data} /> : <AnalyticsSkeleton />,
+      content: data ? <InsightsTab d={data} siteSelected={selectedSiteId !== null} /> : <AnalyticsSkeleton />,
     },
     {
       value: 'wifi',

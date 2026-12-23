@@ -5,7 +5,7 @@
     },
     "header": {
       "title": "Gestión de PoE",
-      "description": "Supervise y controle Power over Ethernet en toda su red",
+      "description": "Supervisa y controla Power over Ethernet en toda tu red",
       "analytics": "Análisis"
     },
     "errors": {
@@ -54,7 +54,7 @@
     "devices": {
       "empty": {
         "title": "No se encontraron switches PoE",
-        "description": "Agregue controladores con switches compatibles con PoE para verlos aquí. Los presupuestos de PoE y el consumo por puerto aparecerán cuando los dispositivos reporten."
+        "description": "Agrega controladores con switches compatibles con PoE para verlos aquí. Los presupuestos de PoE y el consumo por puerto aparecerán cuando los dispositivos reporten."
       },
       "card": {
         "portsSummary": "{{count}} puertos PoE • activos: {{active}}",
@@ -76,7 +76,8 @@
         "enable": "Habilitar ({{count}})",
         "disable": "Deshabilitar ({{count}})",
         "cancel": "Cancelar",
-        "select": "Selección múltiple"
+        "select": "Selección múltiple",
+        "selectPort": "Seleccionar {{port}}, {{device}}"
       },
       "table": {
         "port": "Puerto",
@@ -124,7 +125,7 @@
         "affects": "Afecta:",
         "affectsValue": "{{count}} puertos",
         "affectsValue_one": "{{count}} puerto",
-        "nextRun": "Próxima ejecución: {{time}}"
+        "lastRun": "Última ejecución: {{time}}"
       },
       "dayNames": {
         "mon": "Lun",
@@ -137,36 +138,31 @@
       },
       "empty": {
         "title": "Sin programaciones",
-        "description": "Cree una programación para controlar automáticamente la energía PoE",
+        "description": "Crea una programación para controlar automáticamente la energía PoE",
         "notSupported": "La programación de PoE no es compatible con este dispositivo"
       },
       "confirmDelete": {
         "title": "¿Eliminar la programación de PoE \"{{name}}\"?",
-        "body": "FreeSDN deja de encender y apagar estos puertos según esta programación. Cada puerto conserva su estado de alimentación actual, así que un puerto que la programación apagó sigue apagado hasta que lo enciendas.",
+        "body": "FreeSDN deja de encender y apagar estos puertos según esta programación. Los puertos que la programación apagó recuperan la alimentación en breve.",
         "action": "Eliminar programación"
       }
     },
     "portDialog": {
+      "shownOnly": "FreeSDN no puede cambiar esto. Configúralo en el controlador.",
       "title": "Configurar {{name}}",
-      "description": "Ajuste la configuración de PoE para este puerto",
+      "description": "Ajusta la configuración de PoE para este puerto",
       "poeEnabled": "PoE habilitado",
       "poeMode": "Modo PoE",
       "modeOptions": {
         "auto": "Detección automática"
       },
       "powerLimit": "Límite de potencia",
-      "priority": "Prioridad",
-      "priorityOptions": {
-        "critical": "Crítica",
-        "high": "Alta",
-        "low": "Baja"
-      },
-      "priorityHelp": "Los puertos de mayor prioridad mantienen la energía durante restricciones de presupuesto",
-      "save": "Guardar cambios"
+      "save": "Guardar cambios",
+      "notReported": "No informado"
     },
     "scheduleDialog": {
       "title": "Crear programación de PoE",
-      "description": "Programe el control automático de la energía PoE",
+      "description": "Programa el control automático de la energía PoE",
       "name": "Nombre de la programación",
       "namePlaceholder": "p. ej., Ahorro de energía nocturno",
       "descriptionLabel": "Descripción",
@@ -195,14 +191,19 @@
         "fri": "V",
         "sat": "S",
         "sun": "D"
-      }
+      },
+      "editTitle": "Editar programación de PoE",
+      "timezoneNote": "PoE está apagado desde la hora de inicio hasta la hora de fin, en la zona horaria {{zone}}."
     },
     "toast": {
       "updated": "Configuración PoE actualizada",
       "updateFailed": "No se pudo actualizar PoE",
       "reset": "Ciclo de energía iniciado",
       "resetFailed": "No se pudo reiniciar el puerto",
-      "bulkUpdateFailed": "No se pudieron actualizar los puertos PoE en lote"
+      "bulkUpdateFailed": "No se pudieron actualizar los puertos PoE en lote",
+      "bulkPartial": "Puertos cambiados: {{updated}} de {{total}}. {{reasons}}",
+      "bulkUpdated_one": "Se cambió {{count}} puerto",
+      "bulkUpdated_other": "Se cambiaron {{count}} puertos"
     }
   }
 }

@@ -203,7 +203,13 @@
         "downloadLimit": "下载限制 (Mbps)",
         "uploadLimit": "上传限制 (Mbps)"
       },
-      "controllerFieldsReadOnly": "此 SSID 位于控制器上。FreeSDN 暂时无法在控制器上设置客户端隔离、频段引导、快速漫游或速率限制；请在控制器本身上更改。"
+      "controllerFieldsReadOnly": "此 SSID 位于控制器上。FreeSDN 暂时无法在控制器上设置客户端隔离、频段引导、快速漫游或速率限制；请在控制器本身上更改。",
+      "enabledOnController": "此 SSID 位于控制器上，控制器按接入点启用或停用 SSID。请您在控制器上启用或停用。",
+      "problems": {
+        "ssid": "请您输入网络名称。",
+        "vlan": "请您输入 1 到 4094 之间的 VLAN ID，或留空。",
+        "password": "请您输入 8 到 63 个字符的密码。"
+      }
     },
     "deleteDialog": {
       "title": "删除 WiFi 网络？",
@@ -218,7 +224,7 @@
       "noReason": "未提供原因",
       "savedUnconfirmedTitle": "仅保存在 FreeSDN 中",
       "savedUnconfirmed": "{{name}} 已保存在 FreeSDN 中，但其控制器未确认此更改，因此控制器上的配置可能不一致。请检查控制器。原因：{{warning}}",
-      "savedOutcomeUnknown": "{{name}} 已保存在 FreeSDN 中，但控制器的应答丢失了，因此控制器上可能有也可能没有该更改。请先检查控制器再重试：再次保存会生成第二个条目。原因：{{warning}}",
+      "savedOutcomeUnknown": "{{name}} 已保存在 FreeSDN 中，但控制器的应答丢失了，因此控制器上可能有也可能没有该更改。请您先检查控制器再重试。原因：{{warning}}",
       "toggleOutcomeUnknownTitle": "控制器的应答已丢失",
       "toggleOnOutcomeUnknown": "控制器可能已启用 {{name}}，也可能没有：其应答已丢失，因此 FreeSDN 未更改其记录。再次切换前请先检查控制器。原因：{{warning}}",
       "toggleOffOutcomeUnknown": "控制器可能已停用 {{name}}，也可能没有：其应答已丢失，因此 FreeSDN 未更改其记录。再次切换前请先检查控制器。原因：{{warning}}"
@@ -227,13 +233,14 @@
       "bulkDelete": {
         "title_one": "删除 {{count}} 个 WiFi 网络？",
         "title_other": "删除 {{count}} 个 WiFi 网络？",
-        "body": "每个网络都会立即从其控制器中删除（不经过暂存），其上的所有客户端都会断开连接。即使控制器拒绝删除，FreeSDN 也会删除其记录，此时该网络会保留在该控制器上。",
+        "body": "每个网络都会立即从其控制器中删除（不经过暂存），其上的所有客户端都会断开连接。如果控制器拒绝删除，FreeSDN 会保留该网络并告知您原因。",
         "action_one": "删除网络",
         "action_other": "删除网络"
       }
     },
     "ppskEditOnController": "PPSK 网络需在控制器上修改；FreeSDN 暂不支持编辑。",
-    "ppskEditShort": "需在控制器上更改"
+    "ppskEditShort": "需在控制器上更改",
+    "securityEditOnController": "控制器上的仅 WPA3 和企业级网络需在控制器上修改；FreeSDN 暂时无法发送这些安全模式。"
   },
   "NetworkClientsPage": {
     "header": {
@@ -345,7 +352,8 @@
       "blockTitle_other": "要阻止 {{count}} 个客户端吗？",
       "blockDescription": "控制器会立即断开每个客户端，在解除阻止之前它们无法重新连接。",
       "blockConfirm": "阻止客户端"
-    }
+    },
+    "partial": "列表仅包含 {{total}} 个客户端中的前 {{shown}} 个。在线、无线和有线数量仅统计这些客户端。"
   },
   "NetworkDashboardPage": {
     "header": {
@@ -489,7 +497,7 @@
       "subnetMask": "子网掩码",
       "subnetMaskPlaceholder": "例如：255.255.255.0",
       "dhcpServer": "DHCP 服务器",
-      "dhcpServerHelp": "启用 DHCP 以自动分配 IP",
+      "dhcpServerHelp": "记录此 VLAN 有 DHCP 服务器及其地址范围",
       "dhcpStart": "DHCP 起始",
       "dhcpStartPlaceholder": "例如：192.168.1.100",
       "dhcpEnd": "DHCP 结束",
@@ -498,7 +506,8 @@
       "saving": "保存中…",
       "creating": "创建中…",
       "saveChanges": "保存更改",
-      "createSubmit": "创建 VLAN"
+      "createSubmit": "创建 VLAN",
+      "recordOnlyNote": "网关、子网掩码和 DHCP 设置仅保存在 FreeSDN 中，不会发送到控制器；请您在控制器上自行设置。"
     },
     "alignment": {
       "scoreTitle": "VLAN 对齐评分",
@@ -514,7 +523,10 @@
       "different": "不同",
       "noSubnet": "无子网",
       "missing": "缺失",
-      "copy": "复制"
+      "copy": "复制",
+      "noSiteTitle": "请选择站点",
+      "noSiteDescription": "对齐功能比较同一站点内各控制器的 VLAN。请您在顶部栏中选择一个站点。",
+      "nothingToCopy": "没有可复制的 VLAN。“全部同步”只会添加控制器缺少的 VLAN；设置不同的 VLAN 保持不变。"
     },
     "deleteDialog": {
       "title": "删除 VLAN？",
@@ -539,13 +551,13 @@
       "noReason": "未提供原因",
       "savedUnconfirmedTitle": "仅保存在 FreeSDN 中",
       "savedUnconfirmed": "VLAN {{name}} 已保存在 FreeSDN 中，但其控制器未确认此更改，因此控制器上的配置可能不一致。请检查控制器。原因：{{warning}}",
-      "savedOutcomeUnknown": "{{name}} 已保存在 FreeSDN 中，但控制器的应答丢失了，因此控制器上可能有也可能没有该更改。请先检查控制器再重试：再次保存会生成第二个条目。原因：{{warning}}"
+      "savedOutcomeUnknown": "{{name}} 已保存在 FreeSDN 中，但控制器的应答丢失了，因此控制器上可能有也可能没有该更改。请您先检查控制器再重试。原因：{{warning}}"
     },
     "confirm": {
       "bulkDelete": {
         "title_one": "删除 {{count}} 个 VLAN？",
         "title_other": "删除 {{count}} 个 VLAN？",
-        "body": "每个 VLAN 都会立即从其控制器中删除（不经过暂存），使用它的端口和设备将失去该 VLAN。即使控制器拒绝删除，FreeSDN 也会删除其记录，此时该 VLAN 会保留在该控制器上。",
+        "body": "每个 VLAN 都会立即从其控制器中删除（不经过暂存），使用它的端口和设备将失去该 VLAN。如果控制器拒绝删除，FreeSDN 会保留该 VLAN 并告知您原因。FreeSDN 无法与控制器上的 VLAN 对应的 VLAN 只会从 FreeSDN 中移除。",
         "action_one": "删除 VLAN",
         "action_other": "删除 VLAN"
       },
@@ -572,7 +584,6 @@
       "busy": "控制器正忙。请稍后重试。",
       "successTitle": "已管理 VLAN",
       "success": "VLAN {{vlanId}} 的编辑现在发送到 {{controller}}。",
-      "thisController": "控制器",
       "reasons": {
         "no_controller": "此站点没有为 FreeSDN 列出 VLAN 的控制器。",
         "controller_unreachable": "FreeSDN 无法连接到控制器。",
@@ -581,7 +592,15 @@
         "list_unreadable": "无法读取控制器的 VLAN 列表。",
         "controller_listed_none": "控制器未列出任何 VLAN。如果它有 VLAN，则表示无法读取其列表。",
         "no_matching_vlan": "控制器上没有标签为 {{vlanId}} 的 VLAN。"
-      }
+      },
+      "managedUnnamed": "此 VLAN 的编辑已发送到控制器。",
+      "successUnnamed": "VLAN {{vlanId}} 的编辑现在发送到控制器。",
+      "chooseLegendUnnamed": "控制器上标签为 {{vlanId}} 的 VLAN"
     }
+  },
+  "SiteField": {
+    "label": "站点",
+    "placeholder": "请选择站点",
+    "help": "网络将创建在此站点；如果该站点有控制器，也会发送到该控制器。"
   }
 }

@@ -23,6 +23,7 @@ import asyncio
 import builtins
 import contextlib
 import hashlib
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -566,10 +567,21 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
         # ``alive()`` a plugin that registers and removes devices as part of
         # normal operation walks its own counter to 1,000 and is then locked
         # out permanently, by rows nothing can see any more.
+        #
+        # The OTHER devices of this organization: an update of a device already
+        # registered needs no room, and at the cap every update was refused too,
+        # as it was by the devices of other organizations (E400).
+        from app.models.core import Site
+
+        in_organization = Site.organization_id == self._org_id
         count_result = await self._db.execute(
-            sa_select(sa_func.count(DeviceModel.id)).where(
+            sa_select(sa_func.count(DeviceModel.id))
+            .join(Site, DeviceModel.site_id == Site.id)
+            .where(
                 DeviceModel.external_id.like(f"{ext_prefix}:%"),
+                DeviceModel.external_id != ext_id,
                 DeviceModel.alive(),
+                in_organization,
             )
         )
         if (count_result.scalar() or 0) >= 1_000:
@@ -578,17 +590,19 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
         # Org-scoped site_id validation
         if not site_id:
             raise ValueError("site_id is required")
-        from app.models.core import Site
 
         valid = (
             await self._db.execute(
-                sa_select(Site.id).where(
+                sa_select(Site.id)
+                .where(
                     Site.id == site_id,
-                    Site.organization_id == self._org_id,
+                    in_organization,
                     # Registering into a deleted site would create a device
                     # nothing lists and nobody can reach.
                     Site.alive(),
                 )
+                # Held until the device is stored, as ``hold_live_site`` does.
+                .with_for_update(read=True)
             )
         ).scalar()
         if not valid:
@@ -597,12 +611,20 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
         # a site-limited bound caller may only register devices into a
         # site they are granted. No-op for admins / non-user contexts (the
         # contextvar is unbound on public/HMAC/automation routes).
-        from app.core.site_access import assert_site_access_for_request
+        from app.core.site_access import assert_site_access_for_request, site_ids_for_request
 
         assert_site_access_for_request(
             site_id if isinstance(site_id, UUID) else UUID(str(site_id)),
             detail="site_id does not belong to plugin's organization",
         )
+
+        # A device this caller may change, wherever it is now: at any site of the
+        # organization, deleted ones too, or for a site-limited caller a granted one.
+        sites = await self._db.scalars(
+            sa_select(Site.id).where(in_organization)  # freesdn:include-deleted
+        )
+        granted = site_ids_for_request()
+        within = [i for i in sites.all() if granted is None or i in granted]
 
         # Atomic upsert
         from app.services.device_sync import DeviceSyncService
@@ -620,7 +642,27 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
             mac_address=device_data.get("mac_address"),
             serial_number=device_data.get("serial_number"),
             status=device_data.get("status", "unknown"),
+            within=within,
         )
+        if device_id is None:
+            # Says no more: whose device it is is not this caller's to know.
+            raise PermissionError(
+                f"external_id '{ext_id}' is already in use by another device: register this "
+                "one with an external_id of its own"
+            )
+        if metadata:
+            # Checked above and then dropped until 27.01 (E400).
+            from sqlalchemy import update as sa_update
+
+            await self._db.execute(
+                sa_update(DeviceModel)
+                .where(DeviceModel.id == device_id)
+                .values(device_metadata=json.loads(json.dumps(metadata, default=str)))
+                .execution_options(synchronize_session=False)
+            )
+        # Committed like every other SDK write: the call's session is closed without
+        # one, so the device was gone while the plugin held its id (E400).
+        await _persist(self._db)
 
         # Audit trail
         try:
@@ -636,6 +678,7 @@ class DeviceSDK(_SessionBound, _PermissionMixin):
                 actor_name=self._plugin_id,
                 tags=["device_sync", "plugin", self._plugin_id],
             )
+            await _persist(self._db)
         except Exception:
             logger.warning(
                 "Plugin %s: audit log failed for device %s (non-blocking)",
@@ -918,12 +961,6 @@ class SiteSDK(_SessionBound, _PermissionMixin):
         return self._serialize(row) if row else None
 
 
-#: How long two identical plugin alerts are treated as the same incident.
-#: AlertRuleService reads this per-rule from ``dedupe_window_seconds``; the
-#: synthetic per-plugin rule is not operator-tunable, so it is fixed here.
-_PLUGIN_ALERT_DEDUPE_WINDOW_SECONDS = 3600
-
-
 def _plugin_alert_lock_key(org_id: Any, plugin_id: str) -> int:
     """The key of the transaction lock a plugin's alerts in one organization are
     raised under: 64 bits of a hash, in a namespace of its own, so it never meets an
@@ -955,28 +992,48 @@ class AlertSDK(_SessionBound, _PermissionMixin):
         limit: int = 50,
         status: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List alerts for this organization.
+        """List alerts for this organization: this plugin's own open alerts first,
+        then the others, newest first.
 
         ``status`` filters on the alert lifecycle ("firing", "acknowledged",
-        "resolved"). It was missing while the serialiser below already emitted a
-        ``status`` field and the sibling ``DeviceSDK.list`` already took one, so
-        five shipped plugins called ``alerts.list(status="firing")`` to find the
-        alert they had raised and got a TypeError instead. Each of them caught it
-        at debug level, so their resolve paths silently did nothing.
+        "resolved"), or "open" for every alert not resolved. It was missing while
+        the serialiser below already emitted a ``status`` field and the sibling
+        ``DeviceSDK.list`` already took one, so five shipped plugins called
+        ``alerts.list(status="firing")`` to find the alert they had raised and got
+        a TypeError instead. Each of them caught it at debug level, so their
+        resolve paths silently did nothing.
+
+        "firing" includes this plugin's own acknowledged alerts: an operator who
+        saw an alert did not end its condition, and only the plugin knows when it
+        ends. The same five plugins left every acknowledged alert open (E421).
         """
         self._require_permission("alerts.read")
-        from sqlalchemy import select
+        from sqlalchemy import and_, case, or_, select
 
         from app.core.site_access import site_ids_for_request
 
         try:
-            from app.models.alert_rules import Alert
+            from app.models.alert_rules import Alert, AlertRule
         except ImportError:
             return []
+        # This plugin's alerts: those its system rule owns, as ``create`` stores and
+        # looks them up (the query below keeps to this organization's alerts). A rule
+        # deleted since still owns the alerts raised under it (freesdn:include-deleted).
+        own = Alert.rule_id.in_(
+            select(AlertRule.id).where(
+                AlertRule.name.in_(self._rule_names()),
+                AlertRule.is_system.is_(True),
+            )
+        )
+        is_open = Alert.status.in_(["firing", "acknowledged"])
         q = select(Alert).where(Alert.organization_id == self._org_id)
         if severity:
             q = q.where(Alert.severity == severity)
-        if status:
+        if status == "open":
+            q = q.where(is_open)
+        elif status == "firing":
+            q = q.where(or_(Alert.status == "firing", and_(own, Alert.status == "acknowledged")))
+        elif status:
             q = q.where(Alert.status == status)
         # scope to the bound caller's granted sites. Alerts carry a
         # nullable site_id; an org-level (site_id NULL) alert aggregates across
@@ -985,7 +1042,12 @@ class AlertSDK(_SessionBound, _PermissionMixin):
         granted = site_ids_for_request()
         if granted is not None:
             q = q.where(Alert.site_id.in_(list(granted)))
-        q = q.limit(max(1, min(limit, 200)))
+        # Without an order the database gave its oldest rows, resolved ones included, and
+        # a plugin did not find its own open alert among them: it raised it again or
+        # never resolved it (E401).
+        q = q.order_by(
+            case((and_(own, is_open), 0), else_=1), Alert.fired_at.desc(), Alert.id
+        ).limit(max(1, min(limit, 200)))
         result = await self._db.execute(q)
         rows = result.scalars().all()
         return [
@@ -1102,17 +1164,19 @@ class AlertSDK(_SessionBound, _PermissionMixin):
         # copy-paste template, had not, which is how the anti-pattern spread.
         #
         # Mirrors app/services/alert_rules.py:437-473: same status set, same
-        # ordering, same occurrence_count bump. The window is fixed here rather
-        # than read from rule.dedupe_window_seconds because the synthetic
-        # per-plugin rule is not operator-tunable.
-        from datetime import UTC, datetime, timedelta
+        # ordering, same occurrence_count bump. No age limit: an alert still open is
+        # the same incident however old it is. With the rules' one hour, a plugin
+        # that scans every six hours never met its own alert and raised a new one,
+        # with its notification, at every scan of a condition that lasted (E402).
+        from datetime import UTC, datetime
 
         from sqlalchemy import func, update
         from sqlalchemy import select as _select
 
+        from app.services.alert_rules import _fired_owed, lasting_suppression
+
         # Still under the lock taken above (R1).
         try:
-            cutoff = datetime.now(UTC) - timedelta(seconds=_PLUGIN_ALERT_DEDUPE_WINDOW_SECONDS)
             existing = (
                 await self._db.execute(
                     _select(Alert)
@@ -1120,7 +1184,6 @@ class AlertSDK(_SessionBound, _PermissionMixin):
                         Alert.rule_id == rule_id,
                         Alert.fingerprint == fingerprint,
                         Alert.status.in_(["firing", "acknowledged"]),
-                        Alert.fired_at >= cutoff,
                     )
                     .order_by(Alert.fired_at.desc())
                     .limit(1)
@@ -1158,6 +1221,10 @@ class AlertSDK(_SessionBound, _PermissionMixin):
                     "deduplicated": True,
                 }
 
+            # The last one resolved by itself while an operator had it suppressed: this
+            # one is quiet for the rest of that time, and the sweep announces it once
+            # it is over (E128).
+            silenced = await lasting_suppression(self._db, rule_id, fingerprint)
             alert = Alert(
                 organization_id=self._org_id,
                 rule_id=rule_id,
@@ -1170,6 +1237,8 @@ class AlertSDK(_SessionBound, _PermissionMixin):
                 # Every other writer names itself (alert_engine, automation, tunnel_health);
                 # a plugin alert reached the API and webhooks with no source at all.
                 source=f"plugin:{self._plugin_id}"[:100],
+                **silenced,
+                **({"extra_metadata": _fired_owed(rule)} if silenced else {}),
             )
             self._db.add(alert)
             await _persist(self._db)
@@ -1191,8 +1260,9 @@ class AlertSDK(_SessionBound, _PermissionMixin):
         # to ``alert.fired``, which only ``AlertRuleService`` published, so the
         # one plugin whose entire job is forwarding alerts could not forward an
         # alert raised by another plugin.
-        await self._notify(alert, rule)
-        await self._publish_fired(alert, rule)
+        if not silenced:
+            await self._notify(alert, rule)
+            await self._publish_fired(alert, rule)
 
         return {
             "id": str(alert.id),
@@ -1221,14 +1291,19 @@ class AlertSDK(_SessionBound, _PermissionMixin):
         if not channels:
             return
         try:
-            from app.services.notification_helpers import dispatch_notifications
+            from app.services.notification_helpers import SeveralSites, dispatch_notifications
 
+            # An alert of no site is on the Alerts page of those who see every site.
+            unlimited = SeveralSites(frozenset(), alert.title, alert.message)
             await dispatch_notifications(
                 db=self._db,
                 channels_config=channels,
                 title=alert.title,
                 body=alert.message,
                 organization_id=self._org_id,
+                site_id=alert.site_id,
+                severity=alert.severity,
+                several_sites=None if alert.site_id else unlimited,
             )
             await _persist(self._db)
         except Exception:
@@ -1272,6 +1347,10 @@ class AlertSDK(_SessionBound, _PermissionMixin):
         except Exception:
             logger.exception("Plugin %s: alert.fired publish failed", self._plugin_id)
 
+    def _rule_names(self) -> builtins.list[str]:
+        """The names of this plugin's own rule: today's, and the one before it."""
+        return [f"Plugin alerts: {self._plugin_id}", f"__plugin_alerts_{self._plugin_id}"]
+
     async def _get_or_create_plugin_rule(self) -> Any:
         """The operator-editable AlertRule that owns this plugin's alerts.
 
@@ -1290,8 +1369,7 @@ class AlertSDK(_SessionBound, _PermissionMixin):
 
         from app.models.alert_rules import AlertRule
 
-        legacy_name = f"__plugin_alerts_{self._plugin_id}"
-        rule_name = f"Plugin alerts: {self._plugin_id}"
+        rule_name, legacy_name = self._rule_names()
 
         result = await self._db.execute(
             select(AlertRule).where(

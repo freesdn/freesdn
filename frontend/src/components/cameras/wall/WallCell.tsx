@@ -5,7 +5,7 @@
  *
  * Renders either:
  *  - Snapshot thumbnail (default, adaptive refresh via engine)
- *  - MJPEG sub-stream (when in focus/enlarged mode OR live stream mode)
+ *  - Live stream (in live stream mode)
  *  - Video replay (when instant replay is active)
  *  - Empty placeholder (no camera assigned)
  *
@@ -38,22 +38,9 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { MseLivePlayer } from '../MseLivePlayer';
+import { cameraEventLabel } from '../cameraEventTypes';
 import type { WallCamera, CellHighlight, CellReplay } from './types';
 import { useCanvasStream } from './useCanvasStream';
-
-// ---------------------------------------------------------------------------
-// Event type labels for highlight badge
-// ---------------------------------------------------------------------------
-
-const EVENT_LABEL_KEYS: Record<string, string> = {
-  motion: 'motion',
-  line_cross: 'lineCross',
-  intrusion: 'intrusion',
-  tamper: 'tamper',
-  video_loss: 'videoLoss',
-  face_detect: 'face',
-  audio_detect: 'audio',
-};
 
 // ---------------------------------------------------------------------------
 // Props
@@ -70,9 +57,7 @@ interface WallCellProps {
   snapshotError: boolean;
   /** Cell index in the grid */
   index: number;
-  /** Whether this cell is in focused (enlarged) mode */
-  focused: boolean;
-  /** Stream quality for MJPEG when focused or live mode */
+  /** Stream quality in live mode */
   streamQuality: 'sub' | 'main';
   /** Stream mode: 'snapshot' or 'live' */
   streamMode: 'snapshot' | 'live';
@@ -104,6 +89,8 @@ interface WallCellProps {
   staggerMs?: number;
   /** Whether this cell is within the progressive live loading budget */
   withinLiveBudget?: boolean;
+  /** Set on a tile that gets no live stream because this many play already; its snapshots are paused too */
+  liveLimit?: number;
 }
 
 export const WallCell = memo(function WallCell({
@@ -112,7 +99,6 @@ export const WallCell = memo(function WallCell({
   snapshotLoading,
   snapshotError,
   index,
-  focused,
   streamQuality,
   streamMode,
   showLabel,
@@ -129,6 +115,7 @@ export const WallCell = memo(function WallCell({
   targetFps = 10,
   staggerMs = 0,
   withinLiveBudget = true,
+  liveLimit,
 }: WallCellProps) {
   const { t } = useTranslation('common');
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -138,8 +125,8 @@ export const WallCell = memo(function WallCell({
   const [contextMenuPos, setContextMenuPos] = useState({ x: 0, y: 0 });
   const contextMenuRef = useRef<HTMLDivElement>(null);
 
-  // Should this cell show a live stream? (focused OR live-mode AND within budget)
-  const shouldShowLive = !!(focused || (streamMode === 'live' && withinLiveBudget)) && !!isOnline && !replay;
+  // Should this cell show a live stream? (live mode AND within budget)
+  const shouldShowLive = streamMode === 'live' && withinLiveBudget && !!isOnline && !replay;
 
   // Preferred live transport = MSE (true video, go2rtc). On failure we fall back
   // to the canvas-MJPEG engine, then to snapshots. Reset when the camera changes.
@@ -304,7 +291,7 @@ export const WallCell = memo(function WallCell({
     );
   }
 
-  // ── Active cell: focused/live = MJPEG, else = snapshot, or replay mode ──
+  // ── Active cell: live = MSE or MJPEG, else = snapshot, or replay mode ──
   return (
     <div
       className={cn(
@@ -403,6 +390,13 @@ export const WallCell = memo(function WallCell({
             )}
           </>
         )
+      ) : liveLimit !== undefined ? (
+        /* No stream, and no snapshots in live mode: say so, not a spinner or an old picture */
+        <div className="w-full h-full flex items-center justify-center bg-muted/50 px-1" title={t('WallCell.status.liveLimitHint', { count: liveLimit })}>
+          <span className={cn('text-center text-muted-foreground', compact ? 'text-[10px] leading-tight' : 'text-xs')}>
+            {t('WallCell.status.liveLimit', { count: liveLimit })}
+          </span>
+        </div>
       ) : (
         /* Snapshot thumbnail with adaptive refresh */
         <>
@@ -440,12 +434,12 @@ export const WallCell = memo(function WallCell({
       {/* Event highlight badge */}
       {highlighted && !replay && (
         <div className="absolute top-1 left-1/2 -translate-x-1/2 z-30 bg-destructive/90 text-white text-[9px] font-bold px-2 py-0.5 rounded-full">
-          {EVENT_LABEL_KEYS[highlighted.type] ? t(`WallCell.eventLabels.${EVENT_LABEL_KEYS[highlighted.type]}`) : highlighted.type}
+          {cameraEventLabel(t, highlighted.type)}
         </div>
       )}
 
       {/* Live mode indicator with FPS + health */}
-      {shouldShowLive && !focused && !replay && (
+      {shouldShowLive && !replay && (
         <div className={cn(
           'absolute z-10 flex items-center gap-0.5 font-bold rounded',
           reconnecting
@@ -505,7 +499,7 @@ export const WallCell = memo(function WallCell({
           title={camera.name}
         >
           <div className="absolute top-1 right-1 flex gap-1">
-            {!focused && isOnline && (
+            {isOnline && (
               <button
                 onClick={handleFocus}
                 className={cn(

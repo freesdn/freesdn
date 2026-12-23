@@ -15,6 +15,7 @@ import { AxiosError } from 'axios';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ToastProvider } from '@/components/ui/toast';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { CameraLiveViewModal } from '../CameraLiveViewModal';
@@ -28,7 +29,7 @@ const oldAdapter = api.defaults.adapter;
 
 function renderWithClient(node: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><ToastProvider>{node}</ToastProvider></QueryClientProvider>);
 }
 
 beforeEach(() => {

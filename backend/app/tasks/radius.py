@@ -39,7 +39,8 @@ _clock = time.monotonic  # the tests replace it, not the event loop's clock
 
 
 def _controllers_with_pushed_configs() -> Any:
-    """The ids of controllers with at least one live, pushed 802.1X config.
+    """The ids of controllers with at least one live, pushed 802.1X config, minus the
+    deleted ones and those of a deleted site.
 
     ``select(distinct(col))`` is a column-level unary DISTINCT outside an
     aggregate, which SQLAlchemy warns about on every run (the workers logged
@@ -48,13 +49,18 @@ def _controllers_with_pushed_configs() -> Any:
     """
     from sqlalchemy import select
 
+    from app.models.core import Controller
     from app.models.radius import Dot1xPortConfig
+    from app.modules.poll_gate import site_not_deleted
 
     return (
         select(Dot1xPortConfig.controller_id)
+        .join(Controller, Dot1xPortConfig.controller_id == Controller.id)
         .where(
             Dot1xPortConfig.push_status == "pushed",
             Dot1xPortConfig.deleted_at.is_(None),
+            Controller.deleted_at.is_(None),
+            site_not_deleted(Controller.site_id),
         )
         .distinct()
     )

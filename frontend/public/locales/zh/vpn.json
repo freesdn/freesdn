@@ -52,6 +52,7 @@
       "controlServerInvalid": "请输入带主机名的 http:// 或 https:// 地址，不含登录信息、查询或片段，例如 https://headscale.example.com"
     },
     "authKeyForm": {
+      "offKeepsNote": "“通告为出口节点”和“盾牌防护”：关闭表示保留此节点当前的设置。登录后，您可以在“配置”中将其关闭。",
       "authKeyLabel": "身份验证密钥",
       "authKeyHelpPrefix": "从以下位置生成身份验证密钥：",
       "authKeyHelpSuffix": "。使用可重用或一次性密钥。",
@@ -95,10 +96,23 @@
       "autoUpdateNote": "授权后，状态将自动更新。"
     },
     "configure": {
+      "onlyChangesNote": "FreeSDN 只能读取主机名以及此节点是否为出口节点。只会发送您在此处更改的内容。",
+      "exitNodeOn": "此节点当前是出口节点。",
+      "exitNodeOff": "此节点当前不是出口节点。",
+      "exitNodeUnknown": "FreeSDN 无法读取此节点是否为出口节点。",
       "title": "配置",
       "description": "无需重新进行身份验证即可修改 Tailscale 代理设置。",
       "applying": "正在应用…",
-      "apply": "应用配置"
+      "apply": "应用配置",
+      "noChange": "不更改",
+      "turnOn": "开启",
+      "turnOff": "关闭",
+      "setRoutes": "设置路由",
+      "stopRoutes": "停止通告路由",
+      "routesToAdvertise": "要通告的路由",
+      "setRoutesHelp": "这些路由将替换此节点当前通告的路由。",
+      "unknownNote": "FreeSDN 无法读取此节点的当前设置。只会发送您在此处更改的内容。",
+      "exitNodeOffNote": "无法在此处关闭：请在运行 Tailscale 的位置执行 \"tailscale set --advertise-exit-node=false\"。"
     },
     "authenticate": {
       "title": "验证 Tailscale",
@@ -146,6 +160,8 @@
       "logout": "登出"
     },
     "confirm": {
+      "exitNodeOff": "停止作为出口节点？",
+      "exitNodeOffBody": "其他设备可能通过此节点发送其互联网流量。它们会立即失去这条路径。",
       "disconnect": "断开与 Tailscale 网络的连接？",
       "logout": "登出将取消此节点在您 tailnet 中的授权。是否继续？",
       "disconnectBody": "此节点将离开 tailnet，直到您重新连接。它仍保持授权，因此重新连接无需再次登录。如果您通过 Tailscale 访问 FreeSDN，该连接将会断开。",
@@ -187,6 +203,10 @@
       "reconnectFailed": "重新连接失败",
       "loggedOut": "已登出",
       "logoutFailed": "登出失败"
+    },
+    "forbidden": {
+      "title": "无权访问 Tailscale 设置",
+      "description": "设置 Tailscale 需要更改 VPN 设置的权限。请联系管理员。"
     }
   },
   "VPNPage": {
@@ -221,7 +241,8 @@
       "noData": "此时间范围内无健康检查数据",
       "healthy": "健康",
       "unhealthy": "不健康",
-      "latency": "延迟："
+      "latency": "延迟：",
+      "cut": "仅显示最近 {{shown}} 次检查，最早到 {{date}}。上方的可用率只涵盖这些检查。"
     },
     "connectionCard": {
       "endpoint": "端点：",
@@ -237,7 +258,8 @@
       "deleteAria": "删除连接",
       "hideHealth": "隐藏健康历史",
       "showHealth": "显示健康历史",
-      "disconnectBody": "这会立即在 FreeSDN 服务器上关闭此隧道。通过它访问的站点和设备将停止响应，直到你重新连接。如果你是通过此隧道访问 FreeSDN 本身，你将失去访问权限。"
+      "disconnectBody": "这会立即在 FreeSDN 服务器上关闭此隧道。通过它访问的站点和设备将停止响应，直到您重新连接。如果您是通过此隧道访问 FreeSDN 本身，您将失去访问权限。",
+      "recordOnly": "FreeSDN 无法连接此类型。该条目仅作记录。"
     },
     "connectionForm": {
       "updatedToast": "连接已更新",
@@ -272,7 +294,11 @@
       "setupKeyPlaceholder": "来自 NetBird 控制台的设置密钥",
       "managementUrl": "管理 URL",
       "updateConnection": "更新连接",
-      "createConnection": "创建连接"
+      "createConnection": "创建连接",
+      "recordOnly": "FreeSDN 无法连接此类型。该条目仅作为记录保存。",
+      "providerFixed": "已有连接的提供商无法更改。",
+      "configKeepHelp": "已保存的配置不会显示。留空可保留它，粘贴完整配置可替换它。",
+      "setupKeyKeepHelp": "已保存的密钥不会显示。留空可保留它。"
     },
     "deleteDialog": {
       "deletedToast": "连接已删除",
@@ -289,7 +315,8 @@
       "os": "操作系统",
       "relay": "中继",
       "advertisedRoutes": "通告的路由：",
-      "tags": "标签："
+      "tags": "标签：",
+      "tailscaleIpv6": "Tailscale IPv6"
     },
     "netbirdPeer": {
       "ipAddress": "IP 地址",
@@ -319,7 +346,11 @@
       "remoteSubnetsHelp": "可通过此 VPN 连接访问的子网列表，以逗号分隔。",
       "healthCheckIp": "健康检查 IP",
       "healthCheckIpHelp": "用于 VPN 健康监测的 ping 目标 IP 地址。",
-      "saveConfiguration": "保存配置"
+      "saveConfiguration": "保存配置",
+      "wireguardInterfacePlaceholder": "例如：wg0",
+      "networkGroupPlaceholder": "例如：office-network",
+      "remoteSubnetsPlaceholder": "例如：192.168.1.0/24, 10.0.0.0/8",
+      "healthCheckIpPlaceholder": "例如：192.168.1.1"
     },
     "templateDialog": {
       "createdToast": "模板已创建",
@@ -345,7 +376,6 @@
       "unreachable": "不可达",
       "operationFailed": "操作失败",
       "success": "成功",
-      "notice": "提示",
       "actionFailed": "操作失败",
       "tunnelAction": "隧道操作",
       "tunnelRemoved": "隧道已移除",
@@ -462,13 +492,13 @@
       "certificates": "证书"
     },
     "overlayDiscovery": {
-      "heading": "在你的网格中发现",
+      "heading": "在您的网格中发现",
       "subtitle": "在已连接的覆盖网络（Tailscale / NetBird）上发现的设备。采纳以进行管理，或忽略它。",
       "refresh": "刷新",
       "loadError": "加载覆盖网络发现失败。",
       "emptyTitle": "未发现设备",
-      "emptyOffBody": "未连接覆盖网络。启用 VPN 提供商（Tailscale 或 NetBird），以便 FreeSDN 查看你网格中的设备。",
-      "emptyOnBody": "尚未在你的网格中发现其他设备。新的对等节点将自动显示在此处。",
+      "emptyOffBody": "未连接覆盖网络。启用 VPN 提供商（Tailscale 或 NetBird），以便 FreeSDN 查看您网格中的设备。",
+      "emptyOnBody": "尚未在您的网格中发现其他设备。新的对等节点将自动显示在此处。",
       "noSiteTitle": "请先选择站点",
       "noSiteBody": "在采纳已发现的设备之前，请在顶部栏中选择一个站点。",
       "ignoredTitle": "已忽略设备"
@@ -495,13 +525,14 @@
     },
     "eventsTab": {
       "heading": "VPN 事件",
-      "subtitle": "所有 VPN 连接和隧道的实时事件日志。",
+      "subtitle": "过去 24 小时的 VPN 连接和隧道事件，最新的在前，最多 100 条。",
       "severityLabel": "严重程度：",
       "loadError": "加载 VPN 事件失败。",
       "searchPlaceholder": "搜索事件…",
       "emptyTitle": "暂无 VPN 事件",
-      "emptyDescription": "未记录任何事件。VPN 连接状态变化时将显示事件。",
-      "emptyDescriptionFiltered": "未记录严重程度为“{{severity}}”的事件。VPN 连接状态变化时将显示事件。"
+      "emptyDescription": "过去 24 小时内没有事件。VPN 连接状态变化时将显示事件。",
+      "emptyDescriptionFiltered": "过去 24 小时内没有严重程度为“{{severity}}”的事件。VPN 连接状态变化时将显示事件。",
+      "siteOnly": "选择站点后，不属于任何站点的事件不会显示。"
     },
     "severity": {
       "all": "全部",
@@ -521,7 +552,7 @@
       "avgLatency": "平均延迟",
       "avgLatencyDesc": "跨所有连接",
       "connections": "连接",
-      "connectionsDesc": "跟踪的活动连接",
+      "connectionsDesc": "所有已配置的连接",
       "connectionsByProvider": "按提供商分类的连接",
       "connectionCount": "{{count}} 个连接",
       "rx": "RX：{{value}}",
@@ -538,10 +569,9 @@
       "created": "创建于 {{date}}",
       "subnetCount": "{{count}} 个子网",
       "noTemplates": "尚无隧道模板。创建一个模板以开始。",
-      "activeTunnels": "活动隧道",
       "enable": "启用",
       "disable": "禁用",
-      "disableConfirm": "将此隧道标记为禁用？FreeSDN 将停止对其进行健康检查。网关仍保留其配置，因此在你拆除隧道之前流量会继续传输。",
+      "disableConfirm": "将此隧道标记为禁用？FreeSDN 将停止对其进行健康检查。网关仍保留其配置，因此在您拆除隧道之前流量会继续传输。",
       "teardownConfirm": "拆除 {{siteA}} 与 {{siteB}} 之间的隧道？",
       "siteA": "站点 A",
       "siteB": "站点 B",
@@ -549,13 +579,14 @@
       "provisioned": "配置于 {{date}}",
       "lastCheck": "上次检查 {{date}}",
       "emptyTitle": "暂无站点到站点隧道",
-      "emptyDescription": "请先创建隧道模板，然后在站点之间配置隧道。",
+      "emptyDescription": "此页面用于创建模板。两个站点之间的隧道通过 API 创建，之后在此管理。",
       "disableTitle": "禁用 {{siteA}} 与 {{siteB}} 之间的隧道？",
-      "disableBody": "FreeSDN 将停止对其进行健康检查。网关仍保留其配置，因此在你拆除隧道之前流量会继续传输。",
+      "disableBody": "FreeSDN 将停止对其进行健康检查。网关仍保留其配置，因此在您拆除隧道之前流量会继续传输。",
       "disableAction": "禁用隧道",
-      "teardownBody": "FreeSDN 会立即要求两端网关删除此隧道的配置，然后删除该隧道。如果某个网关无法删除配置，隧道仍会在这里被删除，而配置会保留在该网关上，因此请在之后检查两端网关。",
+      "teardownBody": "FreeSDN 会要求两端网关删除此隧道的配置，然后删除该隧道。如果某个网关没有删除配置，FreeSDN 会保留该隧道并说明原因。",
       "teardownAction": "拆除隧道",
-      "healthNotChecked": "未检查健康状态：FreeSDN 无法判断此隧道是否在传输流量。"
+      "healthNotChecked": "未检查健康状态：FreeSDN 无法判断此隧道是否在传输流量。",
+      "tunnels": "隧道"
     },
     "conflictsTab": {
       "loadError": "加载路由冲突数据失败。",
@@ -568,15 +599,20 @@
       "colSourceB": "来源 B",
       "colSeverity": "严重程度",
       "colOverlapType": "重叠类型",
-      "itemName": "路由冲突"
+      "itemName": "路由冲突",
+      "overlap": {
+        "exact": "相同子网",
+        "subset": "A 包含在 B 内",
+        "superset": "A 包含 B"
+      }
     },
     "certsTab": {
       "loadError": "加载证书数据失败。",
       "heading": "证书到期跟踪",
       "scanning": "扫描中…",
       "scanCertificates": "扫描证书",
-      "emptyTitle": "未找到证书",
-      "emptyDescription": "运行证书扫描以发现并跟踪 VPN 证书的到期日期。",
+      "emptyTitle": "未来 90 天内没有已知证书到期",
+      "emptyDescription": "运行证书扫描，查找 FreeSDN 尚未知晓的 VPN 证书。",
       "colSite": "站点",
       "colVpnType": "VPN 类型",
       "colSubject": "主题",
@@ -596,6 +632,14 @@
       "idle": "空闲",
       "pending": "待处理",
       "provisioning": "配置中",
+      "disabled": "已禁用",
+      "not_configured": "未连接"
+    },
+    "tunnelStatus": {
+      "pending": "待处理",
+      "provisioning": "配置中",
+      "active": "活动",
+      "error": "错误",
       "disabled": "已禁用"
     }
   },
@@ -610,7 +654,7 @@
     },
     "empty": {
       "title": "未配置 S2S 隧道",
-      "description": "创建隧道模板并配置站点到站点隧道，即可在此查看网络拓扑。"
+      "description": "站点之间的隧道创建后会绘制在此处。隧道通过 API 创建。"
     },
     "summary": {
       "siteCount": {

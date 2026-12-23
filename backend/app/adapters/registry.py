@@ -13,6 +13,7 @@ from typing import Any
 from app.adapters.base import AdapterManifest, BaseAdapter
 from app.adapters.capabilities import Capability
 from app.adapters.exceptions import AdapterNotFoundError
+from app.core.device_address import address_for_adapter
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,8 @@ class AdapterRegistry:
             Configured adapter instance
         """
         adapter_class = self.get(adapter_id)
+        # A host stored with its scheme or port ("https://10.0.0.5") is taken apart.
+        host, kwargs = address_for_adapter(adapter_id, host, kwargs)
         return adapter_class(host, username, password, **kwargs)
 
     def list_adapters(self) -> list[str]:

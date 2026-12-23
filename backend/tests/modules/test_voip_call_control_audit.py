@@ -114,6 +114,76 @@ async def test_transfer_is_audited(service: VoIPService) -> None:
     assert call["extra_metadata"]["destination"] == "2002"
 
 
+@pytest.mark.parametrize(
+    ("action", "body"),
+    [
+        ("originate", {"extension": "1001", "destination": "5551234"}),
+        ("hangup", {"channel": "PJSIP/1001-00000001"}),
+        ("transfer", {"channel": "PJSIP/1001-00000001", "destination": "2002"}),
+    ],
+)
+async def test_the_stored_record_says_who_and_from_where(
+    db_session: Any, monkeypatch: pytest.MonkeyPatch, action: str, body: dict[str, str]
+) -> None:
+    """E655: the record of a call placed, ended or moved named no user and no address.
+    Through the real sign-in and route, as the row is stored."""
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import select
+
+    from app.adapters import apply_context
+    from app.core.middleware import setup_middleware
+    from app.db.session import get_session
+    from app.models.core import Site
+    from app.models.security_audit import AuditLogRecord
+    from app.modules.voip.api import pbx_router
+    from app.modules.voip.models import PBX
+    from tests.account_helpers import account, fresh_address, organization, signed_in, use_session
+
+    monkeypatch.setattr(apply_context, "refuse_live_action_now", AsyncMock())
+    monkeypatch.setattr(VoIPService, "_adapter_from_pbx", lambda _self, _pbx: _Adapter())
+    org = await organization(db_session)
+    site = Site(id=uuid4(), name="PBX site", slug=uuid4().hex, organization_id=org.id)
+    db_session.add(site)
+    await db_session.flush()
+    pbx = PBX(
+        id=uuid4(), site_id=site.id, name="main-pbx", pbx_type="freepbx", ip_address="192.0.2.30"
+    )
+    db_session.add(pbx)
+    user = await account(db_session, org, "org_admin")
+    use_session(db_session, monkeypatch)
+    async with signed_in(user) as client:
+        token = client.headers["Authorization"]
+
+    # The application mounts a module's routes when it starts, which no test does.
+    app = FastAPI()
+    app.include_router(pbx_router)
+    setup_middleware(app, enable_rate_limiting=False)
+
+    async def _session() -> Any:
+        yield db_session
+
+    app.dependency_overrides[get_session] = _session
+    address = fresh_address()
+    transport = ASGITransport(app=app, client=(address, 41000))
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        answer = await client.post(
+            f"/pbx/{pbx.id}/call/{action}",
+            json=body,
+            headers={"Authorization": token, "X-Forwarded-For": "203.0.113.9"},
+        )
+    assert answer.status_code == 200, answer.text
+    row = (
+        await db_session.scalars(
+            select(AuditLogRecord).where(AuditLogRecord.resource_id == str(pbx.id))
+        )
+    ).one()
+    assert row.action == f"call_{action}"
+    assert (row.actor_id, row.actor_email) == (str(user.id), user.email)
+    assert row.ip_address == address
+    assert row.request_path == f"/pbx/{pbx.id}/call/{action}"
+
+
 # A Local channel is a pair of halves named ";1" and ";2" (ring group and queue legs);
 # the check took "Local/" and then refused every real Local channel for the ";".
 LOCAL_HALF = "Local/7990@from-internal-0000000a;2"

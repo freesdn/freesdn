@@ -101,5 +101,6 @@ it('does not download after navigation to another gateway', async () => {
 });
 it('does not request configuration when the page is opened', async () => { await show(); expect(state.download).not.toHaveBeenCalled(); });
 it('preserves the existing sync control without starting an export', async () => {
+  identity('super_admin', ['controller:write', 'firewall.manage_rules']); // a sync asks for its own permission
   await show(); fireEvent.click(screen.getByRole('button', { name: 'Sync' })); await waitFor(() => expect(state.sync).toHaveBeenCalled()); expect(state.download).not.toHaveBeenCalled();
 });

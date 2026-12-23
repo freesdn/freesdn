@@ -22,7 +22,8 @@
     "actions": {
       "syncNow": "立即同步",
       "testConnection": "测试连接",
-      "openWebUi": "打开控制器的网页界面"
+      "openWebUi": "打开控制器的网页界面",
+      "openUnifiPage": "打开 UniFi 页面"
     },
     "test": {
       "successful": "连接成功",
@@ -60,13 +61,14 @@
       "memory": "内存",
       "disk": "磁盘",
       "uptime": "运行时间",
-      "unavailable": "此控制器版本无法提供运行状况指标。"
+      "unavailable": "此控制器版本无法提供运行状况指标。",
+      "loadError": "无法读取控制器的运行状况。"
     },
     "breakdown": {
       "title": "设备明细",
       "total": "总计",
       "online": "在线",
-      "offline": "离线",
+      "notOnline": "不在线",
       "switches": "{{count}} 台交换机",
       "accessPoints": "{{count}} 个 AP",
       "gateways": "{{count}} 个网关",
@@ -114,6 +116,7 @@
       "title": "固件状态",
       "description": "所有受管设备的固件版本和升级状态",
       "upToDateCount": "{{count}} 台已是最新",
+      "unknownCount": "{{count}} 台尚未与更新版本比较",
       "needsUpgradeOne": "{{count}} 台需要升级",
       "needsUpgradeOther": "{{count}} 台需要升级",
       "empty": "无可用的固件数据。运行同步以收集固件信息。",
@@ -145,6 +148,18 @@
       "updated": "更新时间"
     },
     "siteMappings": {
+      "edit": "编辑映射",
+      "none": "尚未映射任何站点。",
+      "unread": "无法读取映射。",
+      "adminOnly": "只有组织管理员可以更改映射。",
+      "editTitle": "编辑站点映射",
+      "editDescription": "请为控制器上的每个站点选择 FreeSDN 站点。FreeSDN 据此将更改发送到正确的站点。此设置仅保存在 FreeSDN 中。",
+      "notMapped": "未映射",
+      "notListed": "控制器未列出此站点。",
+      "unknownSite": "未知站点（{{id}}）",
+      "noSites": "控制器未列出任何站点。",
+      "savedTitle": "站点映射已保存",
+      "savedBody": "FreeSDN 将在下一次更改时使用它。未向控制器发送任何内容。",
       "title": "站点映射",
       "description": "将控制器站点映射到 FreeSDN 站点"
     },
@@ -163,7 +178,7 @@
   "ControllersPage": {
     "header": {
       "title": "控制器",
-      "description": "管理 SDN 控制器和网关（Omada、UniFi、OPNsense、pfSense、MikroTik、OpenWrt）。摄像头、PBX 或虚拟机管理程序请使用各自的专用页面。"
+      "description": "管理 SDN 控制器和网关（Omada、UniFi、OPNsense、pfSense、MikroTik、OpenWrt）。摄像头、PBX 或虚拟化平台请使用各自的专用页面。"
     },
     "error": {
       "loadFailed": "加载控制器失败"
@@ -228,11 +243,17 @@
       "allStatuses": "所有状态",
       "clearFilters": "清除筛选"
     },
+    "onlineSplit": "{{online}} 台在线，{{notOnline}} 台不在线",
     "bulkActions": {
       "syncAll": "全部同步",
       "delete": "删除"
     },
+    "bulkDeleteDialog": {
+      "title": "删除 {{count}} 个控制器？",
+      "body": "FreeSDN 将停止管理所选控制器，并从 FreeSDN 中移除它们管理的所有设备。控制器本身不会有任何更改。此操作无法撤销。"
+    },
     "toast": {
+      "bulkSyncLeftOut": "因已停用而跳过：{{skipped}}。",
       "syncStarted": {
         "title": "同步已开始",
         "description": "已启动控制器同步。"
@@ -259,12 +280,17 @@
         "description": "已为 {{count}} 个控制器启动同步。"
       },
       "bulkSyncFailed": {
-        "title": "批量同步失败",
-        "description": "部分控制器同步失败。"
+        "title": "批量同步失败"
+      },
+      "bulkSyncPartial": {
+        "title": "批量同步仅部分启动",
+        "description": "已启动：{{succeeded}}。未启动：{{failed}}。"
       },
       "bulkDelete": {
-        "title": "批量删除",
-        "description": "为安全起见，请逐个删除控制器。"
+        "failedTitle": "未删除任何控制器",
+        "partialTitle": "部分控制器未删除",
+        "counts": "已删除：{{succeeded}}。未删除：{{failed}}。",
+        "done": "已删除 {{count}} 个控制器"
       },
       "controllerDeleted": {
         "title": "控制器已删除",

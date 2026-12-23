@@ -18,6 +18,7 @@ REST API for data import/export operations:
 """
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -43,7 +44,11 @@ from app.schemas.import_export import (
     ImportJobResponse,
     ImportValidationResult,
 )
-from app.services.import_export import DATA_DIR, DataImportExportService
+from app.services.import_export import (
+    DATA_DIR,
+    DataImportExportService,
+    exported_file_is_limited,
+)
 
 router = APIRouter()
 
@@ -87,6 +92,8 @@ def _export_visible_to(user: User, job: Any) -> bool:
         EVERY targeted site is within the user's grant.
       * site-limited user, job has EMPTY ``site_ids`` → org-wide export (data
         across all sites); NOT visible — it would leak sibling-site data.
+      * site-limited user, a file made before an export with ``site_ids`` was
+        limited to them → NOT visible: it holds the whole organization.
     """
     if not getattr(user, "is_site_limited", False):
         return True
@@ -102,7 +109,7 @@ def _export_visible_to(user: User, job: Any) -> bool:
             return False
         if not user.can_access_site(site_uuid):
             return False
-    return True
+    return exported_file_is_limited(job)
 
 
 # =============================================================================
@@ -188,6 +195,20 @@ async def get_job_summary(
     return DataJobSummary(**data)
 
 
+async def _close_unqueued(session: AsyncSession, job: Any, nothing: str) -> None:
+    """End a job the broker did not take, with the reason: it read "pending" for good, and
+    no worker was ever told about it (E536)."""
+    from app.models.import_export import JobStatus
+
+    job.status = JobStatus.FAILED
+    job.error_message = (
+        f"It could not be queued: the task queue did not answer. Nothing was {nothing}; "
+        "start it again"
+    )
+    job.completed_at = datetime.now(UTC)
+    await session.commit()
+
+
 # =============================================================================
 # Exports
 # =============================================================================
@@ -233,6 +254,7 @@ async def create_export(
         # Broker unavailable / disconnected: the job row is committed but could
         # not be queued. Surface 503 so the client knows the export won't run
         # instead of leaking a kombu OperationalError as a generic 500.
+        await _close_unqueued(session, job, "exported")
         raise HTTPException(
             status_code=503, detail="Export service temporarily unavailable"
         ) from exc
@@ -454,6 +476,7 @@ async def create_import(
         # Broker unavailable / disconnected: the job row is committed but could
         # not be queued. Surface 503 so the client knows the import won't run
         # instead of leaking a kombu OperationalError as a generic 500.
+        await _close_unqueued(session, job, "imported")
         raise HTTPException(
             status_code=503, detail="Import service temporarily unavailable"
         ) from exc
@@ -518,6 +541,8 @@ async def rollback_import(
         raise HTTPException(status_code=404, detail="Import job not found")
 
     result = await Svc.rollback_import(session, job_id)
+    if "conflict" in result:
+        raise HTTPException(status_code=409, detail=result["conflict"])
     if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
     await session.commit()

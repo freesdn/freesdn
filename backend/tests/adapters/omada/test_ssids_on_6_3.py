@@ -40,8 +40,9 @@ class FakeSsidController(FakeLanController):
         self.drops_vlan = False
 
     def route(self, path: str, params: httpx.QueryParams) -> httpx.Response:
-        if path == WLANS:
-            return _ok(_page([{"id": GROUP, "name": "Default", "primary": True}], params))
+        if path == WLANS:  # in one piece: no row count and no page number (recorded)
+            groups = [{"id": GROUP, "name": "Default", "primary": True}]
+            return _ok({"data": groups, "maxSsids2G": 16, "maxSsids5G": 16})
         if path == SSIDS:
             return _ok(_page([copy.deepcopy(s) for s in self.ssids.values()], params))
         return super().route(path, params)
@@ -55,9 +56,10 @@ class FakeSsidController(FakeLanController):
         if self.drops_vlan:
             row["vlanEnable"], row["vlanSetting"] = False, {"mode": 0, "customConfig": {}}
         elif setting.get("mode") == 1:
-            vlan = setting["customConfig"]["vlanId"]
-            setting["customConfig"]["vlanPoolIds"] = str(vlan)
-            setting["currentVlanIds"] = str(vlan)
+            # The text is what is in force; it follows the number only when it is not sent.
+            custom = setting["customConfig"]
+            custom.setdefault("vlanPoolIds", str(custom.get("vlanId")))
+            setting["currentVlanIds"] = custom["vlanPoolIds"]
 
     def write(self, method: str, path: str, body: Any) -> httpx.Response:
         if not path.startswith(SSIDS):

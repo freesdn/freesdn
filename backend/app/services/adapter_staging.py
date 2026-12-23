@@ -5,8 +5,8 @@ FreeSDN — Adapter staging service
 ==================================
 
 Implements the read-only / preview pattern that gates writes to managed
-controllers. When ``settings.ADAPTER_READ_ONLY`` (or the legacy
-``settings.OMADA_READ_ONLY``) is True, every UI-authored mutation
+controllers. While read-only mode is on (the switch in Settings, or
+``ADAPTER_READ_ONLY=true`` in the environment), every UI-authored mutation
 becomes a row in ``core.adapter_pending_changes`` and the live device
 is left untouched. Operators review the pending queue and explicitly
 opt in to apply each change in a non-prod environment.
@@ -52,7 +52,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, is_dataclass
@@ -68,8 +68,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 
 from app.adapters.exceptions import (
     AdapterOutcomeUnknownError,
+    AdapterPartlyDoneError,
     AdapterRefusedError,
     mark_outcome_unknown,
+    outcome_is_known,
 )
 from app.core.adapter_result import adapter_result_field
 from app.core.site_access import (
@@ -78,7 +80,9 @@ from app.core.site_access import (
     current_user_var,
     site_scope_filter,
 )
-from app.core.url_secrets import reply_text
+from app.core.tls_errors import failure_name
+from app.core.transaction_keepalive import kept_with
+from app.core.url_secrets import JudgedText, reply_text
 from app.models.staging import AdapterChangeGroup, AdapterPendingChange
 
 _log = logging.getLogger(__name__)
@@ -233,6 +237,15 @@ def storable_text(text: str) -> str:
     return _UNSTORABLE.sub("\ufffd", text)
 
 
+def _failure_reason(why: BaseException | str) -> str:
+    """Why a change failed, as its row keeps it and its event says it: hidden whole when
+    it may hold a credential (a device's refusal is its own text), then cut, then without
+    what PostgreSQL refuses. A text judged part by part is kept whole: it is FreeSDN's own
+    list of what to set by hand (E587)."""
+    said = reply_text(why)
+    return storable_text(said if isinstance(said, JudgedText) else said[:1000])
+
+
 def _storable(value: Any) -> Any:
     """A JSON value PostgreSQL's JSONB takes: every string and key through
     :func:`storable_text`, and a number that is not finite (JSON has none; Python's
@@ -337,6 +350,50 @@ STAGED_OPERATIONS: tuple[str, ...] = ("create", "update", "delete")
 #: May target no controller (cameras, phones and PBXs are not controller rows);
 #: the request that wrote it did its own authorization.
 DIRECT_FEATURE_PREFIX = "direct."
+
+#: How the failure reason begins of a part of a change to several devices that was closed
+#: before its turn: nothing was sent to its device.
+NEVER_SENT = ("not applied", "preflight refused: ")
+
+#: Payload keys FreeSDN acts on later as its own word: the blob a storage upload reads,
+#: which the end of the change deletes (``_cleanup_durable_artifact``); the mark that a
+#: Proxmox guest change was reviewed (``hypervisor_guest_changes``); the step of a
+#: distribution a row stands for, by which a stopped run is rebuilt and rolled back.
+#: Dropped from what a caller stages, or refused with it (``stage_change``).
+_OWN_PAYLOAD_KEYS = frozenset({"_artifact", "guest_change_version", "distribution_step"})
+
+#: The payload key that completes a change's object where its target id does not name
+#: one alone: the same service runs on every node, a snapshot's name is unique only
+#: within its guest, and a port, radio or client only within its switch, access point
+#: or site. Without it a waiting "restart corosync" on one node held back "start
+#: corosync" on another. Only a key that names one object in one way belongs here: a
+#: newer change must not pass an older one that spells the same object differently (a
+#: MAC address). The page's ``olderChangeFirst`` must order by the same rule.
+_TARGET_WITHIN: dict[str, str] = {
+    "proxmox.node.service_action": "node",
+    "proxmox.snapshot.create": "vmid",
+    "proxmox.snapshot.delete": "vmid",
+    "proxmox.snapshot.rollback": "vmid",
+    "switch.port.enabled": "port_index",
+    "switch.port.poe": "port_index",
+    "unifi.clients.block": "site",
+    "unifi.clients.forget": "site",
+    "unifi.clients.unblock": "site",
+    "unifi.devices.port_override": "port_idx",
+    "unifi.devices.set_port_poe": "port_idx",
+    "unifi.radios.update": "radio",
+    "unifi.switch.port_profile": "port_idx",
+    "unifi.switch.power_cycle": "port_idx",
+    "unifi.switch.set_poe": "port_idx",
+    "unifi.switch.update_port": "port_idx",
+    "pbx.inbound_route.delete": "cidnum",
+}
+
+#: The keys among them that the appliers read with ``int()``, and a number written
+#: plainly. "05" or 5.0 may be port 5 as well: it counts as the same port as any other,
+#: so the newer change is held rather than let past.
+_NUMBERS_WITHIN = frozenset({"port_idx", "port_index", "vmid"})
+_PLAIN_NUMBER = "^(0|[1-9][0-9]*)$"
 
 # Backstop on un-applied changes a single org can accumulate. A runaway Connection
 # / API loop staging writes (each also copies a durable artifact to disk) must not
@@ -449,8 +506,11 @@ def outcome_is_unknown(exc: BaseException) -> bool:
     Defaults to False. An unrecognised exception is usually a vendor API error
     (the device answered and said no) or a local logic error, and both are
     correctly ``failed``; only the transport-ambiguous set above is escalated,
-    so the common case keeps its precise label.
+    so the common case keeps its precise label. An error that says what became of the
+    write (``AdapterKnownOutcomeError``) settles it, whatever request failed behind it.
     """
+    if outcome_is_known(exc):
+        return False
     seen: set[int] = set()
     chain: list[BaseException] = []
     cur: BaseException | None = exc
@@ -818,6 +878,11 @@ def ledger_secrets(payload: Any) -> frozenset[str]:
     return frozenset(found)
 
 
+def turn_holder(feature: str | None) -> str:
+    """Who holds a device's turn while a change of ``feature`` is applied to it."""
+    return f"a change ({feature})"
+
+
 async def controller_slot_key_for(db: AsyncSession, controller_id: UUID | None) -> str | None:
     """The device slot (``app/core/device_slot.py``) of a controller row, or None."""
     if controller_id is None:
@@ -837,6 +902,15 @@ async def controller_slot_key_for(db: AsyncSession, controller_id: UUID | None) 
     if row is None or not isinstance(row[0], str):
         return None
     config = row[1] if isinstance(row[1], dict) else {}
+    if config.get("paired_from") == "voip.pbx":
+        # The PBX has a row of its own, and only that one follows a new address. Reads and
+        # direct writes take their turn by it (``pbx_slot_key``).
+        from app.core.device_slot import pbx_slot_key
+        from app.modules.voip.models import PBX
+
+        # freesdn:include-deleted -- as above, only to name its slot.
+        address = await db.scalar(select(PBX.ip_address).where(PBX.id == controller_id))
+        return pbx_slot_key(SimpleNamespace(id=controller_id, ip_address=address))
     return controller_slot_key(
         SimpleNamespace(
             id=controller_id, host=row[0], connection_mode=config.get("connection_mode", "local")
@@ -868,6 +942,8 @@ class GroupMember:
     target_id: str | None = None
     #: The device's slot when the member has no controller row (see apply_change).
     slot_key: str | None = None
+    #: What FreeSDN itself notes in the payload (``_OWN_PAYLOAD_KEYS``).
+    own_payload: dict[str, Any] | None = None
 
 
 @dataclass
@@ -981,12 +1057,15 @@ class AdapterStagingService:
             ),
             else_=now - timedelta(seconds=self.APPLYING_TTL_SECONDS),
         )
+        stale = and_(
+            AdapterPendingChange.status == "applying", AdapterPendingChange.updated_at < cutoff
+        )
+        under_way: list[UUID] = []
+        with suppress(Exception):
+            under_way = await self._still_under_way(stale)
         stmt = (
             update(AdapterPendingChange)
-            .where(
-                AdapterPendingChange.status == "applying",
-                AdapterPendingChange.updated_at < cutoff,
-            )
+            .where(stale, AdapterPendingChange.id.not_in(under_way))
             .values(
                 status=STATUS_RECONCILIATION_REQUIRED,
                 failure_reason=(
@@ -1010,6 +1089,49 @@ class AdapterStagingService:
             # so a stopped group's member left ``applying`` is already unresolved.
             await self._recover_stale_groups()
         return moved
+
+    async def _still_under_way(self, stale: Any) -> list[UUID]:
+        """The ``stale`` rows whose apply still holds its device's turn. A guarded OPNsense
+        load waits for its answer, looks whether FreeSDN still gets in and puts back, and
+        renews its turn all that time: taken over meanwhile, its outcome was lost. A worker
+        that stopped loses the turn within a heartbeat, and a later sweep moves its row. A
+        distribution's step counts too, but only while its group is not stale itself: then
+        the row goes with it (``_recover_stale_groups``)."""
+        from app.core.device_slot import device_slots, gateway_slot_key
+        from app.modules.firewall.models import GatewayConnection
+
+        cutoff = datetime.now(UTC) - timedelta(seconds=self.GROUP_STALE_SECONDS)
+        going_on = select(AdapterChangeGroup.id).where(
+            AdapterChangeGroup.phase.in_(GROUP_OPEN_PHASES),
+            AdapterChangeGroup.updated_at >= cutoff,
+        )
+        found = await self.db.execute(
+            select(
+                AdapterPendingChange.id,
+                AdapterPendingChange.feature,
+                AdapterPendingChange.controller_id,
+                AdapterPendingChange.payload["gateway_id"].astext,
+            ).where(
+                stale,
+                or_(
+                    AdapterPendingChange.group_id.is_(None),
+                    AdapterPendingChange.group_id.in_(going_on),
+                ),
+            )
+        )
+        under_way: list[UUID] = []
+        for change_id, feature, controller_id, gateway_id in found.all():
+            key = await controller_slot_key_for(self.db, controller_id)
+            # Only a same-request row's ``gateway_id`` is FreeSDN's own word.
+            if key is None and gateway_id and feature.startswith(DIRECT_FEATURE_PREFIX):
+                # freesdn:include-deleted -- only the device's address is read, to name
+                # its slot.
+                gateway = await self.db.get(GatewayConnection, UUID(gateway_id))
+                key = gateway_slot_key(gateway) if gateway is not None else None
+            holders = await asyncio.to_thread(device_slots.holders, key) if key else []
+            if any(held.get("holder") == turn_holder(feature) for held in holders):
+                under_way.append(change_id)
+        return under_way
 
     async def _recover_stale_groups(self) -> int:
         """Account for every member of a change group whose request stopped.
@@ -1249,6 +1371,7 @@ class AdapterStagingService:
         group_id: UUID | None = None,
         _in_request: bool = False,
         _commit: bool = True,
+        _own: dict[str, Any] | None = None,
     ) -> AdapterPendingChange:
         """Record a write intent. Does NOT touch the controller.
 
@@ -1256,6 +1379,8 @@ class AdapterStagingService:
         This never updates or resets an existing operation. ``_commit=False``
         (a change group) flushes the row and leaves the commit, the stale-row
         sweep and the event to the caller, which writes every member at once.
+        ``_own`` is what FreeSDN itself notes in the payload (``OWN_KEYS``): in
+        ``payload`` such a key is a caller's, and is dropped.
         """
         is_direct = feature.startswith(DIRECT_FEATURE_PREFIX)
         if is_direct != _in_request:
@@ -1328,8 +1453,35 @@ class AdapterStagingService:
         # direct-API caller must not be able to pre-seed a confirmation into the
         # stored payload (which would otherwise persist and ride into the applier
         # body). Confirmation is supplied by the sanctioned apply request only.
-        if isinstance(payload, dict) and "confirmed" in payload:
-            payload = {k: v for k, v in payload.items() if k != "confirmed"}
+        # The same for what FreeSDN notes there about its own changes (``OWN_KEYS``): a
+        # caller's would make up a load that cut FreeSDN off, a load FreeSDN may change
+        # and discard, or a restart that was asked about; and for what it acts on later as
+        # its own word (``_OWN_PAYLOAD_KEYS``). FreeSDN's own code gives them as ``_own``.
+        from app.services.opnsense_waiting_loads import OWN_KEYS
+
+        if (
+            isinstance(payload, dict)
+            and "guest_change_version" in payload
+            and "guest_change_version" not in (_own or {})
+        ):
+            # Without the mark the plan is a payload no applier reads as one.
+            raise HTTPException(
+                400,
+                detail=(
+                    "guest_change_version marks a change of a Proxmox guest that was reviewed "
+                    "on the guest's own page; only that page can stage one. Nothing was staged: "
+                    "make the change there"
+                ),
+            )
+        reserved = OWN_KEYS | _OWN_PAYLOAD_KEYS | {"confirmed"}
+        if isinstance(payload, dict) and not reserved.isdisjoint(payload):
+            payload = {k: v for k, v in payload.items() if k not in reserved}
+        if _own:
+            payload = {**(payload or {}), **_own}
+        if feature == "proxmox.vm.guest_agent_exec":
+            from app.services.adapter_proxmox_vm import mark_guest_command
+
+            payload = mark_guest_command(payload)
 
         # Opportunistic recovery: any rows stuck in ``applying`` past
         # the TTL get flipped to ``failed`` so the queue stays clean.
@@ -1805,6 +1957,64 @@ class AdapterStagingService:
                 "again once that write is settled.",
             )
 
+    async def _ask_before_cutting_off(
+        self, change: AdapterPendingChange, *, confirmed: bool, actor_id: UUID | None
+    ) -> None:
+        """Vendor pre-flight (MikroTik), the part that reads the router: a rule, route,
+        tunnel or service certificate change that could cut FreeSDN off asks for the
+        confirmation a delete asks for. A no-op for every other feature. That it asked is
+        kept nowhere: each apply that is not confirmed looks at the router as it is then,
+        and the page goes by the refusal's type.
+
+        Called with the device's turn held and before anything else is. The reads may
+        take half a minute, so the row's lock is let go for them, and the row claimed
+        again after: by another request meanwhile, it is that request's to apply."""
+        from app.services.adapter_mikrotik_reach import (
+            NoLongerListedError,
+            ask_before_cutting_off,
+            looks_at_the_router,
+        )
+
+        if not looks_at_the_router(change, confirmed=confirmed):
+            return
+        await self.db.commit()
+        try:
+            await ask_before_cutting_off(self.db, change, confirmed=confirmed)
+        except NoLongerListedError as gone:
+            # The router was read and the change can never be made: closed and announced
+            # as when the applier finds that out.
+            reason = reply_text(str(gone.detail))
+            if await self._fail_if_still_pending(change.id, gone, actor_id, reason=reason):
+                await self.db.refresh(change)
+                await _publish_change_event(
+                    change,
+                    event_type="controller.change.failed",
+                    priority="high",
+                    actor_id=actor_id,
+                    extra={
+                        "failure_reason": change.failure_reason,
+                        "http_status": gone.status_code,
+                    },
+                )
+            raise
+        # Not waited for: the request that holds it waits for the device's turn, held here.
+        row = (
+            await self.db.execute(
+                select(AdapterPendingChange)
+                .where(AdapterPendingChange.id == change.id)
+                .with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if row is None or row.status != "pending":
+            raise HTTPException(
+                409,
+                detail=(
+                    "Another request took this change over, or closed it, while FreeSDN looked "
+                    "at the router; this request sent nothing"
+                ),
+            )
+
     async def apply_change(
         self,
         change_id: UUID,
@@ -1812,6 +2022,7 @@ class AdapterStagingService:
         force: bool = False,
         confirmed: bool = False,
         applier: Any | None = None,
+        ask_first: Callable[[bool], Awaitable[None]] | None = None,
         actor_id: UUID | None = None,
         _in_request: bool = False,
         slot_key: str | None = None,
@@ -1822,15 +2033,17 @@ class AdapterStagingService:
         ``applier``: an awaitable ``async (change) -> dict`` that performs
         the actual API call. Each feature module (VPN, firmware, etc.)
         builds its own applier and passes it in. This keeps the staging
-        service feature-agnostic.
+        service feature-agnostic. ``ask_first``: called with ``confirmed``
+        before the row is locked, it may refuse the apply with what the device
+        shows now; the change stays pending.
 
-        True dual-gate, evaluated in order: ``ADAPTER_READ_ONLY`` (or the
-        legacy ``OMADA_READ_ONLY``) is a HARD environment lock — when True it
-        refuses regardless of ``force`` (``force`` cannot bypass it). Only once
-        that env lock is open does the second gate apply: ``force`` must also be
-        True. The intent is that operators must explicitly opt in twice (env
-        flag off + force flag) to push to a live prod controller — no
-        path applies a change accidentally.
+        True dual-gate, evaluated in order: while read-only mode is on (the
+        switch in Settings, or ``ADAPTER_READ_ONLY=true`` in the environment)
+        it refuses regardless of ``force`` (``force`` cannot bypass it). Only
+        once that lock is open does the second gate apply: ``force`` must also
+        be True. The intent is that operators must explicitly opt in twice
+        (read-only mode off + force flag) to push to a live prod controller -
+        no path applies a change accidentally.
 
         Concurrency: claims the row with ``SELECT ... FOR UPDATE`` and
         flips ``status`` to ``"applying"`` inside the same transaction
@@ -1882,6 +2095,9 @@ class AdapterStagingService:
                     "controller for this feature"
                 ),
             )
+
+        if ask_first is not None:
+            await ask_first(confirmed)
 
         # Atomic claim: lock the row, verify it's still pending, flip
         # to "applying" inside the same transaction. Anything else racing
@@ -2056,17 +2272,22 @@ class AdapterStagingService:
         # a blind-applyable delete. Reads the authoritative ``preflight_payload`` (whose
         # ``confirmed`` is the apply-request flag), and is redundant/harmless for the
         # six covered vendors — they already 409'd above.
-        from app.services.adapter_preflight_common import payload_confirmed
+        # The same function answers ``requires_confirmation`` in the change's reply, which
+        # the page goes by, and knows what a Proxmox applier refuses unconfirmed: refused
+        # here, the change stays pending instead of failing (E573).
+        # What only the device's rows raise is not known here: that check asks below.
+        from app.services.adapter_preflight_common import (
+            change_requires_confirmation,
+            confirmation_required,
+            payload_confirmed,
+        )
 
-        if (change.operation or "").lower() == "delete" and not payload_confirmed(
-            preflight_payload
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"{change.feature} (delete) is a destructive operation; re-apply "
-                    "with confirmed=true (the Pending-Changes drawer's typed-APPLY step)."
-                ),
+        if change_requires_confirmation(
+            change.feature, change.operation, change.payload, change.target_id
+        ) and not payload_confirmed(preflight_payload):
+            raise confirmation_required(
+                f"{change.feature} ({change.operation}) is a destructive operation; re-apply "
+                "with confirmed=true (the Pending-Changes drawer's typed-APPLY step)."
             )
         from app.services.hypervisor_cluster_operations import guard_cluster_conflicts
         from app.services.hypervisor_guest_changes import guard_guest_conflicts
@@ -2080,8 +2301,13 @@ class AdapterStagingService:
 
         turn: Any = await acquire_write_turn(
             slot_key or await controller_slot_key_for(self.db, change.controller_id),
-            f"a change ({change.feature})",
+            turn_holder(change.feature),
         )
+        try:
+            await self._ask_before_cutting_off(change, confirmed=confirmed, actor_id=actor_id)
+        except BaseException:
+            await turn.release()
+            raise
         # Held with the turn, from the check below to the end of the send: read-only
         # mode turned on meanwhile waits for it (RO-2), every write's, a gateway's
         # included; and no change to how the controller is reached is saved (US-2).
@@ -2156,6 +2382,9 @@ class AdapterStagingService:
                     await self._fail_if_still_applying(change_id, exc, actor_id)
                 raise
 
+        # The device's answer said what became of the change (``KNOWN_OUTCOME_CODES``).
+        known_outcome = False
+        feature = change.feature or ""
         try:
             # Open the approved staged-apply window so adapter clients that gate
             # direct writes on read-only mode (the Omada client) permit THIS
@@ -2166,7 +2395,7 @@ class AdapterStagingService:
 
             with (
                 apply_window(),
-                counting_device_writes() as ledger,
+                counting_device_writes(change_id) as ledger,
                 collecting_sent_secrets() as opened,
             ):
                 # Proxmox repeats confirmation in its device-aware preflights.
@@ -2183,11 +2412,16 @@ class AdapterStagingService:
                         (self.db, change.id, change.group_id, self.read_only_now)
                     )
                     try:
-                        response = await applier(apply_change_view)
+                        with kept_with(self.db):
+                            response = await applier(apply_change_view)
                     finally:
                         _CLAIMED.reset(claimed)
                 except Exception as exc:
-                    if ledger.took_any() and not outcome_is_unknown(exc):
+                    if (
+                        ledger.took_any()
+                        and not outcome_is_unknown(exc)
+                        and not outcome_is_known(exc)
+                    ):
                         # The device took part of this change before it failed:
                         # not a refusal, whatever the adapter made of it.
                         raise AdapterOutcomeUnknownError(
@@ -2196,7 +2430,11 @@ class AdapterStagingService:
                     raise
                 finally:
                     try:
-                        await turn.release()
+                        try:
+                            # The next write on this device may ask what this one saved.
+                            await self._note_sent_to(change_id, feature, ledger.sent_to)
+                        finally:
+                            await turn.release()
                     except Exception:  # noqa: BLE001 - the slot's TTL bounds an unreleased turn
                         # The device has answered: what became of this change is
                         # decided by that answer, never by the turn's bookkeeping.
@@ -2225,12 +2463,15 @@ class AdapterStagingService:
             # tunnel's private key, stored sealed.
             sent = secret_values(change.payload) | _sent_secrets | frozenset(opened)
             if adapter_result_field(response, "success") is False:
-                from app.adapters.base import UNSETTLED_RESULT_CODES
+                from app.adapters.base import (
+                    KNOWN_OUTCOME_CODES,
+                    UNSETTLED_RESULT_CODES,
+                    AdapterPartsResult,
+                )
 
-                if (
-                    adapter_result_field(response, "error_code") in UNSETTLED_RESULT_CODES
-                    or ledger.took_any()
-                ):
+                code = adapter_result_field(response, "error_code")
+                known_outcome = code in KNOWN_OUTCOME_CODES
+                if code in UNSETTLED_RESULT_CODES or (ledger.took_any() and not known_outcome):
                     # The device changed in part, or its answer was lost: not a
                     # refusal. The ledger says so even where the adapter did not.
                     # The answer is kept with the change, under its own key: what it
@@ -2238,9 +2479,18 @@ class AdapterStagingService:
                     # confirmed before its apply failed) is on the device, and a later
                     # removal tells the side by it.
                     change.applied_response = _kept_unknown_answer(response, sent)
-                    raise AdapterOutcomeUnknownError(
-                        str(adapter_result_field(response, "error") or "")[:500]
-                    )
+                    if isinstance(response, AdapterPartsResult):
+                        raise AdapterPartlyDoneError(str(response.error or ""))
+                    text = str(adapter_result_field(response, "error") or "")
+                    unsettled = AdapterOutcomeUnknownError(text[:500])
+                    if known_outcome:
+                        # The change is still on the device, or may be; the text says
+                        # what runs there and what to do: kept as the reason.
+                        raise HTTPException(502, detail=text) from unsettled
+                    raise unsettled
+                if isinstance(response, AdapterPartsResult):
+                    # Of parts that were right already a retry has to know.
+                    change.applied_response = _stored_applied_answer({"data": response.data}, sent)
                 raise HTTPException(
                     status_code=502,
                     detail=(
@@ -2389,12 +2639,18 @@ class AdapterStagingService:
             # no new leakage. (The generic-Exception branch below stays
             # sanitized to the class name, since those carry raw client errors.)
             _detail = exc.detail
+            # FreeSDN's own list of what to set by hand is kept whole (E587).
+            whole = isinstance(_detail, JudgedText)
             change.failure_reason = (
-                storable_text(str(_detail)[:1000]) if _detail else "applier raised HTTPException"
+                _failure_reason(_detail if isinstance(_detail, str) else str(_detail))
+                if _detail
+                else "applier raised HTTPException"
             )
-            if unknown:
+            told = known_outcome or isinstance(exc.__cause__, AdapterPartlyDoneError)
+            if unknown and not told:
+                so_far = change.failure_reason[: None if whole else 800]
                 change.failure_reason = (
-                    f"{change.failure_reason[:800]} The outcome is UNKNOWN: verify the "
+                    f"{so_far} The outcome is UNKNOWN: verify the "
                     "device before re-staging - the change may already have been applied."
                 )
             change.updated_by = actor_id
@@ -2456,7 +2712,7 @@ class AdapterStagingService:
             if isinstance(exc, AdapterRefusedError):
                 # The device answered with its reason for saying no, in text meant
                 # for its own user ("Alias in use"): keep that, not the class name.
-                short = storable_text(str(exc)[:1000])
+                short = _failure_reason(exc)
             # A transport failure AFTER the request was sent (read timeout,
             # connection reset mid-response) does NOT mean the controller
             # rejected the change -- the device may have applied it and only the
@@ -2481,6 +2737,8 @@ class AdapterStagingService:
                     "Write acknowledgement or readback did not verify the outcome. "
                     "It may already have taken effect. Reconcile the device before re-staging."
                 )
+            if isinstance(exc, AdapterPartlyDoneError):
+                change.failure_reason = _failure_reason(exc)
             change.updated_by = actor_id
             # Captured before a rollback expires them: what the device answered (the
             # id of an instance it made) is kept when this commit fails.
@@ -2521,6 +2779,12 @@ class AdapterStagingService:
             if unknown:
                 mark_outcome_unknown(answered)
             raise answered from exc
+        except asyncio.CancelledError as exc:
+            # Stopped while the device had the write. The sweep closes such a row with a
+            # general text; what the adapter noted about its device is recorded here (E587).
+            if notes := getattr(exc, "__notes__", None):
+                await self._record_stopped(change_id, " ".join(notes), actor_id)
+            raise
 
         # ``accepted_values`` was taken before the audit, while the row still held them.
         try:
@@ -2604,6 +2868,56 @@ class AdapterStagingService:
             extra={"provider_task": change.provider_task},
         )
         return change
+
+    async def _note_sent_to(
+        self, change_id: UUID, feature: str, sent_to: Mapping[str, int]
+    ) -> None:
+        """Keep with the change where its writes went, until now (``SENT_TO_KEY``), whatever
+        becomes of it: for an OPNsense, whose history names that, also that there were none.
+        In a transaction of its own, and never waiting for the row: without it the saves of
+        that time are taken for this change's, as before."""
+        if not sent_to and not feature.startswith(("opnsense.", DIRECT_FEATURE_PREFIX)):
+            return
+        from app.services.device_writes import ledger_session
+        from app.services.opnsense_waiting_loads import SENT_TO_KEY, goes_to_an_opnsense
+
+        try:
+            async with ledger_session(self.db) as ledger:
+                row = await ledger.get(
+                    AdapterPendingChange, change_id, with_for_update={"nowait": True}
+                )
+                if row is not None and (sent_to or await goes_to_an_opnsense(ledger, row)):
+                    noted = {"paths": dict(sent_to), "until": datetime.now(UTC).isoformat()}
+                    row.payload = {**(row.payload or {}), SENT_TO_KEY: noted}
+                    await ledger.commit()
+        except Exception:  # noqa: BLE001 - the device has answered: that decides the change
+            _log.warning("where change %s was sent was not kept", change_id, exc_info=True)
+
+    async def _record_stopped(self, change_id: UUID, note: str, actor_id: UUID | None) -> None:
+        """Close a row whose request is being stopped, with what the adapter ``note``d. Left
+        to the sweep when that fails."""
+        try:
+            await self.db.execute(
+                update(AdapterPendingChange)
+                .where(
+                    AdapterPendingChange.id == change_id,
+                    AdapterPendingChange.status == "applying",
+                )
+                .values(
+                    status=STATUS_RECONCILIATION_REQUIRED,
+                    failure_reason=storable_text(
+                        f"{note} The outcome is UNKNOWN: verify the device before "
+                        "re-staging - the change may already have been applied."
+                    ),
+                    updated_by=actor_id,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            await self.db.commit()
+        except Exception:  # noqa: BLE001 - the stop goes on; the sweep closes the row
+            _log.warning("could not record why change %s was stopped", change_id, exc_info=True)
+            with suppress(Exception):
+                await self.db.rollback()
 
     async def _commit_failure(self, change_id: UUID, failed_values: dict[str, Any]) -> None:
         """Commit a write's failed or unknown outcome.
@@ -2690,8 +3004,9 @@ class AdapterStagingService:
         Two edits of one object applied newest first leave the older values on the
         device: a Pending Changes drawer left open across the 26.12.0 upgrade still
         applies newest first, and "Apply all" reads only the latest 500 rows. The
-        object is the controller's feature and target (and vendor site); an older row
-        for it that is still pending, or is being applied, goes first. Rows staged in
+        object is the controller's feature and target (and vendor site, and the node,
+        guest or port of ``_TARGET_WITHIN``); an older row for it that is still
+        pending, or is being applied, goes first. Rows staged in
         one transaction share ``created_at`` and are not ordered. Not held: a change
         with no target (a create), a controllerless ``overlay.*`` change, a direct
         write (recorded and made in one request, never queued), and a row not yet
@@ -2707,10 +3022,20 @@ class AdapterStagingService:
             or (change.feature or "").startswith(DIRECT_FEATURE_PREFIX)
         ):
             return
+        same_parent = []
+        if key := _TARGET_WITHIN.get(change.feature or ""):
+            parent = (getattr(change, "payload", None) or {}).get(key)
+            mine = "" if parent is None else str(parent)
+            theirs = func.coalesce(AdapterPendingChange.payload[key].astext, "")
+            if key not in _NUMBERS_WITHIN:
+                same_parent.append(theirs == mine)
+            elif re.fullmatch(_PLAIN_NUMBER, mine):
+                same_parent.append(or_(theirs == mine, ~theirs.regexp_match(_PLAIN_NUMBER)))
         older = (
             await self.db.execute(
                 select(AdapterPendingChange.id, AdapterPendingChange.status)
                 .where(
+                    *same_parent,
                     AdapterPendingChange.controller_id == change.controller_id,
                     AdapterPendingChange.feature == change.feature,
                     AdapterPendingChange.target_id == target_id,
@@ -2874,11 +3199,17 @@ class AdapterStagingService:
         return cast("T", results[0])
 
     async def _fail_if_still_pending(
-        self, change_id: UUID, exc: HTTPException, actor_id: UUID | None
-    ) -> None:
-        """Close a same-request row that was refused before the device was asked."""
+        self,
+        change_id: UUID,
+        exc: HTTPException,
+        actor_id: UUID | None,
+        *,
+        reason: str | None = None,
+    ) -> bool:
+        """Close a row that was refused before it was sent; whether this closed it.
+        ``reason``: what to record, for a row the device was read for."""
         try:
-            await self.db.execute(
+            closed = await self.db.execute(
                 update(AdapterPendingChange)
                 .where(
                     AdapterPendingChange.id == change_id,
@@ -2889,13 +3220,16 @@ class AdapterStagingService:
                     # The refusal can carry a device's text: a
                     # NUL in it failed this commit and its rollback expired the caller's
                     # objects.
-                    failure_reason=storable_text(
-                        f"refused before the device was contacted: {exc.detail}"[:1000]
+                    failure_reason=_failure_reason(
+                        reason or f"refused before the device was contacted: {exc.detail}"
                     ),
                     updated_by=actor_id,
                 )
+                .returning(AdapterPendingChange.id)
             )
+            ended = closed.scalar_one_or_none() is not None
             await self.db.commit()
+            return ended
         except Exception:  # pragma: no cover - bookkeeping must not mask the refusal
             import logging
 
@@ -2906,6 +3240,7 @@ class AdapterStagingService:
                 await self.db.rollback()
             except Exception:
                 pass
+            return False
 
     async def _fail_if_still_applying(
         self, change_id: UUID, exc: HTTPException, actor_id: UUID | None
@@ -2930,7 +3265,7 @@ class AdapterStagingService:
                     )
                     .values(
                         status="failed",
-                        failure_reason=storable_text(str(exc.detail)[:1000]),
+                        failure_reason=_failure_reason(str(exc.detail)),
                         updated_by=actor_id,
                     )
                     .execution_options(synchronize_session=False)
@@ -3056,6 +3391,7 @@ class AdapterStagingService:
                         operation=member.operation,
                         target_id=member.target_id,
                         payload=redact_for_ledger(dict(member.payload or {})),
+                        _own=member.own_payload,
                         notes=notes or f"part {member.key} of a change to {len(members)} devices",
                         actor_id=actor_id,
                         group_id=group_id,
@@ -3092,7 +3428,7 @@ class AdapterStagingService:
             try:
                 reason = await member.preflight()
             except Exception as exc:  # noqa: BLE001 - a preflight that cannot run refuses
-                reason = f"preflight could not run ({type(exc).__name__})"
+                reason = f"preflight could not run ({failure_name(exc)})"
             if reason:
                 refusals[member.key] = str(reason)
         if refusals:
@@ -3403,7 +3739,7 @@ class AdapterStagingService:
         except Exception as exc:  # noqa: BLE001 - reported on the member, which stays applied
             with suppress(Exception):
                 await self.db.rollback()
-            detail = exc.detail if isinstance(exc, HTTPException) else type(exc).__name__
+            detail = exc.detail if isinstance(exc, HTTPException) else failure_name(exc)
             return MemberOutcome(
                 member.key,
                 None,
@@ -3462,7 +3798,7 @@ class AdapterStagingService:
                     .values(
                         status="failed",
                         # A preflight's refusal is the device's text, as it said it.
-                        failure_reason=storable_text(reason[:1000]),
+                        failure_reason=_failure_reason(reason),
                         updated_by=actor_id,
                     )
                 )
@@ -3623,7 +3959,11 @@ class AdapterStagingService:
                     AdapterPendingChange.id == change_id,
                     AdapterPendingChange.status == "pending",
                 )
-                .values(status="failed", failure_reason=reason[:1000], updated_by=actor_id)
+                .values(
+                    status="failed",
+                    failure_reason=_failure_reason(reason),
+                    updated_by=actor_id,
+                )
             )
             await self.db.commit()
         except Exception:
@@ -3660,6 +4000,12 @@ class ClaimUnconfirmed(ClaimTakenOver):
     not have taken the row over at all. Nothing was sent; ``apply_change`` closes the
     row as failed if it is still applying, rather than leave it for the sweep to mark
     reconciliation-required."""
+
+
+def claimed_change_id() -> UUID | None:
+    """The row of the staged write this task is making; None outside one."""
+    claimed = _CLAIMED.get()
+    return claimed[1] if claimed is not None else None
 
 
 async def claim_renewed() -> None:

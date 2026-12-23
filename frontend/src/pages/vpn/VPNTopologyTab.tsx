@@ -26,14 +26,14 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useQuery } from '@tanstack/react-query';
-import { vpnApi, sitesApiV2 } from '@/lib/api';
 import type { SiteToSiteTunnel, Site } from '@/lib/api/types';
+import { everySite, everyTunnel } from '@/lib/api/everyRow';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Network, AlertTriangle } from 'lucide-react';
 import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
-import { statusText } from '@/lib/statusText';
+import { humanizeValue } from '@/lib/statusText';
 import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
 
 // ─── Status → color mapping ─────────────────────────────────────────────────
@@ -71,7 +71,7 @@ type SiteNodeData = {
   label: string;
   tunnelCount: number;
   hasError: boolean;
-  siteType?: string;
+  hasActive: boolean;
 };
 
 type SiteFlowNode = Node<SiteNodeData, 'site'>;
@@ -89,7 +89,7 @@ function SiteNode({ data }: NodeProps<SiteFlowNode>) {
       />
       <div
         className={`px-4 py-3 rounded-lg border-2 shadow-sm bg-card text-card-foreground min-w-[140px] ${
-          data.hasError ? 'border-destructive' : 'border-success'
+          data.hasError ? 'border-destructive' : data.hasActive ? 'border-success' : 'border-border'
         }`}
       >
         <div className="flex items-center gap-2 mb-1">
@@ -102,11 +102,6 @@ function SiteNode({ data }: NodeProps<SiteFlowNode>) {
               ? t('VPNTopologyTab.tunnelCount.one', { count: data.tunnelCount })
               : t('VPNTopologyTab.tunnelCount.other', { count: data.tunnelCount })}
           </span>
-          {data.siteType && (
-            <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-              {data.siteType}
-            </Badge>
-          )}
         </div>
       </div>
       <Handle
@@ -158,12 +153,17 @@ function buildGraph(
   // Count tunnels per site + detect errors
   const tunnelCounts = new Map<string, number>();
   const errorSites = new Set<string>();
+  const activeSites = new Set<string>();
   for (const t of tunnels) {
     tunnelCounts.set(t.site_a_id, (tunnelCounts.get(t.site_a_id) || 0) + 1);
     tunnelCounts.set(t.site_b_id, (tunnelCounts.get(t.site_b_id) || 0) + 1);
     if (t.status === 'error') {
       errorSites.add(t.site_a_id);
       errorSites.add(t.site_b_id);
+    }
+    if (t.status === 'active') {
+      activeSites.add(t.site_a_id);
+      activeSites.add(t.site_b_id);
     }
   }
 
@@ -178,7 +178,7 @@ function buildGraph(
         label: site.name,
         tunnelCount: tunnelCounts.get(site.id) || 0,
         hasError: errorSites.has(site.id),
-        siteType: site.site_type,
+        hasActive: activeSites.has(site.id),
       },
     };
   });
@@ -237,7 +237,7 @@ function VPNTopologyInner() {
     isError: tunnelsError,
   } = useQuery({
     queryKey: ['vpn', 'tunnels', { limit: 200 }],
-    queryFn: async () => (await vpnApi.orchestration.listTunnels(undefined, 200)).data,
+    queryFn: everyTunnel,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
   });
@@ -249,14 +249,14 @@ function VPNTopologyInner() {
     isError: sitesError,
   } = useQuery({
     queryKey: ['sites', { page_size: 500 }],
-    queryFn: async () => (await sitesApiV2.list({ page_size: 500 })).data,
+    queryFn: everySite,
   });
 
   const tunnels = useMemo(() => tunnelsData?.tunnels ?? [], [tunnelsData]);
   const sites = useMemo(() => sitesData?.items ?? [], [sitesData]);
 
   const { nodes: initialNodes, edges: initialEdges } = useMemo(
-    () => buildGraph(sites, tunnels, (s) => statusText(t, s)),
+    () => buildGraph(sites, tunnels, (s) => t(`VPNPage.tunnelStatus.${s}`, { defaultValue: humanizeValue(s) })),
     [sites, tunnels, t],
   );
 
@@ -276,7 +276,9 @@ function VPNTopologyInner() {
       setNodes(initialNodes);
       setEdges(initialEdges);
     } else {
-      // Update edge data (status colors) without resetting node positions
+      // Update the states (colours, counts) without resetting node positions
+      const fresh = new Map(initialNodes.map((n) => [n.id, n.data]));
+      setNodes((current) => current.map((n) => ({ ...n, data: fresh.get(n.id) ?? n.data })));
       setEdges(initialEdges);
     }
   }, [initialNodes, initialEdges, setNodes, setEdges]);
@@ -288,7 +290,7 @@ function VPNTopologyInner() {
   const minimapNodeColor = useCallback(
     (node: Node) => {
       const d = (node as SiteFlowNode).data;
-      return d?.hasError ? STATUS_COLORS.error : STATUS_COLORS.active;
+      return d?.hasError ? STATUS_COLORS.error : d?.hasActive ? STATUS_COLORS.active : STATUS_COLORS.disabled;
     },
     [],
   );
@@ -367,7 +369,7 @@ function VPNTopologyInner() {
             variant="outline"
             className={STATUS_BADGE_CLASSES[status] || ''}
           >
-            {count} {t(`VPNPage.statusLabel.${status}`, { defaultValue: status })}
+            {count} {t(`VPNPage.tunnelStatus.${status}`, { defaultValue: humanizeValue(status) })}
           </Badge>
         ))}
       </div>

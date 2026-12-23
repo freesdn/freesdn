@@ -28,14 +28,25 @@ describe('dashboard observation freshness', () => {
     vi.useFakeTimers();
     const data = dashboard();
     renderWithProviders(<DashboardObservation data={data} />);
-    expect(screen.getByText(/Recent collection/)).toBeInTheDocument();
+    expect(screen.getByText(/Up to date/)).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(90000));
-    expect(screen.getByText(/Observation is stale/)).toBeInTheDocument();
+    expect(screen.getByText(/Out of date/)).toBeInTheDocument();
   });
   it('discloses visible scope, node filesystem semantics and registration aggregation', () => {
     renderWithProviders(<DashboardObservation data={dashboard()} fleet />);
-    expect(screen.getByText(/only resources visible/)).toBeInTheDocument();
-    expect(screen.getByText(/not datastore capacity/)).toBeInTheDocument();
-    expect(screen.getByText(/Physical clusters are not deduplicated/)).toBeInTheDocument();
+    expect(screen.getByText(/only what the stored Proxmox account may see/)).toBeInTheDocument();
+    expect(screen.getByText(/not the storages that hold virtual machines/)).toBeInTheDocument();
+    expect(screen.getByText(/a cluster that was added twice is counted twice/)).toBeInTheDocument();
+  });
+  it('lists a metric only when something is missing from it', () => {
+    const { unmount } = renderWithProviders(<DashboardObservation data={dashboard()} />);
+    expect(screen.getByText(/Everything the stored account can see was read/)).toBeInTheDocument();
+    expect(screen.queryByRole('list')).not.toBeInTheDocument();
+    unmount();
+    const data = dashboard({ coverage: 'partial' });
+    data.metric_coverage.cpu = { status: 'partial', expected_nodes: 2, observed_nodes: 1, reasons: ['node_not_online'] };
+    renderWithProviders(<DashboardObservation data={data} />);
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.getByRole('listitem')).toHaveTextContent('CPU usage: Partly read · 1 of 2 known nodes · node not online');
   });
 });

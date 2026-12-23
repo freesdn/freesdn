@@ -40,6 +40,7 @@ vi.mock('../../../stores/authStore', () => ({
   useAuthStore: () => ({
     user: { id: 'u1', name: 'Test User', email: 'test@example.com' },
     logout: vi.fn(),
+    hasPermission: () => true,
   }),
 }));
 
@@ -89,7 +90,7 @@ describe('TopBar account dialogs: server errors', () => {
       current_password: 'old-password',
       new_password: 'new-password-1',
     });
-  });
+  }, 15_000);
 
   it('keeps the dialog fallback when the body carries no message', async () => {
     rejectWith({ status: 500, data: {} });

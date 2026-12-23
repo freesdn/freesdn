@@ -47,3 +47,22 @@ async def try_share_user_lifecycle(session: AsyncSession) -> bool:
             text("SELECT pg_try_advisory_xact_lock_shared(:k)"), {"k": _USER_LIFECYCLE_LOCK_KEY}
         )
     )
+
+
+async def user_lifecycle_busy(session: AsyncSession) -> bool:
+    """Whether somebody else changes accounts now, or waits to.
+
+    It only looks. Taking the lock for that, shared and for a moment, made a restore or a
+    first sign-in that tried it then give up.
+    """
+    return bool(
+        await session.scalar(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
+                "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+                "AND classid = 0 AND objid = :k AND objsubid = 1 "
+                "AND mode = 'ExclusiveLock' AND pid <> pg_backend_pid())"
+            ),
+            {"k": _USER_LIFECYCLE_LOCK_KEY},
+        )
+    )

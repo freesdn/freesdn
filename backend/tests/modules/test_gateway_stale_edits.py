@@ -155,6 +155,31 @@ async def test_a_rule_gone_or_doubled_is_a_409(monkeypatch, rows: list[Any]) -> 
     assert adapter.writes == []
 
 
+async def test_a_checked_edit_does_not_read_the_whole_configuration(monkeypatch) -> None:
+    """E211: up to 25.x the rules list also reads the old rules page's from config.xml, all
+    of it. The check of an edit downloaded that too, for a rule of the API, which it does
+    not hold. A rule with another id (the old page's) may be in it."""
+
+    class _Asked(_Adapter):
+        async def get_firewall_rules(self, **how: Any) -> Any:
+            self.reads.append(str(how))
+            return AdapterResult.ok(copy.deepcopy(self.rows["get_firewall_rules"]))
+
+    uuid = "0b5cc7a0-6e15-4c5a-9a59-7f2a1c3d4e5f"
+    for vendor_id, asked in ((uuid, "{'legacy_fallback': False}"), ("u-1", "{}")):
+        rows = {"rows": [{**OPN_RULE, "uuid": vendor_id}]}
+        adapter = _Asked({"get_firewall_rules": rows})
+        service, gw = _service(monkeypatch, "opnsense", adapter)
+        (opened,) = _as_page(gw, "firewall_rule", rows)
+
+        result = await service.update_live_firewall_rule(
+            uuid4(), uuid4(), vendor_id, {"description": "web 2"}, opened=opened
+        )
+
+        assert result.success, result.error
+        assert adapter.reads == [asked]
+
+
 async def test_a_list_that_cannot_be_read_writes_nothing(monkeypatch) -> None:
     adapter = _Adapter({}, reads_fail=True)
     service, _ = _service(monkeypatch, "opnsense", adapter)
@@ -513,7 +538,7 @@ class _Svc:
     def __init__(self) -> None:
         self.calls: list[tuple[dict[str, Any], Any]] = []
 
-    async def _record(self, *args: Any, opened: Any = None) -> dict[str, Any]:
+    async def _record(self, *args: Any, opened: Any = None, **_kw: Any) -> dict[str, Any]:
         self.calls.append((args[-1], opened))
         return {"success": True}
 

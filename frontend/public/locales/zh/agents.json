@@ -32,7 +32,8 @@
       "failedCount": "{{n}} 个失败",
       "allSucceeded": "全部成功",
       "discoveries": "发现",
-      "adoptedCount": "已采纳 {{n}} 个"
+      "adoptedCount": "已采纳 {{n}} 个",
+      "noRuns": "24 小时内没有运行"
     },
     "tabs": {
       "overview": "概览",
@@ -234,12 +235,12 @@
       "menuAria": "{{name}} 的操作",
       "approveAgent": "批准代理",
       "runScan": "运行扫描",
-      "disconnect": "断开连接",
-      "disconnectConfirm": "确定要移除此代理吗？",
       "menuLabel": "{{name}} 的操作",
       "disconnectTitle": "移除代理 \"{{name}}\"？",
       "disconnectBody": "其密钥将失效，因此无法再连接，其心跳历史记录也会被删除。FreeSDN 还会吊销其站点的所有 WireGuard VPN 配置。发现和运行记录将被保留。",
-      "disconnectAction": "移除代理"
+      "disconnectAction": "移除代理",
+      "enableAgent": "启用代理",
+      "disableAgent": "禁用代理"
     },
     "stats": {
       "total": {
@@ -271,7 +272,8 @@
       "runs24h": {
         "title": "运行次数（24 小时）",
         "failed": "{{count}} 个失败",
-        "allSucceeded": "全部成功"
+        "allSucceeded": "全部成功",
+        "none": "24 小时内没有运行"
       },
       "discoveredHosts": {
         "title": "已发现的主机",
@@ -291,54 +293,56 @@
         "description": "无法批准代理。"
       },
       "disconnectFailed": {
-        "title": "断开失败",
-        "description": "无法断开代理连接。"
+        "title": "代理未移除",
+        "description": "无法移除该代理。"
       }
     },
     "bulk": {
       "approve": {
         "label": "批准",
-        "title": "批量批准完成",
         "result": "已批准 {{ok}} 个",
         "resultWithFailures": "已批准 {{ok}} 个，{{fail}} 个失败",
-        "toastTitle": "批量批准完成"
+        "toastTitle": "代理已批准",
+        "failedTitle": "并非所有代理都已批准"
       },
       "disable": {
         "label": "禁用",
-        "title": "批量禁用完成",
-        "result": "已禁用 {{ok}}/{{total}} 个",
-        "toastTitle": "批量禁用完成"
+        "result": "已禁用 {{ok}} 个",
+        "toastTitle": "代理已禁用",
+        "failedTitle": "并非所有代理都已禁用",
+        "resultWithFailures": "已禁用 {{ok}} 个，{{fail}} 个失败",
+        "confirmTitle_one": "禁用 {{count}} 个代理？",
+        "confirmTitle_other": "禁用 {{count}} 个代理？",
+        "confirmBody": "被禁用的代理会断开连接，在您重新启用之前无法再次连接。其扫描和任务将停止。",
+        "confirmAction_one": "禁用代理",
+        "confirmAction_other": "禁用代理"
       },
       "delete": {
-        "label": "删除",
-        "title": "批量删除完成",
-        "confirm": "删除 {{count}} 个代理？此操作为软删除注册记录；现有的发现和运行记录将被保留。",
-        "result": "已删除 {{ok}} 个",
-        "resultWithFailures": "已删除 {{ok}} 个，{{fail}} 个失败",
-        "toastTitle": "批量删除完成",
+        "label": "移除",
+        "result": "已移除 {{ok}} 个",
+        "resultWithFailures": "已移除 {{ok}} 个，{{fail}} 个失败",
+        "toastTitle": "代理已移除",
         "confirmTitle_one": "删除 {{count}} 个代理？",
-        "confirmTitle_other": "删除 {{count}} 个代理？",
+        "confirmTitle_other": "移除 {{count}} 个代理？",
         "confirmBody": "每个代理的密钥都将失效，其心跳历史记录也会被删除。FreeSDN 还会吊销这些代理所在站点的所有 WireGuard VPN 配置。发现和运行记录将被保留。",
         "confirmAction_one": "删除代理",
-        "confirmAction_other": "删除代理"
+        "confirmAction_other": "移除代理",
+        "failedTitle": "并非所有代理都已移除"
+      },
+      "enable": {
+        "label": "启用",
+        "toastTitle": "代理已启用",
+        "failedTitle": "并非所有代理都已启用",
+        "result": "已启用 {{ok}} 个",
+        "resultWithFailures": "已启用 {{ok}} 个，{{fail}} 个失败"
       }
     },
     "register": {
       "title": "注册新代理",
-      "description": "生成凭据，让远程站点代理连接到此 FreeSDN 实例。",
-      "submit": "注册代理",
-      "submitting": "正在注册…",
-      "copyAll": "全部复制",
+      "description": "代理通过在其自身机器上运行一条命令完成注册。填写以下内容即可获取该命令。",
+      "submit": "显示命令",
       "done": "完成",
-      "success": {
-        "title": "代理注册成功",
-        "description": "请妥善保存这些凭据。代理密钥不会再次显示。"
-      },
       "fields": {
-        "agentId": "代理 ID",
-        "agentKey": "代理密钥",
-        "websocketUrl": "WebSocket URL",
-        "envVars": "环境变量",
         "site": "站点",
         "sitePlaceholder": "为此代理选择一个站点",
         "name": "代理名称",
@@ -355,7 +359,7 @@
         "siteRequired": "选择一个站点",
         "nameRequired": "代理名称为必填项"
       },
-      "copyField": "复制{{label}}"
+      "commandDescription": "尚未创建任何内容：在代理的机器上运行此命令后，代理才会出现在列表中。"
     },
     "pageHeader": {
       "title": "远程代理",
@@ -372,7 +376,8 @@
       "connecting": "连接中",
       "error": "错误",
       "maintenance": "维护",
-      "pendingApproval": "待批准"
+      "pendingApproval": "待批准",
+      "disabled": "已禁用"
     },
     "toolbar": {
       "searchPlaceholder": "按名称、站点或 IP 搜索代理…",
@@ -387,7 +392,7 @@
       "copy": "复制到剪贴板"
     },
     "platform": {
-      "yourOs": "你的操作系统",
+      "yourOs": "您的操作系统",
       "daemonAndDesktopAvailable": "守护进程代理和桌面应用均可用",
       "daemonAvailable": "守护进程代理可用",
       "desktopAvailable": "桌面应用可用",
@@ -427,11 +432,11 @@
       "steps": {
         "download": {
           "title": "下载",
-          "desc": "从上方下载适用于你平台的代理"
+          "desc": "从上方下载适用于您平台的代理"
         },
         "register": {
           "title": "注册",
-          "desc": "运行 freesdn-agent register --server <URL>"
+          "desc": "运行上方安装说明中的注册命令；它会要求登录 FreeSDN"
         },
         "approve": {
           "title": "批准",
@@ -439,7 +444,7 @@
         },
         "connect": {
           "title": "连接",
-          "desc": "运行 freesdn-agent daemon · 代理会自动连接"
+          "desc": "按照安装说明启动代理 · 它会自动连接"
         }
       },
       "subtitle": "通过 4 个步骤连接代理"
@@ -464,7 +469,14 @@
       "comingSoon": "即将推出"
     },
     "installInstructions": "安装说明",
-    "copyChecksum": "复制 SHA-256 校验和"
+    "copyChecksum": "复制 SHA-256 校验和",
+    "site": {
+      "label": "代理所在站点",
+      "placeholder": "选择一个站点",
+      "help": "一个代理只为一个站点注册。下面的安装命令使用此处所选的站点。",
+      "unavailable": "无法读取站点。请将命令中的 SITE_ID 替换为站点 ID。",
+      "placeholderId": "SITE_ID"
+    }
   },
   "ReleaseCataloguePanel": {
     "title": "代理版本目录",
@@ -659,5 +671,17 @@
     "publication": "准备、发布或恢复版本",
     "promotion": "将版本设为最新",
     "deletion": "准备或恢复删除操作"
+  },
+  "RegisterCommands": {
+    "macForegroundNote": "它会一直运行，直到终端关闭。目前还没有适用于 macOS 的服务。",
+    "intro": "在目标机器上安装代理，然后在该机器上运行对应的命令。",
+    "downloadLink": "代理下载",
+    "copy": "复制 {{platform}} 命令",
+    "after": "该命令会要求登录 FreeSDN。随后代理会出现在 FreeSDN 中：请批准它，并按照安装说明在其机器上启动。",
+    "httpNote": "此页面通过 http:// 打开。没有 https:// 时代理会拒绝注册，因为登录信息将以未加密方式传输。在实验室或受信任的网络中，请在命令中添加 --allow-http。",
+    "approveNote": "在 FreeSDN 的“代理”中批准该代理，然后：",
+    "windowsNote": "下载 win64-freesdn-agent.exe，在其所在文件夹中以管理员身份打开终端，然后：",
+    "macNote": "下载 macos-freesdn-agent，并在其所在文件夹中打开终端。如果 macOS 阻止该文件，请在“系统设置”的“隐私与安全性”中允许。",
+    "foregroundNote": "关闭终端后它会停止运行。文档说明了如何将其作为服务运行。"
   }
 }

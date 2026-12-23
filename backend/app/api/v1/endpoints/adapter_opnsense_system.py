@@ -48,7 +48,7 @@ from app.services.adapter_opnsense_system import (
     GatewayOpnsenseSystemService,
 )
 from app.services.adapter_staging import AdapterStagingService
-from app.services.audit import AuditAction, AuditService, ResourceType
+from app.services.audit import AuditAction, ResourceType, record_before_handing_out
 
 router = APIRouter(
     prefix="/gateway-opnsense-system",
@@ -114,21 +114,16 @@ async def download_config(
     operator must not be able to call this even with a leaked
     ``firewall:read`` token.
     """
-    audit = AuditService(db=session)
-    try:
-        await audit.log(
-            action=AuditAction.READ,
-            resource_type=ResourceType.BACKUP,
-            resource_id=controller_id,
-            organization_id=user.organization_id,
-            actor_id=user.id,
-            extra_metadata={"source": "opnsense-config"},
-        )
-    except Exception as exc:
-        raise HTTPException(
-            503,
-            detail="audit log unavailable; refusing config download",
-        ) from exc
+    await record_before_handing_out(
+        session,
+        refusal="audit log unavailable; refusing config download",
+        action=AuditAction.READ,
+        resource_type=ResourceType.BACKUP,
+        resource_id=controller_id,
+        organization_id=user.organization_id,
+        actor_id=user.id,
+        extra_metadata={"source": "opnsense-config"},
+    )
 
     svc = GatewayOpnsenseSystemService(session)
     raw = await svc.download_config_xml(controller_id, user.organization_id)

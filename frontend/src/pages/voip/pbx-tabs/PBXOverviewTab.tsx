@@ -13,8 +13,10 @@ import {
   ChevronRight, RefreshCw,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Separator } from '@/components/ui/separator';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { cn } from '@/lib/utils';
 import { formatTimeAgo } from '../components';
@@ -24,8 +26,10 @@ import type {
 import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { ringStrategyLabel } from '../ringStrategy';
+import { trunkChannels, trunkStatus } from '../trunkStatus';
 
-function ConnectionDot({ connected, label }: { connected: boolean; label: string }) {
+/** ``connected`` is undefined while the read has not answered; ``unknown`` says why. */
+function ConnectionDot({ connected, unknown, label }: { connected: boolean | undefined; unknown: string; label: string }) {
   const { t } = useTranslation('voip');
   return (
     <div className="flex items-center gap-2">
@@ -35,10 +39,19 @@ function ConnectionDot({ connected, label }: { connected: boolean; label: string
       )} />
       <span className="text-sm">{label}</span>
       <span className={cn('text-xs font-medium', connected ? 'text-success' : 'text-muted-foreground')}>
-        {connected ? t('PBXOverviewTab.connection.connected') : t('PBXOverviewTab.connection.disconnected')}
+        {connected === undefined
+          ? unknown
+          : connected ? t('PBXOverviewTab.connection.connected') : t('PBXOverviewTab.connection.disconnected')}
       </span>
     </div>
   );
+}
+
+/** How a read stands while it has given nothing to show: running, or failed (with its error). */
+export interface ReadState {
+  isLoading: boolean;
+  error?: unknown;
+  onRetry: () => void;
 }
 
 export interface PBXOverviewTabProps {
@@ -47,6 +60,8 @@ export interface PBXOverviewTabProps {
   extensions: Extension[];
   trunks: Trunk[];
   queues: Queue[];
+  /** The four reads fail one by one: a failed one says so instead of showing 0, "Disconnected" or "none". */
+  reads: { dashboard: ReadState; extensions: ReadState; trunks: ReadState; queues: ReadState };
   onSync: () => void;
   onNavigateToExtensions: () => void;
 }
@@ -57,39 +72,46 @@ export function PBXOverviewTab({
   extensions,
   trunks,
   queues,
+  reads,
   onSync,
   onNavigateToExtensions,
 }: PBXOverviewTabProps) {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('voip');
-  const trunksOnline = trunks.filter(tr => { const s = (tr.status || '').toLowerCase(); return s.includes('ok') || s.includes('registered') || s.includes('online'); }).length;
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
+  const dashUnread = !dash && !!reads.dashboard.error;
+  const connectionUnknown = dashUnread ? t('PBXOverviewTab.connection.notRead') : t('PBXOverviewTab.connection.checking');
   return (
     <div className="space-y-6">
       {/* Primary Stats · V1-style 4-column with sub-values */}
       <StatsGrid
         columns={4}
+        isLoading={!dash && !dashUnread}
+        unavailable={dashUnread}
         stats={[
           {
             title: t('PBXOverviewTab.stats.activeCalls'),
-            value: dash?.active_calls ?? 0,
+            // Without the AMI the PBX answers 0 because it cannot see calls.
+            value: dash?.ami_connected ? dash.active_calls : '-',
             icon: PhoneCall,
             variant: 'success',
-            description: t('PBXOverviewTab.stats.rightNow'),
+            description: dash?.ami_connected ? t('PBXOverviewTab.stats.rightNow') : t('PBXOverviewTab.stats.needsAmi'),
           },
           {
             title: t('PBXOverviewTab.stats.extensions'),
             value: dash?.total_extensions ?? 0,
             icon: Hash,
             variant: 'info',
-            description: t('PBXOverviewTab.stats.registered'),
+            description: dash?.ami_connected ? t('PBXOverviewTab.stats.registeredCount', { count: dash.online_extensions }) : undefined,
           },
           {
             title: t('PBXOverviewTab.stats.sipTrunks'),
             value: dash?.total_trunks ?? 0,
             icon: GitBranch,
             variant: 'primary',
-            description: t('PBXOverviewTab.stats.online', { count: trunksOnline }),
+            description: t('PBXOverviewTab.stats.lastSync'),
           },
           {
             title: t('PBXOverviewTab.stats.voicemails'),
@@ -106,6 +128,8 @@ export function PBXOverviewTab({
       {/* Secondary Stats Row */}
       <StatsGrid
         columns={5}
+        isLoading={!dash && !dashUnread}
+        unavailable={dashUnread}
         stats={[
           { title: t('PBXOverviewTab.stats.callsToday'), value: dash?.calls_today ?? 0, icon: Phone, variant: 'info' },
           { title: t('PBXOverviewTab.stats.ringGroups'), value: dash?.ring_groups ?? 0, icon: Users, variant: 'warning' },
@@ -121,17 +145,19 @@ export function PBXOverviewTab({
           <GitBranch className="h-5 w-5" />
           {t('PBXOverviewTab.trunks.heading')}
         </h2>
-        {trunks.length > 0 ? (
+        {trunks.length === 0 && reads.trunks.isLoading ? (
+          <Skeleton className="h-16 w-full" />
+        ) : trunks.length === 0 && reads.trunks.error ? (
+          <ErrorState variant="compact" error={reads.trunks.error} onRetry={reads.trunks.onRetry} />
+        ) : trunks.length > 0 ? (
           <div className="space-y-3">
             {trunks.map((trunk, i) => {
-              const s = (trunk.status || '').toLowerCase();
-              const isUp = s.includes('ok') || s.includes('registered') || s.includes('online');
-              const isDisabled = s.includes('disabled');
-              const dotColor = isUp ? 'bg-success' : isDisabled ? 'bg-muted-foreground' : s.includes('configured') ? 'bg-warning' : 'bg-destructive';
+              const status = trunkStatus(t, trunk.status);
+              const channels = trunkChannels(trunk);
               return (
                 <div key={i} className="flex items-center justify-between p-3 bg-muted rounded-lg">
                   <div className="flex items-center gap-3">
-                    <div className={cn('w-3 h-3 rounded-full', dotColor)} />
+                    <div className={cn('w-3 h-3 shrink-0 rounded-full', status.dot)} />
                     <div>
                       <p className="font-medium">{trunk.name}</p>
                       <p className="text-sm text-muted-foreground">
@@ -139,8 +165,9 @@ export function PBXOverviewTab({
                       </p>
                     </div>
                   </div>
-                  <div className="text-sm text-muted-foreground font-mono">
-                    {trunk.channels_used ?? 0}/{trunk.max_channels || '∞'} {t('PBXOverviewTab.trunks.channels')}
+                  <div className="text-right text-sm">
+                    <p className={status.text}>{status.label}</p>
+                    <p className="font-mono text-muted-foreground">{`${channels.used} / ${channels.limit} ${t('PBXOverviewTab.trunks.channels')}`}</p>
                   </div>
                 </div>
               );
@@ -152,14 +179,23 @@ export function PBXOverviewTab({
       </div>
 
       {/* Queue Status · V1-style 3-metric cards */}
+      {queues.length === 0 && !!reads.queues.error && (
+        <div className="bg-card rounded-lg border border-border p-4">
+          <h2 className="font-semibold mb-4 flex items-center gap-2">
+            <ListOrdered className="h-5 w-5" />
+            {t('PBXOverviewTab.stats.queues')}
+          </h2>
+          <ErrorState variant="compact" error={reads.queues.error} onRetry={reads.queues.onRetry} />
+        </div>
+      )}
       {queues.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {queues.map((queue, i) => (
             <div key={i} className="bg-card rounded-lg border border-border p-4">
               <div className="flex items-center justify-between mb-4">
                 <div>
-                  <h2 className="font-semibold">{queue.display_name || queue.name}</h2>
-                  <p className="text-sm text-muted-foreground">{ringStrategyLabel(t, queue.strategy)}</p>
+                  <h2 className="font-semibold">{queue.display_name || queue.name || '-'}</h2>
+                  {queue.strategy && <p className="text-sm text-muted-foreground">{ringStrategyLabel(t, queue.strategy)}</p>}
                 </div>
                 {(queue.callers_waiting ?? 0) > 0 && (
                   <span className="px-2 py-1 bg-warning/10 text-warning rounded text-sm font-medium">
@@ -167,17 +203,17 @@ export function PBXOverviewTab({
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 text-center">
+              <div className="grid grid-cols-3 gap-4 text-center">
                 <div>
-                  <p className="text-2xl font-bold text-primary">{queue.member_count ?? queue.members?.length ?? 0}</p>
+                  <p className="text-2xl font-bold text-primary">{queue.member_count ?? queue.members?.length ?? '-'}</p>
                   <p className="text-xs text-muted-foreground">{t('PBXOverviewTab.queues.agents')}</p>
                 </div>
                 <div>
-                  <p className="text-2xl font-bold text-success">{queue.completed ?? 0}</p>
+                  <p className="text-2xl font-bold text-success">{queue.completed ?? '-'}</p>
                   <p className="text-xs text-muted-foreground">{t('PBXOverviewTab.queues.completed')}</p>
                 </div>
                 <div>
-                  <p className="text-2xl font-bold text-muted-foreground">{queue.callers_waiting ?? 0}</p>
+                  <p className="text-2xl font-bold text-muted-foreground">{queue.callers_waiting ?? '-'}</p>
                   <p className="text-xs text-muted-foreground">{t('PBXOverviewTab.queues.waiting')}</p>
                 </div>
               </div>
@@ -192,9 +228,9 @@ export function PBXOverviewTab({
         <div className="bg-card rounded-lg border border-border p-4 lg:col-span-1">
           <h2 className="font-semibold text-sm mb-3">{t('PBXOverviewTab.connection.heading')}</h2>
           <div className="space-y-3">
-            <ConnectionDot connected={dash?.ami_connected ?? false} label="AMI" />
-            <ConnectionDot connected={dash?.ari_connected ?? false} label="ARI" />
-            <ConnectionDot connected={dash?.rest_available ?? false} label="REST" />
+            <ConnectionDot connected={dash?.ami_connected} unknown={connectionUnknown} label="AMI" />
+            <ConnectionDot connected={dash?.ari_connected} unknown={connectionUnknown} label="ARI" />
+            <ConnectionDot connected={dash?.rest_available} unknown={connectionUnknown} label="REST" />
           </div>
           <Separator className="my-3" />
           <div className="space-y-2 text-sm">
@@ -218,7 +254,7 @@ export function PBXOverviewTab({
             )}
             <div className="flex justify-between">
               <span className="text-muted-foreground">{t('PBXOverviewTab.connection.lastSync')}</span>
-              <span>{dash?.last_sync ? formatTimeAgo(dash.last_sync) : t('PBXOverviewTab.connection.never')}</span>
+              <span>{!dash ? '-' : dash.last_sync ? formatTimeAgo(dash.last_sync) : t('PBXOverviewTab.connection.never')}</span>
             </div>
           </div>
         </div>
@@ -231,16 +267,20 @@ export function PBXOverviewTab({
             </h2>
             <button
               onClick={onNavigateToExtensions}
-              className="text-sm text-primary hover:underline flex items-center gap-1"
+              className="min-h-6 text-sm text-primary hover:underline flex items-center gap-1"
             >
               {t('PBXOverviewTab.extensions.viewAll')} <ChevronRight className="h-4 w-4" />
             </button>
           </div>
-          {extensions.length === 0 ? (
+          {extensions.length === 0 && reads.extensions.isLoading ? (
+            <div className="p-4"><Skeleton className="h-24 w-full" /></div>
+          ) : extensions.length === 0 && reads.extensions.error ? (
+            <ErrorState variant="compact" error={reads.extensions.error} onRetry={reads.extensions.onRetry} />
+          ) : extensions.length === 0 ? (
             <EmptyState
               icon={Phone}
               title={t('PBXOverviewTab.extensions.emptyTitle')}
-              action={{ label: t('PBXOverviewTab.extensions.syncNow'), onClick: onSync, icon: RefreshCw }}
+              action={mayWrite ? { label: t('PBXOverviewTab.extensions.syncNow'), onClick: onSync, icon: RefreshCw } : undefined}
               variant="compact"
             />
           ) : (

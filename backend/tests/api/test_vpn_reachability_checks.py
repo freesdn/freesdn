@@ -89,7 +89,8 @@ async def test_an_offline_tailnet_device_is_not_pinged_around_tailscale(
 
 
 def _site_test(monkeypatch, manager: _Manager, **config: Any) -> SimpleNamespace:
-    site_config = SimpleNamespace(status="unknown", last_health_check=None, **config)
+    known = {"vpn_endpoint": None, "wireguard_endpoint": None, **config}
+    site_config = SimpleNamespace(status="unknown", last_health_check=None, **known)
     monkeypatch.setattr(vpn_ep, "_verify_site_org", AsyncMock())
     monkeypatch.setattr(vpn_ep.svc, "get_site_config", AsyncMock(return_value=site_config))
     _use(monkeypatch, manager)
@@ -144,4 +145,197 @@ async def test_a_site_health_address_no_far_side_has_is_never_pinged(monkeypatch
     result = await _run_site_test()
 
     assert pinged["asked"] == []
-    assert result["vpn_connected"] is False
+    assert (result["checked"], result["vpn_connected"]) == (False, False)
+    assert result["error"].startswith("Not checked: no device can have")
+
+
+# ── a tunnel nothing here can see (E306) ─────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"vpn_type": "ipsec"},
+        {"vpn_type": "zerotier"},
+        {"vpn_type": "wireguard", "wireguard_interface": None},
+        {"vpn_type": "openvpn", "openvpn_config_path": None},
+    ],
+    ids=lambda c: c["vpn_type"],
+)
+async def test_a_site_that_was_not_probed_is_not_stored_as_disconnected(
+    monkeypatch, pinged, config: dict[str, Any]
+) -> None:
+    """E306: with no health check address, or a type the test knew nothing about, "Test"
+    stored "disconnected" for a tunnel it never looked at."""
+    site = _site_test(monkeypatch, _Manager({}), health_check_ip=None, **config)
+
+    result = await _run_site_test()
+
+    assert (site.status, site.last_health_check) == ("unknown", None)
+    assert pinged["asked"] == []
+    # And says so, instead of a test that failed for no reason.
+    assert result["checked"] is False
+    assert result["error"].endswith("Set a health check IP to have it pinged.")
+
+
+async def test_an_ipsec_site_with_a_health_address_is_pinged(monkeypatch, pinged) -> None:
+    """E306: its far side answers a plain ping; the test never sent one."""
+    site = _site_test(monkeypatch, _Manager({}), vpn_type="ipsec", health_check_ip="10.8.0.1")
+    pinged["answers"]["10.8.0.1"] = 9.0
+
+    result = await _run_site_test()
+
+    assert (result["vpn_connected"], result["latency_ms"]) == (True, 9.0)
+    assert (result["checked"], result["error"]) == (True, None)
+    assert site.status == "connected"
+
+
+def _preflight(monkeypatch, manager: Any, answers: dict[str, float], **config: Any) -> Any:
+    from app.services import vpn_integration
+    from app.services.vpn_preflight import VPNPreflightService
+
+    site = SimpleNamespace(
+        **{
+            "enabled": True, "status": "unknown", "health_check_ip": None,
+            "wireguard_interface": None, "openvpn_config_path": None,
+            "vpn_endpoint": None, "wireguard_endpoint": None, **config,
+        }
+    )  # fmt: skip
+
+    async def _ping(target: str, timeout: float = 3.0) -> float | None:
+        return answers.get(target)
+
+    svc = VPNPreflightService(SimpleNamespace())  # type: ignore[arg-type]
+    monkeypatch.setattr(svc, "_get_site_vpn_config", AsyncMock(return_value=site))
+    monkeypatch.setattr(svc, "_ping", _ping)
+    monkeypatch.setattr(vpn_integration, "get_vpn_manager", lambda: manager)
+    return svc
+
+
+async def test_a_connected_tailscale_site_passes_the_preflight(monkeypatch) -> None:
+    """E306: the status is an object, read as a dict: every Tailscale site failed."""
+    status = SimpleNamespace(is_connected=True, backend_state="Running")
+    manager = SimpleNamespace(tailscale=SimpleNamespace(get_status=AsyncMock(return_value=status)))
+
+    result = await _preflight(monkeypatch, manager, {}, vpn_type="tailscale").check_site_reachable(
+        uuid4()
+    )
+
+    assert (result.reachable, result.skipped, result.error) == (True, False, None)
+
+
+async def test_a_tunnel_that_cannot_be_seen_is_not_reported_down(monkeypatch) -> None:
+    """E306: "reachable: false" for every IPsec site, whatever the tunnel did."""
+    svc = _preflight(monkeypatch, SimpleNamespace(), {}, vpn_type="ipsec")
+
+    result = await svc.check_site_reachable(uuid4())
+
+    assert (result.reachable, result.skipped) == (True, True)
+    assert result.error.startswith("Not checked")
+
+
+@pytest.mark.parametrize("answers", [{"10.8.0.1": 4.0}, {}], ids=["answers", "silent"])
+async def test_its_health_address_decides(monkeypatch, answers: dict[str, float]) -> None:
+    """E306."""
+    svc = _preflight(
+        monkeypatch, SimpleNamespace(), answers, vpn_type="ipsec", health_check_ip="10.8.0.1"
+    )
+
+    result = await svc.check_site_reachable(uuid4())
+
+    assert (result.reachable, result.skipped) == (bool(answers), False)
+
+
+_OWN_ADDRESS = [
+    {"vpn_endpoint": "203.0.113.5"},
+    {"vpn_endpoint": "203.0.113.5:1194"},
+    {"vpn_endpoint": None, "wireguard_endpoint": "203.0.113.5:51820"},
+    {"health_check_ip": "2001:db8::5", "vpn_endpoint": "[2001:DB8:0::5]:51820"},
+    {"health_check_ip": "vpn.example.net", "vpn_endpoint": "VPN.example.net"},
+]
+
+
+@pytest.mark.parametrize("config", _OWN_ADDRESS)
+async def test_the_servers_own_address_is_no_health_check(
+    monkeypatch, pinged, config: dict[str, Any]
+) -> None:
+    """E311: an import used to save it. It answers with the tunnel down, so the site tested
+    "connected"; those rows are still there."""
+    settings = {"vpn_type": "ipsec", "health_check_ip": "203.0.113.5", **config}
+    pinged["answers"][settings["health_check_ip"]] = 9.0
+    site = _site_test(monkeypatch, _Manager({}), **settings)
+
+    result = await _run_site_test()
+
+    assert (result["vpn_connected"], site.status, pinged["asked"]) == (False, "unknown", [])
+    # An address is set, so "set one" is no help: it is the wrong one.
+    assert result["checked"] is False
+    assert f"{settings['health_check_ip']} is the VPN server's own" in result["error"]
+
+
+@pytest.mark.parametrize("config", _OWN_ADDRESS)
+async def test_the_preflight_does_not_ping_the_server_either(
+    monkeypatch, config: dict[str, Any]
+) -> None:
+    """E311."""
+    settings = {"vpn_type": "ipsec", "health_check_ip": "203.0.113.5", **config}
+    svc = _preflight(monkeypatch, SimpleNamespace(), {settings["health_check_ip"]: 9.0}, **settings)
+
+    result = await svc.check_site_reachable(uuid4())
+
+    assert (result.skipped, result.latency_ms) == (True, None)
+    assert f"{settings['health_check_ip']} is the VPN server's own" in result.error
+
+
+@pytest.mark.parametrize("vpn_type", ["openvpn", "ipsec"])
+@pytest.mark.parametrize("address", ["192.168.1.1", "10.20.0.1", "100.64.3.1", "fd00:20::1"])
+async def test_a_servers_own_private_address_is_no_health_check_either(
+    monkeypatch, pinged, vpn_type: str, address: str
+) -> None:
+    """E311: a gateway in the same building is reached directly. It answered with the
+    tunnel down, and the site read as connected."""
+    config = {"vpn_type": vpn_type, "health_check_ip": address, "vpn_endpoint": address}
+    pinged["answers"][address] = 9.0
+    site = _site_test(monkeypatch, _Manager({}), openvpn_config_path=None, **config)
+
+    result = await _run_site_test()
+    preflight = await _preflight(
+        monkeypatch, SimpleNamespace(), {address: 9.0}, **config
+    ).check_site_reachable(uuid4())
+
+    assert (result["checked"], site.status, pinged["asked"]) == (False, "unknown", [])
+    assert f"{address} is the VPN server's own address" in result["error"]
+    assert (preflight.skipped, preflight.latency_ms) == (True, None)
+    assert preflight.error == result["error"]
+
+
+@pytest.mark.parametrize("healthy", [True, False], ids=["handshake", "no-handshake"])
+async def test_a_handshake_still_says_whether_such_a_tunnel_is_up(
+    monkeypatch, pinged, healthy: bool
+) -> None:
+    """E311: WireGuard's own state is seen from here, and needs no address."""
+    from app.services import vpn_integration
+
+    manager = _Manager({}, healthy=healthy)
+    monkeypatch.setattr(vpn_integration, "get_vpn_manager", lambda: manager)
+    site = _site_test(
+        monkeypatch, manager, vpn_type="wireguard", wireguard_interface="wged875e349a3c",
+        health_check_ip="192.168.1.1", wireguard_endpoint="192.168.1.1:51820",
+    )  # fmt: skip
+
+    result = await _run_site_test()
+
+    assert (result["checked"], result["vpn_connected"], result["error"]) == (True, healthy, None)
+    assert site.status == ("connected" if healthy else "disconnected")
+    assert pinged["asked"] == []
+
+
+async def test_an_address_behind_the_server_is_still_pinged(monkeypatch, pinged) -> None:
+    """E311, the control."""
+    _site_test(
+        monkeypatch, _Manager({}), vpn_type="ipsec", health_check_ip="10.8.0.1",
+        vpn_endpoint="203.0.113.5:1194",
+    )  # fmt: skip
+    pinged["answers"]["10.8.0.1"] = 9.0
+
+    assert (await _run_site_test())["vpn_connected"] is True

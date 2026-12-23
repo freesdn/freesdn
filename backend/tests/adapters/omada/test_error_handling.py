@@ -205,18 +205,23 @@ class TestNoSite:
 
     @pytest.mark.asyncio
     async def test_get_vlans_no_site(self, no_site_adapter: OmadaAdapter):
-        vlans = await no_site_adapter.get_vlans()
-        assert vlans == []
+        with pytest.raises(OmadaApiError):  # not "no VLANs": the sync removes those gone
+            await no_site_adapter.get_vlans()
 
     @pytest.mark.asyncio
     async def test_get_clients_no_site(self, no_site_adapter: OmadaAdapter):
-        clients = await no_site_adapter.get_clients()
-        assert clients == []
+        with pytest.raises(OmadaApiError):  # not "nobody is connected"
+            await no_site_adapter.get_clients()
+
+    @pytest.mark.asyncio
+    async def test_get_port_profiles_no_site(self, no_site_adapter: OmadaAdapter):
+        with pytest.raises(OmadaApiError):
+            await no_site_adapter.get_port_profiles()
 
     @pytest.mark.asyncio
     async def test_get_ssids_no_site(self, no_site_adapter: OmadaAdapter):
-        ssids = await no_site_adapter.get_ssids()
-        assert ssids == []
+        with pytest.raises(OmadaApiError):  # not "no SSIDs": the sync removes those gone
+            await no_site_adapter.get_ssids()
 
     @pytest.mark.asyncio
     async def test_toggle_ssid_no_site(self, no_site_adapter: OmadaAdapter):

@@ -82,6 +82,11 @@
       "history": {
         "title": "暂无执行历史",
         "description": "自动化规则触发后，其执行记录将显示在此处。"
+      },
+      "filtered": {
+        "title": "没有符合这些筛选条件的规则",
+        "description": "请选择其他触发器或状态，或清除筛选条件。",
+        "action": "清除筛选条件"
       }
     },
     "createModal": {
@@ -141,6 +146,7 @@
       }
     },
     "toast": {
+      "runFailed": "规则已运行，但有操作失败",
       "errorTitle": "错误",
       "successTitle": "成功",
       "updateFailed": "更新规则失败: {{error}}",
@@ -150,13 +156,14 @@
     },
     "confirm": {
       "delete": "删除规则“{{name}}”？",
-      "deleteDescription": "该规则将停止运行，其执行历史也将一并删除。",
+      "deleteDescription": "该规则将停止运行。其过去的运行记录会保留在执行历史中。",
       "deleteAction": "删除规则"
     },
     "errors": {
       "loadFailed": "加载自动化数据失败"
     },
     "paused": {
+      "conditionsUnreadable": "已暂停：无法读取其条件，因此没有事件会触发它。在此页面保存无济于事。请重新创建该规则，或通过 API 设置其条件。",
       "badge": "已暂停",
       "reasons": {
         "author_cannot_edit": "其作者已无权编辑自动化规则"

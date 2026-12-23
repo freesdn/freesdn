@@ -81,6 +81,7 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
       cancelled: 'bg-warning/10 text-warning border-warning/20',
     };
     const statusLabels: Record<string, string> = {
+      pending: t('ScanHistoryPanel.status.pending'),
       running: t('ScanProgress.status.running'),
       completed: t('ScanProgress.status.completed'),
       failed: t('ScanProgress.status.failed'),
@@ -91,7 +92,7 @@ export default function ScanProgress({ progress, onCancel, onViewResults }: Scan
         variant="outline"
         className={cn(variants[progress.status] || '')}
       >
-        {statusLabels[progress.status] || humanizeValue(progress.status)}
+        {statusLabels[progress.status || 'pending'] || humanizeValue(progress.status)}
       </Badge>
     );
   };

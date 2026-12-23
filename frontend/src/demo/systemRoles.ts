@@ -140,7 +140,7 @@ export const systemRoleSource: SystemRoleSource[] = [
     id: '6b5d6872-f410-1066-ea1e-61fd4acde4c7',
     slug: 'site_admin',
     name: 'Site Admin',
-    description: 'Manage controllers and devices within assigned sites.',
+    description: 'Manage controllers and devices within assigned sites, or all sites if none is assigned.',
     level: 40,
     permissions: [
       'site:read',
@@ -205,7 +205,7 @@ export const systemRoleSource: SystemRoleSource[] = [
     id: '457e7292-a28b-d46c-edbe-6deeccae5485',
     slug: 'operator',
     name: 'Operator',
-    description: 'Day-to-day device monitoring and limited device actions.',
+    description: 'Day-to-day device monitoring, limited device actions and read access to security events.',
     level: 20,
     permissions: [
       'site:read',
@@ -254,7 +254,7 @@ export const systemRoleSource: SystemRoleSource[] = [
     id: '867d3506-aeef-d4c6-118e-bc2ad4091e9c',
     slug: 'viewer',
     name: 'Viewer',
-    description: 'Read-only access to sites, controllers, devices and audit logs.',
+    description: 'Read-only access to sites, controllers, devices and security events.',
     level: 10,
     permissions: [
       'site:read',
@@ -291,7 +291,7 @@ export const systemRoleSource: SystemRoleSource[] = [
     id: '7f7c4d30-d40a-f7e9-6683-871bcab4f670',
     slug: 'guest',
     name: 'Guest',
-    description: 'Minimal read-only access to sites and devices.',
+    description: 'Minimal read-only access to sites, devices, events and cameras.',
     level: 0,
     permissions: [
       'site:read',

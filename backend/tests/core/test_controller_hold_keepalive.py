@@ -120,3 +120,5 @@ def test_a_hold_made_outside_a_loop_starts_no_beat() -> None:
     hold = ReachHold(_Connection(), uuid4())
 
     assert getattr(hold, "_beat", None) is None
+    # A plain test shares its context with the ones after it: they would find this hold.
+    hold.untrack_here()

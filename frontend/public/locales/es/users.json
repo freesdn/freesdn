@@ -14,7 +14,7 @@
       "org_admin": "Administrador de organización",
       "site_admin": "Administrador de sitio",
       "operator": "Operador",
-      "viewer": "Lector",
+      "viewer": "Visualizador",
       "api_key": "Clave de API"
     },
     "status": {
@@ -85,9 +85,12 @@
       "updateError": "No se pudo actualizar el usuario"
     },
     "siteAccess": {
+      "chooseOne": "Elige al menos un sitio. Para quitar todo el acceso, desactiva la cuenta.",
+      "deletedSites_one": "{{count}} sitio eliminado sigue asignado a este usuario. No da acceso y desaparece con el próximo cambio.",
+      "deletedSites_other": "{{count}} sitios eliminados siguen asignados a este usuario. No dan acceso y desaparecen con el próximo cambio.",
       "title": "Acceso a sitios · {{name}}",
-      "adminDescription": "Los administradores tienen acceso implícito a todos los sitios. Estas selecciones son solo informativas.",
-      "userDescription": "Selecciona a qué sitios puede acceder este usuario. Si no se selecciona ningún sitio, el usuario no tiene restricciones de acceso a nivel de sitio (acceso abierto heredado).",
+      "adminDescription": "Un administrador puede usar todos los sitios, sin importar lo que se elija aquí. La elección cuenta cuando cambie el rol.",
+      "userDescription": "Elige qué sitios puede usar este usuario.",
       "noSites": "No hay sitios disponibles.",
       "selectedCount": "{{selected}} de {{total}} seleccionados",
       "selectAll": "Seleccionar todo",
@@ -96,11 +99,49 @@
       "saving": "Guardando…",
       "save": "Guardar acceso",
       "saveError": "No se pudo guardar el acceso a sitios",
-      "loadError": "No se pudieron cargar los sitios. Inténtalo de nuevo."
+      "loadError": "No se pudieron cargar los sitios. Inténtalo de nuevo.",
+      "noOrganization": "Este usuario no pertenece a ninguna organización, así que no hay sitios para elegir.",
+      "notListed_one": "{{count}} sitio concedido no está en esta lista",
+      "notListed_other": "{{count}} sitios concedidos no están en esta lista",
+      "notListedHint": "Suelen ser sitios eliminados. Es posible que no se pueda guardar mientras esto siga marcado; desmárcalo para quitar el acceso.",
+      "level": {
+        "read": "Solo lectura",
+        "write": "Lectura y escritura",
+        "full": "Acceso completo",
+        "role": "Todos los derechos del rol"
+      },
+      "now": {
+        "label": "Ahora:",
+        "all": "todos los sitios.",
+        "some_one": "limitado a {{count}} sitio.",
+        "some_other": "limitado a {{count}} sitios.",
+        "none": "ningún sitio. El usuario está limitado y todos los sitios que podía usar se eliminaron."
+      },
+      "choice": {
+        "label": "Qué sitios puede usar este usuario",
+        "all": {
+          "title": "Todos los sitios",
+          "description": "Todos los sitios de la organización, también los que se agreguen después, con los derechos de su rol."
+        },
+        "only": {
+          "title": "Solo los sitios marcados abajo",
+          "description": "Ningún otro sitio, ni los que se agreguen después."
+        }
+      },
+      "confirmAll": {
+        "title": "¿Dar a {{name}} todos los sitios?",
+        "description": "El límite de sitios desaparece. Este usuario podrá usar todos los sitios de la organización, también los que se agreguen después, con los derechos de su rol.",
+        "confirm": "Dar todos los sitios"
+      },
+      "confirmLevels": {
+        "title": "¿Restablecer los niveles de acceso?",
+        "description": "Al guardar se reemplaza todo el acceso a sitios. Estos sitios siguen concedidos, pero pierden su nivel: en ellos, el usuario obtiene todos los derechos de su rol.",
+        "confirm": "Guardar y restablecer niveles"
+      }
     },
     "addUser": {
       "title": "Agregar nuevo usuario",
-      "description": "Crea una nueva cuenta de usuario. Recibirá un correo para configurar su contraseña.",
+      "description": "Crea una cuenta de usuario. No se envía ningún correo: entrega tú la contraseña al usuario.",
       "submit": "Crear usuario",
       "fields": {
         "email": "Correo electrónico",
@@ -109,19 +150,24 @@
         "password": "Contraseña",
         "passwordPlaceholder": "Mínimo 12 caracteres",
         "role": "Rol",
-        "rolePlaceholder": "Seleccionar rol"
+        "rolePlaceholder": "Seleccionar rol",
+        "organization": "Organización",
+        "passwordHint": "De forma predeterminada, al menos 12 caracteres, con una mayúscula, una minúscula, un número y un carácter especial."
       },
       "roleOptions": {
         "super_admin": "Superadministrador - Acceso total",
         "org_admin": "Administrador de organización - Gestión de la organización",
         "operator": "Operador - Administrar dispositivos",
-        "viewer": "Lector - Solo lectura"
+        "viewer": "Visualizador - Solo lectura",
+        "site_admin": "Administrador de sitio - Administrar dispositivos y controladores"
       },
       "validation": {
         "email": "Se requiere un correo electrónico válido",
-        "username": "El nombre de usuario es obligatorio",
-        "password": "La contraseña debe tener al menos 12 caracteres"
-      }
+        "username": "El nombre de usuario debe tener al menos 3 caracteres",
+        "password": "La contraseña debe tener al menos 12 caracteres",
+        "organization": "Elige una organización"
+      },
+      "siteAdminHint": "Administra los dispositivos y controladores de los sitios concedidos, o de todos los sitios si no se concede ninguno."
     },
     "deleteDialog": {
       "titleOne": "¿Eliminar usuario?",
@@ -130,6 +176,10 @@
       "more": "y {{count}} más",
       "confirmMany": "Eliminar {{count}} usuarios",
       "cancel": "Cancelar"
+    },
+    "ownAccount": {
+      "skippedTitle": "Se omitió tu propia cuenta",
+      "reason": "No puedes deshabilitar ni eliminar tu propia cuenta."
     }
   }
 }

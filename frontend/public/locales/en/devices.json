@@ -95,8 +95,7 @@
       "exportCsv": "Export CSV",
       "actionsFor": "Actions for {{name}}",
       "viewDetails": "View details",
-      "reboot": "Reboot",
-      "exportConfig": "Export config"
+      "reboot": "Reboot"
     },
     "badges": {
       "unmanaged": "Unmanaged"
@@ -236,7 +235,15 @@
       "server": "Server",
       "iot": "IoT",
       "sensor": "Sensor",
-      "other": "Other"
+      "hypervisor": "Hypervisor",
+      "other": "Other",
+      "unknown": "Unknown type"
+    },
+    "connectionTypes": {
+      "wired": "Wired",
+      "wireless": "Wireless",
+      "poe": "PoE",
+      "fiber": "Fiber"
     },
     "statuses": {
       "online": "Online",
@@ -285,13 +292,14 @@
     },
     "toast": {
       "credentialUpdated": "Credential updated",
-      "updateFailed": "Update failed"
+      "updateFailed": "Update failed",
+      "rebootSent": "Reboot sent",
+      "rebootSentDescription": "The device drops its clients and links until it is back up."
     },
     "badge": {
       "unmanaged": "Unmanaged"
     },
     "actions": {
-      "sync": "Sync",
       "reboot": "Reboot",
       "back": "Back to devices",
       "more": "More actions"
@@ -300,9 +308,6 @@
       "editDevice": "Edit device",
       "changeCredential": "Change credential",
       "assignCredential": "Assign credential",
-      "reprobe": "Re-probe (sync now)",
-      "backupConfig": "Backup config",
-      "upgradeFirmware": "Upgrade firmware",
       "removeDevice": "Remove device"
     },
     "banner": {
@@ -374,7 +379,9 @@
       "description_one": "{{active}} of {{total}} port active ({{pct}}% utilization)",
       "portTooltip": "Port {{n}} · {{state}}",
       "active": "Active",
-      "inactive": "Inactive"
+      "inactive": "Inactive",
+      "disabled": "Disabled",
+      "unknown": "Unknown"
     },
     "systemHealth": {
       "title": "System health",

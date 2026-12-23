@@ -41,6 +41,7 @@ from app.adapters.capabilities import Capability
 from app.adapters.exceptions import AdapterReadOnlyError as _BaseAdapterReadOnlyError
 from app.adapters.http_utils import CircuitBreaker
 from app.core.http_client import build_async_client
+from app.core.url_secrets import exception_text
 
 from .client import GrandstreamPhoneClient
 from .constants import MAX_SIP_ACCOUNT, sip_account_p_values
@@ -384,7 +385,7 @@ class GrandstreamAdapter(BaseAdapter):
                 if info.model:
                     successes += 1
             except Exception as exc:
-                errors.append(f"{entry.ip}: {exc}")
+                errors.append(f"{entry.ip}: {exception_text(exc)}")
 
         if successes > 0:
             return AdapterResult.ok(
@@ -481,7 +482,7 @@ class GrandstreamAdapter(BaseAdapter):
             # Some exceptions (TimeoutError, etc.) have an empty
             # ``str()`` — fall back to the class name so the operator
             # sees something useful instead of ``error: ""``.
-            err = str(exc) or type(exc).__name__
+            err = exception_text(exc) or type(exc).__name__
             return {"mac": mac, "status": "offline", "error": err}
 
     async def get_device_info(self, device_id: str) -> DiscoveredDevice | None:
@@ -577,7 +578,7 @@ class GrandstreamAdapter(BaseAdapter):
                 config = {k: ("***" if _forbidden(k) else v) for k, v in config.items()}
             return AdapterResult.ok(data=config)
         except GrandstreamError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def set_phone_config(
         self, mac: str, p_values: dict[str, str], *, force: bool = False
@@ -619,10 +620,10 @@ class GrandstreamAdapter(BaseAdapter):
             self._circuit.record_success()
             return AdapterResult.ok(message=f"Config pushed to {mac}")
         except GrandstreamReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except GrandstreamError as exc:
             self._circuit.record_failure()
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def provision_phone(
         self, mac: str, config: PhoneConfig, *, force: bool = False
@@ -682,9 +683,9 @@ class GrandstreamAdapter(BaseAdapter):
                 + (" (direct push)" if direct_push else " (XML only)"),
             )
         except GrandstreamReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except GrandstreamError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def reboot_phone(self, mac: str, *, force: bool = False) -> AdapterResult:
         """Reboot a phone. Write-gated."""
@@ -695,9 +696,9 @@ class GrandstreamAdapter(BaseAdapter):
                 return AdapterResult.fail(error=f"Reboot of {mac} could not be confirmed")
             return AdapterResult.ok(message=f"Reboot sent to {mac}")
         except GrandstreamReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except GrandstreamError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def factory_reset_phone(self, mac: str, *, force: bool = False) -> AdapterResult:
         """Factory reset a phone. Strictly gated.
@@ -713,9 +714,9 @@ class GrandstreamAdapter(BaseAdapter):
                 return AdapterResult.fail(error=f"Factory reset to {mac} could not be confirmed")
             return AdapterResult.ok(message=f"Factory reset issued to {mac}")
         except GrandstreamReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except GrandstreamError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def firmware_upgrade(
         self,
@@ -779,11 +780,11 @@ class GrandstreamAdapter(BaseAdapter):
                 message=f"Firmware upgrade scheduled on {mac}",
             )
         except GrandstreamReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except GrandstreamError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except (aiohttp.ClientError, httpx.HTTPError) as exc:
-            return AdapterResult.fail(error=f"Firmware download failed: {exc}")
+            return AdapterResult.fail(error=f"Firmware download failed: {exception_text(exc)}")
 
     async def configure_sip_account(
         self,
@@ -838,9 +839,9 @@ class GrandstreamAdapter(BaseAdapter):
                 message=f"SIP account {extension} configured on {mac}",
             )
         except GrandstreamReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except GrandstreamError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def configure_blf_keys(
         self, mac: str, keys: list[LineKeyConfig], *, force: bool = False
@@ -900,9 +901,9 @@ class GrandstreamAdapter(BaseAdapter):
                 message=f"{len(wanted)} line keys configured on {mac}",
             )
         except GrandstreamReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except GrandstreamError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def restore_line_keys(
         self, mac: str, table: list[dict[str, Any]], *, force: bool = False
@@ -928,9 +929,9 @@ class GrandstreamAdapter(BaseAdapter):
                 return AdapterResult.fail(error=f"Phone {mac} kept line keys {differ} differently")
             return AdapterResult.ok(message=f"Line keys restored on {mac}")
         except GrandstreamReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except GrandstreamError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     # ═══════════════════════════════════════════════════════════════════
     # Bulk operations
@@ -943,7 +944,7 @@ class GrandstreamAdapter(BaseAdapter):
         try:
             self._check_write_allowed(force, "bulk_reboot")
         except GrandstreamReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
         targets = mac_list or list(self._phones.keys())
         sem = asyncio.Semaphore(self._MAX_CONCURRENT_PHONES)

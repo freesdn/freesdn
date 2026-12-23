@@ -8,7 +8,7 @@
  * Dialogs are built on the canonical FormDialog primitive:
  *   - <CredentialFormDialog mode="create" />  · fresh credential, all fields required by type
  *   - <CredentialFormDialog mode="edit" />    · prefilled from existingCredential, secrets optional
- *   - <TestCredentialDialog />                · one-field dialog (target host)
+ *   - <TestCredentialDialog />                · target host, port, certificate check
  */
 
 import { useState } from 'react';
@@ -30,11 +30,13 @@ import {
   Download,
   TestTube,
 } from 'lucide-react';
+import { useMayWriteAt } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Checkbox } from '@/components/ui/checkbox';
 import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
@@ -68,6 +70,8 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { credentialsApi, getApiErrorMessage, type Credential, type CreateCredentialRequest } from '@/lib/api';
 import { changedDescription } from '@/lib/changedDescription';
+import type { CredentialTestTarget } from '@/lib/api/security';
+import { useAuthStore } from '@/stores/authStore';
 import { useToast } from '@/hooks/use-toast';
 import { formatDateTime } from '@/lib/formatLocale';
 import { downloadCsv, escapeCell } from '@/lib/csv';
@@ -251,6 +255,11 @@ export default function CredentialsPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const TYPE_LABELS = buildTypeLabels(t);
+  // Every write needs this permission, which only a super admin holds.
+  const canWrite = useAuthStore((s) => s.hasPermission('settings:write'));
+  // One stored for a site takes "write" at that site as well.
+  const mayWriteAt = useMayWriteAt();
+  const mayChange = (cred: Credential) => canWrite && mayWriteAt('settings:write', cred.site_id);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useRememberedState<string>('typeFilter', 'all');
@@ -292,8 +301,8 @@ export default function CredentialsPage() {
       setCreateDialogOpen(false);
       toast({ title: t('CredentialsPage.notifications.created.title'), description: t('CredentialsPage.notifications.created.message') });
     },
-    onError: () => {
-      toast({ title: t('CredentialsPage.notifications.error.title'), description: t('CredentialsPage.notifications.createError'), variant: 'destructive' });
+    onError: (err) => {
+      toast({ title: t('CredentialsPage.notifications.error.title'), description: getApiErrorMessage(err, t('CredentialsPage.notifications.createError')), variant: 'destructive' });
     },
   });
 
@@ -308,8 +317,8 @@ export default function CredentialsPage() {
       setSelectedCredential(null);
       toast({ title: t('CredentialsPage.notifications.updated.title'), description: t('CredentialsPage.notifications.updated.message') });
     },
-    onError: () => {
-      toast({ title: t('CredentialsPage.notifications.error.title'), description: t('CredentialsPage.notifications.updateError'), variant: 'destructive' });
+    onError: (err) => {
+      toast({ title: t('CredentialsPage.notifications.error.title'), description: getApiErrorMessage(err, t('CredentialsPage.notifications.updateError')), variant: 'destructive' });
     },
   });
 
@@ -323,14 +332,14 @@ export default function CredentialsPage() {
       setSelectedCredential(null);
       toast({ title: t('CredentialsPage.notifications.deleted.title'), description: t('CredentialsPage.notifications.deleted.message') });
     },
-    onError: () => {
-      toast({ title: t('CredentialsPage.notifications.error.title'), description: t('CredentialsPage.notifications.deleteError'), variant: 'destructive' });
+    onError: (err) => {
+      toast({ title: t('CredentialsPage.notifications.error.title'), description: getApiErrorMessage(err, t('CredentialsPage.notifications.deleteError')), variant: 'destructive' });
     },
   });
 
   const testMutation = useMutation({
-    mutationFn: async ({ id, targetHost }: { id: string; targetHost: string }) => {
-      const response = await credentialsApi.test(id, targetHost);
+    mutationFn: async ({ id, target }: { id: string; target: CredentialTestTarget }) => {
+      const response = await credentialsApi.test(id, target);
       return response.data;
     },
     onSuccess: (data) => {
@@ -533,11 +542,12 @@ export default function CredentialsPage() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => handleEdit(cred)}>
+              <DropdownMenuItem disabled={!mayChange(cred)} onClick={() => handleEdit(cred)}>
                 <Edit className="h-4 w-4 mr-2" />
                 {t('CredentialsPage.actions.edit')}
               </DropdownMenuItem>
               <DropdownMenuItem
+                disabled={!mayChange(cred)}
                 onClick={() => {
                   setSelectedCredential(cred);
                   setTestDialogOpen(true);
@@ -548,6 +558,7 @@ export default function CredentialsPage() {
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
+                disabled={!mayChange(cred)}
                 className="text-destructive focus:text-destructive"
                 onClick={() => handleDelete(cred)}
               >
@@ -593,8 +604,13 @@ export default function CredentialsPage() {
           label: t('CredentialsPage.actions.addCredential'),
           icon: Plus,
           onClick: () => setCreateDialogOpen(true),
+          disabled: !canWrite,
         }}
       />
+
+      {!canWrite && (
+        <p className="text-sm text-muted-foreground">{t('CredentialsPage.readOnlyNote')}</p>
+      )}
 
       {/* Stats */}
       <StatsGrid
@@ -664,8 +680,9 @@ export default function CredentialsPage() {
         data={filteredCredentials} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
-        selectable
+        selectable={canWrite}
         onSelectionChange={setSelectedRows}
+        selectedRows={selectedRows}
         searchable={false}
         itemName={t('CredentialsPage.itemNamePlural')}
         getRowId={(c) => c.id}
@@ -776,7 +793,14 @@ export default function CredentialsPage() {
         credential={selectedCredential}
         onSubmit={async (values) => {
           if (!selectedCredential) return;
-          await testMutation.mutateAsync({ id: selectedCredential.id, targetHost: values.targetHost });
+          await testMutation.mutateAsync({
+            id: selectedCredential.id,
+            target: {
+              target_ip: values.targetHost,
+              verify_ssl: values.verifyCertificate,
+              ...(values.port ? { port: Number(values.port) } : {}),
+            },
+          });
         }}
       />
     </div>
@@ -1090,13 +1114,18 @@ function CredentialFormDialog({
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// TestCredentialDialog · single-field FormDialog for "Test against host"
+// TestCredentialDialog · FormDialog for "Test against host"
 // ────────────────────────────────────────────────────────────────────────────
 
-const testSchema = z.object({
+const buildTestSchema = (t: TFunc) => z.object({
   targetHost: z.string().min(1, 'Target host is required'),
+  port: z.string().trim().refine(
+    (v) => v === '' || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 65535),
+    t('CredentialsPage.dialogs.test.portInvalid'),
+  ),
+  verifyCertificate: z.boolean(),
 });
-type TestFormValues = z.infer<typeof testSchema>;
+type TestFormValues = z.infer<ReturnType<typeof buildTestSchema>>;
 
 interface TestCredentialDialogProps {
   open: boolean;
@@ -1120,32 +1149,66 @@ function TestCredentialDialog({
       onOpenChange={onOpenChange}
       title={t('CredentialsPage.dialogs.test.title')}
       description={t('CredentialsPage.dialogs.test.description', { name: credential.name })}
-      schema={testSchema}
-      defaultValues={{ targetHost: '' }}
+      schema={buildTestSchema(t)}
+      defaultValues={{ targetHost: '', port: '', verifyCertificate: true }}
       submitLabel={t('CredentialsPage.dialogs.test.submit')}
       contentClassName="max-w-md"
       onSubmit={onSubmit}
     >
       {(form) => (
-        <FormField
-          control={form.control}
-          name="targetHost"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('CredentialsPage.dialogs.test.targetHostLabel')}</FormLabel>
-              <FormControl>
-                <Input placeholder={t('CredentialsPage.dialogs.test.targetHostPlaceholder')} {...field} />
-              </FormControl>
-              <FormDescription>
-                <span className="inline-flex items-center gap-1">
-                  <CheckCircle className="h-3 w-3" />
-                  {t('CredentialsPage.dialogs.test.targetHostHelp')}
-                </span>
-              </FormDescription>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+        <>
+          <FormField
+            control={form.control}
+            name="targetHost"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('CredentialsPage.dialogs.test.targetHostLabel')}</FormLabel>
+                <FormControl>
+                  <Input placeholder={t('CredentialsPage.dialogs.test.targetHostPlaceholder')} {...field} />
+                </FormControl>
+                <FormDescription>
+                  <span className="inline-flex items-start gap-1">
+                    <CheckCircle className="mt-0.5 h-3 w-3 flex-shrink-0" />
+                    {t('CredentialsPage.dialogs.test.targetHostHelp')}
+                  </span>
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="port"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('CredentialsPage.dialogs.test.portLabel')}</FormLabel>
+                <FormControl>
+                  <Input inputMode="numeric" placeholder="443" {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="verifyCertificate"
+            render={({ field }) => (
+              <FormItem>
+                <div className="flex items-center gap-2">
+                  <FormControl>
+                    <Checkbox checked={field.value} onCheckedChange={(v) => field.onChange(v === true)} />
+                  </FormControl>
+                  <FormLabel>{t('CredentialsPage.dialogs.test.verifyLabel')}</FormLabel>
+                </div>
+                <FormDescription className={field.value ? undefined : 'text-warning'}>
+                  {t(field.value
+                    ? 'CredentialsPage.dialogs.test.verifyHelp'
+                    : 'CredentialsPage.dialogs.test.verifyOffWarning')}
+                </FormDescription>
+              </FormItem>
+            )}
+          />
+        </>
       )}
     </FormDialog>
   );

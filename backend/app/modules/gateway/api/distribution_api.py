@@ -15,7 +15,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import CurrentUser, require_permissions
+from app.core.dependencies import CurrentUser, PermissionDeniedError, require_permissions
 from app.core.site_access import assert_can_access_site
 from app.core.url_secrets import reply_text
 from app.db import get_session
@@ -31,13 +31,34 @@ from app.modules.gateway.services.distribution_service import (
     DistributionError,
     DistributionLockError,
     DistributionService,
+    DistributionUnconfirmedError,
 )
 from app.modules.gateway.services.role_map_service import RoleMapService
+from app.services.adapter_staging import AdapterStagingService
 
 router = APIRouter(prefix="/distribution", tags=["Gateway Distribution"])
 
 RETRY_NOT_A_DISTRIBUTION = "Only a distribution or a rollback can be retried. Nothing was written"
 RETRY_NOT_FAILED = "Only a failed distribution can be retried. Nothing was written"
+
+Confirmed = Annotated[
+    bool,
+    Query(
+        description="The answer to the 409 of type confirmation_required: a step may cut "
+        "FreeSDN off from a router (MikroTik) and is made all the same."
+    ),
+]
+
+
+def ask_to_confirm(exc: DistributionUnconfirmedError) -> HTTPException:
+    from app.core.url_secrets import JudgedText
+    from app.services.adapter_preflight_common import confirmation_required
+
+    return confirmation_required(
+        JudgedText(
+            f"{reply_text(exc)}. Nothing was written; send it again with confirmed=true to proceed"
+        )
+    )
 
 
 def _org_id(user) -> UUID:
@@ -45,6 +66,20 @@ def _org_id(user) -> UUID:
     if not oid:
         raise HTTPException(400, detail="Organization context required")
     return oid
+
+
+async def refuse_distribution(current_user: CurrentUser, db: AsyncSession, stays: str) -> None:
+    """For a route with a permission of its own that starts a distribution on the way:
+    refuse it, before anything is stored, to who may not start one, and in read-only mode.
+    There the distribution is refused later, when the route has stored its part as done.
+    ``stays`` says what is as it was."""
+    if not current_user.has_permission("gateway.distribute"):
+        raise PermissionDeniedError("gateway.distribute")
+    if await AdapterStagingService(db).read_only_now():
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"Read-only mode is on: nothing was sent and {stays}.",
+        )
 
 
 def _svc(session: Annotated[AsyncSession, Depends(get_session)]) -> DistributionService:
@@ -136,6 +171,7 @@ async def trigger_distribution(
     svc: Annotated[DistributionService, Depends(_svc)],
     canon: Annotated[CanonicalService, Depends(_canon)],
     roles: Annotated[RoleMapService, Depends(_roles)],
+    confirmed: Confirmed = False,
 ):
     """Trigger a new VLAN distribution for a site."""
     org_id = _org_id(current_user)
@@ -152,12 +188,15 @@ async def trigger_distribution(
             vlan=vlan,
             role_map=role_map,
             triggered_by=current_user.id,
+            confirmed=confirmed,
         )
         return DistributionResponse.model_validate(record)
+    except DistributionUnconfirmedError as exc:
+        raise ask_to_confirm(exc)
     except DistributionLockError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
     except DistributionError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(exc))
 
 
 # ── POST  /gateway/distribution/{record_id}/retry ───────────────────────
@@ -170,6 +209,7 @@ async def retry_distribution(
     svc: Annotated[DistributionService, Depends(_svc)],
     canon: Annotated[CanonicalService, Depends(_canon)],
     roles: Annotated[RoleMapService, Depends(_roles)],
+    confirmed: Confirmed = False,
 ):
     """Retry a failed distribution from the last failed step."""
     org_id = _org_id(current_user)
@@ -180,11 +220,15 @@ async def retry_distribution(
     if record.action == "delete":
         # A failed rollback is retried as a removal of what is still left.
         try:
-            undo = await svc.retry_removal(record, triggered_by=current_user.id)
+            undo = await svc.retry_removal(
+                record, triggered_by=current_user.id, confirmed=confirmed
+            )
+        except DistributionUnconfirmedError as exc:
+            raise ask_to_confirm(exc)
         except DistributionLockError as exc:
-            raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+            raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
         except DistributionError as exc:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc)))
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(exc))
         return DistributionResponse.model_validate(undo)
     if record.action != "create":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, RETRY_NOT_A_DISTRIBUTION)
@@ -203,10 +247,13 @@ async def retry_distribution(
             role_map=role_map,
             triggered_by=current_user.id,
             retries=record,
+            confirmed=confirmed,
         )
         return DistributionResponse.model_validate(new_record)
+    except DistributionUnconfirmedError as exc:
+        raise ask_to_confirm(exc)
     except (DistributionLockError, DistributionError) as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
 
 
 # ── POST  /gateway/distribution/{record_id}/rollback ────────────────────
@@ -217,6 +264,7 @@ async def rollback_distribution(
     record_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("gateway.distribute"))],
     svc: Annotated[DistributionService, Depends(_svc)],
+    confirmed: Confirmed = False,
 ):
     """Undo a VLAN distribution: remove what its own steps created, nothing else.
 
@@ -232,9 +280,13 @@ async def rollback_distribution(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Distribution not found")
     assert_can_access_site(current_user, record.site_id, detail="Distribution not found")
     try:
-        undo = await svc.rollback_distribution(record, triggered_by=current_user.id)
+        undo = await svc.rollback_distribution(
+            record, triggered_by=current_user.id, confirmed=confirmed
+        )
+    except DistributionUnconfirmedError as exc:
+        raise ask_to_confirm(exc)
     except DistributionLockError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
     except DistributionError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(exc))
     return DistributionResponse.model_validate(undo)

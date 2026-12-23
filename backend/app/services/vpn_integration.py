@@ -25,6 +25,7 @@ import os
 import re
 import signal
 import tempfile
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -33,8 +34,12 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.adapters.mesh_status import parse_netbird_status
-from app.core.url_secrets import reply_text
-from app.schemas.vpn import _assert_openvpn_config_safe, _assert_wireguard_config_safe
+from app.core.url_secrets import exception_text, reply_text
+from app.schemas.vpn import (
+    _TAILSCALE_HOSTNAME,
+    _assert_openvpn_config_safe,
+    _assert_wireguard_config_safe,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,9 +62,15 @@ logger = logging.getLogger(__name__)
 _pending_login_tasks: set[asyncio.Task] = set()
 
 
-async def _await_tailscale_login(proc: asyncio.subprocess.Process, timeout: float = 300.0) -> None:
+async def _await_tailscale_login(
+    proc: asyncio.subprocess.Process,
+    timeout: float = 300.0,
+    on_login: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """Keep an interactive ``tailscale up`` alive until login completes or times
-    out, draining its output so the pipe can't fill, then reap it."""
+    out, draining its output so the pipe can't fill, then reap it.
+
+    ``tailscale up`` ends with 0 once the node is up; ``on_login`` runs then."""
 
     async def _drain_and_wait() -> None:
         if proc.stderr is not None:
@@ -73,6 +84,8 @@ async def _await_tailscale_login(proc: asyncio.subprocess.Process, timeout: floa
     try:
         await asyncio.wait_for(_drain_and_wait(), timeout=timeout)
         logger.info("Tailscale interactive login process exited (rc=%s)", proc.returncode)
+        if proc.returncode == 0 and on_login is not None:
+            await on_login()
     except TimeoutError:
         logger.warning("Tailscale interactive login not completed in %ss; terminating", timeout)
         try:
@@ -310,6 +323,16 @@ WIREGUARD_UP_REASONS: tuple[tuple[tuple[str, ...], str], ...] = (
         ("Address in use", "Address already in use"),
         "The listen port is already in use on this host",
     ),
+    # wg-quick wants it for AllowedIPs = 0.0.0.0/0. Only sysctl's own error: wg-quick also
+    # prints the command, before it runs it.
+    (
+        (
+            "key 'net.ipv4.conf.all.src_valid_mark'",
+            'key "net.ipv4.conf.all.src_valid_mark"',
+        ),
+        "This file sends all traffic through the tunnel, and the VPN container may not set "
+        "src_valid_mark. Update docker-compose.yml",
+    ),
     (("File exists",), "An address or route of this tunnel already exists on this host"),
     (("resolvconf: ",), "The DNS setting could not be applied on this host"),
     (
@@ -319,12 +342,24 @@ WIREGUARD_UP_REASONS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 WIREGUARD_UP_FAILED = "wg-quick could not bring the tunnel up"
 # Published by the sidecar when it will not run a config (defense in depth: the api
-# refuses these keys before a config reaches the disk).
+# refuses the same before a config reaches the disk, and names the line).
 WIREGUARD_REFUSED = (
     "The configuration runs commands (PreUp, PostUp, PreDown or PostDown), which FreeSDN refuses"
 )
+WIREGUARD_NOT_ALLOWED = (
+    "The configuration has a line that FreeSDN does not allow. Press Connect to see which line"
+)
+WIREGUARD_NOT_COPIED = (
+    "The VPN container could not copy the configuration: its directory /run/freesdn-vpn is "
+    "full or cannot be written"
+)
+WIREGUARD_BAD_TABLE = (
+    "Table in the configuration must be off, auto, main, default or a number other than 255"
+)
 WIREGUARD_REASONS = frozenset(
-    [message for _, message in WIREGUARD_UP_REASONS] + [WIREGUARD_UP_FAILED, WIREGUARD_REFUSED]
+    [message for _, message in WIREGUARD_UP_REASONS]
+    + [WIREGUARD_UP_FAILED, WIREGUARD_REFUSED, WIREGUARD_NOT_ALLOWED, WIREGUARD_NOT_COPIED]
+    + [WIREGUARD_BAD_TABLE]
 )
 
 
@@ -907,6 +942,23 @@ def _login_server_args(login_server: str | None) -> list[str]:
     return [f"--login-server={login_server}", "--force-reauth"]
 
 
+#: Tailscale's own control server, by both its names.
+_TAILSCALE_CONTROL = ("https://controlplane.tailscale.com", "https://login.tailscale.com")
+
+
+def _same_control_server(node: Any, login_server: str | None) -> bool:
+    """Whether a login goes to the control server that the node knows (``ControlURL`` in its
+    settings; "" on one that never logged in, and that is no known server)."""
+    known, asked = (
+        str(url or "").rstrip("/").lower() for url in (node, login_server or _TAILSCALE_CONTROL[0])
+    )
+    return known == asked or (known in _TAILSCALE_CONTROL and asked in _TAILSCALE_CONTROL)
+
+
+#: The two routes an exit node advertises.
+_EXIT_ROUTES = ("0.0.0.0/0", "::/0")
+
+
 class TailscaleSetupService:
     """
     Enterprise-grade Tailscale agent setup and lifecycle management.
@@ -1146,7 +1198,7 @@ class TailscaleSetupService:
                 "success": False,
                 "message": (
                     "Could not ask the Tailscale runtime container to start "
-                    f"({reply_text(exc.strerror or str(exc))}). The api needs the "
+                    f"({reply_text(exc.strerror or exception_text(exc))}). The api needs the "
                     "tailscale_run volume at /var/run/tailscale, as docker-compose.yml "
                     "mounts it."
                 ),
@@ -1264,6 +1316,133 @@ class TailscaleSetupService:
 
     # ── authentication ───────────────────────────────────────────────────
 
+    async def _preferences(self) -> dict[str, Any] | None:
+        """The node's own settings (``ipn.Prefs``); None when they cannot be read."""
+        rc, stdout, _ = await self._run_cmd("tailscale", "debug", "prefs", timeout=5.0)
+        if rc != 0:
+            return None
+        try:
+            prefs = json.loads(stdout)
+        except ValueError:
+            return None
+        return prefs if isinstance(prefs, dict) else None
+
+    async def _login_command(
+        self,
+        *,
+        hostname: str | None,
+        accept_routes: bool,
+        netfilter_mode: str | None,
+        login_server: str | None,
+        advertise_routes: list[str] | None = None,
+        advertise_exit_node: bool = False,
+        shields_up: bool = False,
+    ) -> tuple[list[str], str]:
+        """The ``tailscale up`` of a login, and what its reply adds about the node's
+        settings.
+
+        ``--reset`` puts every setting that the command does not name back to its default
+        (without it the CLI refuses to run until each changed one is repeated), so a login
+        took a running exit node away without a word. What the node has now is repeated
+        here where the request names nothing else. An off switch names nothing: the page's
+        form sends its switches at off whether its user touched them or not.
+
+        What was set up outside FreeSDN and belongs to one tailnet (tags, the exit node this
+        node uses) or needs more rights (SSH) could make the login fail; the reply says that
+        it is gone. The netfilter mode is FreeSDN's own choice at every login.
+
+        On another control server nothing is repeated: a network that was offered to one
+        tailnet is not for the people of the next.
+        """
+        prefs = await self._preferences()
+        have = prefs or {}
+        advertised = have.get("AdvertiseRoutes") or []
+        routes = ",".join(str(r) for r in advertised if r not in _EXIT_ROUTES)
+        name = str(have.get("Hostname") or "")
+        name_fits = _TAILSCALE_HOSTNAME.fullmatch(name) is not None
+        # What the node has and the request does not name: its flag, and what it is.
+        own = [
+            (flag, what)
+            for flag, what, is_set in (
+                (f"--hostname={name}", f"the name {name}", not hostname and name_fits),
+                (
+                    f"--advertise-routes={routes}",
+                    f"the advertised routes {routes.replace(',', ', ')}",
+                    advertise_routes is None and routes,
+                ),
+                (
+                    "--advertise-exit-node",
+                    "being an exit node",
+                    not advertise_exit_node and any(r in _EXIT_ROUTES for r in advertised),
+                ),
+                (
+                    "--shields-up",
+                    "blocking incoming connections",
+                    not shields_up and have.get("ShieldsUp"),
+                ),
+                (
+                    "--accept-dns=false",
+                    "not using the tailnet's DNS",
+                    have.get("CorpDNS") is False,
+                ),
+                (
+                    "--snat-subnet-routes=false",
+                    "no address translation for its routes",
+                    have.get("NoSNAT"),
+                ),
+            )
+            if is_set
+        ]
+        gone = [
+            what
+            for what, was_set in (
+                (
+                    f"the name {name[:64]!r}, which is not a valid host name",
+                    not hostname and name and not name_fits,
+                ),
+                ("its tags", have.get("AdvertiseTags")),
+                ("the exit node it used", have.get("ExitNodeID") or have.get("ExitNodeIP")),
+                ("Tailscale SSH", have.get("RunSSH")),
+            )
+            if was_set
+        ]
+
+        cmd = ["tailscale", "up", "--reset", *_login_server_args(login_server)]
+        if hostname:
+            cmd.append(f"--hostname={hostname}")
+        if accept_routes:
+            cmd.append("--accept-routes")
+        if advertise_routes:
+            cmd.append(f"--advertise-routes={','.join(advertise_routes)}")
+        if advertise_exit_node:
+            cmd.append("--advertise-exit-node")
+        if shields_up:
+            cmd.append("--shields-up")
+        same_server = _same_control_server(have.get("ControlURL"), login_server)
+        if same_server:
+            cmd += [flag for flag, _ in own]
+        if netfilter_mode in ("off", "nodivert", "on"):
+            cmd.append(f"--netfilter-mode={netfilter_mode}")
+
+        if prefs is None:
+            return cmd, (
+                " This node's earlier settings could not be read. If it was an exit node, "
+                "advertised routes or blocked incoming connections, set that again."
+            )
+        kept = [what for _, what in own]
+        if not same_server:
+            why = (
+                "This node was on another control server before"
+                if have.get("ControlURL")
+                else "The control server this node was on before is not known"
+            )
+            lost = "; ".join(kept + gone)
+            return cmd, f" {why}. Not carried over from there: {lost}." if lost else ""
+        note = f" Kept from before: {'; '.join(kept)}." if kept else ""
+        if gone:
+            note += f" Not kept, set it again if this node needs it: {'; '.join(gone)}."
+        return cmd, note
+
     async def login_with_authkey(
         self,
         auth_key: str,
@@ -1293,19 +1472,15 @@ class TailscaleSetupService:
         if not auth_key:
             return {"success": False, "message": "Auth key is required.", "state": "needs_login"}
 
-        cmd = ["tailscale", "up", "--reset", *_login_server_args(login_server)]
-        if hostname:
-            cmd.append(f"--hostname={hostname}")
-        if accept_routes:
-            cmd.append("--accept-routes")
-        if advertise_routes:
-            cmd.append(f"--advertise-routes={','.join(advertise_routes)}")
-        if advertise_exit_node:
-            cmd.append("--advertise-exit-node")
-        if shields_up:
-            cmd.append("--shields-up")
-        if netfilter_mode in ("off", "nodivert", "on"):
-            cmd.append(f"--netfilter-mode={netfilter_mode}")
+        cmd, note = await self._login_command(
+            hostname=hostname,
+            accept_routes=accept_routes,
+            advertise_routes=advertise_routes,
+            advertise_exit_node=advertise_exit_node,
+            shields_up=shields_up,
+            netfilter_mode=netfilter_mode,
+            login_server=login_server,
+        )
 
         # The CLI takes the key only from --auth-key (tailscale 1.104: TS_AUTHKEY is read
         # by containerboot, never by `tailscale up`, so the key this method used to put in
@@ -1328,7 +1503,7 @@ class TailscaleSetupService:
             new_status = await self.get_setup_status()
             return {
                 "success": True,
-                "message": "Tailscale connected successfully.",
+                "message": f"Tailscale connected successfully.{note}",
                 "state": new_status["state"],
                 "hostname": new_status.get("hostname"),
                 "tailscale_ip": new_status.get("tailscale_ip"),
@@ -1347,22 +1522,23 @@ class TailscaleSetupService:
         accept_routes: bool = True,
         netfilter_mode: str | None = None,
         login_server: str | None = None,
+        on_login: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """
         Start interactive (browser-based) login.
 
         Returns a URL the admin opens in their browser to authorize this node.
+        ``on_login`` runs when that login is done, after this call returned the URL.
         ``netfilter_mode="off"`` lets Tailscale coexist with NetBird on the shared
         100.64.0.0/10 range (see login_with_authkey). A ``login_server`` (Headscale)
         may answer with an http:// URL.
         """
-        cmd = ["tailscale", "up", "--reset", *_login_server_args(login_server)]
-        if hostname:
-            cmd.append(f"--hostname={hostname}")
-        if accept_routes:
-            cmd.append("--accept-routes")
-        if netfilter_mode in ("off", "nodivert", "on"):
-            cmd.append(f"--netfilter-mode={netfilter_mode}")
+        cmd, note = await self._login_command(
+            hostname=hostname,
+            accept_routes=accept_routes,
+            netfilter_mode=netfilter_mode,
+            login_server=login_server,
+        )
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -1402,12 +1578,12 @@ class TailscaleSetupService:
                 # this the proc is GC-killed on return and the login aborts
                 # (daemon stuck at NeedsLogin). The status poll then flips the
                 # UI to connected automatically when the daemon reaches Running.
-                task = asyncio.create_task(_await_tailscale_login(proc))
+                task = asyncio.create_task(_await_tailscale_login(proc, on_login=on_login))
                 _pending_login_tasks.add(task)
                 task.add_done_callback(_pending_login_tasks.discard)
                 return {
                     "success": True,
-                    "message": "Open this URL in your browser to authorize this device.",
+                    "message": f"Open this URL in your browser to authorize this device.{note}",
                     "login_url": login_url,
                     "state": "awaiting_auth",
                 }
@@ -1418,7 +1594,7 @@ class TailscaleSetupService:
                 if new_status["connected"]:
                     return {
                         "success": True,
-                        "message": "Tailscale connected (existing auth reused).",
+                        "message": f"Tailscale connected (existing auth reused).{note}",
                         "login_url": None,
                         "state": "connected",
                     }
@@ -1441,6 +1617,14 @@ class TailscaleSetupService:
 
     # ── configuration ────────────────────────────────────────────────────
 
+    async def advertises_exit_node(self) -> bool | None:
+        """Whether this node offers itself as an exit node, approved or not; None when
+        its settings cannot be read. ``tailscale status`` shows only an approved one."""
+        prefs = await self._preferences()
+        if prefs is None:
+            return None
+        return any(route in _EXIT_ROUTES for route in prefs.get("AdvertiseRoutes") or [])
+
     async def configure(
         self,
         hostname: str | None = None,
@@ -1449,12 +1633,30 @@ class TailscaleSetupService:
         accept_dns: bool | None = None,
         advertise_exit_node: bool | None = None,
         shields_up: bool | None = None,
+        confirm_exit_node_off: bool = False,
     ) -> dict[str, Any]:
         """
         Reconfigure the running Tailscale agent.
 
         Only applies to a connected agent; use login_* first.
+
+        ``advertise_exit_node=False`` switches a node that is an exit node off only with
+        ``confirm_exit_node_off``: the page's form starts that switch at off and sends it
+        with every change, so a new hostname took away the exit node others were using.
         """
+        kept = ""
+        if advertise_exit_node is False and not confirm_exit_node_off:
+            is_exit_node = await self.advertises_exit_node()
+            if is_exit_node is not False:
+                advertise_exit_node = None
+                kept = (
+                    " This node is still an exit node: other devices may be using it, so "
+                    "switching that off has to be confirmed."
+                    if is_exit_node
+                    else " FreeSDN could not read whether this node is an exit node, so it "
+                    "left that setting as it is."
+                )
+
         cmd = ["tailscale", "set"]
         if hostname is not None:
             cmd.append(f"--hostname={hostname}")
@@ -1464,17 +1666,17 @@ class TailscaleSetupService:
             cmd.append(f"--advertise-routes={','.join(advertise_routes)}")
         if accept_dns is not None:
             cmd.append(f"--accept-dns={'true' if accept_dns else 'false'}")
-        if advertise_exit_node is not None and advertise_exit_node:
-            cmd.append("--advertise-exit-node")
+        if advertise_exit_node is not None:
+            cmd.append(f"--advertise-exit-node={'true' if advertise_exit_node else 'false'}")
         if shields_up is not None:
             cmd.append(f"--shields-up={'true' if shields_up else 'false'}")
 
         if len(cmd) == 2:
-            return {"success": True, "message": "No configuration changes specified."}
+            return {"success": True, "message": f"No configuration changes specified.{kept}"}
 
         rc, stdout, stderr = await self._run_cmd(*cmd)
         if rc == 0:
-            return {"success": True, "message": "Configuration applied."}
+            return {"success": True, "message": f"Configuration applied.{kept}"}
         return {
             "success": False,
             "message": f"Configuration failed: {stderr.strip() or stdout.strip()}",
@@ -1731,7 +1933,9 @@ class WireGuardService:
 
     async def cleanup(self, interface: str) -> None:
         """Disconnect AND remove the materialized config (used on connection delete)
-        so no interface stays up and no wg key material lingers on disk."""
+        so no interface stays up and no wg key material lingers on disk. The states in
+        the run directory are the VPN sidecar's own: it deletes them once the config is
+        gone (this process may not)."""
         if not _is_safe_iface_name(interface):
             return
         try:
@@ -1742,7 +1946,7 @@ class WireGuardService:
             self._conf_path(interface),
             *(
                 os.path.join(self.run_dir, f"{interface}.{ext}")
-                for ext in ("status", "reason", "uperr", "upat", "peers")
+                for ext in ("status", "reason", "uperr", "upat", "peers", "loaded")
             ),
         ):
             try:
@@ -2476,7 +2680,9 @@ class OpenVPNService:
 
     async def cleanup(self, connection_name: str) -> None:
         """Disconnect AND remove the materialized config (used on connection delete)
-        so no tunnel is left running and no .ovpn key material lingers on disk."""
+        so no tunnel is left running and no .ovpn key material lingers on disk. The
+        states in the run directory are the VPN sidecar's own: it deletes them once the
+        config is gone (this process may not)."""
         if not _is_safe_unit_instance(connection_name):
             return
         try:
@@ -2487,6 +2693,7 @@ class OpenVPNService:
             self._paths(connection_name)[0],
             os.path.join(self.run_dir, f"{connection_name}.status"),
             os.path.join(self.run_dir, f"{connection_name}.reason"),
+            os.path.join(self.run_dir, f"{connection_name}.loaded"),
         ):
             try:
                 os.remove(p)
@@ -2787,7 +2994,7 @@ class NetbirdService:
             # The CLI can quote the management URL it could not reach, with a login.
             return {"success": False, "message": reply_text(msg) or "netbird up failed"}
         except Exception as e:
-            return {"success": False, "message": reply_text(str(e) or repr(e))}
+            return {"success": False, "message": reply_text(exception_text(e) or repr(e))}
         finally:
             if key_file:
                 try:
@@ -3124,6 +3331,20 @@ async def daemon_status(
     return state
 
 
+#: What an edit of a site's VPN clears when it sends null for it. Not here: the .ovpn text
+#: (a secret, which no reply shows), and what every config has (its type, switches,
+#: priority and source).
+_CLEARABLE_SITE_FIELDS = frozenset(
+    {
+        "controller_id", "tailscale_node", "tailscale_hostname", "wireguard_interface",
+        "wireguard_endpoint", "wireguard_peer_public_key", "vpn_endpoint", "vpn_port",
+        "health_check_ip", "remote_subnets", "local_subnets", "openvpn_config_path",
+        "openvpn_protocol", "openvpn_mode", "zerotier_network_id", "zerotier_node_id",
+        "netbird_peer_id", "netbird_group",
+    }
+)  # fmt: skip
+
+
 class PersistentVPNService:
     """
     DB-backed VPN service that persists connection state, site configs,
@@ -3166,24 +3387,35 @@ class PersistentVPNService:
         organization, which nobody sees, and the user's record kept what its
         connect action wrote: "connecting", with the tunnel up (lab, 2026-12-06).
 
-        A disconnected record is the user's choice and is left alone. A tunnel
+        A disconnected record is the user's choice and is left alone, and so is one that
+        was never connected, but for a Tailscale node that is up: its Disconnect takes the
+        node down, so somebody logged in since. A browser login ends minutes after its
+        request, and nothing wrote it down when the API process that waited for it was
+        replaced. A tunnel
         that stops while the user wants it up becomes "error" (or "connecting"
         while its daemon retries) and fires the down alert; its return fires the
         restored alert. The health check's ping cannot do this for these types.
         Returns how many records got an answer from their daemon.
         """
-        from sqlalchemy import select
+        from sqlalchemy import and_, or_, select
 
         from app.models.vpn import VPNConnectionRecord
         from app.services.vpn_alerts import VPNAlertService
 
+        idle = ("disconnected", "not_configured")
         records = (
             (
                 await session.execute(
                     select(VPNConnectionRecord).where(
                         VPNConnectionRecord.organization_id.isnot(None),
                         VPNConnectionRecord.vpn_type.in_(DAEMON_STATUS_VPN_TYPES),
-                        VPNConnectionRecord.status.in_(("connected", "connecting", "error")),
+                        or_(
+                            VPNConnectionRecord.status.in_(("connected", "connecting", "error")),
+                            and_(
+                                VPNConnectionRecord.vpn_type == "tailscale",
+                                VPNConnectionRecord.status.in_(idle),
+                            ),
+                        ),
                     )
                 )
             )
@@ -3197,7 +3429,7 @@ class PersistentVPNService:
         synced = 0
         for record in records:
             live = await daemon_status(manager, record.vpn_type, record.id, shared)
-            if live is None:
+            if live is None or (record.status in idle and live != "connected"):
                 continue
             synced += 1
             status = live if live in ("connected", "connecting") else "error"
@@ -3233,8 +3465,9 @@ class PersistentVPNService:
             elif status == "connected" and extra.pop("down_alert_at", None):
                 await alerts.on_connection_restored(record, source="tunnel_status")
             record.extra_data = extra
+            since = None if record.status in idle else record.connected_at
             record.status = status
-            record.connected_at = (record.connected_at or now) if status == "connected" else None
+            record.connected_at = (since or now) if status == "connected" else None
         await session.flush()
         return synced
 
@@ -3275,12 +3508,20 @@ class PersistentVPNService:
         data: dict[str, Any],
         created_by: "UUID | None" = None,
     ) -> "SiteVPNConfiguration":
+        """Save ``data``, the fields the request sent, on the site's config. A null (or an
+        empty text) clears a field of ``_CLEARABLE_SITE_FIELDS`` and leaves any other."""
         from sqlalchemy import select
 
         from app.core.crypto import encrypt_credential
         from app.models.vpn import SiteVPNConfiguration
 
-        data = dict(data)
+        data = {
+            k: None if v == "" else v
+            for k, v in data.items()
+            if v not in (None, "") or k in _CLEARABLE_SITE_FIELDS
+        }
+        for k in {"remote_subnets", "local_subnets"} & data.keys():
+            data[k] = data[k] or []  # as the forms clear them
         if data.get("openvpn_config_content") is not None:
             content = _assert_openvpn_config_safe(data["openvpn_config_content"])
             data["openvpn_config_content"] = encrypt_credential(content) if content else content
@@ -3298,7 +3539,7 @@ class PersistentVPNService:
         config = result.scalars().first()
         if config:
             for k, v in data.items():
-                if v is not None and hasattr(config, k):
+                if hasattr(config, k):
                     setattr(config, k, v)
         else:
             # organization_id was never set here, and EVERY read filters on it
@@ -3367,16 +3608,29 @@ class PersistentVPNService:
         hours: int = 24,
         limit: int = 100,
     ) -> list[Any]:
+        """The checks of the last ``hours``, newest first, or ``limit`` of them spread evenly
+        over that time when there are more: the newest ``limit`` alone (a check is made every
+        five minutes) were 17 hours of the seven days the page asked for. Every row is a
+        check as it was made, and each is as likely to be left out, so the share of healthy
+        ones stays true."""
         from sqlalchemy import text
 
         cutoff = datetime.now(UTC) - timedelta(hours=hours)
         result = await session.execute(
             text("""
                 SELECT time, is_healthy, latency_ms, status, error_message, rx_bytes, tx_bytes, peer_count
-                FROM vpn.vpn_health_checks
-                WHERE connection_id = :conn_id AND time >= :cutoff
+                FROM (
+                    SELECT *,
+                        row_number() OVER (ORDER BY time DESC) - 1 AS n,
+                        count(*) OVER () AS total
+                    FROM vpn.vpn_health_checks
+                    WHERE connection_id = :conn_id AND time >= :cutoff
+                ) AS checks
+                WHERE total <= CAST(:limit AS bigint)
+                    OR n = 0
+                    OR n * CAST(:limit AS bigint) / total
+                        > (n - 1) * CAST(:limit AS bigint) / total
                 ORDER BY time DESC
-                LIMIT :limit
             """),
             {"conn_id": connection_id, "cutoff": cutoff, "limit": limit},
         )

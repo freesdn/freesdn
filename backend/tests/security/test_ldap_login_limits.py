@@ -17,6 +17,7 @@ from fastapi import HTTPException, Response
 from starlette.requests import Request
 
 from app.api.v1.endpoints import sso as sso_routes
+from app.api.v1.endpoints.auth import WRONG_LOGIN
 from app.models.sso import SSOProtocol
 from app.schemas.sso import LDAPAuthRequest
 from app.services.sso import SSOAuthError
@@ -60,13 +61,18 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
     async def ldap_authenticate(_svc: Any, _provider: Any, _user: str, _pw: str) -> Any:
         d.binds += 1
         if not d.accept:
-            raise SSOAuthError("Invalid LDAP credentials")
+            raise SSOAuthError(WRONG_LOGIN)
         return SimpleNamespace(
             require_mfa=True, access_token=None, refresh_token=None, authenticated=False
         )
 
     monkeypatch.setattr(sso_routes.SSOService, "get_provider_by_slug", get_provider_by_slug)
+
+    async def not_blocked(_session: Any, _request: Any) -> None:
+        return None
+
     monkeypatch.setattr(sso_routes.SSOService, "ldap_authenticate", ldap_authenticate)
+    monkeypatch.setattr("app.api.v1.endpoints.auth.refuse_blocked_address", not_blocked)
     return d
 
 
@@ -104,7 +110,7 @@ async def test_one_name_gets_twenty_failures_then_the_wrong_password_answer(
         body = LDAPAuthRequest(provider_slug="corp", username=name, password="x")
         await sso_routes.ldap_authenticate(body, _request(_ip()), Response(), db=_Db())  # type: ignore[arg-type]
     assert caught.value.status_code == 401
-    assert caught.value.detail == "Invalid LDAP credentials"
+    assert caught.value.detail == WRONG_LOGIN
     assert directory.binds == 20
     # Spelling the name in another case is the same name.
     assert await _try(_ip(), name.upper()) == 401

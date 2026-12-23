@@ -26,6 +26,7 @@ import {
   Sparkles,
   Radio,
   Server,
+  Database,
 } from 'lucide-react';
 
 interface ModulesStepProps {
@@ -43,6 +44,7 @@ const MODULE_ICONS: Record<string, React.ElementType> = {
   ai: Sparkles,
   collector: Radio,
   hypervisor: Server,
+  storage: Database,
 };
 
 export function ModulesStep({ onNext, onPrevious }: ModulesStepProps) {
@@ -68,6 +70,10 @@ export function ModulesStep({ onNext, onPrevious }: ModulesStepProps) {
         if (enabledModules.length === 0) {
           const recommended = data.filter(m => m.recommended).map(m => m.id);
           setSelected(new Set(recommended));
+        } else {
+          // A setup begun before an update can hold a module that is no longer offered: the server refuses it (422),
+          // and there is no box on the page to clear it with.
+          setSelected((prev) => new Set([...prev].filter((id) => data.some((m) => m.id === id))));
         }
       } catch (_err) {
         setError(t('ModulesStep.errors.loadFailed'));

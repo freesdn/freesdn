@@ -60,6 +60,7 @@ from app.adapters.exceptions import (
 )
 from app.core.http_client import build_async_client
 from app.core.url_host import url_host
+from app.core.url_secrets import exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -227,10 +228,16 @@ class UniFiProtectAdapter(BaseAdapter):
         # UOS gateway falls through to the React shell (Content-Type:
         # text/html). Detect + raise so the operator sees a clean
         # actionable error.
-        boot = await self._client.get(
-            "/proxy/protect/api/bootstrap",
-            headers={"Accept": "application/json"},
-        )
+        try:
+            boot = await self._client.get(
+                "/proxy/protect/api/bootstrap",
+                headers={"Accept": "application/json"},
+            )
+        except httpx.HTTPError as exc:
+            raise AdapterConnectionError(
+                f"UniFi Protect host unreachable: {exc}",
+                adapter_id="unifi_protect",
+            ) from exc
         ct = boot.headers.get("content-type", "")
         if "application/json" not in ct:
             # Protect app missing — UOS returned the SPA shell.
@@ -482,9 +489,9 @@ class UniFiProtectAdapter(BaseAdapter):
                 },
             )
         except UniFiProtectNotInstalledError as exc:
-            return AdapterResult.fail(str(exc), error_code="PROTECT_NOT_INSTALLED")
+            return AdapterResult.fail(exception_text(exc), error_code="PROTECT_NOT_INSTALLED")
         except (AdapterAuthenticationError, AdapterConnectionError) as exc:
-            return AdapterResult.fail(str(exc))
+            return AdapterResult.fail(exception_text(exc))
         finally:
             with httpx_suppress():
                 await self.disconnect()

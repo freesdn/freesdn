@@ -5,7 +5,7 @@ Tests for notification dispatch helpers and NotificationService integration.
 """
 
 import uuid
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -24,7 +24,8 @@ from app.services.notification_helpers import (
 def mock_db():
     """Create a mock async DB session."""
     db = AsyncMock()
-    db.execute = AsyncMock()
+    # Nobody has saved notification preferences (E124).
+    db.execute = AsyncMock(return_value=MagicMock(**{"first.return_value": None}))
     return db
 
 

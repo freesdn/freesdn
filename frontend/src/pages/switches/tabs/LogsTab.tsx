@@ -27,14 +27,17 @@ import {
 import type { SwitchEvent } from '@/lib/api';
 import { formatDateTime } from '@/lib/formatLocale';
 import { humanizeValue } from '@/lib/statusText';
+import { ReadState, wasRead, type CardRead } from './ReadState';
 
 export interface LogsTabProps {
-  switchAlerts: SwitchEvent[] | undefined;
-  switchEvents: SwitchEvent[] | undefined;
+  alerts: CardRead;
+  events: CardRead;
 }
 
-export function LogsTab({ switchAlerts, switchEvents }: LogsTabProps) {
+export function LogsTab({ alerts, events }: LogsTabProps) {
   const { t } = useTranslation('switches');
+  const switchAlerts = alerts.data as SwitchEvent[] | undefined;
+  const switchEvents = events.data as SwitchEvent[] | undefined;
   return (
     <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -45,9 +48,10 @@ export function LogsTab({ switchAlerts, switchEvents }: LogsTabProps) {
               <AlertTriangle className="h-4 w-4" />
               {t('LogsTab.alerts.title')}
             </CardTitle>
-            <CardDescription>{t('LogsTab.alerts.count', { count: switchAlerts?.length || 0 })}</CardDescription>
+            {wasRead(alerts) && <CardDescription>{t('LogsTab.alerts.count', { count: switchAlerts?.length || 0 })}</CardDescription>}
           </CardHeader>
           <CardContent>
+            <ReadState read={alerts}>
             {switchAlerts?.length ? (
               <div className="space-y-2 max-h-[400px] overflow-y-auto">
                 {switchAlerts.map((alert, i) => (
@@ -74,6 +78,7 @@ export function LogsTab({ switchAlerts, switchEvents }: LogsTabProps) {
             ) : (
               <p className="text-sm text-muted-foreground py-4 text-center">{t('LogsTab.alerts.empty')}</p>
             )}
+            </ReadState>
           </CardContent>
         </Card>
       </div>
@@ -85,9 +90,10 @@ export function LogsTab({ switchAlerts, switchEvents }: LogsTabProps) {
             <Clock className="h-4 w-4" />
             {t('LogsTab.events.title')}
           </CardTitle>
-          <CardDescription>{t('LogsTab.events.count', { count: switchEvents?.length || 0 })}</CardDescription>
+          {wasRead(events) && <CardDescription>{t('LogsTab.events.count', { count: switchEvents?.length || 0 })}</CardDescription>}
         </CardHeader>
         <CardContent>
+          <ReadState read={events}>
           {switchEvents?.length ? (
             <div className="max-h-[500px] overflow-y-auto">
               <Table>
@@ -125,6 +131,7 @@ export function LogsTab({ switchAlerts, switchEvents }: LogsTabProps) {
           ) : (
             <p className="text-sm text-muted-foreground py-4 text-center">{t('LogsTab.events.empty')}</p>
           )}
+          </ReadState>
         </CardContent>
       </Card>
     </>

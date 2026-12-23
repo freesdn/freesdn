@@ -20,7 +20,6 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.modules.collector.services.events import CollectorEventPublisher
 
@@ -42,54 +41,84 @@ class SourceResolver:
 
     Lookup chain: Device.ip_address == source_ip → Device.site → Site.organization_id.
     Caches both hits and misses for ``_RESOLVER_TTL_SECONDS``.
+
+    Private addresses repeat from site to site. One that devices of several sites have
+    belongs to none of them: whoever sees the one device would read what the other sends.
+    ``ambiguous`` counts those records by their address.
     """
 
     def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
         self._session_factory = session_factory
-        self._cache: dict[str, tuple[float, tuple[UUID, UUID] | None]] = {}
+        self._cache: dict[tuple[Any, ...], tuple[float, tuple[UUID, UUID] | None]] = {}
+        self.ambiguous: dict[str, int] = {}
 
-    async def resolve(self, source_ip: str) -> tuple[UUID, UUID] | None:
+    async def resolve(
+        self,
+        source_ip: str,
+        organization_id: UUID | None = None,
+        site_id: UUID | None = None,
+    ) -> tuple[UUID, UUID] | None:
+        """``organization_id`` and ``site_id`` are those of the agent that forwards the
+        record. A record sent straight to this server says nothing of its site."""
         now = time.monotonic()
-        entry = self._cache.get(source_ip)
-        if entry is not None:
-            ts, value = entry
-            if now - ts < _RESOLVER_TTL_SECONDS:
-                return value
-        value = await self._lookup(source_ip)
-        self._cache[source_ip] = (now, value)
-        # Cheap LRU-ish bound — drop oldest if cache balloons
-        if len(self._cache) > 4096:
-            for k in list(self._cache)[:1024]:
-                self._cache.pop(k, None)
+        key = (source_ip, organization_id, site_id)
+        entry = self._cache.get(key)
+        if entry is not None and now - entry[0] < _RESOLVER_TTL_SECONDS:
+            value = entry[1]
+        else:
+            value = await self._lookup(source_ip, organization_id, site_id)
+            self._cache[key] = (now, value)
+            # Cheap LRU-ish bound: drop oldest if cache balloons
+            if len(self._cache) > 4096:
+                for k in list(self._cache)[:1024]:
+                    self._cache.pop(k, None)
+        if value is None and source_ip in self.ambiguous:
+            self.ambiguous[source_ip] += 1
         return value
 
-    async def _lookup(self, source_ip: str) -> tuple[UUID, UUID] | None:
+    async def _lookup(
+        self, source_ip: str, organization_id: UUID | None, site_id: UUID | None
+    ) -> tuple[UUID, UUID] | None:
         try:
-            from app.models.devices import Device  # local import — avoid cycles
+            from app.models.core import Site  # local import: avoid cycles
+            from app.models.devices import Device
         except Exception:  # pragma: no cover — model import failure is fatal
             logger.warning("SourceResolver: Device model import failed", exc_info=True)
             return None
         try:
             async with self._session_factory() as db:
                 result = await db.execute(
-                    select(Device)
+                    select(Site.organization_id, Device.site_id, Device.id)
+                    .join(Site, Device.site_id == Site.id)
                     .where(
                         Device.ip_address == source_ip,
                         Device.deleted_at.is_(None),
+                        Site.deleted_at.is_(None),
                     )
-                    .options(selectinload(Device.site))
-                    .limit(1)
+                    # A firewall may be a device of its module and one from a scan: two of
+                    # one site, and always the same one of them.
+                    .order_by(Device.created_at, Device.id)
                 )
-                device = result.scalar_one_or_none()
-                if device is None or device.site is None:
-                    return None
-                org_id = device.site.organization_id
-                if org_id is None:
-                    return None
-                return (org_id, device.id)
+                found = [tuple(row) for row in result.all()]
         except Exception as exc:
             logger.debug("SourceResolver DB lookup failed for %s: %s", source_ip, exc)
             return None
+        if organization_id is not None:
+            found = [known for known in found if known[0] == organization_id]
+        found = [known for known in found if known[1] == site_id] or found
+        if not found:
+            return None
+        if len({known[1] for known in found}) > 1:
+            if source_ip not in self.ambiguous:
+                self.ambiguous[source_ip] = 0
+                logger.warning(
+                    "Devices of several sites have the address %s: the logs, traps and flows "
+                    "that come from it are given to none of them",
+                    source_ip,
+                )
+            return None
+        organization, _site, device_id = found[0]
+        return (organization, device_id)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

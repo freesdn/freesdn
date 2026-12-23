@@ -30,6 +30,7 @@ import {
   Trash2,
   TreePine,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -144,6 +145,8 @@ export function MikroTikQueuesTab({
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_queues.py).
+  const mayWrite = useMayWrite('network:write');
   const ctx = gatewayName ? `${gatewayName}: ` : '';
 
   const [simpleFormOpen, setSimpleFormOpen] = useState(false);
@@ -324,7 +327,7 @@ export function MikroTikQueuesTab({
                 {t('MikroTikQueuesTab.simple.description')}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={openNewSimple}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewSimple}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikQueuesTab.actions.addQueue')}
             </Button>
           </div>
@@ -340,7 +343,7 @@ export function MikroTikQueuesTab({
               variant="compact"
               title={t('MikroTikQueuesTab.simple.emptyTitle')}
               description={t('MikroTikQueuesTab.simple.emptyDescription')}
-              action={{ label: t('MikroTikQueuesTab.actions.addQueue'), icon: Plus, onClick: openNewSimple }}
+              action={mayWrite ? { label: t('MikroTikQueuesTab.actions.addQueue'), icon: Plus, onClick: openNewSimple } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -385,7 +388,7 @@ export function MikroTikQueuesTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikQueuesTab.actions.editAria', { name: queueLabel })} title={t('MikroTikQueuesTab.actions.editAria', { name: queueLabel })}
                               onClick={() => openEditSimple(row)}
                             >
@@ -394,7 +397,7 @@ export function MikroTikQueuesTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikQueuesTab.actions.deleteAria', { name: queueLabel })} title={t('MikroTikQueuesTab.actions.deleteAria', { name: queueLabel })}
                               onClick={() => setDeleteTarget(row)}
                             >

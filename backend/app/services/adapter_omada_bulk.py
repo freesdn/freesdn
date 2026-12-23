@@ -16,10 +16,12 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
+from sqlalchemy import update
 
 from app.core.site_access import assert_site_access_for_request
-from app.models.core import Site
+from app.models.devices import Device, device_mac, device_mac_column
 from app.services.adapter_base import GatewayServiceBase
+from app.services.ztp import note_forgotten
 
 # (feature, operation) → client method name
 _APPLY: dict[tuple[str, str], str] = {
@@ -68,14 +70,6 @@ class GatewayBulkService(GatewayServiceBase):
         async def _apply(c: Any) -> Any:
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
-            omada_site_id = c.omada_site_id or ""
-            # A change staged outside the Omada REST endpoints — e.g. by the
-            # Fabric executor, which threads only the FreeSDN site_id — carries no
-            # omada_site_id. Resolve it from the controller's site_mappings so the
-            # bulk write targets the correct Omada site instead of "".
-            if not omada_site_id and c.site_id:
-                site = await self.db.get(Site, c.site_id)
-                omada_site_id = self._resolve_omada_site_id(ctrl, site) or ""
             payload = c.payload or {}
             target_id = c.target_id
 
@@ -87,13 +81,39 @@ class GatewayBulkService(GatewayServiceBase):
                 )
             method = self._client_method(ctrl, client, method_name)
 
+            if c.feature == "site.template.delete":
+                # A template belongs to the controller, not to one of its sites.
+                if target_id is None:
+                    raise HTTPException(400, detail="template delete needs target_id")
+                return await method(target_id)
+
+            # A change staged outside the Omada REST endpoints (e.g. by the Fabric
+            # executor, which threads only the FreeSDN site_id) carries no
+            # omada_site_id: it is resolved from the controller's site_mappings, so the
+            # bulk write targets the correct Omada site instead of "".
+            omada_site_id = await self._omada_site_of_change(ctrl, client, c)
+
             # Bulk device ops (the macs are in payload["macs"])
             if (
                 c.feature.startswith("bulk.device.")
                 and c.feature != ("bulk.device.locate")
                 and c.feature != "bulk.device.move_site"
             ):
-                return await method(omada_site_id, payload["macs"])
+                result = await method(omada_site_id, payload["macs"])
+                named = (
+                    Device.controller_id == ctrl.id,
+                    device_mac_column().in_([device_mac(mac) for mac in payload["macs"]]),
+                )
+                if c.feature == "bulk.device.forget":
+                    await note_forgotten(self.db, *named)
+                elif c.feature == "bulk.device.adopt":
+                    # A user's word on them, after which a rule may, too (``unwanted_since``).
+                    await self.db.execute(
+                        update(Device)
+                        .where(Device.deleted_at.is_(None), *named)
+                        .values(adopted_at=datetime.now(UTC))
+                    )
+                return result
 
             if c.feature == "bulk.device.locate":
                 return await method(
@@ -168,11 +188,6 @@ class GatewayBulkService(GatewayServiceBase):
 
             if c.feature == "site.template.apply":
                 return await method(omada_site_id, template_id=payload["template_id"])
-
-            if c.feature == "site.template.delete":
-                if target_id is None:
-                    raise HTTPException(400, detail="template delete needs target_id")
-                return await method(target_id)
 
             raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 

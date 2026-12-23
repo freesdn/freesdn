@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 import pytest_asyncio
 
 from app.api.v1.endpoints import enterprise as ep
@@ -131,3 +132,34 @@ def test_the_reply_carries_the_results_only_when_given() -> None:
     )
     assert ep._bulk_op_response(job).device_results is None
     assert ep._bulk_op_response(job, []).device_results == []
+
+
+@pytest.mark.parametrize(("stored", "started", "told"), [(0, False, 0), (0, True, 1), (1, True, 2)])
+def test_the_stage_is_told_as_it_is_counted(stored: int, started: bool, told: int) -> None:
+    """E500: stored from 0, the first stage read "-" and the second "Stage 1"."""
+    now = datetime.now(UTC)
+    job = SimpleNamespace(
+        id=uuid4(),
+        operation="reboot",
+        status="running" if started else "pending",
+        devices_total=4,
+        devices_completed=0,
+        devices_failed=0,
+        devices_skipped=0,
+        current_stage=stored,
+        created_at=now,
+        started_at=now if started else None,
+    )
+
+    assert ep._bulk_op_response(job).current_stage == told
+
+
+def test_the_api_reference_does_not_promise_a_rollback() -> None:
+    """E501: a job over its failure limit stops; what was done to a device stays."""
+    from app.schemas.enterprise import RolloutStrategy
+
+    said = (ep.create_bulk_operation.__doc__ or "").lower()
+    option = RolloutStrategy.model_json_schema()["properties"]["rollback_on_failure"]
+
+    assert "automatic rollback" not in said and "nothing is rolled back" in " ".join(said.split())
+    assert "Nothing is rolled back" in option.get("description", "")

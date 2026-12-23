@@ -51,7 +51,7 @@ function TrendIndicator({ trend, delta }: { trend: string; delta: number | null 
   return (
     <span className="inline-flex items-center gap-1 text-muted-foreground text-xs font-medium">
       <span>&#8594;</span>
-      <span>0.0</span>
+      <span>{delta > 0 ? '+' : ''}{formatDecimal(delta, 1)}</span>
     </span>
   );
 }
@@ -74,6 +74,9 @@ export function SiteRankingTable({ siteId }: SiteRankingTableProps) {
   const highlightedId = siteId;
 
   const sorted = (rankings ?? []).slice().sort((a, b) => (b.avg_health_score ?? -Infinity) - (a.avg_health_score ?? -Infinity));
+
+  // The server measures no uptime yet and sends null: a column of dashes tells nothing.
+  const hasUptime = sorted.some((site) => site.uptime_percent != null);
 
   return (
     <Card>
@@ -109,7 +112,7 @@ export function SiteRankingTable({ siteId }: SiteRankingTableProps) {
                   <th className="pb-2 pr-3 font-medium w-12">#</th>
                   <th className="pb-2 pr-3 font-medium">{t('SiteRankingTable.columns.site')}</th>
                   <th className="pb-2 pr-3 font-medium">{t('SiteRankingTable.columns.healthScore')}</th>
-                  <th className="pb-2 pr-3 font-medium">{t('SiteRankingTable.columns.uptimePercent')}</th>
+                  {hasUptime && <th className="pb-2 pr-3 font-medium">{t('SiteRankingTable.columns.uptimePercent')}</th>}
                   <th className="pb-2 pr-3 font-medium">{t('SiteRankingTable.columns.devices')}</th>
                   <th className="pb-2 font-medium">{t('SiteRankingTable.columns.trend')}</th>
                 </tr>
@@ -130,15 +133,17 @@ export function SiteRankingTable({ siteId }: SiteRankingTableProps) {
                         {site.avg_health_score == null ? t('common:Value.notAvailable') : Math.round(site.avg_health_score)}
                       </span>
                     </td>
-                    <td className="py-2 pr-3">
-                      {site.uptime_percent == null ? (
-                        <span className="text-muted-foreground text-xs">-</span>
-                      ) : (
-                        <span className={cn('font-medium tabular-nums', uptimeColor(site.uptime_percent))}>
-                          {formatPercent(site.uptime_percent, 1)}
-                        </span>
-                      )}
-                    </td>
+                    {hasUptime && (
+                      <td className="py-2 pr-3">
+                        {site.uptime_percent == null ? (
+                          <span className="text-muted-foreground text-xs">-</span>
+                        ) : (
+                          <span className={cn('font-medium tabular-nums', uptimeColor(site.uptime_percent))}>
+                            {formatPercent(site.uptime_percent, 1)}
+                          </span>
+                        )}
+                      </td>
+                    )}
                     <td className="py-2 pr-3 text-muted-foreground">{site.device_count}</td>
                     <td className="py-2">
                       <TrendIndicator trend={site.trend} delta={site.trend_delta} />

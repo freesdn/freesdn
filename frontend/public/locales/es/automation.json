@@ -85,6 +85,11 @@
       "history": {
         "title": "Aún no hay historial de ejecución",
         "description": "Una vez que se activen tus reglas de automatización, sus registros de ejecución aparecerán aquí."
+      },
+      "filtered": {
+        "title": "Ninguna regla coincide con estos filtros",
+        "description": "Elige otro disparador u otro estado, o borra los filtros.",
+        "action": "Borrar filtros"
       }
     },
     "createModal": {
@@ -113,7 +118,7 @@
         },
         "eventPattern": {
           "label": "Evento disparador",
-          "placeholder": "Elija el evento que activa esta regla",
+          "placeholder": "Elige el evento que activa esta regla",
           "advanced": "Avanzado",
           "all": "* (todos los eventos, mucho volumen)"
         }
@@ -123,7 +128,7 @@
         "remove": "Quitar la acción {{n}}",
         "removeLast": "Una regla necesita al menos una acción.",
         "removeBlocked": "Una acción posterior guarda un ajuste oculto, que debe quedarse en su lugar. Vuelve a escribir su valor oculto o quita primero las acciones posteriores.",
-        "add": "Añadir acción",
+        "add": "Agregar acción",
         "target": {
           "url": "URL del webhook",
           "to": "Enviar a (correo)",
@@ -144,6 +149,7 @@
       }
     },
     "toast": {
+      "runFailed": "La regla se ejecutó, pero una acción falló",
       "errorTitle": "Error",
       "successTitle": "Listo",
       "updateFailed": "No se pudo actualizar la regla: {{error}}",
@@ -153,13 +159,14 @@
     },
     "confirm": {
       "delete": "¿Eliminar la regla \"{{name}}\"?",
-      "deleteDescription": "La regla deja de ejecutarse y su historial de ejecuciones se elimina con ella.",
+      "deleteDescription": "La regla deja de ejecutarse. Sus ejecuciones anteriores se conservan en el historial de ejecución.",
       "deleteAction": "Eliminar regla"
     },
     "errors": {
       "loadFailed": "No se pudieron cargar los datos de automatización"
     },
     "paused": {
+      "conditionsUnreadable": "En pausa: sus condiciones no se pueden leer, así que ningún evento la inicia. Guardarla en esta página no lo soluciona. Crea la regla de nuevo o define sus condiciones con la API.",
       "badge": "En pausa",
       "reasons": {
         "author_cannot_edit": "su autor ya no puede editar reglas de automatización"

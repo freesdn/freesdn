@@ -68,18 +68,17 @@ type ScanType = 'subnet' | 'controller';
 
 type TFunc = (key: string, options?: Record<string, unknown>) => string;
 
-const buildSteps = (t: TFunc) => [
-  { title: t('ScanWizard.steps.scanType.title'), description: t('ScanWizard.steps.scanType.description') },
-  { title: t('ScanWizard.steps.target.title'), description: t('ScanWizard.steps.target.description') },
-  { title: t('ScanWizard.steps.options.title'), description: t('ScanWizard.steps.options.description') },
-  { title: t('ScanWizard.steps.review.title'), description: t('ScanWizard.steps.review.description') },
-];
+// The options go with an IP scan; a controller scan takes none, so it has no such step.
+const buildSteps = (t: TFunc, scanType: ScanType) =>
+  (scanType === 'subnet' ? ['scanType', 'target', 'options', 'review'] as const : ['scanType', 'target', 'review'] as const)
+    .map((id) => ({ id, title: t(`ScanWizard.steps.${id}.title`), description: t(`ScanWizard.steps.${id}.description`) }));
 
 export default function ScanWizard({ sites, controllers, onStartScan, onStartControllerScan, onCancel, isLoading }: ScanWizardProps) {
   const { t } = useTranslation('common');
-  const STEPS = buildSteps(t);
   const [currentStep, setCurrentStep] = useState(0);
   const [scanType, setScanType] = useState<ScanType>('subnet');
+  const STEPS = buildSteps(t, scanType);
+  const step = STEPS[currentStep].id;
   // Start on the site picked in the header, with its subnets, as if chosen here (All Sites leaves both empty).
   const headerSiteId = useSiteStore((s) => s.selectedSiteId);
   const headerSite = sites.find((s) => s.id === headerSiteId);
@@ -87,8 +86,6 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
   const [subnet, setSubnet] = useState(headerSite?.subnets?.map((s) => s.cidr).join('\n') ?? '');
   const [selectedController, setSelectedController] = useState('');
   const [fingerprintDevices, setFingerprintDevices] = useState(true);
-  const [autoAdopt, setAutoAdopt] = useState(false);
-  const [portScan, setPortScan] = useState(true);
   const [timeout, setTimeout_] = useState(5);
   const [threads, setThreads] = useState(10);
 
@@ -98,20 +95,9 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
   const siteControllers = controllers.filter((c) => c.site_id === selectedSite);
 
   const canProceed = useCallback(() => {
-    switch (currentStep) {
-      case 0:
-        return true;
-      case 1:
-        if (scanType === 'subnet') return selectedSite && subnet.trim();
-        return selectedSite && selectedController;
-      case 2:
-        return true;
-      case 3:
-        return true;
-      default:
-        return false;
-    }
-  }, [currentStep, scanType, selectedSite, subnet, selectedController]);
+    if (step !== 'target') return true;
+    return selectedSite && (scanType === 'subnet' ? subnet.trim() : selectedController);
+  }, [step, scanType, selectedSite, subnet, selectedController]);
 
   const handleStartScan = useCallback(() => {
     // Controller scans use the adapter-discovery endpoint (keyed by the
@@ -127,8 +113,6 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
       targets,
       subnets: targets,
       // Map wizard toggles to the backend ScanOptionsSchema field names.
-      // (port_scan / auto_adopt have no server-side equivalent and were being
-      // silently dropped, they stay UI-only.)
       options: {
         probe_services: fingerprintDevices,
         resolve_hostnames: true,
@@ -188,8 +172,8 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
       </CardHeader>
 
       <CardContent className="space-y-6">
-        {/* STEP 0: Scan Type */}
-        {currentStep === 0 && (
+        {/* Scan type */}
+        {step === 'scanType' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div
               onClick={() => setScanType('subnet')} {...pressable(() => setScanType('subnet'))}
@@ -235,8 +219,8 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
           </div>
         )}
 
-        {/* STEP 1: Target */}
-        {currentStep === 1 && (
+        {/* Target */}
+        {step === 'target' && (
           <div className="space-y-4">
             <div className="space-y-2">
               <label className="text-sm font-medium">{t('ScanWizard.fields.site')}</label>
@@ -304,8 +288,8 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
           </div>
         )}
 
-        {/* STEP 2: Options */}
-        {currentStep === 2 && (
+        {/* Options */}
+        {step === 'options' && (
           <div className="space-y-4">
             <div className="space-y-3">
               <label className="flex items-center gap-3 cursor-pointer p-3 rounded-lg border hover:bg-muted/30">
@@ -313,20 +297,6 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
                 <div>
                   <p className="text-sm font-medium">{t('ScanWizard.options.fingerprint.title')}</p>
                   <p className="text-xs text-muted-foreground">{t('ScanWizard.options.fingerprint.description')}</p>
-                </div>
-              </label>
-              <label className="flex items-center gap-3 cursor-pointer p-3 rounded-lg border hover:bg-muted/30">
-                <Checkbox checked={portScan} onCheckedChange={(v) => setPortScan(!!v)} />
-                <div>
-                  <p className="text-sm font-medium">{t('ScanWizard.options.portScan.title')}</p>
-                  <p className="text-xs text-muted-foreground">{t('ScanWizard.options.portScan.description')}</p>
-                </div>
-              </label>
-              <label className="flex items-center gap-3 cursor-pointer p-3 rounded-lg border hover:bg-muted/30">
-                <Checkbox checked={autoAdopt} onCheckedChange={(v) => setAutoAdopt(!!v)} />
-                <div>
-                  <p className="text-sm font-medium">{t('ScanWizard.options.autoAdopt.title')}</p>
-                  <p className="text-xs text-muted-foreground">{t('ScanWizard.options.autoAdopt.description')}</p>
                 </div>
               </label>
             </div>
@@ -354,8 +324,8 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
           </div>
         )}
 
-        {/* STEP 3: Review */}
-        {currentStep === 3 && (
+        {/* Review */}
+        {step === 'review' && (
           <div className="space-y-4">
             <div className="p-4 rounded-lg bg-muted/50 space-y-3">
               <div className="flex items-center justify-between text-sm">
@@ -379,16 +349,16 @@ export default function ScanWizard({ sites, controllers, onStartScan, onStartCon
                   </span>
                 </div>
               )}
-              <div className="flex flex-wrap gap-2 mt-2">
-                {fingerprintDevices && <Badge variant="secondary">{t('ScanWizard.options.fingerprint.title')}</Badge>}
-                {portScan && <Badge variant="secondary">{t('ScanWizard.options.portScan.title')}</Badge>}
-                {autoAdopt && <Badge variant="secondary">{t('ScanWizard.options.autoAdopt.title')}</Badge>}
-                <Badge variant="outline">{t('ScanWizard.review.timeoutBadge', { seconds: timeout })}</Badge>
-                <Badge variant="outline">{t('ScanWizard.review.threadsBadge', { count: threads })}</Badge>
-              </div>
+              {scanType === 'subnet' && (
+                <div className="flex flex-wrap gap-2 mt-2">
+                  {fingerprintDevices && <Badge variant="secondary">{t('ScanWizard.options.fingerprint.title')}</Badge>}
+                  <Badge variant="outline">{t('ScanWizard.review.timeoutBadge', { seconds: timeout })}</Badge>
+                  <Badge variant="outline">{t('ScanWizard.review.threadsBadge', { count: threads })}</Badge>
+                </div>
+              )}
             </div>
             <div className="p-3 rounded-lg bg-info/10 border border-info/20 text-sm text-info">
-              {t('ScanWizard.review.info')}
+              {scanType === 'subnet' ? t('ScanWizard.review.info') : t('ScanWizard.review.controllerInfo')}
             </div>
           </div>
         )}

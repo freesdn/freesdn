@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import stat
 import threading
 import time
@@ -456,15 +457,11 @@ def parse_agent_version(raw: str) -> tuple[int, ...]:
     """
     parts: list[int] = []
     for chunk in str(raw or "").strip().lstrip("vV").split("."):
-        piece = ""
-        for ch in chunk:
-            if ch.isdigit():
-                piece += ch
-            else:
-                break
-        if piece == "":
+        # Not isdigit(): a superscript two is a digit there, and int() refuses it.
+        piece = re.match("[0-9]+", chunk)
+        if piece is None:
             break
-        parts.append(int(piece))
+        parts.append(int(piece[0]))
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
     return tuple(parts)

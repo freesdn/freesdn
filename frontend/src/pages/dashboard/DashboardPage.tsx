@@ -7,7 +7,7 @@
  * All data is fetched from backend APIs; no hardcoded sample data.
  */
 
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, type ComponentProps } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -48,12 +48,11 @@ import {
   analyticsApi,
   systemApi,
   camerasApi,
-  controllersApi,
   type DashboardSummary,
   type AnalyticsAlert,
   type HealthCheck,
 } from '@/lib/api';
-import { sitesApiV2 } from '@/lib/api/sites';
+import { everySite } from '@/lib/api/everyRow';
 import type { Site } from '@/lib/api/types';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -67,7 +66,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { PageHeader } from '@/components/layout';
+import { DemoStartCard } from '@/demo/DemoStartCard';
 import { cn } from '@/lib/utils';
+import { deviceCounts } from '@/lib/deviceCounts';
 import { useSiteStore } from '@/stores/siteStore';
 import { useDashboardLayoutStore } from '@/stores/dashboardLayoutStore';
 import {
@@ -88,6 +89,8 @@ import {
   IncidentOverviewWidget,
   PortStatusWidget,
   SiteHealthWidget,
+  WidgetLoadFailed,
+  AllSitesNote,
 } from './extra-widgets';
 import { alertRulesApi, enterpriseApi } from '@/lib/api';
 import {
@@ -104,8 +107,9 @@ import {
   type ActivityEvent,
   type Alert,
 } from '@/components/dashboard';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
-import { useToast } from '@/hooks/use-toast';
+import { useSyncAllControllers } from '@/hooks/useSyncAllControllers';
 
 /**
  * Map AnalyticsAlert records from the API into the Alert shape
@@ -206,6 +210,11 @@ function buildServicesFromHealth(health: HealthCheck, t: TFunction) {
   ];
 }
 
+const rounded = (value: number | null | undefined) => (value == null ? null : Math.round(value));
+
+/** The first key of every query on this page; Refresh reloads them all. */
+const DASHBOARD_QUERIES = /^(dashboard-|system-health$|system-info$)/;
+
 /** Current cumulative traffic counters, shown as totals rather than a chart. */
 function TrafficSnapshot({ download, upload }: { download: number; upload: number }) {
   const { t, i18n } = useTranslation('dashboard');
@@ -237,24 +246,29 @@ function TrafficSnapshot({ download, upload }: { download: number; upload: numbe
 
 export default function DashboardPage() {
   const { t } = useTranslation('dashboard');
-  const { t: tCommon } = useTranslation('common');
   // The registry's English label is the fallback; the card title and picker read the translated one.
   const widgetLabel = (w: { id: string; label: string }) =>
     t(`DashboardPage.widgetCatalog.${w.id}.label`, { defaultValue: w.label });
+  const spokenWidget = (id: string | number) => {
+    const widget = DASHBOARD_WIDGETS.find((w) => w.id === id);
+    return widget ? widgetLabel(widget) : '';
+  };
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { toast } = useToast();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const currentSite = useSiteStore((s) => s.getCurrentSite());
   const isGlobal = selectedSiteId === null;
   const user = useAuthStore((s) => s.user);
+  // What the server asks for each quick action: discovery.py, controllers.py, and backups.py (organization admins).
+  const mayScan = useMayWrite('discovery:run');
+  const maySync = useMayWrite('controller:update');
+  const mayBackUp = !user || user.is_org_admin || user.is_superuser;
 
   // ── Primary dashboard summary (stats cards, recent alerts) ───────
   const {
     data: summary,
     isLoading: summaryLoading,
     isError: summaryError,
-    refetch,
   } = useQuery({
     queryKey: ['dashboard-summary', { siteId: selectedSiteId }],
     queryFn: async () => {
@@ -345,10 +359,7 @@ export default function DashboardPage() {
   // ── Sites list (for global view site health grid) ────────────────
   const { data: allSitesData, isError: sitesError } = useQuery({
     queryKey: ['dashboard-all-sites'],
-    queryFn: async () => {
-      const res = await sitesApiV2.list({ per_page: 50 });
-      return res.data;
-    },
+    queryFn: everySite,
     enabled: isGlobal,
     staleTime: 30_000,
     refetchInterval: 60_000,
@@ -369,7 +380,7 @@ export default function DashboardPage() {
   });
 
   // ── Derived values ───────────────────────────────────────────────
-  const hasQueryError = summaryError || analyticsError || alertsError || healthError || sysInfoError || camerasError || sitesError || orgHealthError;
+  const hasQueryError = summaryError || analyticsError || alertsError || ruleAlertsError || healthError || sysInfoError || camerasError || sitesError || orgHealthError;
   const isLoading = summaryLoading;
 
   // Activity events from recent alerts in summary (memoized, array identity
@@ -408,26 +419,28 @@ export default function DashboardPage() {
     [healthData, t],
   );
 
+  const controllers = analytics?.controllers ?? [];
+
   // Camera previews from API
   const cameras = useMemo(() => buildCameraList(camerasData, t), [camerasData, t]);
 
   // Network health from enterprise analytics
   const networkHealth = useMemo(() => buildNetworkHealth(analytics, t), [analytics, t]);
 
-  // System resources from enterprise analytics
-  const resources = useMemo(
+  // Average load of the devices. When no device reports its load the API sends null, older servers 0 beside empty lists.
+  const averages = useMemo(
     () => (analytics
       ? {
-          cpu: Math.round(analytics.fleet?.avg_cpu ?? 0),
-          memory: Math.round(analytics.fleet?.avg_memory ?? 0),
-          disk: 0, // Disk usage is not available in the analytics API
+          cpu: analytics.top_devices_cpu?.length ? rounded(analytics.fleet?.avg_cpu) : null,
+          memory: analytics.top_devices_memory?.length ? rounded(analytics.fleet?.avg_memory) : null,
         }
       : undefined),
     [analytics],
   );
 
   // ─── Customisable widget layout ─────────────────────────────────────
-  const enabledWidgets = useDashboardLayoutStore((s) => s.enabledWidgets);
+  const storedWidgets = useDashboardLayoutStore((s) => s.enabledWidgets);
+  const enabledWidgets = storedWidgets ?? DASHBOARD_DEFAULT_ENABLED;
   const isCustomizing = useDashboardLayoutStore((s) => s.isCustomizing);
   const setEnabledWidgets = useDashboardLayoutStore((s) => s.setEnabledWidgets);
   const addWidget = useDashboardLayoutStore((s) => s.addWidget);
@@ -448,62 +461,48 @@ export default function DashboardPage() {
     reorderWidgets(String(active.id), String(over.id));
   };
 
+  // What a screen reader hears while a widget is moved; the library's own texts are English and read internal ids.
+  const dragSpeech: ComponentProps<typeof DndContext>['accessibility'] = {
+    screenReaderInstructions: { draggable: t('DashboardPage.drag.instructions') },
+    announcements: {
+      onDragStart: ({ active }) => t('DashboardPage.drag.start', { widget: spokenWidget(active.id) }),
+      onDragOver: ({ active, over }) => (over
+        ? t('DashboardPage.drag.over', { widget: spokenWidget(active.id), target: spokenWidget(over.id) })
+        : undefined),
+      onDragEnd: ({ active, over }) => t(over && over.id !== active.id ? 'DashboardPage.drag.end' : 'DashboardPage.drag.back', {
+        widget: spokenWidget(active.id), target: over ? spokenWidget(over.id) : '',
+      }),
+      onDragCancel: ({ active }) => t('DashboardPage.drag.back', { widget: spokenWidget(active.id) }),
+    },
+  };
+
   // ── Quick Actions · "Sync All" ──────────────────────────────────
-  // Fans the existing per-controller sync endpoint over every controller
-  // already loaded in the analytics payload. Mirrors the proven
-  // CommandPalette "Sync All Controllers" flow (same i18n keys).
+  const syncAllControllers = useSyncAllControllers();
   const handleSyncAll = useCallback(async () => {
-    const controllers = (analytics?.controllers ?? []).filter((c) => Boolean(c?.id));
-
-    if (controllers.length === 0) {
-      toast({
-        title: tCommon('CommandPalette.sync.none.title'),
-        description: tCommon('CommandPalette.sync.none.description'),
-      });
-      navigate('/controllers');
-      return;
-    }
-
-    const results = await Promise.allSettled(
-      controllers.map((c) => controllersApi.sync(c.id)),
-    );
-    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.length - succeeded;
-
-    if (failed === 0) {
-      toast({
-        title: tCommon('CommandPalette.sync.started.title'),
-        description: tCommon('CommandPalette.sync.started.description', { count: succeeded }),
-      });
-    } else if (succeeded === 0) {
-      toast({
-        title: tCommon('CommandPalette.sync.failed.title'),
-        description: tCommon('CommandPalette.sync.failed.description'),
-        variant: 'destructive',
-      });
-    } else {
-      toast({
-        title: tCommon('CommandPalette.sync.partial.title'),
-        description: tCommon('CommandPalette.sync.partial.description', { count: succeeded, failed }),
-        variant: 'destructive',
-      });
-    }
-
+    const asked = await syncAllControllers(selectedSiteId ?? undefined);
+    if (asked === 0) navigate('/controllers');
+    if (!asked) return;
     // Refresh the dashboard so freshly-synced counts surface.
     queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
     queryClient.invalidateQueries({ queryKey: ['dashboard-enterprise-analytics'] });
-  }, [analytics?.controllers, navigate, queryClient, toast, tCommon]);
+  }, [navigate, queryClient, selectedSiteId, syncAllControllers]);
 
-  // Seed defaults the first time the user lands on the dashboard
+  // Seed defaults the first time the user lands on the dashboard. An emptied dashboard is a choice and stays.
   useEffect(() => {
-    if (enabledWidgets.length === 0) {
-      setEnabledWidgets(DASHBOARD_DEFAULT_ENABLED);
-    }
-  }, [enabledWidgets.length, setEnabledWidgets]);
+    if (storedWidgets === null) setEnabledWidgets(DASHBOARD_DEFAULT_ENABLED);
+  }, [storedWidgets, setEnabledWidgets]);
 
   // Widget id → render fn (data binding lives in this scope)
   // Each entry is invoked from the registry-driven map below.
-  const widgetRenderers: Record<string, () => React.ReactNode> = useMemo(() => ({
+  const widgetRenderers: Record<string, () => React.ReactNode> = useMemo(() => {
+    // These read the analytics reply: a skeleton while it loads, one honest line when it could not be read.
+    const fromAnalytics = (widget: React.ReactNode) => (analyticsError && !analytics ? <WidgetLoadFailed /> : widget);
+    // The server names what it counts for the whole organization, whichever site is selected. An older one names
+    // nothing and does so for all three.
+    const allSitesNote = (section: 'security' | 'audit' | 'incidents') =>
+      selectedSiteId && analytics && (analytics.organization_wide?.some((name) => name.startsWith(`${section}.`)) ?? true)
+        ? <AllSitesNote /> : null;
+    return ({
     'traffic': () =>
       analyticsLoading ? (
         <Skeleton className="h-[280px] w-full rounded-lg" />
@@ -524,12 +523,14 @@ export default function DashboardPage() {
     'device-status': () =>
       isLoading ? (
         <Skeleton className="h-[120px] w-full rounded-lg" />
+      ) : !summary ? (
+        <WidgetLoadFailed />
       ) : (
         <DeviceStatusWidget
           data={{
-            online: summary?.devices_online ?? 0,
-            offline: summary?.devices_offline ?? 0,
-            warning: summary?.devices_warning ?? 0,
+            online: summary.devices_online ?? 0,
+            offline: summary.devices_offline ?? 0,
+            warning: summary.devices_warning ?? 0,
             unknown: 0,
           }}
         />
@@ -556,10 +557,10 @@ export default function DashboardPage() {
     ),
     'quick-actions': () => (
       <QuickActions
-        onAddDevice={() => navigate('/devices/new')}
-        onDiscovery={() => navigate('/discovery')}
-        onSync={handleSyncAll}
-        onBackup={() => navigate('/backups')}
+        onAddDevice={mayScan ? () => navigate('/devices/new') : undefined}
+        onDiscovery={mayScan ? () => navigate('/discovery') : undefined}
+        onSync={maySync ? handleSyncAll : undefined}
+        onBackup={mayBackUp ? () => navigate('/backups') : undefined}
       />
     ),
     'alerts': () =>
@@ -571,32 +572,37 @@ export default function DashboardPage() {
     'activity': () =>
       summaryLoading ? (
         <Skeleton className="h-[200px] w-full rounded-lg" />
+      ) : !summary ? (
+        <WidgetLoadFailed />
       ) : (
         <ActivityFeed events={events} maxHeight={320} />
       ),
     'system-status': () =>
-      !healthData ? (
-        <Skeleton className="h-[200px] w-full rounded-lg" />
+      healthData ? (
+        <SystemStatusWidget services={services} averages={averages} version={sysInfo?.app_version} />
+      ) : healthError ? (
+        <WidgetLoadFailed />
       ) : (
-        <SystemStatusWidget services={services} resources={resources} version={sysInfo?.app_version} />
+        <Skeleton className="h-[200px] w-full rounded-lg" />
       ),
     // ── New rich widgets driven off the existing analytics payload ────
-    'top-cpu': () => <TopCpuWidget analytics={analytics} />,
-    'top-memory': () => <TopMemoryWidget analytics={analytics} />,
-    'manufacturer-mix': () => <ManufacturerMixWidget analytics={analytics} />,
-    'wifi-bands': () => <WifiBandsWidget analytics={analytics} />,
-    'top-ssids': () => <TopSsidsWidget analytics={analytics} />,
-    'poe-budget': () => <PoeBudgetWidget analytics={analytics} />,
-    'security-posture': () => <SecurityPostureWidget analytics={analytics} />,
-    'audit-activity': () => <AuditActivityWidget analytics={analytics} />,
-    'incidents': () => <IncidentOverviewWidget analytics={analytics} />,
-    'port-status': () => <PortStatusWidget analytics={analytics} />,
-    'site-health': () => <SiteHealthWidget sites={orgHealth?.sites} />,
-  }), [
+    'top-cpu': () => fromAnalytics(<TopCpuWidget analytics={analytics} />),
+    'top-memory': () => fromAnalytics(<TopMemoryWidget analytics={analytics} />),
+    'manufacturer-mix': () => fromAnalytics(<ManufacturerMixWidget analytics={analytics} />),
+    'wifi-bands': () => fromAnalytics(<WifiBandsWidget analytics={analytics} />),
+    'top-ssids': () => fromAnalytics(<TopSsidsWidget analytics={analytics} />),
+    'poe-budget': () => fromAnalytics(<PoeBudgetWidget analytics={analytics} />),
+    'security-posture': () => fromAnalytics(<><SecurityPostureWidget analytics={analytics} />{allSitesNote('security')}</>),
+    'audit-activity': () => fromAnalytics(<><AuditActivityWidget analytics={analytics} />{allSitesNote('audit')}</>),
+    'incidents': () => fromAnalytics(<><IncidentOverviewWidget analytics={analytics} />{allSitesNote('incidents')}</>),
+    'port-status': () => fromAnalytics(<PortStatusWidget analytics={analytics} />),
+    'site-health': () => (orgHealthError && !orgHealth ? <WidgetLoadFailed /> : <SiteHealthWidget sites={orgHealth?.sites} />),
+    });
+  }, [
     analyticsLoading, isLoading, alertsLoading, alertsError, ruleAlertsLoading, ruleAlertsError, summaryLoading, camerasLoading, analyticsError, camerasError,
     trafficData, trafficSeries, summary, networkHealth, cameras,
-    alerts, events, healthData, services, resources, sysInfo,
-    analytics, orgHealth, navigate, t, handleSyncAll,
+    alerts, events, healthData, healthError, services, averages, sysInfo,
+    analytics, orgHealth, orgHealthError, selectedSiteId, navigate, t, handleSyncAll,
   ]);
 
   // User's `enabledWidgets` array IS the render order (post-dnd reorder).
@@ -622,12 +628,14 @@ export default function DashboardPage() {
         subtitle={
           isGlobal
             ? t('DashboardPage.subtitle.global')
-            : t('DashboardPage.subtitle.site', {
-                site: currentSite?.name ?? t('DashboardPage.subtitle.defaultSite'),
-                count: summary?.devices_online ?? 0,
-              })
+            : summary
+              ? t('DashboardPage.subtitle.site', {
+                  site: currentSite?.name ?? t('DashboardPage.subtitle.defaultSite'),
+                  count: summary.devices_online ?? 0,
+                })
+              : (currentSite?.name ?? t('DashboardPage.subtitle.defaultSite'))
         }
-        onRefresh={() => refetch()}
+        onRefresh={() => queryClient.refetchQueries({ type: 'active', predicate: (q) => DASHBOARD_QUERIES.test(String(q.queryKey[0])) })}
         refreshing={isLoading}
         actions={
           isCustomizing ? (
@@ -711,6 +719,8 @@ export default function DashboardPage() {
         }
       />
 
+      <DemoStartCard />
+
       {hasQueryError && (
         <Card className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
@@ -742,39 +752,45 @@ export default function DashboardPage() {
             {isGlobal && (
               <StatCard
                 title={t('DashboardPage.stats.sites.title')}
-                value={summary?.total_sites ?? 0}
+                value={summary ? (summary.total_sites ?? 0) : '-'}
                 subtitle={t('DashboardPage.stats.sites.subtitle')}
                 icon={MapPin}
                 color="blue"
                 onClick={() => navigate('/sites')}
               />
             )}
-            <StatCard
-              title={t('DashboardPage.stats.controllers.title')}
-              value={analytics?.controllers?.length ?? 0}
-              subtitle={t('DashboardPage.stats.controllers.subtitle')}
-              icon={Server}
-              color="purple"
-              onClick={() => navigate('/controllers')}
-            />
+            {analyticsLoading ? (
+              <Skeleton className="h-32 rounded-xl" />
+            ) : (
+              <StatCard
+                title={t('DashboardPage.stats.controllers.title')}
+                value={analytics ? `${controllers.filter((c) => c.status === 'connected').length}/${controllers.length}` : '-'}
+                subtitle={t('DashboardPage.stats.controllers.subtitle')}
+                icon={Server}
+                color="purple"
+                onClick={() => navigate('/controllers')}
+              />
+            )}
             <StatCard
               title={t('DashboardPage.stats.devices.title')}
-              value={`${summary?.devices_online ?? 0}/${summary?.total_devices ?? 0}`}
+              value={summary ? `${summary.devices_online ?? 0}/${summary.total_devices ?? 0}` : '-'}
               subtitle={t('DashboardPage.stats.devices.subtitle')}
               icon={Wifi}
               color="green"
               onClick={() => navigate('/devices')}
             />
-            <StatCard
-              title={t('DashboardPage.stats.cameras.title')}
-              value={cameraTotal ?? cameras.length}
-              subtitle={t('DashboardPage.stats.cameras.subtitle', {
-                count: onlineTotal ?? cameras.filter((c) => c.status === 'online').length,
-              })}
-              icon={Camera}
-              color="cyan"
-              onClick={() => navigate('/cameras')}
-            />
+            {camerasLoading ? (
+              <Skeleton className="h-32 rounded-xl" />
+            ) : (
+              <StatCard
+                title={t('DashboardPage.stats.cameras.title')}
+                value={cameraTotal ?? (camerasData ? cameras.length : '-')}
+                subtitle={onlineTotal == null ? undefined : t('DashboardPage.stats.cameras.subtitle', { count: onlineTotal })}
+                icon={Camera}
+                color="cyan"
+                onClick={() => navigate('/cameras')}
+              />
+            )}
           </>
         )}
       </div>
@@ -798,9 +814,10 @@ export default function DashboardPage() {
                 // critical; say unknown.
                 const onlineCount = site.online_device_count;
                 const hasCount = typeof onlineCount === 'number' && Number.isFinite(onlineCount);
-                const onlineRatio = hasCount && site.device_count > 0 ? onlineCount / site.device_count : NaN;
+                const { health, known, unknown } = deviceCounts(site);
+                const onlineRatio = hasCount && health !== null ? health : NaN;
                 const status =
-                  site.device_count === 0 || !hasCount
+                  known === 0 || !hasCount
                     ? 'unknown'
                     : onlineRatio >= 1
                       ? 'healthy'
@@ -844,6 +861,7 @@ export default function DashboardPage() {
                           online: site.online_device_count,
                           total: site.device_count,
                         })}
+                        {unknown > 0 && ` · ${t('DashboardPage.siteHealth.devicesUnknown', { count: unknown })}`}
                       </div>
                       <div>
                         {site.controller_count === 1
@@ -865,7 +883,7 @@ export default function DashboardPage() {
 
       {/* Customisable widget grid · registry-driven, drag-and-drop in customize mode */}
       {visibleWidgets.length > 0 ? (
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd} accessibility={dragSpeech}>
           <SortableContext
             items={visibleWidgets.map((w) => w.id)}
             strategy={rectSortingStrategy}

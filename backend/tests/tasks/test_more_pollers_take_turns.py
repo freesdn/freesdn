@@ -343,15 +343,16 @@ def overlay(monkeypatch):
     async def org(_session):
         return str(uuid4())
 
-    async def discover():
+    async def read():
         state.read += 1
         state.open_during_read = state.session_open
-        return [{"source": "tailscale", "address": "100.64.0.9", "online": True}]
+        peer = {"source": "tailscale", "address": "100.64.0.9", "online": True}
+        return [peer], {"netbird"}, set()
 
     monkeypatch.setattr(settings, "VPN_MODE", "sidecar")
     monkeypatch.setattr(overlay_monitor, "CelerySessionLocal", Session)
     monkeypatch.setattr(overlay_monitor, "_appliance_org_id", org)
-    monkeypatch.setattr(overlay_discovery, "discover_overlay_devices", discover)
+    monkeypatch.setattr(overlay_discovery, "read_overlay", read)
     monkeypatch.setattr(overlay_discovery, "emit_overlay_discovery", _no_discovery)
     return state
 

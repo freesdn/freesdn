@@ -15,7 +15,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, delete, func, select, text
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text
 from sqlalchemy.engine import CursorResult
 
 from app.core.celery_app import celery_app
@@ -118,6 +118,9 @@ def cleanup_stale_progress(self: Any, hours: int = 24) -> dict[str, Any]:
     - Are older than the specified hours
     - Are stuck in non-terminal states
 
+    Also fails the bulk operations, exports and imports whose worker went away: nothing
+    else ended them, so they showed "running" or "pending" for ever.
+
     Args:
         hours: Hours after which to consider progress stale
     """
@@ -140,7 +143,72 @@ def cleanup_stale_progress(self: Any, hours: int = 24) -> dict[str, Any]:
         "success": True,
         "cleaned": cleaned,
         "checked": len(all_progress),
+        "bulk_operations_failed": asyncio.run(_fail_abandoned_bulk_operations()),
+        "data_jobs_failed": asyncio.run(_fail_abandoned_data_jobs()),
     }
+
+
+async def _fail_abandoned_bulk_operations() -> int:
+    """Fail running bulk operations untouched for longer than a live one can be.
+
+    A run touches its job at every device and every step of a pause. The longest gap is a
+    message held by a worker that died: the broker delivers it again only after its
+    visibility timeout, so the limit is that and half an hour for the queue."""
+    from app.services.enterprise import BulkOperationService
+
+    options = celery_app.conf.broker_transport_options or {}
+    redelivery = int(options.get("visibility_timeout") or 3600)
+    async with AsyncSessionLocal() as session:
+        failed: int = await BulkOperationService(session).fail_abandoned(
+            timedelta(seconds=redelivery + 1800)
+        )
+    if failed:
+        logger.warning("Failed %d bulk operation(s) whose worker went away", failed)
+    return failed
+
+
+#: An export or import no worker took within this long is not waiting any more.
+_DATA_JOB_QUEUE_LIMIT = timedelta(days=1)
+
+
+async def _fail_abandoned_data_jobs() -> int:
+    """Close the exports and imports nothing works on any more, with the reason (E536).
+
+    A started job is closed after its tasks' time limit, and only when no worker holds
+    its row (``run_export`` and ``run_import`` lock it until they commit). An import is
+    saved in one piece at its end, so a killed one left nothing behind."""
+    from app.models.import_export import ExportJob, ImportJob, JobStatus
+    from app.tasks.import_export import JOB_TIME_LIMIT
+
+    now = datetime.now(UTC)
+    failed = 0
+    async with AsyncSessionLocal() as session:
+        kinds: tuple[tuple[Any, str], ...] = ((ExportJob, "exported"), (ImportJob, "imported"))
+        for model, nothing in kinds:
+            started = and_(
+                model.status.in_((JobStatus.VALIDATING, JobStatus.IN_PROGRESS)),
+                model.updated_at < now - timedelta(seconds=JOB_TIME_LIMIT + 180),
+            )
+            queued = and_(
+                model.status == JobStatus.PENDING, model.created_at < now - _DATA_JOB_QUEUE_LIMIT
+            )
+            jobs = await session.execute(
+                select(model).where(or_(started, queued)).with_for_update(skip_locked=True)
+            )
+            for job in jobs.scalars().all():
+                reason = (
+                    "No worker took it within a day"
+                    if job.status == JobStatus.PENDING
+                    else "The worker that ran it went away before the end"
+                )
+                job.status = JobStatus.FAILED
+                job.completed_at = now
+                job.error_message = f"{reason}. Nothing was {nothing}; start it again"
+                failed += 1
+        await session.commit()
+    if failed:
+        logger.warning("Closed %d export or import job(s) nothing worked on any more", failed)
+    return failed
 
 
 def _reapable_user_sessions(
@@ -426,20 +494,24 @@ def prune_collector_logs(self: Any) -> dict[str, Any]:
                 results["logs_deleted"] += logs_deleted
                 results["flows_deleted"] += flows_deleted
 
-            # Orphan sweep: rows with NULL organization_id (e.g. legacy
+            # Default sweep: rows with NULL organization_id (e.g. legacy
             # rows from the pre-fix era when receivers weren't tagging
-            # org_id). Use a conservative 30-day floor.
+            # org_id), and rows of an organization without a config row. That
+            # row exists only once somebody saves the collector settings, while
+            # edge agents store their logs without it: those grew forever (E338).
             orphan_logs = await session.execute(
                 text(
                     "DELETE FROM collector.collector_logs "
-                    "WHERE organization_id IS NULL "
+                    "WHERE (organization_id IS NULL OR organization_id NOT IN "
+                    "(SELECT organization_id FROM collector.collector_configs)) "
                     "AND timestamp < NOW() - INTERVAL '30 days'"
                 )
             )
             orphan_flows = await session.execute(
                 text(
                     "DELETE FROM collector.flow_records "
-                    "WHERE organization_id IS NULL "
+                    "WHERE (organization_id IS NULL OR organization_id NOT IN "
+                    "(SELECT organization_id FROM collector.collector_configs)) "
                     "AND bucket_time < NOW() - INTERVAL '7 days'"
                 )
             )

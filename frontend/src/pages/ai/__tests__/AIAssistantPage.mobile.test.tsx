@@ -14,11 +14,14 @@ import { fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
+import { useAuthStore } from '@/stores/authStore';
 import AIAssistantPage from '../AIAssistantPage';
 
 const oldAdapter = api.defaults.adapter;
+const oldUser = useAuthStore.getState().user;
 
 beforeEach(() => {
+  useAuthStore.setState({ user: { id: 'u1', role: 'operator', permissions: ['ai.chat'] } as never });
   api.defaults.adapter = async (config) => {
     const data =
       config.url === '/ai/conversations'
@@ -30,6 +33,7 @@ beforeEach(() => {
 
 afterEach(() => {
   api.defaults.adapter = oldAdapter;
+  useAuthStore.setState({ user: oldUser });
 });
 
 function panes() {

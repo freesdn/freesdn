@@ -33,14 +33,33 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.base import (
+    NOT_SENT,
+    OUTCOME_UNKNOWN,
+    UNSETTLED_RESULT_CODES,
+    AdapterPartsResult,
+    AdapterResult,
+)
+from app.adapters.exceptions import AdapterOutcomeUnknownError, AdapterReadOnlyError
+from app.adapters.io_policy import start_time_limit
 from app.core.adapter_result import adapter_result_field
 from app.core.redaction import redact_secrets
+from app.core.transaction_keepalive import kept_with
 
 logger = logging.getLogger(__name__)
 
-_RESULT_CAP = 2000
+#: What an audit record keeps of an action's result: enough for a batch of a hundred
+#: devices, with what became of each. A restart of twenty lost the last ones.
+_RESULT_CAP = 20_000
+
+#: What a page's request has for its device work: with a last logout it ends inside 55
+#: seconds, and nginx gives a page 60.
+PAGE_WRITE_SECONDS = 50.0
+#: A switch whose turn comes later than this before the end is not begun.
+SWITCH_TURN_SECONDS = 12.0
 
 #: The automation run and action (its index) a device write is made for, set by the
 #: run driver around each action. The staging ledger row and the audit record carry
@@ -122,21 +141,22 @@ async def write_through_staging[T](
     if notes is None and made_for is not None:
         notes = automation_ledger_note(*made_for)
     async with ledger_session(db) as ledger:
-        return await AdapterStagingService(ledger).apply_now(
-            organization_id=organization_id,
-            controller_id=controller_id,
-            feature=feature,
-            operation=operation,
-            payload=payload,
-            perform=perform,
-            force=force,
-            actor_id=actor_id,
-            site_id=site_id,
-            target_id=target_id,
-            notes=notes,
-            return_failed_result=return_failed_result,
-            slot_key=slot_key,
-        )
+        with kept_with(db):
+            return await AdapterStagingService(ledger).apply_now(
+                organization_id=organization_id,
+                controller_id=controller_id,
+                feature=feature,
+                operation=operation,
+                payload=payload,
+                perform=perform,
+                force=force,
+                actor_id=actor_id,
+                site_id=site_id,
+                target_id=target_id,
+                notes=notes,
+                return_failed_result=return_failed_result,
+                slot_key=slot_key,
+            )
 
 
 def request_actor_id() -> UUID | None:
@@ -165,9 +185,10 @@ async def apply_group_through_staging(
     from app.services.adapter_staging import AdapterStagingService
 
     async with ledger_session(db) as ledger:
-        return await AdapterStagingService(ledger).apply_group_now(
-            members, force=force, actor_id=actor_id, notes=notes, operation_key=operation_key
-        )
+        with kept_with(db):
+            return await AdapterStagingService(ledger).apply_group_now(
+                members, force=force, actor_id=actor_id, notes=notes, operation_key=operation_key
+            )
 
 
 async def controller_scope(db: AsyncSession, controller_id: UUID) -> tuple[UUID, UUID | None]:
@@ -253,6 +274,64 @@ def adapter_implements(adapter: Any, name: str) -> bool:
 
     method = getattr(type(adapter), name, None)
     return method is not None and method is not getattr(BaseAdapter, name, None)
+
+
+def adapter_has(adapter: Any, name: str) -> bool:
+    """Whether to call ``name`` on ``adapter`` at all, for a step not every vendor has.
+
+    ``getattr(adapter, "apply_...", None)`` is never None on a ``BaseAdapter``: a missing
+    ``get_*``, ``apply_*``, ``create_*``... is a stub that answers NOT_SUPPORTED, which
+    reads as a step that failed (E682). Anything else that stands in for an adapter
+    (reads made ahead, a test's double) raises for what it does not have.
+    """
+    from app.adapters.base import BaseAdapter
+
+    if isinstance(adapter, BaseAdapter) and name not in vars(adapter):
+        return adapter_implements(adapter, name)
+    return callable(getattr(adapter, name, None))
+
+
+def refuse_without_port_writes(adapter: Any, what: str, method: str = "change_switch_port") -> None:
+    """501 when the vendor's adapter has no ``method``, a write to a switch port.
+
+    Asked before anything else is looked up: a UniFi switch was told to run a sync first
+    for a VLAN it could not be given either way.
+    """
+    if not adapter_implements(adapter, method):
+        raise HTTPException(
+            501,
+            detail=(
+                f"FreeSDN cannot write {what} to this controller's switches. "
+                "Nothing was sent. Make the change on the controller."
+            ),
+        )
+
+
+#: Answers of an adapter that refused a write before it sent anything.
+_NOTHING_SENT = frozenset(
+    {
+        "CONFLICT",
+        "INVALID_CONFIG",
+        "NOT_SUPPORTED",
+        "NOT_IMPLEMENTED",
+        "NO_SITE",
+        "READ_ONLY",
+        NOT_SENT,
+    }
+)
+
+
+def mark_port_uncertain(port: Any, failure: Any) -> None:
+    """Say in a port's record that the switch may have something else, after a write that
+    failed. The next sync reads the port and writes the record anew, without this.
+
+    ``failure`` is the adapter's result or the exception. A write that was refused before
+    anything went out changed nothing; of any other one a part can be on the switch.
+    """
+    refused = isinstance(failure, (HTTPException, AdapterReadOnlyError))
+    if port is None or refused or getattr(failure, "error_code", None) in _NOTHING_SENT:
+        return
+    port.port_metadata = {**(port.port_metadata or {}), "uncertain": True}
 
 
 class FullConfigPushUnsupported(RuntimeError):
@@ -354,6 +433,115 @@ async def write_device_config[T](
     )
 
 
+def ports_with_the_same(settings: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Settings per port, as a ledger row keeps them: once for all ports that have them."""
+    groups: list[dict[str, Any]] = []
+    for port, config in settings.items():
+        group = next((g for g in groups if g["config"] == config), None)
+        if group is None:
+            group = {"ports": [], "config": config}
+            groups.append(group)
+        group["ports"].append(port)
+    return groups
+
+
+async def limit_page_writes() -> None:
+    """A route's dependency: its device work ends in time for the page to have the answer."""
+    start_time_limit(PAGE_WRITE_SECONDS)
+
+
+def _port_state(result: AdapterResult) -> str:
+    """What became of a port: ``done``, ``own_settings`` (done, but it no longer follows its
+    port profile), ``failed`` (refused), ``unknown`` or ``not_sent``."""
+    if result.success:
+        return "own_settings" if (result.data or {}).get("own_settings") else "done"
+    if result.error_code in UNSETTLED_RESULT_CODES:
+        return "unknown"
+    return "not_sent" if result.error_code == NOT_SENT else "failed"
+
+
+def why_ports_failed(done: dict[int, AdapterResult], *, in_ledger: bool = False) -> str:
+    """The ports of :func:`write_switch_ports` that are not as asked, by reason; "" when all
+    are. ``in_ledger``: with the device's own words (``message``), which a reply leaves out."""
+    reasons: dict[tuple[str, str], list[str]] = {}
+    for port, result in done.items():
+        if not result.success:
+            text = (in_ledger and result.message) or result.error or result.message
+            why = _port_state(result).replace("_", " "), str(text)
+            reasons.setdefault(why, []).append(str(port))
+    return "; ".join(
+        f"port {', '.join(ports)} {state}: {why}" for (state, why), ports in reasons.items()
+    )
+
+
+def _of_all_ports(done: dict[int, AdapterResult]) -> AdapterResult:
+    """One result for the ledger row of many ports, with what became of each."""
+    states = {str(port): _port_state(result) for port, result in done.items()}
+    codes = [result.error_code for result in done.values() if not result.success]
+    if not codes:
+        return AdapterResult.ok({"ports": states}, message="The ports are as asked")
+    return AdapterPartsResult(
+        success=False,
+        data={"ports": states},
+        error=why_ports_failed(done, in_ledger=True),
+        error_code=OUTCOME_UNKNOWN if "unknown" in states.values() else codes[0],
+    )
+
+
+async def write_switch_ports(
+    db: AsyncSession,
+    device: Any,
+    adapter: Any,
+    changes: dict[int, dict[str, Any]],
+    *,
+    actor_id: UUID | None,
+    feature: str,
+    described: dict[str, Any] | None = None,
+    records: dict[int, Any] | None = None,
+    seen: Any = None,
+) -> dict[int, AdapterResult]:
+    """Change many ports of one switch as one write, and return the result of each port.
+
+    ``changes`` is what ``change_switch_port`` takes, by port number. The ports are read
+    once, written where they are not as asked, and read back once (``seen``: what the
+    adapter's ``read_switch_ports`` gave just before). The ledger has one row for the
+    switch, committed before the next switch is begun: who is stopped half way has every
+    switch before it on record, and asking again writes only what is not right yet. A
+    switch that took a part of the changes leaves its row to be checked, with what became
+    of each port. ``records`` are the ports' records: those of ports that failed are marked
+    (:func:`mark_port_uncertain`).
+
+    Raises when it is one answer for the whole switch: read-only mode, a busy controller.
+    """
+    if not changes:
+        return {}  # the ledger has no row for nothing, and the controller no request
+    done: dict[int, AdapterResult] = {}
+
+    async def change_ports() -> AdapterResult:
+        done.update(await adapter.change_switch_ports(device.mac_address, changes, seen))
+        return _of_all_ports(done)
+
+    try:
+        await write_device_config(
+            db,
+            device,
+            actor_id=actor_id,
+            feature=feature,
+            operation="update",
+            payload={**(described or {}), "changes": ports_with_the_same(changes)},
+            perform=change_ports,
+        )
+    except Exception as exc:
+        if not isinstance(exc, AdapterOutcomeUnknownError) or all(r.success for r in done.values()):
+            for port in changes:
+                mark_port_uncertain((records or {}).get(port), exc)
+            raise
+    for port, result in done.items():
+        if not result.success:
+            mark_port_uncertain((records or {}).get(port), result)
+    return done
+
+
 async def device_action[T](
     db: AsyncSession,
     device: Any,
@@ -363,8 +551,16 @@ async def device_action[T](
     parameters: dict[str, Any] | None,
     perform: Callable[[], Awaitable[T]],
     recheck: Callable[[], Awaitable[None]] | None = None,
+    through_gateway: bool = False,
 ) -> T:
-    """:func:`audited_device_action` for an action on one device row."""
+    """:func:`audited_device_action` for an action on one device row.
+
+    A reboot is refused (409) on a row that is not the box it would reach
+    (``app/services/box_row.py``, where ``through_gateway`` is explained)."""
+    if action == "reboot_device":
+        from app.services.box_row import refuse_another_box
+
+        await refuse_another_box(db, device, actor_id=actor_id, through_gateway=through_gateway)
     scope = await device_scope(db, device)
     return await audited_device_action(
         db,
@@ -466,10 +662,16 @@ def _summarize(result: Any) -> Any:
     return safe
 
 
+def _unsettled(result: Any) -> bool:
+    """Whether the device's answer to an action was lost: it may have been taken."""
+    code = adapter_result_field(result, "error_code")
+    return isinstance(code, str) and code in UNSETTLED_RESULT_CODES
+
+
 def _accepted(result: Any) -> bool:
     """False for a result the device reported as refused."""
     if adapter_result_field(result, "success") is False:
-        return False
+        return _unsettled(result)
     if isinstance(result, dict) and result.get("success") is False:
         return False
     return True
@@ -490,7 +692,8 @@ async def audited_device_action[T](
     slot_key: str | None = None,
     recheck: Callable[[], Awaitable[None]] | None = None,
 ) -> T:
-    """Run an operational device action and record it once the device accepts it.
+    """Run an operational device action and record it once the device accepts it, or
+    may have (a result that says its answer was lost).
 
     ``perform`` makes the device call and its result is returned unchanged; an
     exception it raises propagates unchanged and nothing is recorded, because
@@ -592,7 +795,8 @@ async def _log_action(
                 "parameters": redact_secrets(dict(parameters or {})),
                 "result": _summarize(result),
             },
-            tags=["device-action", *_automation_tags()],
+            # An automation run that was stopped reads its tag as "the device took it".
+            tags=["device-action", *([] if _unsettled(result) else _automation_tags())],
         )
         await ledger.commit()
     except Exception:

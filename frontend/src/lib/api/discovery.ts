@@ -60,7 +60,7 @@ export const discoveryApi = {
     api.post<{ task_id: string; agent_id: string; status: string; message: string }>('/discovery/agent-scan', data),
 
   getAgentScanStatus: (taskId: string) =>
-    api.get<{ task_id: string; status: string; progress: number; result: unknown }>(`/discovery/agent-scan/${taskId}`),
+    api.get<{ task_id: string; status: string; progress: number; result: { note?: string } | null; error_message?: string | null }>(`/discovery/agent-scan/${taskId}`),
 
   getScanHistory: (limit?: number) =>
     api.get<ScanHistoryItem[]>('/discovery/scans/history', { params: { limit } }),
@@ -182,6 +182,8 @@ export interface AgentDiscoveredHost {
     detail: string;
     ref_type: string;
     ref_id: string;
+    /** The address the device has in FreeSDN: another one than the host's when only the MAC address matched. */
+    ip_address?: string | null;
     controller_type?: string;
     device_type?: string;
   } | null;

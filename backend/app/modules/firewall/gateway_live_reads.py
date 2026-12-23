@@ -100,7 +100,13 @@ def aggregate_payload(result: Any, kind: str, *, vendor: str) -> dict[str, Any]:
         # Vendors have different VPN payloads; do not manufacture empty tunnels.
         if not data:
             raise ValueError("VPN status is missing")
-        data = {key: value for key, value in data.items() if key not in {"gateway_id", "vendor"}}
+        # ``unread`` (the parts a partial read lacks) is for the sync; the reply keeps
+        # its shape until the page can show it.
+        data = {
+            key: value
+            for key, value in data.items()
+            if key not in {"gateway_id", "vendor", "unread"}
+        }
         if not data:
             raise ValueError("VPN status is missing")
         payload = {"tunnels": data}

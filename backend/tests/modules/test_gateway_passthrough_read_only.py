@@ -39,7 +39,12 @@ class _Gateway:
 def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     box = SimpleNamespace(calls=[], audited=[], read_only=False)
     gw = SimpleNamespace(
-        id=uuid4(), name="fw", org_id=uuid4(), site_id=uuid4(), host="192.0.2.80"
+        id=uuid4(),
+        name="fw",
+        vendor="opnsense",
+        org_id=uuid4(),
+        site_id=uuid4(),
+        host="192.0.2.80",
     )
 
     async def _get_gateway(*_a: Any, **_k: Any) -> Any:

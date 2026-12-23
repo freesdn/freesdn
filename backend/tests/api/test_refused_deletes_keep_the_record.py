@@ -788,6 +788,161 @@ async def test_new_keys_keep_where_a_side_was_pushed(db_session, tunnel, mode, m
     assert tunnel.row.config_b["listen_port"] == 51821
 
 
+async def test_enable_after_new_keys_pushes_them(db_session, tunnel, mode, monkeypatch) -> None:
+    """E314: the gateways still ran the old keys, and Enable answered that the tunnel "is
+    already on its gateways" and pushed nothing: the new keys never left FreeSDN."""
+    from datetime import UTC, datetime
+
+    from app.api.v1.endpoints import vpn_orchestration as api
+    from app.services.vpn_key_exchange import VPNKeyExchangeService
+    from app.services.vpn_orchestration import VPNOrchestrationService
+
+    await _push(tunnel, db_session, "both", monkeypatch)
+    tunnel.row.status, tunnel.row.provisioned_at = "active", datetime.now(UTC)
+    await db_session.commit()
+    assert await tunnel.svc.provisioned(tunnel.row)
+    before = len(tunnel.box.calls)
+    await VPNKeyExchangeService(db_session).generate_s2s_wireguard_config(
+        tunnel.row.id,
+        tunnel.org.id,
+        site_a_subnets=["10.1.0.0/24"],
+        site_b_subnets=["10.2.0.0/24"],
+    )
+    box = tunnel.box
+    monkeypatch.setattr(
+        VPNOrchestrationService, "_gateway_adapter", lambda _s, _d, *_: _Controller(box)
+    )
+    user = SimpleNamespace(
+        id=uuid4(), organization_id=tunnel.org.id, is_superuser=True, role="super_admin",
+        can_access_site=lambda _site_id: True,
+    )  # fmt: skip
+
+    answer = await api.tunnel_action(
+        tunnel.row.id, api.TunnelActionRequest(action="enable"), db=db_session, user=user
+    )
+
+    assert (answer.success, answer.new_status) == (True, "active"), answer
+    assert [c[0] for c in tunnel.box.calls[before:]] == ["push_vpn_config"] * 2
+
+
+async def _templated(db_session, tunnel, **template: Any) -> Any:
+    """The fixture's two sites, joined by a new tunnel made from ``template``."""
+    from app.models.vpn import VPNTunnelTemplate
+
+    row = VPNTunnelTemplate(
+        organization_id=tunnel.org.id,
+        name=f"t-{uuid4().hex[:6]}",
+        topology="point_to_point",
+        **template,
+    )
+    db_session.add(row)
+    site_a, site_b = tunnel.row.site_a_id, tunnel.row.site_b_id
+    gateways = {f"gateway_{s}_device_id": gw.id for s, gw in zip("ab", tunnel.gws, strict=True)}
+    await db_session.delete(tunnel.row)
+    await db_session.commit()
+    made = await tunnel.svc.create_tunnel(tunnel.org.id, row.id, site_a, site_b, **gateways)
+    await db_session.commit()  # as the request does
+    return made
+
+
+@pytest.mark.parametrize("vpn_type", ["openvpn", "ipsec"])
+async def test_a_tunnel_is_pushed_as_its_templates_type(
+    db_session, tunnel, mode, monkeypatch, vpn_type
+) -> None:
+    """E313: a side without a type is pushed as WireGuard, and only the template knew it
+    was not: OPNsense made a WireGuard server of an OpenVPN tunnel's settings."""
+    from app.adapters.wireguard_link import pushed_vpn_type
+
+    pushed: list[Any] = []
+
+    class _Recording(_Controller):
+        async def push_vpn_config(self, device_id: str, config: dict[str, Any]) -> Any:
+            pushed.append(pushed_vpn_type(config))
+            return await super().push_vpn_config(device_id, config)
+
+    tunnel.svc._gateway_adapter = lambda _device, *_: _Recording(tunnel.box)
+
+    made = await _templated(
+        db_session, tunnel, vpn_type=vpn_type, config_template={"server": {"port": 1194}}
+    )
+
+    assert pushed == [vpn_type] * 2
+    assert made.config_a["server"] == made.config_b["server"] == {"port": 1194}
+
+
+@pytest.mark.parametrize("vpn_type", ["openvpn", "ipsec"])
+async def test_a_tunnel_stored_without_its_type_is_pushed_as_its_templates(
+    db_session, tunnel, mode, vpn_type
+) -> None:
+    """E313: those made before a side kept its type were still pushed as WireGuard by
+    "enable" and "reprovision"."""
+    from app.adapters.wireguard_link import pushed_vpn_type
+
+    pushed: list[Any] = []
+
+    class _Recording(_Controller):
+        async def push_vpn_config(self, device_id: str, config: dict[str, Any]) -> Any:
+            pushed.append(pushed_vpn_type(config))
+            return await super().push_vpn_config(device_id, config)
+
+    made = await _templated(
+        db_session, tunnel, vpn_type=vpn_type, config_template={"server": {"port": 1194}}
+    )
+    made.config_a, made.config_b = (
+        {k: v for k, v in config.items() if k != "vpn_type"}
+        for config in (made.config_a, made.config_b)
+    )
+    await db_session.commit()
+    tunnel.svc._gateway_adapter = lambda _device, *_: _Recording(tunnel.box)
+
+    assert await tunnel.svc._reprovision_tunnel(made) is True, made.error_message
+
+    assert pushed == [vpn_type] * 2
+
+
+async def test_an_openvpn_tunnel_gets_no_wireguard_keys(db_session, tunnel, mode) -> None:
+    """E313: the keys replaced its settings, and the next push made it WireGuard."""
+    from fastapi import HTTPException
+
+    from app.services.vpn_key_exchange import VPNKeyExchangeService
+
+    made = await _templated(
+        db_session, tunnel, vpn_type="openvpn", config_template={"server": {"port": 1194}}
+    )
+    before = dict(made.config_a)
+
+    with pytest.raises(HTTPException) as refused:
+        await VPNKeyExchangeService(db_session).generate_s2s_wireguard_config(
+            made.id,
+            tunnel.org.id,
+            site_a_subnets=["10.1.0.0/24"],
+            site_b_subnets=["10.2.0.0/24"],
+        )
+
+    assert refused.value.status_code == 422 and "openvpn" in refused.value.detail
+    assert made.config_a == before
+
+
+@pytest.mark.parametrize(("asked", "used"), [(None, 1380), (1400, 1400)])
+async def test_the_templates_mtu_is_used_when_none_is_given(
+    db_session, tunnel, mode, asked, used
+) -> None:
+    """E326: a template's MTU was stored and never used."""
+    from app.services.vpn_key_exchange import VPNKeyExchangeService
+
+    made = await _templated(db_session, tunnel, vpn_type="wireguard", mtu=1380)
+
+    summary = await VPNKeyExchangeService(db_session).generate_s2s_wireguard_config(
+        made.id,
+        tunnel.org.id,
+        site_a_subnets=["10.1.0.0/24"],
+        site_b_subnets=["10.2.0.0/24"],
+        mtu=asked,
+    )
+
+    assert (made.config_a["mtu"], made.config_b["mtu"], summary["mtu"]) == (used, used, used)
+
+
 # ── release gate 10, ───────────────────────────────────────────────
 
 

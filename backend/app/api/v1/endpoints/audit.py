@@ -385,9 +385,9 @@ async def get_user_audit_logs(
 # SECURITY EVENT SEVERITY
 # ---------------------------------
 # ``SecurityEventRecord`` has NO ``severity`` column — severity is a derived
-# label over the integer ``risk_score`` (0-100; see
-# ``AuditService.log_security_event`` docstring + the >=70 high-risk alert
-# threshold). The frontend already buckets it as
+# label over the integer ``risk_score`` (0-100; see ``SECURITY_ALERT_RISK`` in
+# ``services/security_audit.py`` for the high-risk alert threshold). The
+# frontend already buckets it as
 # critical >= 80 / high 50-79 / medium 20-49 / low < 20; we mirror those
 # exact boundaries here so the dropdown filter and the rendered badges agree.
 # Each bucket maps to an inclusive ``risk_score`` range passed to the service.

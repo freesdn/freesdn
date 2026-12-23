@@ -21,7 +21,7 @@ it('both manual-verification outcomes say later writes are refused until resolve
   const power = providerTaskDetail('node_power_requires_manual_verification');
   for (const lng of ['en', 'es', 'zh']) {
     const common = load(lng, 'common');
-    const hold = { en: 'refuses further writes', es: 'rechaza las siguientes escrituras', zh: '拒绝对此 Proxmox 控制器的后续写入' }[lng]!;
+    const hold = { en: 'refuses further changes to this Proxmox controller', es: 'rechaza más cambios en este controlador Proxmox', zh: '拒绝对此 Proxmox 控制器的更多更改' }[lng]!;
     expect(at(common, cert.key)).toContain(hold);
     expect(at(common, power.key)).toContain(hold);
     expect(at(load(lng, 'hypervisor'), 'ClusterOperationDialog.manual')).toContain(hold);

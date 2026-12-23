@@ -79,6 +79,7 @@
       }
     },
     "siteHealth": {
+      "devicesUnknown": "{{count}} sin estado conocido",
       "title": "Estado del sitio",
       "devicesOnline": "{{online}}/{{total}} dispositivos en línea",
       "devicesOnline_one": "{{online}}/{{total}} dispositivo en línea",
@@ -103,13 +104,19 @@
       "loadFailed": "No se pudieron cargar los datos de tráfico."
     },
     "networkHealth": {
-      "notAvailable": "N/D",
-      "windowLabel": "Ventana de {{hours}} h"
+      "notAvailable": "N/D"
+    },
+    "drag": {
+      "instructions": "Para mover un widget, presiona Espacio o Intro en su control, muévelo con las teclas de flecha y presiona Espacio o Intro otra vez para soltarlo. Escape cancela.",
+      "start": "{{widget}}: seleccionado para mover.",
+      "over": "{{widget}} está sobre el lugar de {{target}}.",
+      "end": "{{widget}} se movió al lugar de {{target}}.",
+      "back": "{{widget}} se queda donde estaba."
     },
     "services": {
       "apiServer": "Servidor API",
       "database": "Base de datos",
-      "redisCache": "Caché Redis"
+      "redisCache": "Caché Valkey"
     },
     "activity": {
       "severityStatus": "Gravedad: {{severity}} - Estado: {{status}}"
@@ -120,7 +127,7 @@
     "widgetCatalog": {
       "traffic": {
         "label": "Tráfico de red",
-        "description": "Subida y bajada totales en las últimas 24 h"
+        "description": "Subida y bajada totales, según los contadores de los dispositivos"
       },
       "alerts": {
         "label": "Alertas activas",
@@ -160,7 +167,7 @@
       },
       "audit-activity": {
         "label": "Actividad de auditoría",
-        "description": "Eventos de auditoría recientes agrupados por gravedad"
+        "description": "Eventos de auditoría recientes por resultado"
       },
       "wifi-bands": {
         "label": "Bandas Wi-Fi",
@@ -175,7 +182,7 @@
         "description": "Dispositivos de la flota por fabricante"
       },
       "poe-budget": {
-        "label": "Presupuesto de PoE",
+        "label": "Potencia PoE",
         "description": "Potencia PoE total entregada por los switches"
       },
       "quick-actions": {
@@ -192,7 +199,7 @@
       },
       "system-status": {
         "label": "Estado del sistema",
-        "description": "Estado de los servicios del backend y uso de recursos"
+        "description": "Estado de los servicios de FreeSDN y carga media de los dispositivos"
       }
     },
     "widgetCategories": {
@@ -206,7 +213,8 @@
   "DashboardWidgetCard": {
     "dragHandle": {
       "ariaLabel": "Arrastra para reordenar el widget {{title}}",
-      "title": "Arrastra para reordenar"
+      "title": "Arrastra para reordenar",
+      "role": "widget que se puede mover"
     },
     "remove": {
       "ariaLabel": "Eliminar el widget {{title}}",
@@ -214,6 +222,8 @@
     }
   },
   "extraWidgets": {
+    "loadFailed": "No se pudieron cargar estos datos.",
+    "allSites": "Todos los sitios, no solo el seleccionado",
     "cpu": {
       "empty": "Aún no hay telemetría de CPU"
     },
@@ -238,11 +248,12 @@
       "active": "Activos"
     },
     "security": {
+      "platformOnly": "Inicios fallidos y bloqueos de IP: solo administradores de la plataforma",
       "failedLogins": "Inicios fallidos",
       "ipBlocks": "Bloqueos de IP",
       "anomalies": "Anomalías",
       "secEvents": "Eventos seg.",
-      "lastHours": "Últimas {{hours}} h"
+      "lastHours": "Inicios y eventos: últimas {{hours}} h"
     },
     "audit": {
       "empty": "No hay eventos de auditoría",
@@ -250,7 +261,7 @@
     },
     "incidents": {
       "allClear": "Todo en orden",
-      "noneInWindow": "Sin incidentes en este período",
+      "none": "Sin incidentes",
       "open": "Abiertos",
       "investigating": "En investigación",
       "resolved": "Resueltos",

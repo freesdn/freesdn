@@ -14,13 +14,17 @@
  * gone; forcing a rotation needs a must_change_password column, a migration
  * and an admin path to set it, and none of those exist yet.
  *
- * The page itself is real and reached by navigating to /change-password.
+ * The page itself is real and reached by navigating to /change-password. The
+ * server ends every session of the account with the change, so it leads to
+ * the sign-in page, not to the dashboard.
  */
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
 import { api, getApiErrorMessage } from '@/lib/api';
+import { PASSWORD_SPECIAL } from '@/lib/passwordRules';
+import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
+import { useSignInAgain } from '@/components/auth/useSignInAgain';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -29,10 +33,18 @@ import { Network, Loader2, AlertCircle, Eye, EyeOff, ShieldAlert } from 'lucide-
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 export default function ChangePasswordPage() {
+  return (
+    <ProtectedRoute>
+      <ChangePasswordForm />
+    </ProtectedRoute>
+  );
+}
+
+function ChangePasswordForm() {
   const { t } = useTranslation('auth');
   // The page names itself in the browser tab and history (it sits outside MainLayout).
   useDocumentTitle(t('ChangePasswordPage.heading'));
-  const navigate = useNavigate();
+  const signInAgain = useSignInAgain();
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -49,7 +61,7 @@ export default function ChangePasswordPage() {
   if (newPassword.length > 0 && !/[A-Z]/.test(newPassword)) passwordErrors.push(t('ChangePasswordPage.requirements.uppercase'));
   if (newPassword.length > 0 && !/[a-z]/.test(newPassword)) passwordErrors.push(t('ChangePasswordPage.requirements.lowercase'));
   if (newPassword.length > 0 && !/[0-9]/.test(newPassword)) passwordErrors.push(t('ChangePasswordPage.requirements.number'));
-  if (newPassword.length > 0 && !/[!@#$%^&*()_+\-=[\]{}|;:,.<>?]/.test(newPassword))
+  if (newPassword.length > 0 && !PASSWORD_SPECIAL.test(newPassword))
     passwordErrors.push(t('ChangePasswordPage.requirements.specialChar'));
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -71,7 +83,7 @@ export default function ChangePasswordPage() {
         current_password: currentPassword,
         new_password: newPassword,
       });
-      navigate('/dashboard', { replace: true });
+      await signInAgain('passwordChanged');
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, t('ChangePasswordPage.errors.changeFailed')));
     } finally {
@@ -105,7 +117,7 @@ export default function ChangePasswordPage() {
               </div>
 
               {error && (
-                <div className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
+                <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
                   <span>{error}</span>
                 </div>

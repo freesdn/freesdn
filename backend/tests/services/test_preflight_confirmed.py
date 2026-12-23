@@ -8,6 +8,8 @@ affirmative."""
 
 from __future__ import annotations
 
+from importlib import import_module
+
 import pytest
 from fastapi import HTTPException
 
@@ -62,3 +64,20 @@ class TestVendorGatesRejectStringFalse:
         with pytest.raises(HTTPException) as e:
             enforce_mikrotik_preflight("mikrotik.firewall.rule", "delete", {"confirmed": "false"})
         assert e.value.status_code == 409
+
+
+@pytest.mark.parametrize("vendor", ["omada", "opnsense", "pfsense", "mikrotik"])
+def test_the_refusal_says_where_the_confirmation_goes(vendor: str) -> None:
+    """E451: it told to stage the change again with confirmed=true. Staging takes that field
+    out: it belongs in the apply request, so following the advice never worked."""
+    module = import_module(f"app.services.adapter_{vendor}_preflight")
+    enforce = getattr(module, f"enforce_{vendor}_preflight")
+    # Omada's features carry no vendor in their name; its gate is told the controller's type.
+    change = ("omada", "vlan") if vendor == "omada" else (f"{vendor}.firewall.rule",)
+
+    with pytest.raises(HTTPException) as refused:
+        enforce(*change, "delete", {})
+
+    assert refused.value.status_code == 409
+    assert "re-stage" not in refused.value.detail
+    assert "re-apply with confirmed=true" in refused.value.detail

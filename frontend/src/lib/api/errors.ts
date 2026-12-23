@@ -395,6 +395,12 @@ export function getApiErrorMessage(error: unknown, fallback?: string): string {
   return parseApiError(error, fallback).message;
 }
 
+/** The server's own words when it refused the request (4xx); ``fallback`` when it failed or did not answer. */
+export function refusalOr(error: unknown, fallback: string): string {
+  const { status, message } = parseApiError(error, fallback);
+  return status && status >= 400 && status < 500 ? message : fallback;
+}
+
 /**
  * Per-field validation messages keyed by field path, for wiring a 422 into a
  * form (``form.setError(field, { message })``). The first message wins when a
@@ -412,6 +418,28 @@ export function getApiFieldErrors(error: unknown): Record<string, string> {
 /** True only when the server said the thing does not exist (404); any other failure is a load error. */
 export function isNotFoundError(error: unknown): boolean {
   return parseApiError(error).status === 404;
+}
+
+/** The end of the server's text that speaks to API callers ("...; send it again with confirmed=true to proceed"). */
+const CONFIRM_BY_API = /[;,.]?\s*(?:re-?apply|re-?stage|resubmit|repeat|send)\b[^.;]*\b(?:confirmed|confirm_public_host)=true\b[^.;]*\.?\s*$/i;
+/** The question about a controller at a public address has no type of its own: only its text says that it is one. */
+const PUBLIC_HOST_QUESTION = /\bconfirm_public_host=true\b/;
+
+/** A question of the server without the part for API callers: the page has a button for it. */
+export function questionText(message: string): string {
+  return message.replace(CONFIRM_BY_API, '').trim() || message;
+}
+
+/**
+ * What the server asks before it does this (409, type ``confirmation_required``): nothing was changed, and the same
+ * request goes through once it says that the operator agreed. Undefined for every other refusal, which is final.
+ */
+export function confirmationQuestion(error: unknown): string | undefined {
+  const { status, type, message } = parseApiError(error);
+  if (status !== 409 || (type?.toLowerCase() !== 'confirmation_required' && !PUBLIC_HOST_QUESTION.test(message))) return undefined;
+  const question = questionText(message);
+  // The part for API callers closed the sentence.
+  return /[.?!]$/.test(question) ? question : `${question}.`;
 }
 
 export function isReadOnlyRefusal(error: unknown): boolean {

@@ -90,7 +90,7 @@ async def test_step_adopt_skips_when_not_supported(device):
 
 @pytest.mark.asyncio
 async def test_step_verify_succeeds_only_when_online(device):
-    online = _orch(_FakeAdapter("get_device_status", {"online": True}))
+    online = _orch(_FakeAdapter("get_device_status", {"status": "online"}))
     assert (await online._step_verify(device, None, MagicMock()))["success"] is True
 
     no_status = _orch(_FakeAdapter("get_device_status", None))
@@ -133,8 +133,17 @@ async def test_step_provision_not_supported_is_a_skip_not_a_completion(device):
     assert "profile was not applied" in out["skipped"]
 
 
+class _UpgradingAdapter(_FakeAdapter):
+    """One that starts upgrades itself, to the version its controller offers."""
+
+    upgrade_firmware = None
+    get_firmware_info = AsyncMock(return_value={"latest_version": "2.0"})
+
+
 async def test_step_firmware_refused_is_a_skip(device):
-    orch = _orch(_FakeAdapter("upgrade_firmware", AdapterResult.fail("busy", error_code="BUSY")))
+    orch = _orch(
+        _UpgradingAdapter("upgrade_firmware", AdapterResult.fail("busy", error_code="BUSY"))
+    )
     session = MagicMock()
     session.get = AsyncMock(
         return_value=SimpleNamespace(
@@ -143,7 +152,11 @@ async def test_step_firmware_refused_is_a_skip(device):
     )
     device.firmware_version = "1.0"
     job = SimpleNamespace(
-        id=uuid4(), organization_id=uuid4(), triggered_by="manual", profile_id=uuid4()
+        id=uuid4(),
+        organization_id=uuid4(),
+        triggered_by="manual",
+        profile_id=uuid4(),
+        retry_count=0,
     )
     out = await orch._step_firmware_check(device, job, session)
     assert out["success"] is True
@@ -164,11 +177,20 @@ async def test_a_skipped_step_is_reported_and_not_listed_as_completed(monkeypatc
         error_message=None,
         completed_at=None,
         triggered_by="manual",
-        device=SimpleNamespace(id=uuid4(), name="sw1", controller_id=None),
+        device=SimpleNamespace(
+            id=uuid4(),
+            name="sw1",
+            controller_id=None,
+            lifecycle_state="discovered",
+            site_id=uuid4(),
+            deleted_at=None,
+        ),
     )
     session = MagicMock()
+    session.scalar = AsyncMock(return_value=True)  # its site is there and active
     session.execute = AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: job))
     session.flush = AsyncMock()
+    session.commit = AsyncMock()
     published = []
     bus = SimpleNamespace(publish=AsyncMock(side_effect=published.append))
     monkeypatch.setattr(events, "get_event_bus", lambda: bus)

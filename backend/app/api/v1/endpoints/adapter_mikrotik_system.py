@@ -64,10 +64,11 @@ router = APIRouter(
 # The cache is intentionally small (256 entries) and a tight TTL so
 # stale data is bounded — operator UI typically re-renders within
 # seconds of an apply, the cache TTL is short enough that operator-
-# visible drift is < 30s. Cache is **content cache only**: the
-# permission / tenant scoping check runs on every request *before*
-# we touch the cache, so cross-tenant cache poisoning is structurally
-# impossible.
+# visible drift is < 30s. Cache is **content cache only**: every route
+# resolves the controller (organization and site grant) *before* it
+# touches the cache. That check ran only inside ``fetch``, so on a miss:
+# for 30s after somebody's read, a user without a grant on the router's
+# site got the list (E260).
 _PAGINATE_CACHE_MAX = 256
 _PAGINATE_CACHE_TTL = 30.0  # seconds
 _paginate_cache: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
@@ -198,6 +199,9 @@ async def list_services(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
+    await svc._resolve_controller_or_gateway(
+        controller_id, user.organization_id, is_superuser=user.is_superuser
+    )
     return await _paginate_cached(
         organization_id=user.organization_id,
         controller_id=controller_id,
@@ -222,6 +226,9 @@ async def list_files(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
+    await svc._resolve_controller_or_gateway(
+        controller_id, user.organization_id, is_superuser=user.is_superuser
+    )
     return await _paginate_cached(
         organization_id=user.organization_id,
         controller_id=controller_id,
@@ -246,6 +253,9 @@ async def list_logs(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
+    await svc._resolve_controller_or_gateway(
+        controller_id, user.organization_id, is_superuser=user.is_superuser
+    )
     return await _paginate_cached(
         organization_id=user.organization_id,
         controller_id=controller_id,
@@ -270,6 +280,9 @@ async def list_switch_chips(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
+    await svc._resolve_controller_or_gateway(
+        controller_id, user.organization_id, is_superuser=user.is_superuser
+    )
     return await _paginate_cached(
         organization_id=user.organization_id,
         controller_id=controller_id,
@@ -294,6 +307,9 @@ async def list_switch_ports(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
+    await svc._resolve_controller_or_gateway(
+        controller_id, user.organization_id, is_superuser=user.is_superuser
+    )
     return await _paginate_cached(
         organization_id=user.organization_id,
         controller_id=controller_id,
@@ -318,6 +334,9 @@ async def list_switch_vlans(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
+    await svc._resolve_controller_or_gateway(
+        controller_id, user.organization_id, is_superuser=user.is_superuser
+    )
     return await _paginate_cached(
         organization_id=user.organization_id,
         controller_id=controller_id,
@@ -342,6 +361,9 @@ async def list_switch_rules(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Any:
     svc = GatewayMikrotikSystemService(session)
+    await svc._resolve_controller_or_gateway(
+        controller_id, user.organization_id, is_superuser=user.is_superuser
+    )
     return await _paginate_cached(
         organization_id=user.organization_id,
         controller_id=controller_id,
@@ -460,7 +482,20 @@ async def download_backup(
     """Stream a backup / export file as bytes: a text export from its file row, a
     binary backup through RouterOS's ``/file/read``. 404 for a file the router does
     not have, 400 for another kind of file, 501 for a RouterOS without ``/file/read``.
+    Recorded in the audit log before the router is asked; without that record, 503.
     """
+    from app.services.audit import AuditAction, ResourceType, record_before_handing_out
+
+    await record_before_handing_out(
+        session,
+        refusal="audit log unavailable; refusing backup download",
+        action=AuditAction.READ,
+        resource_type=ResourceType.BACKUP,
+        resource_id=controller_id,
+        organization_id=user.organization_id,
+        actor_id=user.id,
+        extra_metadata={"file": name, "source": "mikrotik-backup"},
+    )
     svc = GatewayMikrotikSystemService(session)
     name_out, contents = await svc.stream_backup_content(
         controller_id,

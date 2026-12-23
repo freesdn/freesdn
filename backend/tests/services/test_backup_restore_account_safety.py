@@ -166,7 +166,12 @@ async def test_account_restore_does_not_touch_out_of_scope_rows(
         assert f.user.organization_id == f.org.id
     data = {"users": [{"id": str(f.user.id), "organization_id": str(f.org.id),
                        "full_name": "Must not overwrite", "deleted_at": None}]}
-    if secrets:
+    if secrets and scope == "deleted":
+        # One account deleted since refused every other account of the vault (E617).
+        data = copy.deepcopy(f.snapshot)
+        data["users"][0]["full_name"] = "Must not overwrite"
+        result = await restore(f, data, dry_run=dry_run, secrets=True)
+    elif secrets:
         from app.services.backup_contributors.account_security_codec import (
             AccountSecurityFormatError,
         )
@@ -183,8 +188,12 @@ async def test_account_restore_does_not_touch_out_of_scope_rows(
     await f.db.refresh(f.user)
     assert f.user.full_name == "Existing profile"
     if result is not None:
+        # A deleted account is this organization's own: said so by name, not "cross-org" (E340).
+        name = f.user.username if secrets else str(f.user.id)
         assert result["users"] == {
-            "created": 0, "updated": 0, "skipped": 1, "rejected_cross_org": 1
+            "created": 0, "updated": 0, "skipped": 1,
+            **({"rejected_cross_org": 0, "rejected_deleted": 1, "deleted_names": [name]}
+               if scope == "deleted" else {"rejected_cross_org": 1}),
         }
     assert f.db.is_active
     await f.db.refresh(f.grant)
@@ -316,5 +325,5 @@ async def test_contributor_reports_disabled_profiles_and_preserved_access(recove
     )
     assert result.status == ("dry_run_ok" if dry_run else "ok") and not result.errors
     assert result.created["users"] == 1 and result.skipped["user_site_access"] == 1
-    assert any("disabled" in warning and "account setup" in warning for warning in result.warnings)
+    assert any("disabled" in warning and "set a password" in warning for warning in result.warnings)
     assert any("site grants" in warning and "unchanged" in warning for warning in result.warnings)

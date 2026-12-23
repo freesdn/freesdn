@@ -41,6 +41,7 @@ import {
   Rocket,
   XCircle,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -114,6 +115,10 @@ export function MikroTikFirmwareTab({
   isActive,
 }: MikroTikFirmwareTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_system.py).
+  const mayWrite = useMayWrite('network:write');
+  // Installing an update and removing a package ask for more.
+  const mayWriteDevice = useMayWrite('controller:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -122,15 +127,12 @@ export function MikroTikFirmwareTab({
   const [installConfirmText, setInstallConfirmText] = useState('');
   /** A package disable or uninstall waiting for the operator's yes (until 2026-12-08 both fired on one click). */
   const [pkgConfirm, setPkgConfirm] = useState<{ name: string; action: 'disable' | 'uninstall' } | null>(null);
-  // While an install is staged + applied, we poll status more aggressively
-  // to surface the RouterOS state machine to the operator.
-  const [installInFlight, setInstallInFlight] = useState(false);
 
   const statusQuery = useQuery({
     queryKey: STATUS_KEY(controllerId),
     queryFn: () => mikrotikApi.getFirmwareStatus(controllerId),
     enabled: !!controllerId && isActive,
-    refetchInterval: installInFlight ? 5_000 : 60_000,
+    refetchInterval: pollUntilFinal(60_000),
   });
 
   const packagesQuery = useQuery({
@@ -216,7 +218,7 @@ export function MikroTikFirmwareTab({
     onSuccess: () => {
       setInstallDialogOpen(false);
       setInstallConfirmText('');
-      setInstallInFlight(true);
+      // Staged only: the router installs nothing until the change is applied from Pending changes.
       toast({
         title: t('MikroTikFirmwareTab.toasts.installStaged'),
         description: t('MikroTikFirmwareTab.toasts.installStagedDescription'),
@@ -379,7 +381,7 @@ export function MikroTikFirmwareTab({
                 size="sm"
                 variant="outline"
                 onClick={() => checkMut.mutate()}
-                disabled={checkMut.isPending}
+                disabled={!mayWrite || checkMut.isPending}
               >
                 {checkMut.isPending ? (
                   <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -402,17 +404,13 @@ export function MikroTikFirmwareTab({
                 </Badge>
               )}
             </dd>
-            <dt className="text-muted-foreground">{t('MikroTikFirmwareTab.availableUpdate.lastError')}</dt>
-            <dd className="font-mono text-xs">
-              {asStr(status?.['last-error'])}
-            </dd>
           </dl>
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/50">
             <Button
               size="sm"
               variant="outline"
               onClick={() => downloadMut.mutate()}
-              disabled={!hasUpdate || downloadMut.isPending}
+              disabled={!mayWrite || !hasUpdate || downloadMut.isPending}
             >
               {downloadMut.isPending ? (
                 <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -425,7 +423,7 @@ export function MikroTikFirmwareTab({
               size="sm"
               variant="outline"
               onClick={() => cancelMut.mutate()}
-              disabled={cancelMut.isPending}
+              disabled={!mayWrite || cancelMut.isPending}
             >
               {cancelMut.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <XCircle className="h-4 w-4 mr-1" />}
               {t('MikroTikFirmwareTab.actions.cancelDownload')}
@@ -434,16 +432,11 @@ export function MikroTikFirmwareTab({
               size="sm"
               variant="destructive"
               onClick={() => setInstallDialogOpen(true)}
-              disabled={!hasUpdate || installMut.isPending || installInFlight}
+              disabled={!mayWriteDevice || !hasUpdate || installMut.isPending}
             >
               <AlertTriangle className="h-4 w-4 mr-1" />
               {t('MikroTikFirmwareTab.actions.installReboot')}
             </Button>
-            {installInFlight && (
-              <Badge variant="default" className="ml-2">
-                <Loader2 className="h-3 w-3 animate-spin mr-1" /> {t('MikroTikFirmwareTab.availableUpdate.installInFlight')}
-              </Badge>
-            )}
           </div>
         </CardContent>
       </Card>
@@ -481,11 +474,9 @@ export function MikroTikFirmwareTab({
             <Button
               size="sm"
               onClick={() => channelMut.mutate(pendingChannel)}
-              disabled={
-                !pendingChannel ||
+              disabled={!mayWrite || !pendingChannel ||
                 pendingChannel === currentChannel ||
-                channelMut.isPending
-              }
+                channelMut.isPending}
             >
               {channelMut.isPending && (
                 <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -564,9 +555,7 @@ export function MikroTikFirmwareTab({
                                 size="sm"
                                 variant="outline"
                                 onClick={() => enablePkgMut.mutate(name)}
-                                disabled={
-                                  enablePkgMut.isPending || name === '-'
-                                }
+                                disabled={!mayWrite || enablePkgMut.isPending || name === '-'}
                               >
                                 {enablePkgMut.isPending && enablePkgMut.variables === name ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Power className="h-3 w-3 mr-1" />}
                                 {t('MikroTikFirmwareTab.actions.enable')}
@@ -576,9 +565,7 @@ export function MikroTikFirmwareTab({
                                 size="sm"
                                 variant="outline"
                                 onClick={() => setPkgConfirm({ name, action: 'disable' })}
-                                disabled={
-                                  disablePkgMut.isPending || name === '-'
-                                }
+                                disabled={!mayWrite || disablePkgMut.isPending || name === '-'}
                               >
                                 {disablePkgMut.isPending && disablePkgMut.variables === name ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <PowerOff className="h-3 w-3 mr-1" />}
                                 {t('MikroTikFirmwareTab.actions.disable')}
@@ -588,9 +575,7 @@ export function MikroTikFirmwareTab({
                               size="sm"
                               variant="destructive"
                               onClick={() => setPkgConfirm({ name, action: 'uninstall' })}
-                              disabled={
-                                uninstallPkgMut.isPending || name === '-'
-                              }
+                              disabled={!mayWriteDevice || uninstallPkgMut.isPending || name === '-'}
                             >
                               {uninstallPkgMut.isPending && uninstallPkgMut.variables === name ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <PackageX className="h-3 w-3 mr-1" />}
                               {t('MikroTikFirmwareTab.actions.uninstall')}

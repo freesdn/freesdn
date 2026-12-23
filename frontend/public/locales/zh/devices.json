@@ -59,8 +59,7 @@
       "exportCsv": "导出 CSV",
       "actionsFor": "{{name}} 的操作",
       "viewDetails": "查看详情",
-      "reboot": "重启",
-      "exportConfig": "导出配置"
+      "reboot": "重启"
     },
     "badges": {
       "unmanaged": "未纳管"
@@ -192,7 +191,15 @@
       "server": "服务器",
       "iot": "IoT",
       "sensor": "传感器",
-      "other": "其他"
+      "hypervisor": "虚拟化平台",
+      "other": "其他",
+      "unknown": "未知类型"
+    },
+    "connectionTypes": {
+      "wired": "有线",
+      "wireless": "无线",
+      "poe": "PoE",
+      "fiber": "光纤"
     },
     "statuses": {
       "online": "在线",
@@ -241,13 +248,14 @@
     },
     "toast": {
       "credentialUpdated": "凭据已更新",
-      "updateFailed": "更新失败"
+      "updateFailed": "更新失败",
+      "rebootSent": "已发送重启命令",
+      "rebootSentDescription": "设备在恢复之前会断开其客户端和链路。"
     },
     "badge": {
       "unmanaged": "未纳管"
     },
     "actions": {
-      "sync": "同步",
       "reboot": "重启",
       "back": "返回设备",
       "more": "更多操作"
@@ -256,9 +264,6 @@
       "editDevice": "编辑设备",
       "changeCredential": "更换凭据",
       "assignCredential": "分配凭据",
-      "reprobe": "重新探测（立即同步）",
-      "backupConfig": "备份配置",
-      "upgradeFirmware": "升级固件",
       "removeDevice": "移除设备"
     },
     "banner": {
@@ -329,7 +334,9 @@
       "description": "{{total}} 个端口中有 {{active}} 个活动（利用率 {{pct}}%）",
       "portTooltip": "端口 {{n}} · {{state}}",
       "active": "活动",
-      "inactive": "未活动"
+      "inactive": "未活动",
+      "disabled": "已禁用",
+      "unknown": "未知"
     },
     "systemHealth": {
       "title": "系统健康",

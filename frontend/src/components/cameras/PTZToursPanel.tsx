@@ -171,9 +171,10 @@ function TourCard({
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-        <div className="flex items-center gap-2">
-          <Route className="h-4 w-4 text-muted-foreground" />
+      {/* Wraps: in the narrow column Stop, Edit and Delete ran off the page */}
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Route className="h-4 w-4 shrink-0 text-muted-foreground" />
           {editing ? (
             <Controller
               control={tourForm.control}
@@ -187,7 +188,7 @@ function TourCard({
               )}
             />
           ) : (
-            <CardTitle className="text-sm font-medium">
+            <CardTitle className="min-w-0 break-words text-sm font-medium">
               {tour.name || t("PTZToursPanel.tourFallbackName", { id: tour.id })}
             </CardTitle>
           )}
@@ -201,7 +202,7 @@ function TourCard({
           </Badge>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Start/Stop: cameras.ptz */}
           <DisabledReason reason={startReason}>
             <Button
@@ -343,7 +344,7 @@ function TourCard({
             {(_item, index, { remove, move, isFirst, isLast }) => {
               const watched = watchedActions[index];
               return (
-                <div className="flex items-center gap-2 py-1.5 px-3 rounded-md border bg-muted/20">
+                <div className="flex flex-wrap items-center gap-2 py-1.5 px-3 rounded-md border bg-muted/20">
                   {/* Reorder arrows */}
                   <div className="flex flex-col gap-0.5 shrink-0">
                     <Button aria-label={t('common:moveUp')} title={t('common:moveUp')}
@@ -412,7 +413,7 @@ function TourCard({
                   </div>
 
                   {/* Speed */}
-                  <div className="flex-1 space-y-0 min-w-0">
+                  <div className="flex-1 space-y-0 min-w-[7rem]">
                     <div className="flex items-center justify-between">
                       <Label className="text-[10px] text-muted-foreground">{t("PTZToursPanel.fields.speed")}</Label>
                       <span className="text-[10px] font-mono text-muted-foreground">
@@ -502,7 +503,8 @@ export default function PTZToursPanel({ cameraId, isOnline }: PTZToursPanelProps
           <Route className="h-5 w-5 text-muted-foreground" />
           <CardTitle className="text-base">{t("PTZToursPanel.title")}</CardTitle>
         </div>
-        {!error && (
+        {/* Counted only once read: a camera that is off is not asked */}
+        {isOnline && toursRes && !error && (
           <Badge variant="outline" className="text-xs">
             {tours.length === 1
               ? t("PTZToursPanel.tourCount_one", { count: tours.length })
@@ -512,7 +514,9 @@ export default function PTZToursPanel({ cameraId, isOnline }: PTZToursPanelProps
       </CardHeader>
 
       <CardContent className="space-y-4">
-        {isLoading ? (
+        {!isOnline ? (
+          <p className="text-sm text-muted-foreground text-center py-6">{t("PTZToursPanel.offline")}</p>
+        ) : isLoading ? (
           <div className="flex items-center justify-center py-8 text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin mr-2" /> {t("PTZToursPanel.loading")}
           </div>

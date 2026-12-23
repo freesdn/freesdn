@@ -13,6 +13,9 @@ import AddGatewayPage from '../AddGatewayPage';
 import { gatewayApi } from '@/lib/api';
 import { renderWithProviders } from '@/test-utils';
 
+// Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
   return {

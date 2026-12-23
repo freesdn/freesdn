@@ -11,7 +11,8 @@ detects breaches, tracks compliance over time.
 import logging
 import math
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import Event, EventCategory, EventPriority, get_event_bus
 from app.core.site_access import site_ids_for_request
+from app.core.tenancy import tenant_filter
 from app.models.enterprise import DeviceHealth, HealthStatus
 from app.models.sla import (
     SLABreach,
@@ -29,6 +31,9 @@ from app.models.sla import (
     SLAPolicyStatus,
     SLASnapshot,
 )
+
+if TYPE_CHECKING:
+    from app.services.notification_helpers import SeveralSites
 
 logger = logging.getLogger("freesdn.enterprise.sla")
 
@@ -101,8 +106,11 @@ class SLAMonitoringService:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _policy_grant_predicate(current_user: Any | None = None) -> Any | None:
-        """Predicate restricting site-scoped policies to the caller's grants.
+    def _policy_grant_predicate(
+        current_user: Any | None = None, *, site_id: UUID | None = None
+    ) -> Any | None:
+        """Predicate restricting site-scoped policies to the caller's grants
+        (``site_id``: to that one site, see :meth:`_policies_of_site`).
 
         Returns ``None`` (no restriction) for unrestricted callers / system
         context. Otherwise it confines a site-limited caller to the
@@ -118,7 +126,7 @@ class SLAMonitoringService:
         Reads the request-scoped contextvar when ``current_user`` is omitted,
         so the periodic Celery evaluator (no request user) stays a no-op.
         """
-        ids = site_ids_for_request(current_user)
+        ids = {site_id} if site_id is not None else site_ids_for_request(current_user)
         if ids is None:
             return None
         granted = list(ids)
@@ -153,6 +161,38 @@ class SLAMonitoringService:
             ),
         )
 
+    async def told_sites(self, policy: SLAPolicy, title: str) -> "SeveralSites | None":
+        """Whose bell a notice of ``policy`` reaches: those who may see the policy, by the
+        rule above; None: everyone, as the policy is the whole organization's."""
+        from app.models.enterprise import DeviceGroup
+        from app.modules.cameras.models import NVR, Camera
+        from app.services.notification_helpers import SeveralSites
+
+        if policy.scope in (SLAPolicyScope.ORGANIZATION.value, "ssid"):
+            return None
+        owners: dict[str, Any] = {
+            "device_group": select(DeviceGroup.site_id).where(DeviceGroup.id == policy.scope_id),
+            "camera": select(Camera.site_id).where(
+                Camera.id == policy.scope_id, Camera.deleted_at.is_(None)
+            ),
+            "nvr": select(NVR.site_id).where(NVR.id == policy.scope_id, NVR.deleted_at.is_(None)),
+        }
+        site_id: UUID | None = None
+        if policy.scope == SLAPolicyScope.SITE.value:
+            site_id = policy.scope_id
+        elif policy.scope in owners:
+            site_id = await self.db.scalar(owners[policy.scope])
+        # Of a site that cannot be told, only those who may see all of them.
+        sites: frozenset[UUID] = frozenset({site_id}) if site_id else frozenset()
+        return SeveralSites(sites, title, title)
+
+    def _policies_of_site(self, site_id: UUID) -> Any:
+        """The page's site filter: the policies whose owning site it is, and the org-wide
+        ones. By the same rule as a grant for that one site: the filter had one of its
+        own that knew only the organization and site scopes, so camera and recorder
+        policies vanished as soon as a site was chosen (E138)."""
+        return self._policy_grant_predicate(site_id=site_id)
+
     # ------------------------------------------------------------------
     # Policy CRUD
     # ------------------------------------------------------------------
@@ -176,15 +216,7 @@ class SLAMonitoringService:
         if grant is not None:
             stmt = stmt.where(grant)
         if site_id:
-            stmt = stmt.where(
-                or_(
-                    SLAPolicy.scope == SLAPolicyScope.ORGANIZATION.value,
-                    and_(
-                        SLAPolicy.scope == SLAPolicyScope.SITE.value,
-                        SLAPolicy.scope_id == site_id,
-                    ),
-                )
-            )
+            stmt = stmt.where(self._policies_of_site(site_id))
         stmt = stmt.order_by(SLAPolicy.created_at.desc())
 
         count_stmt = select(func.count()).select_from(stmt.subquery())
@@ -277,16 +309,10 @@ class SLAMonitoringService:
         if status:
             stmt = stmt.where(SLABreach.status == status)
         if site_id and not policy_id:
-            # Filter breaches whose policy is site-scoped to this site or org-wide
+            # Filter breaches whose policy belongs to this site or is org-wide
             # Skip when policy_id is provided — caller already scoped to a specific policy
             stmt = stmt.join(SLAPolicy, SLABreach.policy_id == SLAPolicy.id).where(
-                or_(
-                    SLAPolicy.scope == SLAPolicyScope.ORGANIZATION.value,
-                    and_(
-                        SLAPolicy.scope == SLAPolicyScope.SITE.value,
-                        SLAPolicy.scope_id == site_id,
-                    ),
-                )
+                self._policies_of_site(site_id)
             )
         # Per-user site grant: a site-limited caller may only see breaches whose
         # owning policy is org-level or anchored to a granted site. Constrain
@@ -376,7 +402,7 @@ class SLAMonitoringService:
 
         evaluated = 0
         breaches_created = 0
-        breaches_resolved = 0
+        breaches_resolved = await self._close_unwatched_breaches(organization_id, grant, now)
 
         for policy in policies:
             eval_result = await self._evaluate_policy(policy, now)
@@ -391,6 +417,72 @@ class SLAMonitoringService:
             "breaches_created": breaches_created,
             "breaches_resolved": breaches_resolved,
         }
+
+    async def _close_unwatched_breaches(
+        self, organization_id: UUID, grant: Any | None, now: datetime
+    ) -> int:
+        """Close the open breaches nothing measures any more: their policy was disabled,
+        or no longer has their threshold. Only an evaluation closes a breach, and these
+        get none, so they stood as active for ever (E138)."""
+        stmt = (
+            select(SLABreach, SLAPolicy)
+            .join(SLAPolicy, SLABreach.policy_id == SLAPolicy.id)
+            .where(
+                tenant_filter(
+                    SLAPolicy,
+                    SimpleNamespace(organization_id=organization_id, is_site_limited=False),
+                ),
+                SLABreach.status.in_(
+                    [SLABreachStatus.ACTIVE.value, SLABreachStatus.ACKNOWLEDGED.value]
+                ),
+            )
+            .order_by(SLABreach.id)
+            .with_for_update(of=SLABreach, skip_locked=True)
+        )
+        if grant is not None:
+            stmt = stmt.where(grant)
+        rows = await self.db.execute(stmt.execution_options(populate_existing=True))
+        closed = 0
+        for breach, policy in rows.all():
+            if policy.status != SLAPolicyStatus.ACTIVE.value:
+                why = "Closed: the policy is no longer active."
+            elif (policy.thresholds or {}).get(breach.violated_metric) is None:
+                why = "Closed: the policy no longer has this threshold."
+            else:
+                continue
+            breach.notes = f"{breach.notes}\n{why}" if breach.notes else why
+            await self._resolve_breach(policy, breach, now)
+            closed += 1
+        if closed:
+            await self.db.flush()
+        return closed
+
+    async def _resolve_breach(self, policy: SLAPolicy, breach: SLABreach, now: datetime) -> None:
+        """Mark a breach resolved and say so on the event bus."""
+        breach.status = SLABreachStatus.RESOLVED.value
+        breach.resolved_at = now
+        breach.duration_minutes = int((now - breach.started_at).total_seconds() / 60)
+
+        # Publish resolve event
+        try:
+            event_bus = get_event_bus()
+            await event_bus.publish(
+                Event(
+                    event_type="sla.breach.resolved",
+                    category=EventCategory.SYSTEM,
+                    priority=EventPriority.NORMAL,
+                    organization_id=str(policy.organization_id),
+                    payload={
+                        "policy_id": str(policy.id),
+                        "policy_name": policy.name,
+                        "violated_metric": breach.violated_metric,
+                        "duration_minutes": breach.duration_minutes,
+                        "organization_id": str(policy.organization_id),
+                    },
+                )
+            )
+        except Exception as e:
+            logger.error("Failed to publish sla.breach.resolved event: %s", e)
 
     async def _evaluate_policy(self, policy: SLAPolicy, now: datetime) -> dict[str, Any]:
         """Evaluate a single SLA policy against current metrics."""
@@ -435,6 +527,18 @@ class SLAMonitoringService:
                 .limit(1)
             )
             previous_metrics = previous.scalar_one_or_none() or {}
+
+        # A policy that was evaluated and had no value so far starts with this one: it is
+        # no breach yet. The devices a controller reports have a health score since 27.01,
+        # and each of their sites below its target was a breach at the first evaluation.
+        baseline = False
+        if (
+            complete_observation
+            and previous_evaluated_at is not None
+            and previous_compliance is None
+        ):
+            measured = select(SLASnapshot.id).where(SLASnapshot.policy_id == policy.id).limit(1)
+            baseline = (await self.db.execute(measured)).scalar_one_or_none() is None
 
         breaches_created = 0
         breaches_resolved = 0
@@ -482,7 +586,7 @@ class SLAMonitoringService:
                     or prior_count < 0
                 ):
                     prior_count = 0
-                consecutive = min(required, prior_count + 1)
+                consecutive = 0 if baseline else min(required, prior_count + 1)
             metrics_snapshot[metric_name]["consecutive_violations"] = consecutive
             metrics_snapshot[metric_name]["required_consecutive"] = required
 
@@ -525,16 +629,19 @@ class SLAMonitoringService:
                         try:
                             from app.services.notification_helpers import dispatch_notifications
 
+                            title = f"SLA Breach: {policy.name} - {metric_name}"
                             await dispatch_notifications(
                                 db=self.db,
                                 channels_config=policy.notification_channels,
-                                title=f"SLA Breach: {policy.name} - {metric_name}",
+                                title=title,
                                 body=(
                                     f"SLA policy '{policy.name}' breached on {metric_name}. "
                                     f"Threshold: {threshold_value}, Actual: {actual_value} "
                                     f"(deviation: {round(deviation, 1)}%)"
                                 ),
                                 organization_id=policy.organization_id,
+                                severity=severity,
+                                several_sites=await self.told_sites(policy, title),
                             )
                         except Exception as e:
                             logger.error("Failed to dispatch SLA breach notifications: %s", e)
@@ -547,6 +654,9 @@ class SLAMonitoringService:
                                 event_type="sla.breach.created",
                                 category=EventCategory.SYSTEM,
                                 priority=EventPriority.HIGH,
+                                # Webhooks, automation and the live updates read the
+                                # owner here, never in the payload (E122).
+                                organization_id=str(policy.organization_id),
                                 payload={
                                     "policy_id": str(policy.id),
                                     "policy_name": policy.name,
@@ -568,32 +678,8 @@ class SLAMonitoringService:
             else:
                 # Metric is compliant — resolve any active breach (fetched once)
                 for existing_breach in active_breaches.get(metric_name, []):
-                    existing_breach.status = SLABreachStatus.RESOLVED.value
-                    existing_breach.resolved_at = now
-                    existing_breach.duration_minutes = int(
-                        (now - existing_breach.started_at).total_seconds() / 60
-                    )
+                    await self._resolve_breach(policy, existing_breach, now)
                     breaches_resolved += 1
-
-                    # Publish resolve event
-                    try:
-                        event_bus = get_event_bus()
-                        await event_bus.publish(
-                            Event(
-                                event_type="sla.breach.resolved",
-                                category=EventCategory.SYSTEM,
-                                priority=EventPriority.NORMAL,
-                                payload={
-                                    "policy_id": str(policy.id),
-                                    "policy_name": policy.name,
-                                    "violated_metric": metric_name,
-                                    "duration_minutes": existing_breach.duration_minutes,
-                                    "organization_id": str(policy.organization_id),
-                                },
-                            )
-                        )
-                    except Exception as e:
-                        logger.error("Failed to publish sla.breach.resolved event: %s", e)
 
         # Breaches from measured targets still matter when other targets are
         # unavailable. Missing targets are neither successes nor recoveries;
@@ -783,15 +869,7 @@ class SLAMonitoringService:
         # Build policy scope filter
         policy_base = [SLAPolicy.organization_id == organization_id]
         if site_id:
-            policy_base.append(
-                or_(
-                    SLAPolicy.scope == SLAPolicyScope.ORGANIZATION.value,
-                    and_(
-                        SLAPolicy.scope == SLAPolicyScope.SITE.value,
-                        SLAPolicy.scope_id == site_id,
-                    ),
-                )
-            )
+            policy_base.append(self._policies_of_site(site_id))
         # Per-user site grant: a site-limited caller's org-wide rollup must
         # exclude site-scoped policies for ungranted sibling sites.
         _grant = self._policy_grant_predicate(current_user)
@@ -833,13 +911,7 @@ class SLAMonitoringService:
         )
         if site_id:
             breach_stmt = breach_stmt.join(SLAPolicy, SLABreach.policy_id == SLAPolicy.id).where(
-                or_(
-                    SLAPolicy.scope == SLAPolicyScope.ORGANIZATION.value,
-                    and_(
-                        SLAPolicy.scope == SLAPolicyScope.SITE.value,
-                        SLAPolicy.scope_id == site_id,
-                    ),
-                )
+                self._policies_of_site(site_id)
             )
         if _accessible_policies is not None:
             breach_stmt = breach_stmt.where(SLABreach.policy_id.in_(_accessible_policies))
@@ -866,15 +938,7 @@ class SLAMonitoringService:
         if site_id:
             breaches_24h_stmt = breaches_24h_stmt.join(
                 SLAPolicy, SLABreach.policy_id == SLAPolicy.id
-            ).where(
-                or_(
-                    SLAPolicy.scope == SLAPolicyScope.ORGANIZATION.value,
-                    and_(
-                        SLAPolicy.scope == SLAPolicyScope.SITE.value,
-                        SLAPolicy.scope_id == site_id,
-                    ),
-                )
-            )
+            ).where(self._policies_of_site(site_id))
         if _accessible_policies is not None:
             breaches_24h_stmt = breaches_24h_stmt.where(
                 SLABreach.policy_id.in_(_accessible_policies)

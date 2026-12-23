@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2024-2026 FreeSDN
+/**
+ * Incidents: a failed read is not "0" or an empty list, severities sort by how severe they are, a rule's scope reads
+ * in words, and the form refuses a time window the server refuses (schemas/correlation.py: 30 to 86400 seconds).
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+
+import IncidentsPage from '../IncidentsPage';
+import { correlationApi, usersApi } from '@/lib/api';
+import { useAuthStore, type User } from '@/stores/authStore';
+import { useSiteStore } from '@/stores/siteStore';
+import { renderWithProviders } from '@/test-utils';
+
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  correlationApi: {
+    getStats: vi.fn(), listIncidents: vi.fn(), listRules: vi.fn(), getIncidentEvents: vi.fn(), createRule: vi.fn(), updateIncident: vi.fn(),
+  },
+  usersApi: { list: vi.fn(), getById: vi.fn() },
+}));
+
+const incident = (id: string, title: string, severity: string) => ({
+  id, title, severity, status: 'open', event_count: 1, affected_devices: [], description: null, opened_at: '2026-12-20T00:00:00Z',
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+  sessionStorage.clear();
+  useAuthStore.setState({ user: null });
+  useSiteStore.setState({ selectedSiteId: null });
+  vi.mocked(correlationApi.getStats).mockResolvedValue({ data: { active_rules: 1, open_incidents: 3, incidents_last_24h: 3, total_rules: 1 } } as never);
+  vi.mocked(correlationApi.listIncidents).mockResolvedValue({
+    data: { incidents: [incident('i-1', 'Medium one', 'medium'), incident('i-2', 'Critical one', 'critical'), incident('i-3', 'Low one', 'low')], total: 3 },
+  } as never);
+  vi.mocked(correlationApi.listRules).mockResolvedValue({
+    data: { rules: [{ id: 'r-1', name: 'Uplink storm', scope: 'device_group', status: 'active', severity: 'high', time_window_seconds: 300, fire_count: 0, event_patterns: [] }], total: 1 },
+  } as never);
+  vi.mocked(correlationApi.getIncidentEvents).mockResolvedValue({ data: [] } as never);
+  vi.mocked(correlationApi.createRule).mockResolvedValue({ data: {} } as never);
+});
+
+function renderPage(path = '/incidents') {
+  const user = userEvent.setup();
+  renderWithProviders(<IncidentsPage />, { initialPath: path, routePath: '/incidents/:tab?' });
+  return user;
+}
+
+it('sorts by severity, not by its word', async () => {
+  const user = renderPage();
+  await screen.findByText('Medium one');
+  await user.click(screen.getByRole('button', { name: /Severity/ }));
+  const names = screen.getAllByRole('row').slice(1).map((row) => ['Medium one', 'Critical one', 'Low one'].find((name) => within(row).queryByText(name)));
+  expect(names).toEqual(['Low one', 'Medium one', 'Critical one']);
+});
+
+it('says that the list is not all of them', async () => {
+  vi.mocked(correlationApi.listIncidents).mockResolvedValue({ data: { incidents: [incident('i-1', 'Medium one', 'medium')], total: 240 } } as never);
+  renderPage();
+  expect(await screen.findByText(/Showing 1 of 240/)).toBeInTheDocument();
+});
+
+it('shows the scope of a rule in words', async () => {
+  renderPage('/incidents/rules');
+  await screen.findByText('Uplink storm');
+  expect(screen.getByText('Device group')).toBeInTheDocument();
+});
+
+it('says who an incident is assigned to, by name', async () => {
+  useAuthStore.setState({ user: { id: 'u-1', is_org_admin: true, permissions: ['event:*'] } as User, isAuthenticated: true });
+  vi.mocked(correlationApi.listIncidents).mockResolvedValue({
+    data: { incidents: [{ ...incident('i-1', 'Medium one', 'medium'), assigned_to: 'user-uuid-9' }], total: 1 },
+  } as never);
+  vi.mocked(usersApi.getById).mockResolvedValue({ data: { id: 'user-uuid-9', full_name: 'Rae Kim' } } as never);
+  const user = renderPage();
+  await user.click(await screen.findByRole('button', { name: 'View Medium one' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByText('Rae Kim')).toBeInTheDocument();
+  expect(within(dialog).queryByText('user-uuid-9')).not.toBeInTheDocument();
+});
+
+describe('a failed read', () => {
+  it('leaves the cards and the tab without a number', async () => {
+    vi.mocked(correlationApi.getStats).mockRejectedValue(new Error('503'));
+    vi.mocked(correlationApi.listIncidents).mockRejectedValue(new Error('503'));
+    renderPage();
+    await screen.findAllByText('Failed to load incidents data');
+    expect(screen.getByText('Open incidents').closest('[data-testid="stat-card-body"]')).not.toHaveTextContent('0');
+    expect(screen.getByRole('tab', { name: /^Incidents/ })).not.toHaveTextContent('0');
+  });
+
+  it('of the linked events says so in the incident', async () => {
+    vi.mocked(correlationApi.getIncidentEvents).mockRejectedValue(new Error('503'));
+    const user = renderPage();
+    await user.click(await screen.findByRole('button', { name: 'View Medium one' }));
+    expect(await within(await screen.findByRole('dialog')).findByText('The linked events could not be loaded.')).toBeInTheDocument();
+  });
+
+  it('of the users says so in the assign dialog', async () => {
+    vi.mocked(usersApi.list).mockRejectedValue({
+      isAxiosError: true, response: { status: 403, data: { error: { code: 403, message: 'Administrator role required' } } },
+    });
+    const user = renderPage();
+    await screen.findByText('Medium one');
+    await user.click(screen.getAllByRole('checkbox')[1]);
+    await user.click(screen.getByRole('button', { name: 'Assign' }));
+    expect(await within(await screen.findByRole('dialog')).findByText('Administrator role required')).toBeInTheDocument();
+  });
+});
+
+it('refuses a time window outside 30 to 86400 seconds', async () => {
+  const user = renderPage();
+  await user.click(await screen.findByRole('button', { name: 'New rule' }));
+  const dialog = await screen.findByRole('dialog');
+  await user.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'Storm');
+  fireEvent.change(within(dialog).getByRole('textbox', { name: /patterns/i }), { target: { value: '[{"event_type": "device.offline"}]' } });
+  const windowField = within(dialog).getByRole('spinbutton');
+  const save = within(dialog).getByRole('button', { name: /Create/ });
+  for (const bad of ['10', '90000']) {
+    fireEvent.change(windowField, { target: { value: bad } });
+    await user.click(save);
+    expect(await within(dialog).findByText('Enter 30 to 86400 seconds')).toBeInTheDocument();
+  }
+  expect(correlationApi.createRule).not.toHaveBeenCalled();
+  fireEvent.change(windowField, { target: { value: '30' } });
+  await user.click(save);
+  await waitFor(() => expect(correlationApi.createRule).toHaveBeenCalledTimes(1));
+});
+
+it('names the device or camera of each linked event', async () => {
+  const event = (id: string, event_type: string, event_payload: unknown) => ({
+    id, event_id: id, matched_pattern: event_type, added_at: null, event_type, event_category: 'device', event_timestamp: '2026-12-20T00:00:00Z', event_payload,
+  });
+  vi.mocked(correlationApi.getIncidentEvents).mockResolvedValue({
+    data: [
+      event('e-1', 'device.status.changed', { device_id: 'd-1', data: { name: 'Core switch', old_status: 'online', new_status: 'offline' } }),
+      event('e-2', 'camera.alert.intrusion', { camera_id: 'c-1', camera_name: 'Front door' }),
+      event('e-3', 'device.status.changed', null),
+    ],
+  } as never);
+  const user = renderPage();
+  await user.click(within((await screen.findByText('Medium one')).closest('tr')!).getAllByRole('button')[0]);
+  const dialog = await screen.findByRole('dialog');
+  expect(await within(dialog).findByText('Core switch')).toBeInTheDocument();
+  expect(within(dialog).getByText('Offline')).toBeInTheDocument();
+  expect(within(dialog).getByText('Front door')).toBeInTheDocument();
+  // The type is on the label already: the same words again as "pattern" said nothing.
+  expect(within(dialog).getAllByText('device.status.changed')).toHaveLength(2);
+  expect(within(dialog).queryByText(/^pattern:/)).not.toBeInTheDocument();
+});
+
+it('offers no change to an account that may only look', async () => {
+  const before = useAuthStore.getState().user;
+  useAuthStore.setState({ user: { id: 'u-1', email: 'viewer@example.com', is_superuser: false, permissions: ['event:read'] } as unknown as User });
+  try {
+    const user = renderPage();
+    await screen.findByText('Medium one');
+    expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    for (const button of [...screen.getAllByRole('button', { name: 'Investigate' }), screen.getByRole('button', { name: /New rule/ })]) expect(button).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'View Medium one' }));
+    expect(within(await screen.findByRole('dialog')).getByRole('button', { name: /Resolve/ })).toBeDisabled();
+  } finally {
+    useAuthStore.setState({ user: before });
+  }
+});

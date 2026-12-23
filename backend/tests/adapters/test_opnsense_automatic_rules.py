@@ -212,7 +212,7 @@ async def test_a_staged_change_to_an_automatic_rule_is_refused(operation: str) -
     client.update_firewall_rule.assert_not_awaited()
     client.delete_firewall_rule.assert_not_awaited()
     client.config_restore_point.assert_not_awaited()
-    client.close.assert_awaited()
+    client.close.assert_not_awaited()  # shared with other requests (E220)
 
 
 # ── built-in aliases ────────────────────────────────────────────────────────

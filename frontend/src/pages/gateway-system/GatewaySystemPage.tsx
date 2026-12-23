@@ -22,12 +22,8 @@ import {
   Users,
   Database,
   Clock,
-  RefreshCw,
-  AlertTriangle,
-  CheckCircle,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
   Card,
@@ -57,11 +53,13 @@ import {
   gatewaySystemApi,
   type ControllerConfigName,
 } from '@/lib/api/gatewaySystem';
-import { controllersApi } from '@/lib/api/controllers';
+import { everyController } from '@/lib/api/everyRow';
+import { useAuthStore } from '@/stores/authStore';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
+import { GatewayPendingCard } from '../gateway-firmware/GatewayPendingCard';
+import { controllerBytes, controllerTime } from '../gateway-firmware/controllerValue';
 import { ObjectView } from '@/components/object-view/ObjectView';
-import { humanizeValue } from '@/lib/statusText';
 
 type ControllerLite = { id: string; name: string };
 
@@ -95,7 +93,7 @@ export default function GatewaySystemPage() {
     queryKey: ['controllers-for-system', selectedSiteId],
     // The page's reads are all bound to the Omada adapter; selecting a
     // non-Omada controller 400s every tab. Filter the picker to Omada only.
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     ((controllersResp?.data as { items?: ControllerLite[] })?.items ?? []);
@@ -165,7 +163,7 @@ export default function GatewaySystemPage() {
 
       {controllerId && (
         <Tabs value={tab} onValueChange={setTab} className="w-full">
-          <TabsList className="flex-wrap">
+          <TabsList>
             {CONFIG_TABS.map((name) => (
               <TabsTrigger key={name} value={name}>
                 {iconFor(name)}
@@ -244,6 +242,17 @@ export default function GatewaySystemPage() {
               <CardContent>
                 {adminsQuery.isLoading ? (
                   <Skeleton className="h-32 w-full" />
+                ) : adminsQuery.isError ? (
+                  <ErrorState
+                    message={
+                      isControllerUnreachable(adminsQuery.error)
+                        ? t('GatewayControllerSitePicker.unreachable')
+                        : t('GatewaySystemPage.adminsCard.loadError')
+                    }
+                    onRetry={() => {
+                      adminsQuery.refetch();
+                    }}
+                  />
                 ) : (
                   <AdminsTable
                     items={
@@ -257,41 +266,12 @@ export default function GatewaySystemPage() {
           </TabsContent>
 
           <TabsContent value="pending">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <div>
-                  <CardTitle className="text-base">
-                    {t('GatewaySystemPage.pendingCard.title')}
-                  </CardTitle>
-                  <CardDescription>
-                    {t('GatewaySystemPage.pendingCard.description')}
-                  </CardDescription>
-                </div>
-                <Button aria-label={t('common:refresh')}
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => pendingQuery.refetch()}
-                >
-                  <RefreshCw className="h-4 w-4" />
-                </Button>
-              </CardHeader>
-              <CardContent>
-                {!pendingQuery.data?.data?.length ? (
-                  <EmptyState
-                    icon={CheckCircle}
-                    title={t('GatewaySystemPage.pendingCard.empty')}
-                  />
-                ) : (
-                  <PendingTable
-                    items={
-                      pendingQuery.data.data as unknown as Array<
-                        Record<string, unknown>
-                      >
-                    }
-                  />
-                )}
-              </CardContent>
-            </Card>
+            <GatewayPendingCard
+              title={t('GatewaySystemPage.pendingCard.title')}
+              empty={t('GatewaySystemPage.pendingCard.empty')}
+              query={pendingQuery}
+              controllerId={controllerId}
+            />
           </TabsContent>
         </Tabs>
       )}
@@ -399,6 +379,8 @@ function BackupsTable({
   items: Array<Record<string, unknown>>;
 }) {
   const { t } = useTranslation('gateway');
+  // A backup holds the controller's secrets: the server gives the file to super administrators only.
+  const maySave = useAuthStore((state) => !state.user || state.user.is_superuser);
   if (items.length === 0) {
     return (
       <EmptyState
@@ -424,13 +406,13 @@ function BackupsTable({
             <TableRow key={i}>
               <TableCell className="font-mono text-xs">{id || '-'}</TableCell>
               <TableCell className="text-xs">
-                {String(it.createdAt ?? it.created_at ?? '-')}
+                {controllerTime(it.createdAt ?? it.created_at)}
               </TableCell>
               <TableCell className="text-xs">
-                {String(it.size ?? '-')}
+                {controllerBytes(it.size)}
               </TableCell>
               <TableCell>
-                {id ? (
+                {id && maySave ? (
                   <a
                     className="text-sm font-medium text-primary hover:underline"
                     href={gatewaySystemApi.backupDownloadUrl(controllerId, id)}
@@ -476,59 +458,6 @@ function AdminsTable({ items }: { items: Array<Record<string, unknown>> }) {
               <Badge variant="outline">{String(it.role ?? '-')}</Badge>
             </TableCell>
             <TableCell className="text-xs">{String(it.email ?? '-')}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
-}
-
-function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
-  const { t } = useTranslation('gateway');
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('GatewaySystemPage.pendingTable.feature')}</TableHead>
-          <TableHead>{t('GatewaySystemPage.pendingTable.operation')}</TableHead>
-          <TableHead>{t('GatewaySystemPage.pendingTable.target')}</TableHead>
-          <TableHead>{t('GatewaySystemPage.pendingTable.created')}</TableHead>
-          <TableHead>{t('GatewaySystemPage.pendingTable.status')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((it, i) => (
-          <TableRow key={i}>
-            <TableCell className="font-mono text-xs">
-              {String(it.feature ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge variant="outline">
-                {it.operation ? humanizeValue(String(it.operation)) : '-'}
-              </Badge>
-            </TableCell>
-            <TableCell className="font-mono text-xs">
-              {String(it.target_id ?? '-')}
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">
-              {String(it.created_at ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge
-                variant={
-                  it.status === 'failed'
-                    ? 'destructive'
-                    : it.status === 'applied'
-                      ? 'default'
-                      : 'secondary'
-                }
-              >
-                {it.status === 'pending' ? (
-                  <AlertTriangle className="mr-1 h-3 w-3" />
-                ) : null}
-                {String(it.status ?? '-')}
-              </Badge>
-            </TableCell>
           </TableRow>
         ))}
       </TableBody>

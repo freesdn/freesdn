@@ -87,3 +87,45 @@ async def test_manual_import_refuses_unowned_or_deleted_site(db_session, import_
     assert (await db_session.execute(select(SiteVPNConfiguration).where(
         SiteVPNConfiguration.site_id == site.id,
     ))).scalars().all() == []
+
+
+@pytest.mark.parametrize("origin", ["manual", "brain"])
+async def test_an_import_leaves_the_health_check_address_to_the_user(
+    db_session, import_fixture, origin
+):
+    """E311: the import set it to the server's own public address, which answers whether
+    the tunnel is up or not, and importing again replaced the user's own."""
+    service, org, site, controller, _connect = import_fixture
+
+    async def run():
+        if origin == "manual":
+            return await service.import_openvpn_config(site.id, org.id, CONFIG)
+        return await service.import_from_brain(
+            controller.id, org.id, VPNType.WIREGUARD, "fixture-wg"
+        )
+
+    config = await run()
+    assert config.health_check_ip is None
+    config.health_check_ip = "10.8.0.1"
+    await db_session.flush()
+
+    assert (await run()).health_check_ip == "10.8.0.1"
+
+
+@pytest.mark.parametrize(
+    ("line", "stored"),
+    [("proto tcp4-client", "tcp"), ("proto udp6", "udp"), ("proto tcp", "tcp")],
+)
+async def test_an_import_with_a_long_protocol_or_server_name_is_stored(
+    db_session, import_fixture, line, stored
+):
+    """E322: ``tcp4-client`` is 11 characters in a column of 10, and a server name of more
+    than 45 did not fit the health address it was copied to: a bare 500."""
+    service, org, site, _controller, _connect = import_fixture
+    host = "a-rather-long-host-name.vpn.branch-office.example.net"
+
+    config = await service.import_openvpn_config(
+        site.id, org.id, f"client\ndev tun\n{line}\nremote {host} 1194\n"
+    )
+
+    assert (config.openvpn_protocol, config.vpn_endpoint) == (stored, host)

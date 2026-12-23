@@ -535,6 +535,24 @@ async def test_api_raw_download_needs_super_admin_and_is_audited(api):
     )
 
 
+async def test_api_a_stored_version_never_leaves_unrecorded(api, monkeypatch):
+    """E506: without its audit row the stored configuration is refused, not handed out."""
+    from app.services.audit import AuditService
+
+    f = api
+    service, target, claim = await _claim(f, f.gws.opnsense)
+    assert await service.capture(claim) == "changed"
+
+    async def lost(*_args, **_kwargs):
+        raise RuntimeError("the audit log is not writable")
+
+    monkeypatch.setattr(AuditService, "persist_record", lost)
+    raw = await f.client.get(f"/config-backups/{target.id}/versions/1/download")
+    assert raw.status_code == 503, raw.text
+    assert "audit log unavailable" in raw.text
+    assert SECRET not in raw.text
+
+
 async def test_api_capture_is_gentle_and_settings_are_bounded(api):
     f = api
     await DeviceConfigBackupService(f.db).sync_targets()

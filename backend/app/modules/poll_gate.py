@@ -64,6 +64,23 @@ def module_not_disabled(org_column: Any, module_id: str) -> Any:
     )
 
 
+def site_not_deleted(site_column: Any) -> Any:
+    """A WHERE clause: the row's site, if it has one, is not deleted.
+
+    Deleting a site left its controllers, gateways, recorders and phones in place, and
+    every poller went on signing in to them (E488). A site is now deleted only when
+    nothing is left in it (``app/services/site_contents.py``); this keeps the pollers off
+    what is still in the sites deleted before."""
+    from sqlalchemy import or_
+
+    from app.models.core import Site
+
+    return or_(
+        site_column.is_(None),
+        site_column.in_(select(Site.id).where(Site.deleted_at.is_(None))),
+    )
+
+
 def _as_uuid(value: Any) -> UUID | None:
     if isinstance(value, UUID):
         return value

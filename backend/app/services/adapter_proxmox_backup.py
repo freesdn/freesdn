@@ -12,8 +12,8 @@ shared apply dispatcher.
 Hard production-safety constraint: Proxmox is in PRODUCTION. Two
 operations here are catastrophic:
 
-* ``proxmox.backup.restore`` overwrites a VM/CT with an archive — the
-  on-disk state of the target is replaced.
+* ``proxmox.backup.restore`` writes a whole VM/CT from an archive.
+  Proxmox is not asked to overwrite, so it refuses a VMID in use.
 * ``proxmox.backup.prune`` is irreversible — pruned backup files are
   gone.
 
@@ -24,7 +24,7 @@ Supported features::
 
     proxmox.backup.job        reviewed create | update | delete (legacy staging refused)
     proxmox.backup.run        create  (ad-hoc vzdump)
-    proxmox.backup.restore    create  — CATASTROPHIC (overwrites VM/CT)
+    proxmox.backup.restore    create : CATASTROPHIC (writes a whole VM/CT)
     proxmox.backup.prune      create  — IRREVERSIBLE (drops backup files)
 
 Reads:
@@ -201,7 +201,7 @@ class GatewayProxmoxBackupService(GatewayServiceBase):
                         ),
                     )
 
-                # CATASTROPHIC-by-default gate: restore (overwrites a guest), prune
+                # CATASTROPHIC-by-default gate: restore (writes a whole guest), prune
                 # (irreversible backup delete), and ANY backup-job delete are blocked
                 # unless the staged payload carries confirmed=true. Was ungated — only
                 # the env+force dual-gate stood in the way (sweep highs).
@@ -209,7 +209,7 @@ class GatewayProxmoxBackupService(GatewayServiceBase):
 
                 await preflight_gate(adapter, c.feature, c.operation, payload)
 
-                # restore (overwrites a VM/CT) and prune (drops backup files) are
+                # restore (writes a whole VM/CT) and prune (drops backup files) are
                 # documented above as catastrophic/irreversible, but the central
                 # classifier currently rates them DESTRUCTIVE — and preflight_gate
                 # only enforces confirmed=true for CATASTROPHIC ops. Without this
@@ -217,17 +217,18 @@ class GatewayProxmoxBackupService(GatewayServiceBase):
                 # enforced for these two irreversible operations. Use the strict
                 # payload_confirmed helper (NOT bool(), which treats "false" as true).
                 if c.feature in ("proxmox.backup.restore", "proxmox.backup.prune"):
-                    from app.services.adapter_preflight_common import payload_confirmed
+                    from app.services.adapter_preflight_common import (
+                        confirmation_required,
+                        payload_confirmed,
+                    )
 
                     if not payload_confirmed(payload):
-                        raise HTTPException(
-                            status_code=409,
-                            detail=(
-                                f"{c.feature} is irreversible "
-                                "(restore overwrites the guest; prune permanently "
-                                "deletes backup files); re-stage with confirmed=true "
-                                "to proceed"
-                            ),
+                        raise confirmation_required(
+                            f"{c.feature} needs confirmation (restore creates a "
+                            "guest from the archive, and Proxmox refuses a VMID in "
+                            "use; prune permanently deletes backup files); "
+                            "re-apply with confirmed=true "
+                            "(the Pending-Changes drawer's typed-APPLY step)"
                         )
 
                 # ── Ad-hoc backup ──────────────────────────────────────
@@ -303,7 +304,7 @@ class GatewayProxmoxBackupService(GatewayServiceBase):
                     try:
                         prune_backups_option(**prune_options)
                     except ValueError as exc:
-                        raise HTTPException(400, detail=reply_text(str(exc))) from exc
+                        raise HTTPException(400, detail=reply_text(exc)) from exc
                     vmid_raw = payload.get("vmid")
                     if vmid_raw is not None:
                         if isinstance(vmid_raw, bool) or not str(vmid_raw).isdigit():

@@ -26,6 +26,7 @@ import {
   // Interactive sync progress icons.
   CheckCircle, XCircle, RefreshCw,
 } from 'lucide-react';
+import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { countSyncGaps, groupSyncGaps, joinLabels } from './pbxSyncGaps';
 import { SectionBoundary } from '@/components/SectionBoundary';
@@ -37,6 +38,7 @@ import { netProblem } from '@/lib/netInput';
 import { Label, RequiredMark } from '@/components/ui/label';
 import { type DataTableColumn } from '@/components/ui/data-table';
 import { ErrorState, InlineErrorBanner, StaleReadBanner } from '@/components/ui/empty-state';
+import { DisabledReason } from '@/components/ui/disabled-reason';
 import { isNotFoundError } from '@/lib/api/errors';
 import { useTimeoutSlot } from '@/hooks/use-timeout-slot';
 import { PageHeader } from '@/components/layout';
@@ -75,13 +77,16 @@ import { PBXIvrTab } from './pbx-tabs/PBXIvrTab';
 import { PBXActiveCallsTab } from './pbx-tabs/PBXActiveCallsTab';
 import { PBXConfigTab } from './pbx-tabs/PBXConfigTab';
 import { PBXOverviewTab } from './pbx-tabs/PBXOverviewTab';
+import { PBX_TAB_PANEL_ID, PBXTabBar, pbxTabId } from './pbx-tabs/PBXTabBar';
 import { PBXSettingsTab } from './pbx-tabs/PBXSettingsTab';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { formatClock, formatUnit } from '@/lib/duration';
 import { keyLabel } from '@/lib/statusText';
 import { formatPercent } from '@/lib/number';
 import { useUIStore } from '@/stores';
-import { ringStrategyLabel } from './ringStrategy';
+import { FREEPBX_RING_GROUP_STRATEGIES, ringStrategyLabel } from './ringStrategy';
+import { trunkChannels, trunkStatus } from './trunkStatus';
+import { isPhoneOnline } from './phoneOnline';
 
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
@@ -107,8 +112,20 @@ function extOutboundCid(name: string, number: string): string {
   return name ? `"${name}" <${number}>` : `<${number}>`;
 }
 
+// The edit forms open with what the last sync read, and only a field with new text in it is staged: the PBX side
+// drops a blank one, so staging it changed nothing and still read "applied".
+const extensionForm = (ext: Extension) => {
+  const s = (ext.settings || {}) as Record<string, any>;
+  return { name: String(s.name || ext.display_name || ''), outboundcid: String(s.outboundcid || '') };
+};
+const typedOver = (now: string, was: string) => now.trim() !== '' && now.trim() !== was.trim();
+// Not the group's name: without a description the sync makes one up ("Ring Group 600").
+const ringGroupDescription = (rg: RingGroup) => rg.description || rg.settings?.synced_data?.description || '';
+
 export default function PBXDetailPage() {
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   const { id: pbxId, tab: urlTab } = useParams<{ id: string; tab?: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -147,8 +164,9 @@ export default function PBXDetailPage() {
     enabled: !!pbxId,
   });
   const pbx: PBXSystem | null = pbxRes?.data ?? null;
+  usePageSite(pbx?.site_id);
 
-  const { data: dashRes, isError: dashError, refetch: refetchDash, dataUpdatedAt: dashUpdatedAt } = useQuery({
+  const { data: dashRes, isError: dashError, error: dashLoadError, refetch: refetchDash, dataUpdatedAt: dashUpdatedAt } = useQuery({
     queryKey: ['pbx-dashboard', pbxId],
     queryFn: () => voipApi.getPBXDashboard(pbxId!),
     refetchInterval: pollUntilFinal(30_000),
@@ -172,7 +190,7 @@ export default function PBXDetailPage() {
 
   const { data: rgRes, isLoading: rgLoading, isError: rgError, error: rgLoadError, refetch: refetchRg } = useQuery({
     queryKey: ['pbx-ring-groups', pbxId],
-    queryFn: () => voipApi.getPBXRingGroups(pbxId!),
+    queryFn: () => voipApi.getPBXRingGroups(pbxId!, { limit: 500 }),
     enabled: !!pbxId && activeTab === 'ring-groups',
   });
   const ringGroups: RingGroup[] = rgRes?.data?.items ?? [];
@@ -197,7 +215,9 @@ export default function PBXDetailPage() {
     enabled: !!pbxId && activeTab === 'active-calls',
     refetchInterval: activeTab === 'active-calls' ? 5_000 : false,
   });
-  const activeCalls: ActiveCall[] = callsRes?.data?.items ?? [];
+  // Without the AMI the server cannot see calls. Calls read before it went are not shown as still running.
+  const callsUnseen = dash?.ami_connected === false || (callsError && parseApiError(callsLoadError).type === 'ami_not_connected');
+  const activeCalls: ActiveCall[] = callsUnseen && callsError ? [] : callsRes?.data?.items ?? [];
 
   const { data: vmRes, isLoading: vmLoading, isError: vmError, error: vmLoadError, refetch: refetchVm } = useQuery({
     queryKey: ['pbx-voicemail-boxes', pbxId],
@@ -485,6 +505,11 @@ export default function PBXDetailPage() {
   // Stage an extension UPDATE through the staged-write pipeline. This records
   // a pending change (reviewed + applied via the Pending Changes drawer under
   // the ADAPTER_READ_ONLY + force dual-gate) — it NEVER live-writes the PBX.
+  const extFormWas = editExt && extensionForm(editExt);
+  const extEdits = {
+    ...(extFormWas && typedOver(editExtForm.name, extFormWas.name) ? { name: editExtForm.name.trim() } : {}),
+    ...(extFormWas && typedOver(editExtForm.outboundcid, extFormWas.outboundcid) ? { outboundcid: editExtForm.outboundcid.trim() } : {}),
+  };
   const stageExtUpdate = useMutation({
     mutationFn: () =>
       stagePbxChange({
@@ -493,10 +518,7 @@ export default function PBXDetailPage() {
         feature: 'pbx.extension.update',
         operation: 'update',
         targetId: editExt!.extension_number,
-        payload: {
-          name: editExtForm.name,
-          outboundcid: editExtForm.outboundcid,
-        },
+        payload: extEdits,
         notes: 'Edited via PBX UI',
       }),
     onSuccess: () => {
@@ -524,7 +546,7 @@ export default function PBXDetailPage() {
         feature: 'pbx.ring_group.update',
         operation: 'update',
         targetId: String(editRg!.group_number || editRg!.extension_number || ''),
-        payload: { description: editRgDesc },
+        payload: { description: editRgDesc.trim() },
         notes: 'Edited via PBX UI',
       }),
     onSuccess: () => {
@@ -645,8 +667,11 @@ export default function PBXDetailPage() {
         domain: 'inbound-routes',
         feature: 'pbx.inbound_route.delete',
         operation: 'delete',
-        targetId: route.extension,
-        payload: route.cidnum ? { cidnum: route.cidnum } : undefined,
+        // A route without a DID number has no id to name: the server knows it by its empty number and its caller ID.
+        targetId: route.extension || undefined,
+        payload: !route.extension
+          ? { extension: '', cidnum: route.cidnum ?? '' }
+          : route.cidnum ? { cidnum: route.cidnum } : undefined,
         notes: 'Deleted via PBX UI',
       }),
     onSuccess: () => {
@@ -767,6 +792,8 @@ export default function PBXDetailPage() {
 
   // Read-only mode refuses placing and hanging up calls (owner 2026-12-12, S6): they act on the PBX at once.
   const callsBlocked = useUIStore((s) => s.readOnlyMode) ? t('PBXDetailPage.readOnlyCalls') : undefined;
+  // Applying the configuration reloads Asterisk, so read-only mode refuses it too.
+  const reloadBlocked = useUIStore((s) => s.readOnlyMode) ? t('PBXDetailPage.readOnlyReload') : undefined;
   const originateMutation = useMutation({
     mutationFn: (data: { extension: string; destination: string }) =>
       voipApi.originateCall(pbxId!, data),
@@ -818,7 +845,7 @@ export default function PBXDetailPage() {
   const pbxStatus = dash?.status || 'unknown';
   // The status badge comes from the 30 s dashboard read: when a refresh fails after it loaded, say how old it is.
   const dashStale = dashError && !!dash;
-  const hasQueryError = pbxError || (dashError && !dashStale) || extError || trunkError || rgError || queueError || ivrError || callsError || vmError || didError || configError;
+  const hasQueryError = pbxError || (dashError && !dashStale) || extError || trunkError || rgError || queueError || ivrError || (callsError && !callsUnseen) || vmError || didError || configError;
 
   // ── Column Definitions ──
 
@@ -872,7 +899,7 @@ export default function PBXDetailPage() {
       cell: (row) => {
         const bound = row.bound_phones?.[0];
         if (!bound) return <span className="text-xs text-muted-foreground">-</span>;
-        const isOnline = bound.status === 'online' || bound.status === 'registered';
+        const isOnline = isPhoneOnline(bound.status);
         return (
           <button
             type="button"
@@ -924,7 +951,7 @@ export default function PBXDetailPage() {
       id: 'actions',
       header: '',
       cell: (row) => (
-        <Button disabled={deleteExtMutation.isPending} aria-label={t('common:deleteNamed', { name: row.extension_number })} title={t('common:deleteNamed', { name: row.extension_number })}
+        <Button disabled={!mayWrite || deleteExtMutation.isPending} aria-label={t('common:deleteNamed', { name: row.extension_number })} title={t('common:deleteNamed', { name: row.extension_number })}
           variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive"
           onClick={async () => {
             if (await confirmStagedExtensionDelete(row)) {
@@ -945,13 +972,7 @@ export default function PBXDetailPage() {
       accessorFn: (row) => (row.name || '').toLowerCase(),
       cell: (row) => (
         <div className="flex items-center gap-3">
-          <div className={cn('w-3 h-3 rounded-full', (() => {
-            const s = (row.status || '').toLowerCase();
-            if (s.includes('ok') || s.includes('registered') || s.includes('online')) return 'bg-success';
-            if (s.includes('disabled')) return 'bg-muted-foreground';
-            if (s.includes('configured')) return 'bg-warning';
-            return 'bg-destructive';
-          })())} />
+          <div className={cn('w-3 h-3 shrink-0 rounded-full', trunkStatus(t, row.status).dot)} />
           <div>
             <p className="font-medium">{row.name}</p>
             <p className="text-xs text-muted-foreground">{row.tech || row.technology || row.trunk_type || 'SIP'}</p>
@@ -966,26 +987,21 @@ export default function PBXDetailPage() {
       id: 'status',
       header: t('PBXDetailPage.columns.status'),
       cell: (row) => {
-        const s = (row.status || '').toLowerCase();
-        if (s.includes('ok') || s.includes('registered') || s.includes('online')) {
-          return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-success/10 text-success">{t('PBXDetailPage.trunkStatus.registered')}</span>;
-        }
-        if (s.includes('disabled')) {
-          return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-muted text-muted-foreground">{t('PBXDetailPage.trunkStatus.disabled')}</span>;
-        }
-        if (s.includes('configured')) {
-          return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-warning/10 text-warning">{t('PBXDetailPage.trunkStatus.configured')}</span>;
-        }
-        return <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-muted text-muted-foreground">{row.status || t('PBXDetailPage.common.unknown')}</span>;
+        const status = trunkStatus(t, row.status);
+        return <span className={cn('px-2 py-0.5 text-xs font-medium rounded-full bg-muted', status.text)}>{status.label}</span>;
       },
     },
     {
       id: 'channels',
       header: t('PBXDetailPage.columns.channels'),
-      cell: (row) => <span className="text-sm font-mono">{row.channels_used ?? 0}{row.max_channels ? ` / ${row.max_channels}` : ''}</span>,
+      cell: (row) => {
+        const channels = trunkChannels(row);
+        return <span className="text-sm font-mono">{`${channels.used} / ${channels.limit}`}</span>;
+      },
     },
   ];
 
+  // A number the PBX did not send is "-": the sync does not read these yet, and 0 would be a claim.
   const queueColumns: DataTableColumn<Queue>[] = [
     {
       id: 'name',
@@ -997,25 +1013,25 @@ export default function PBXDetailPage() {
             <ListOrdered className="h-3.5 w-3.5 text-cyan-600" />
           </div>
           <div>
-            <p className="font-medium">{row.display_name || row.name}</p>
-            <p className="text-xs text-muted-foreground">{ringStrategyLabel(t, row.strategy)}</p>
+            <p className="font-medium">{row.display_name || row.name || '-'}</p>
+            {row.strategy && <p className="text-xs text-muted-foreground">{ringStrategyLabel(t, row.strategy)}</p>}
           </div>
         </div>
       ),
       sortable: true,
     },
-    { id: 'members', header: t('PBXDetailPage.columns.members'), cell: (row) => <Badge variant="outline">{row.member_count ?? row.members?.length ?? 0}</Badge> },
+    { id: 'members', header: t('PBXDetailPage.columns.members'), cell: (row) => <Badge variant="outline">{row.member_count ?? row.members?.length ?? '-'}</Badge> },
     {
       id: 'waiting',
       header: t('PBXDetailPage.columns.waiting'),
       cell: (row) => (
         <span className={cn('font-medium', (row.callers_waiting ?? 0) > 0 ? 'text-warning' : 'text-muted-foreground')}>
-          {row.callers_waiting ?? 0}
+          {row.callers_waiting ?? '-'}
         </span>
       ),
     },
-    { id: 'completed', header: t('PBXDetailPage.columns.completed'), cell: (row) => <span className="text-sm">{row.completed ?? 0}</span> },
-    { id: 'abandoned', header: t('PBXDetailPage.columns.abandoned'), cell: (row) => <span className="text-sm text-destructive">{row.abandoned ?? 0}</span> },
+    { id: 'completed', header: t('PBXDetailPage.columns.completed'), cell: (row) => <span className="text-sm">{row.completed ?? '-'}</span> },
+    { id: 'abandoned', header: t('PBXDetailPage.columns.abandoned'), cell: (row) => <span className={cn('text-sm', !!row.abandoned && 'text-destructive')}>{row.abandoned ?? '-'}</span> },
     {
       id: 'service_level',
       header: t('PBXDetailPage.columns.serviceLevel'),
@@ -1041,19 +1057,22 @@ export default function PBXDetailPage() {
       ),
       sortable: true,
     },
-    { id: 'timeout', header: t('PBXDetailPage.columns.timeout'), cell: (row) => <span className="text-sm">{row.timeout ?? 10}s</span> },
-    {
+    // The server reads a menu's name and description only. The rest is a column when a row has it (an older server).
+    ...(ivrs.some((row) => row.timeout != null) ? [{ id: 'timeout', header: t('PBXDetailPage.columns.timeout'), cell: (row: IVR) => <span className="text-sm">{row.timeout != null ? formatUnit(row.timeout, 'second') : '-'}</span> }] : []),
+    ...(ivrs.some((row) => row.direct_dial != null) ? [{
       id: 'direct_dial',
       header: t('PBXDetailPage.columns.directDial'),
-      cell: (row) => row.direct_dial
+      cell: (row: IVR) => row.direct_dial == null
+        ? <span className="text-sm">-</span>
+        : row.direct_dial
         ? <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-success/10 text-success">{t('PBXDetailPage.common.yes')}</span>
         : <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-muted text-muted-foreground">{t('PBXDetailPage.common.no')}</span>,
-    },
-    {
+    }] : []),
+    ...(ivrs.some((row) => row.entries) ? [{
       id: 'entries',
       header: t('PBXDetailPage.columns.options'),
-      cell: (row) => <Badge variant="outline">{row.entries?.length ?? 0}</Badge>,
-    },
+      cell: (row: IVR) => <Badge variant="outline">{row.entries?.length ?? '-'}</Badge>,
+    }] : []),
   ];
 
   const callColumns: DataTableColumn<ActiveCall>[] = [
@@ -1120,7 +1139,7 @@ export default function PBXDetailPage() {
             });
             if (ok) hangupMutation.mutate(row.channel);
           }}
-          disabled={hangupMutation.isPending || !!callsBlocked}
+          disabled={!mayWrite || hangupMutation.isPending || !!callsBlocked}
         >
           <Square className="h-4 w-4" />
         </Button>
@@ -1150,11 +1169,11 @@ export default function PBXDetailPage() {
       header: t('PBXDetailPage.columns.new'),
       cell: (row) => (
         <span className={cn('font-medium', (row.new_messages ?? 0) > 0 ? 'text-destructive' : 'text-muted-foreground')}>
-          {row.new_messages ?? 0}
+          {row.new_messages ?? '-'}
         </span>
       ),
     },
-    { id: 'old', header: t('PBXDetailPage.columns.old'), cell: (row) => <span className="text-sm">{row.old_messages ?? 0}</span> },
+    { id: 'old', header: t('PBXDetailPage.columns.old'), cell: (row) => <span className="text-sm">{row.old_messages ?? '-'}</span> },
   ];
 
   const didColumns: DataTableColumn<any>[] = [
@@ -1179,9 +1198,12 @@ export default function PBXDetailPage() {
     {
       id: 'destination',
       header: t('PBXDetailPage.columns.destination'),
-      cell: (row) => <span title={row.destination || '-'} className="text-sm truncate max-w-[180px] block">{row.destination || '-'}</span>,
+      // Absent means today's read does not ask FreePBX for it, not that the route has none.
+      cell: (row) => row.destination == null
+        ? <span className="text-xs text-muted-foreground">{t('PBXDetailPage.common.notRead')}</span>
+        : <span title={row.destination || '-'} className="text-sm truncate max-w-[180px] block">{row.destination || '-'}</span>,
     },
-    { id: 'grppre', header: t('PBXDetailPage.columns.cidPrefix'), cell: (row) => row.grppre ? <Badge variant="outline" className="text-xs font-mono">{row.grppre}</Badge> : <span className="text-muted-foreground text-xs">-</span> },
+    { id: 'grppre', header: t('PBXDetailPage.columns.cidPrefix'), cell: (row) => row.grppre ? <Badge variant="outline" className="text-xs font-mono">{row.grppre}</Badge> : <span className="text-muted-foreground text-xs">{row.grppre == null ? t('PBXDetailPage.common.notRead') : '-'}</span> },
     { id: 'alertinfo', header: t('PBXDetailPage.columns.alertInfo'), cell: (row) => <span className="text-xs">{row.alertinfo || '-'}</span> },
     { id: 'mohclass', header: t('PBXDetailPage.columns.moh'), cell: (row) => <span className="text-xs">{row.mohclass || t('PBXDetailPage.common.default')}</span> },
     { id: 'privacyman', header: t('PBXDetailPage.columns.privacy'), cell: (row) => <Badge variant="outline" className="text-xs">{row.privacyman || 'off'}</Badge> },
@@ -1189,15 +1211,14 @@ export default function PBXDetailPage() {
       id: 'actions',
       header: '',
       cell: (row) => (
-        <Button disabled={stageDidDelete.isPending}
+        <Button disabled={!mayWrite || stageDidDelete.isPending}
           variant="ghost"
           size="sm"
           className="h-7 w-7 p-0 text-destructive"
           aria-label={t('PBXDetailPage.common.delete')} title={t('PBXDetailPage.common.delete')}
           onClick={async () => {
             const ext = String(row.extension ?? '');
-            if (!ext) return;
-            const route = String(row.extension || row.description || ext);
+            const route = String(ext || row.description || row.cidnum || t('PBXDetailPage.common.any'));
             const ok = await confirm({
               title: t('PBXDetailPage.confirm.deleteInboundRouteTitle', { route }),
               description: t('PBXDetailPage.editExt.description'),
@@ -1470,12 +1491,20 @@ export default function PBXDetailPage() {
             ]}
           />
         }
-        onRefresh={() => syncMutation.mutate()}
+        // A sync asks for the change permission: an account without it reads the page again instead.
+        onRefresh={() => { if (mayWrite) syncMutation.mutate(); else void refetchDash(); }}
         refreshing={syncMutation.isPending}
         actions={
           <>
             <PBXTypeBadge type={(pbx?.pbx_type || dash?.pbx_type || 'freepbx') as any} />
             <StatusBadge variant={pbxStatusVariant} />
+            {reloadBlocked && (
+              <DisabledReason reason={reloadBlocked}>
+                <Button variant="outline" disabled>
+                  <Activity className="h-4 w-4 mr-2" /> {t('PBXDetailPage.actions.applyConfig')}
+                </Button>
+              </DisabledReason>
+            )}
           </>
         }
         secondaryActions={[
@@ -1488,12 +1517,16 @@ export default function PBXDetailPage() {
             label: t('PBXDetailPage.actions.testConnection'),
             icon: connectMutation.isPending ? Loader2 : Plug,
             loading: connectMutation.isPending,
+            disabled: !mayWrite,
             onClick: () => connectMutation.mutate(),
           },
           {
             label: t('PBXDetailPage.actions.applyConfig'),
             icon: Activity,
             loading: reloadMutation.isPending,
+            // In read-only mode the disabled button above says why.
+            hidden: !!reloadBlocked,
+            disabled: !mayWrite,
             onClick: () => reloadMutation.mutate(),
           },
           {
@@ -1515,6 +1548,7 @@ export default function PBXDetailPage() {
           onClick: () => navigate('/voip/pbx'),
         }}
       />
+      <ViewOnlyNote show={!mayWrite} />
       <StaleReadBanner show={dashStale} updatedAt={dashUpdatedAt} onRetry={() => void refetchDash()} />
 
       {/* Staged config changes: stage -> review -> apply (dual-gated). */}
@@ -1572,14 +1606,16 @@ export default function PBXDetailPage() {
                 value={editExtForm.outboundcid}
                 onChange={(e) => setEditExtForm((f) => ({ ...f, outboundcid: e.target.value }))}
                 placeholder={t('PBXDetailPage.editExt.outboundCidPlaceholder')}
+                aria-describedby="edit-ext-cid-hint"
               />
+              <p id="edit-ext-cid-hint" className="text-xs text-muted-foreground">{t('PBXDetailPage.editExt.outboundCidHint')}</p>
             </div>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setEditExt(null)}>
               {t('PBXDetailPage.common.cancel')}
             </Button>
-            <Button type="submit" disabled={stageExtUpdate.isPending}>
+            <Button type="submit" disabled={stageExtUpdate.isPending || Object.keys(extEdits).length === 0}>
               {stageExtUpdate.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
               {t('PBXDetailPage.editExt.stageButton')}
             </Button>
@@ -1607,14 +1643,16 @@ export default function PBXDetailPage() {
                 id="edit-rg-desc"
                 value={editRgDesc}
                 onChange={(e) => setEditRgDesc(e.target.value)}
+                aria-describedby="edit-rg-desc-hint"
               />
+              <p id="edit-rg-desc-hint" className="text-xs text-muted-foreground">{t('PBXDetailPage.editRg.blankHint')}</p>
             </div>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setEditRg(null)}>
               {t('PBXDetailPage.common.cancel')}
             </Button>
-            <Button type="submit" disabled={stageRgUpdate.isPending}>
+            <Button type="submit" disabled={stageRgUpdate.isPending || !editRg || !typedOver(editRgDesc, ringGroupDescription(editRg))}>
               {stageRgUpdate.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
               {t('PBXDetailPage.editExt.stageButton')}
             </Button>
@@ -1644,11 +1682,16 @@ export default function PBXDetailPage() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="rg-strat">{t('PBXDetailPage.columns.strategy')}</Label>
-                <Input
-                  id="rg-strat"
-                  value={createRgForm.strategy}
-                  onChange={(e) => setCreateRgForm((f) => ({ ...f, strategy: e.target.value }))}
-                />
+                <Select value={createRgForm.strategy} onValueChange={(v) => setCreateRgForm((f) => ({ ...f, strategy: v }))}>
+                  <SelectTrigger id="rg-strat">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {FREEPBX_RING_GROUP_STRATEGIES.map((s) => (
+                      <SelectItem key={s} value={s}>{ringStrategyLabel(t, s)}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
             <div className="space-y-1.5">
@@ -1764,12 +1807,15 @@ export default function PBXDetailPage() {
         <div className="flex items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/10 px-4 py-3">
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-4 w-4 text-warning shrink-0" />
-            <p className="text-sm text-foreground">{t('PBXDetailPage.reloadBanner.message')}</p>
+            <div>
+              <p className="text-sm text-foreground">{t('PBXDetailPage.reloadBanner.message')}</p>
+              {reloadBlocked && <p className="text-sm text-muted-foreground">{reloadBlocked}</p>}
+            </div>
           </div>
           <Button
             size="sm"
             onClick={() => reloadMutation.mutate()}
-            disabled={reloadMutation.isPending}
+            disabled={!mayWrite || reloadMutation.isPending || !!reloadBlocked}
           >
             {reloadMutation.isPending ? (
               <RefreshCw className="h-3.5 w-3.5 mr-1.5 animate-spin" />
@@ -1781,38 +1827,15 @@ export default function PBXDetailPage() {
         </div>
       )}
 
-      {/* ── V1-style bottom-border tab navigation ── */}
-      <div className="border-b border-border">
-        <nav role="tablist" className="flex gap-1 -mb-px overflow-x-auto">
-          {tabConfig.map(({ id, label, icon: TabIcon }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === id}
-              onClick={() => setActiveTab(id)}
-              className={cn(
-                'flex items-center gap-2 py-3 px-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap',
-                activeTab === id
-                  ? 'border-primary text-primary'
-                  : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border',
-              )}
-            >
-              <TabIcon className="h-4 w-4" />
-              {label}
-              {id === 'active-calls' && (dash?.active_calls ?? 0) > 0 && (
-                <span className="px-1.5 py-0.5 text-xs bg-destructive text-destructive-foreground rounded-full">
-                  {dash?.active_calls}
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
-      </div>
+      <PBXTabBar
+        tabs={tabConfig.map((tab) => ({ ...tab, badge: tab.id === 'active-calls' ? dash?.active_calls : undefined }))}
+        active={activeTab}
+        onChange={setActiveTab}
+      />
 
       {/* ── Tab Content ── */}
       <SectionBoundary resetKeys={[activeTab]}>
-      <div>
+      <div role="tabpanel" id={PBX_TAB_PANEL_ID} aria-labelledby={pbxTabId(activeTab)}>
         {/* ──────────── Overview ──────────── */}
         {activeTab === 'overview' && (
           <PBXOverviewTab
@@ -1821,6 +1844,12 @@ export default function PBXDetailPage() {
             extensions={extensions}
             trunks={trunks}
             queues={queues}
+            reads={{
+              dashboard: { isLoading: !dash && !dashError, error: dashLoadError, onRetry: () => void refetchDash() },
+              extensions: { isLoading: extLoading, error: extLoadError, onRetry: () => void refetchExt() },
+              trunks: { isLoading: trunkLoading, error: trunkLoadError, onRetry: () => void refetchTrunks() },
+              queues: { isLoading: queueLoading, error: queueLoadError, onRetry: () => void refetchQueues() },
+            }}
             onSync={() => syncMutation.mutate()}
             onNavigateToExtensions={() => setActiveTab('extensions')}
           />
@@ -1916,6 +1945,7 @@ export default function PBXDetailPage() {
             onRefresh={() => refetchCalls()}
             onOriginate={() => setShowCallDialog(true)}
             originateBlocked={callsBlocked}
+            amiDown={callsUnseen}
           />
         )}
 
@@ -2337,6 +2367,12 @@ export default function PBXDetailPage() {
                   {t('PBXDetailPage.readFailed.extensionLive')} {getApiErrorMessage(extDetailLoadError)}
                 </InlineErrorBanner>
               )}
+              {/* The reply leaves the live part out when the PBX did not answer; other PBX types have none. */}
+              {extensionDetail && !extensionDetail.live && ['freepbx', 'asterisk'].includes(String(pbx?.pbx_type ?? dash?.pbx_type)) && (
+                <InlineErrorBanner onRetry={() => void refetchExtDetail()}>
+                  {t('PBXDetailPage.readFailed.extensionLiveMissing')}
+                </InlineErrorBanner>
+              )}
               {extensionDetail?.live && (
                 <>
                   <div className="space-y-3">
@@ -2362,6 +2398,7 @@ export default function PBXDetailPage() {
                   variant="outline"
                   size="sm"
                   className="flex-1"
+                  disabled={!mayWrite}
                   onClick={() => {
                     setCallForm({ extension: selectedExtension.extension_number, destination: '' });
                     setShowCallDialog(true);
@@ -2374,19 +2411,16 @@ export default function PBXDetailPage() {
                   variant="outline"
                   size="sm"
                   className="flex-1"
+                  disabled={!mayWrite}
                   onClick={() => {
-                    const s = (selectedExtension.settings || {}) as Record<string, any>;
-                    setEditExtForm({
-                      name: s.name || selectedExtension.display_name || '',
-                      outboundcid: s.outboundcid || '',
-                    });
+                    setEditExtForm(extensionForm(selectedExtension));
                     setEditExt(selectedExtension);
                     setSelectedExtension(null);
                   }}
                 >
                   <Settings className="h-4 w-4 mr-2" /> {t('PBXDetailPage.editExt.button')}
                 </Button>
-                <Button disabled={deleteExtMutation.isPending}
+                <Button disabled={!mayWrite || deleteExtMutation.isPending}
                   variant="destructive"
                   size="sm"
                   onClick={async () => {
@@ -2426,6 +2460,7 @@ export default function PBXDetailPage() {
                 <Button
                   variant={trunkEditMode ? 'default' : 'outline'}
                   size="sm"
+                  disabled={!mayWrite}
                   onClick={() => setTrunkEditMode(!trunkEditMode)}
                 >
                   {trunkEditMode
@@ -2452,35 +2487,19 @@ export default function PBXDetailPage() {
           )}
           {selectedTrunk && (() => {
             const trunkObj = trunkDetail ?? selectedTrunk;
-            const s = (trunkObj.status || '').toLowerCase();
-            const isUp = s.includes('ok') || s.includes('registered') || s.includes('online');
-            const isDisabled = s.includes('disabled');
-            const isConfigured = s.includes('configured');
+            const status = trunkStatus(t, trunkObj.status);
+            const channels = trunkChannels(trunkObj);
             const tech = trunkObj.technology || trunkObj.tech || trunkObj.trunk_type || 'SIP';
-
-            const bannerClasses = isUp
-              ? 'bg-success/5 border-success/20'
-              : isDisabled
-                ? 'bg-muted border-border'
-                : isConfigured
-                  ? 'bg-warning/5 border-warning/20'
-                  : 'bg-destructive/5 border-destructive/20';
-            const dotColor = isUp ? 'bg-success' : isDisabled ? 'bg-muted-foreground' : isConfigured ? 'bg-warning' : 'bg-destructive';
-            const textColor = isUp ? 'text-success' : isDisabled ? 'text-muted-foreground' : isConfigured ? 'text-warning' : 'text-destructive';
-            const statusLabel = isUp ? t('PBXDetailPage.trunkStatus.registered') : isDisabled ? t('PBXDetailPage.trunkStatus.disabled') : isConfigured ? t('PBXDetailPage.trunkStatus.configured') : (trunkObj.status || t('PBXDetailPage.common.unknown'));
 
             // ── VIEW MODE ──
             if (!trunkEditMode) {
               return (
                 <div className="space-y-6 mt-6">
                   {/* Status Banner */}
-                  <div className={cn(
-                    'flex items-center gap-3 p-3 rounded-lg border',
-                    bannerClasses,
-                  )}>
-                    <div className={cn('w-3 h-3 rounded-full', dotColor)} />
-                    <span className={cn('text-sm font-medium', textColor)}>
-                      {statusLabel}
+                  <div className="flex items-center gap-3 p-3 rounded-lg border bg-muted border-border">
+                    <div className={cn('w-3 h-3 shrink-0 rounded-full', status.dot)} />
+                    <span className={cn('text-sm font-medium', status.text)}>
+                      {status.label}
                     </span>
                     <Badge variant="outline" className="ml-auto text-xs">{tech}</Badge>
                   </div>
@@ -2572,21 +2591,20 @@ export default function PBXDetailPage() {
                     <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.channels')}</h3>
                     <div className="p-4 bg-muted rounded-lg">
                       <div className="flex items-end gap-3">
-                        <p className="text-3xl font-bold">{trunkObj.channels_used ?? 0}</p>
-                        <p className="text-lg text-muted-foreground mb-0.5">
-                          / {trunkObj.max_channels || trunkObj.maxchans || '\u221e'}
-                        </p>
+                        <p className="text-3xl font-bold">{channels.used}</p>
+                        <p className="text-lg text-muted-foreground mb-0.5">/ {channels.limit}</p>
                       </div>
-                      <p className="text-sm text-muted-foreground mt-1">{t('PBXDetailPage.trunkSheet.activeChannels')}</p>
-                      {(trunkObj.max_channels || trunkObj.maxchans) && Number(trunkObj.max_channels || trunkObj.maxchans) > 0 && (
+                      <p className="text-sm text-muted-foreground mt-1">
+                        {channels.used === '-' ? t('PBXDetailPage.trunkSheet.channelsNotRead') : t('PBXDetailPage.trunkSheet.activeChannels')}
+                      </p>
+                      {channels.used !== '-' && Number(channels.limit) > 0 && (
                         <div className="mt-3 h-2 bg-background rounded-full overflow-hidden">
                           <div
                             className={cn(
                               'h-full rounded-full transition-all',
-                              ((trunkObj.channels_used ?? 0) / Number(trunkObj.max_channels || trunkObj.maxchans)) > 0.8
-                                ? 'bg-destructive' : 'bg-success',
+                              channels.used / Number(channels.limit) > 0.8 ? 'bg-destructive' : 'bg-success',
                             )}
-                            style={{ width: `${Math.min(100, ((trunkObj.channels_used ?? 0) / Number(trunkObj.max_channels || trunkObj.maxchans)) * 100)}%` }}
+                            style={{ width: `${Math.min(100, (channels.used / Number(channels.limit)) * 100)}%` }}
                           />
                         </div>
                       )}
@@ -2619,6 +2637,7 @@ export default function PBXDetailPage() {
                         variant="outline"
                         size="sm"
                         className="flex-1"
+                        disabled={!mayWrite}
                         onClick={() => setTrunkEditMode(true)}
                       >
                         <Settings className="h-4 w-4 mr-2" /> {t('PBXDetailPage.trunkSheet.editSettings')}
@@ -2639,7 +2658,7 @@ export default function PBXDetailPage() {
                             deleteTrunkMutation.mutate(trunkId);
                           }
                         }}
-                        disabled={deleteTrunkMutation.isPending}
+                        disabled={!mayWrite || deleteTrunkMutation.isPending}
                       >
                         {deleteTrunkMutation.isPending
                           ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -2845,10 +2864,12 @@ export default function PBXDetailPage() {
                 <ListOrdered className="h-5 w-5 text-cyan-600" />
               </div>
               <div>
-                <span>{selectedQueue?.display_name || selectedQueue?.name}</span>
-                <p className="text-sm font-normal text-muted-foreground mt-0.5">
-                  {t('PBXDetailPage.queueSheet.strategyLabel', { strategy: ringStrategyLabel(t, selectedQueue?.strategy) })}
-                </p>
+                <span>{selectedQueue?.display_name || selectedQueue?.name || '-'}</span>
+                {selectedQueue?.strategy && (
+                  <p className="text-sm font-normal text-muted-foreground mt-0.5">
+                    {t('PBXDetailPage.queueSheet.strategyLabel', { strategy: ringStrategyLabel(t, selectedQueue.strategy) })}
+                  </p>
+                )}
               </div>
             </SheetTitle>
             <SheetDescription>{t('PBXDetailPage.queueSheet.description')}</SheetDescription>
@@ -2860,7 +2881,7 @@ export default function PBXDetailPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                 <div className="p-3 bg-muted rounded-lg text-center">
                   <p className="text-2xl font-bold text-primary">
-                    {selectedQueue.member_count ?? selectedQueue.members?.length ?? 0}
+                    {selectedQueue.member_count ?? selectedQueue.members?.length ?? '-'}
                   </p>
                   <p className="text-xs text-muted-foreground">{t('PBXDetailPage.queueSheet.agents')}</p>
                 </div>
@@ -2869,7 +2890,7 @@ export default function PBXDetailPage() {
                     'text-2xl font-bold',
                     (selectedQueue.callers_waiting ?? 0) > 0 ? 'text-warning' : 'text-muted-foreground',
                   )}>
-                    {selectedQueue.callers_waiting ?? 0}
+                    {selectedQueue.callers_waiting ?? '-'}
                   </p>
                   <p className="text-xs text-muted-foreground">{t('PBXDetailPage.columns.waiting')}</p>
                 </div>
@@ -2887,12 +2908,12 @@ export default function PBXDetailPage() {
               <div className="space-y-3">
                 <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.performance')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
-                  <DetailRow label={t('PBXDetailPage.columns.completed')} value={String(selectedQueue.completed ?? 0)} />
-                  <DetailRow label={t('PBXDetailPage.columns.abandoned')} value={String(selectedQueue.abandoned ?? 0)} />
+                  <DetailRow label={t('PBXDetailPage.columns.completed')} value={String(selectedQueue.completed ?? '-')} />
+                  <DetailRow label={t('PBXDetailPage.columns.abandoned')} value={String(selectedQueue.abandoned ?? '-')} />
                   <DetailRow label={t('PBXDetailPage.fields.avgHoldTime')} value={selectedQueue.holdtime != null ? formatUnit(selectedQueue.holdtime, 'second') : '-'} />
                   <DetailRow label={t('PBXDetailPage.fields.avgTalkTime')} value={selectedQueue.talk_time != null ? formatUnit(selectedQueue.talk_time, 'second') : '-'} />
-                  <DetailRow label={t('PBXDetailPage.fields.callsTaken')} value={String(selectedQueue.calls_taken ?? 0)} />
-                  <DetailRow label={t('PBXDetailPage.columns.strategy')} value={selectedQueue.strategy || 'ringall'} />
+                  <DetailRow label={t('PBXDetailPage.fields.callsTaken')} value={String(selectedQueue.calls_taken ?? '-')} />
+                  <DetailRow label={t('PBXDetailPage.columns.strategy')} value={selectedQueue.strategy && ringStrategyLabel(t, selectedQueue.strategy)} />
                 </div>
               </div>
 
@@ -2901,7 +2922,9 @@ export default function PBXDetailPage() {
               {/* Members List */}
               <div className="space-y-3">
                 <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
-                  {t('PBXDetailPage.queueSheet.queueMembers', { count: selectedQueue.members?.length ?? 0 })}
+                  {selectedQueue.members
+                    ? t('PBXDetailPage.queueSheet.queueMembers', { count: selectedQueue.members.length })
+                    : t('PBXDetailPage.queueSheet.membersHeading')}
                 </h3>
                 {selectedQueue.members && selectedQueue.members.length > 0 ? (
                   <div className="space-y-2">
@@ -2916,7 +2939,7 @@ export default function PBXDetailPage() {
                     })}
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground py-2">{t('PBXDetailPage.queueSheet.noMembers')}</p>
+                  <p className="text-sm text-muted-foreground py-2">{selectedQueue.members ? t('PBXDetailPage.queueSheet.noMembers') : t('PBXDetailPage.queueSheet.membersNotRead')}</p>
                 )}
               </div>
 
@@ -2992,12 +3015,12 @@ export default function PBXDetailPage() {
                 </div>
               </div>
 
-              {selectedRingGroup.description && (
+              {ringGroupDescription(selectedRingGroup) && (
                 <>
                   <Separator />
                   <div className="space-y-2">
                     <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.description')}</h3>
-                    <p className="text-sm">{selectedRingGroup.description}</p>
+                    <p className="text-sm">{ringGroupDescription(selectedRingGroup)}</p>
                   </div>
                 </>
               )}
@@ -3039,15 +3062,16 @@ export default function PBXDetailPage() {
                   variant="outline"
                   size="sm"
                   className="flex-1"
+                  disabled={!mayWrite}
                   onClick={() => {
-                    setEditRgDesc(selectedRingGroup.description || '');
+                    setEditRgDesc(ringGroupDescription(selectedRingGroup));
                     setEditRg(selectedRingGroup);
                     setSelectedRingGroup(null);
                   }}
                 >
                   <Settings className="h-4 w-4 mr-2" /> {t('PBXDetailPage.editExt.button')}
                 </Button>
-                <Button disabled={stageRgDelete.isPending}
+                <Button disabled={!mayWrite || stageRgDelete.isPending}
                   variant="destructive"
                   size="sm"
                   onClick={async () => {
@@ -3097,14 +3121,15 @@ export default function PBXDetailPage() {
 
           {selectedIVR && (
             <div className="space-y-6 mt-6">
-              {/* Configuration */}
+              {/* Configuration, when the server read any of it */}
+              {(selectedIVR.timeout != null || selectedIVR.direct_dial != null || selectedIVR.announcement) && (<>
               <div className="space-y-3">
                 <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">{t('PBXDetailPage.sections.configuration')}</h3>
                 <div className="grid grid-cols-2 gap-y-3 gap-x-4">
-                  <DetailRow label={t('PBXDetailPage.columns.timeout')} value={formatUnit(selectedIVR.timeout ?? 10, 'second')} />
+                  <DetailRow label={t('PBXDetailPage.columns.timeout')} value={selectedIVR.timeout != null ? formatUnit(selectedIVR.timeout, 'second') : undefined} />
                   <DetailRow
                     label={t('PBXDetailPage.columns.directDial')}
-                    value={selectedIVR.direct_dial ? t('PBXDetailPage.common.enabled') : t('PBXDetailPage.common.disabled')}
+                    value={selectedIVR.direct_dial == null ? undefined : selectedIVR.direct_dial ? t('PBXDetailPage.common.enabled') : t('PBXDetailPage.common.disabled')}
                   />
                   {selectedIVR.announcement && (
                     <DetailRow label={t('PBXDetailPage.fields.announcement')} value={selectedIVR.announcement} />
@@ -3113,11 +3138,14 @@ export default function PBXDetailPage() {
               </div>
 
               <Separator />
+              </>)}
 
               {/* Menu Options */}
               <div className="space-y-3">
                 <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
-                  {t('PBXDetailPage.ivrSheet.menuOptions', { count: selectedIVR.entries?.length ?? 0 })}
+                  {selectedIVR.entries
+                    ? t('PBXDetailPage.ivrSheet.menuOptions', { count: selectedIVR.entries.length })
+                    : t('PBXDetailPage.ivrSheet.optionsHeading')}
                 </h3>
                 {selectedIVR.entries && selectedIVR.entries.length > 0 ? (
                   <div className="space-y-2">
@@ -3138,7 +3166,7 @@ export default function PBXDetailPage() {
                     ))}
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground py-2">{t('PBXDetailPage.ivrSheet.noMenuOptions')}</p>
+                  <p className="text-sm text-muted-foreground py-2">{selectedIVR.entries ? t('PBXDetailPage.ivrSheet.noMenuOptions') : t('PBXDetailPage.ivrSheet.optionsNotRead')}</p>
                 )}
               </div>
 
@@ -3191,13 +3219,13 @@ export default function PBXDetailPage() {
                     'text-3xl font-bold',
                     (selectedVoicemail.new_messages ?? 0) > 0 ? 'text-destructive' : 'text-muted-foreground',
                   )}>
-                    {selectedVoicemail.new_messages ?? 0}
+                    {selectedVoicemail.new_messages ?? '-'}
                   </p>
                   <p className="text-sm text-muted-foreground">{t('PBXDetailPage.voicemailSheet.newMessages')}</p>
                 </div>
                 <div className="p-4 bg-muted rounded-lg text-center">
                   <p className="text-3xl font-bold text-muted-foreground">
-                    {selectedVoicemail.old_messages ?? 0}
+                    {selectedVoicemail.old_messages ?? '-'}
                   </p>
                   <p className="text-sm text-muted-foreground">{t('PBXDetailPage.voicemailSheet.oldMessages')}</p>
                 </div>

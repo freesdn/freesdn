@@ -110,6 +110,26 @@ function SaveStatus({ status, error }: { status: 'idle' | 'saving' | 'success' |
 }
 
 /**
+ * A camera has a fixed set of lines, zones and masks: adding one takes the first that is off. With none off there is
+ * nothing to take. Until 2026-12-22 a new number was made up then, which the server skipped while it answered "saved"
+ * (it now refuses it), so a new privacy mask looked set while the area stayed in view.
+ */
+function AddSlotButton({ slots, label, onAdd }: { slots: { enabled: boolean }[]; label: string; onAdd: () => void }) {
+  const { t } = useTranslation('common');
+  const free = slots.some((s) => !s.enabled);
+  return (
+    <div className="space-y-1.5">
+      <Button type="button" variant="outline" size="sm" onClick={onAdd} disabled={!free}>
+        <Plus className="h-4 w-4 mr-1" /> {label}
+      </Button>
+      {!free && (
+        <p className="text-xs text-muted-foreground">{t(slots.length ? 'DetectionConfigPanel.slotsInUse' : 'DetectionConfigPanel.noSlots')}</p>
+      )}
+    </div>
+  );
+}
+
+/**
  * The form still holds what the camera sent, so Save has nothing to write. Until 2026-12-08 Save was always enabled
  * and rewrote the camera's detection settings unchanged. The form is a copy of the reply (same key order), so
  * comparing the two as JSON is exact.
@@ -294,22 +314,10 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const addRule = () => {
     if (!config) return;
-    // These NVRs expose a FIXED set of rule slots, reuse the first disabled
-    // (free) slot rather than inventing an id the device doesn't have. Only
-    // create a new entry as a fallback for devices that support arbitrary rules.
     const free = config.rules.findIndex((r) => !r.enabled);
-    if (free >= 0) {
-      updateRule(free, { enabled: true });
-      setEditingIdx(free);
-      return;
-    }
-    const nextId = config.rules.reduce((m, r) => Math.max(m, r.id), 0) + 1;
-    const rules = [
-      ...config.rules,
-      { id: nextId, enabled: true, sensitivity: 50, direction: 'both', coordinates: [] },
-    ];
-    setConfig({ ...config, rules });
-    setEditingIdx(rules.length - 1);
+    if (free < 0) return;
+    updateRule(free, { enabled: true });
+    setEditingIdx(free);
   };
 
   // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
@@ -362,7 +370,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
                 <div className="flex items-center gap-2">
                   <Label className="text-sm font-medium">{t('DetectionConfigPanel.lineCrossing.rule', { id: rule.id })}</Label>
                   <Badge variant="secondary" className="text-[10px] uppercase tracking-wider">
-                    {rule.direction || 'both'}
+                    {t(`DetectionConfigPanel.lineCrossing.direction.${rule.direction || 'both'}`, { defaultValue: rule.direction })}
                   </Badge>
                 </div>
                 <Switch
@@ -407,9 +415,7 @@ function LineCrossingTab({ cameraId }: { cameraId: string }) {
         ))}
       </div>
 
-      <Button type="button" variant="outline" size="sm" onClick={addRule}>
-        <Plus className="h-4 w-4 mr-1" /> {t('DetectionConfigPanel.lineCrossing.addRule')}
-      </Button>
+      <AddSlotButton slots={config.rules} label={t('DetectionConfigPanel.lineCrossing.addRule')} onAdd={addRule} />
 
       {editingIdx !== null && config.rules[editingIdx] && (
         <RegionEditDialog
@@ -493,21 +499,10 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const addRule = () => {
     if (!config) return;
-    // Reuse the first disabled (free) fixed slot; only invent a new id as a
-    // fallback for devices that support arbitrary rules.
     const free = config.rules.findIndex((r) => !r.enabled);
-    if (free >= 0) {
-      updateRule(free, { enabled: true });
-      setEditingIdx(free);
-      return;
-    }
-    const nextId = config.rules.reduce((m, r) => Math.max(m, r.id), 0) + 1;
-    const rules = [
-      ...config.rules,
-      { id: nextId, enabled: true, sensitivity: 50, time_threshold: 5, coordinates: [] },
-    ];
-    setConfig({ ...config, rules });
-    setEditingIdx(rules.length - 1);
+    if (free < 0) return;
+    updateRule(free, { enabled: true });
+    setEditingIdx(free);
   };
 
   // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
@@ -613,9 +608,7 @@ function IntrusionDetectionTab({ cameraId }: { cameraId: string }) {
         ))}
       </div>
 
-      <Button type="button" variant="outline" size="sm" onClick={addRule}>
-        <Plus className="h-4 w-4 mr-1" /> {t('DetectionConfigPanel.intrusion.addRule')}
-      </Button>
+      <AddSlotButton slots={config.rules} label={t('DetectionConfigPanel.intrusion.addRule')} onAdd={addRule} />
 
       {editingIdx !== null && config.rules[editingIdx] && (
         <RegionEditDialog
@@ -700,15 +693,9 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
   const addRegion = () => {
     if (!config) return;
     const free = config.regions.findIndex((r) => !r.enabled);
-    if (free >= 0) {
-      updateRegion(free, { enabled: true });
-      setEditingIdx(free);
-      return;
-    }
-    const nextId = config.regions.reduce((m, r) => Math.max(m, r.id), 0) + 1;
-    const regions = [...config.regions, { id: nextId, enabled: true, coordinates: [] }];
-    setConfig({ ...config, regions });
-    setEditingIdx(regions.length - 1);
+    if (free < 0) return;
+    updateRegion(free, { enabled: true });
+    setEditingIdx(free);
   };
 
   // A failed read is not "still loading"; a feature the camera lacks (501) is its answer, not a failure.
@@ -785,9 +772,7 @@ function PrivacyMasksTab({ cameraId }: { cameraId: string }) {
         ))}
       </div>
 
-      <Button type="button" variant="outline" size="sm" onClick={addRegion}>
-        <Plus className="h-4 w-4 mr-1" /> {t('DetectionConfigPanel.privacy.addRegion')}
-      </Button>
+      <AddSlotButton slots={config.regions} label={t('DetectionConfigPanel.privacy.addRegion')} onAdd={addRegion} />
 
       {editingIdx !== null && config.regions[editingIdx] && (
         <RegionEditDialog
@@ -1091,7 +1076,7 @@ function DetectionConfigPanel({ cameraId, vendor }: DetectionConfigPanelProps) {
       </CardHeader>
       <CardContent>
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="justify-start mb-4">
+          <TabsList className="justify-start">
             {FEATURE_TABS.map((tab) => {
               const supported = capabilities[tab.capKey];
               return (
@@ -1120,7 +1105,7 @@ function DetectionConfigPanel({ cameraId, vendor }: DetectionConfigPanelProps) {
             const supported = capabilities[tab.capKey];
             const Content = tab.content;
             return (
-              <TabsContent key={tab.key} value={tab.key} className="mt-0">
+              <TabsContent key={tab.key} value={tab.key} className="mt-4">
                 {supported ? (
                   <Content cameraId={cameraId} />
                 ) : (

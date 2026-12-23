@@ -200,7 +200,7 @@ async def get_module_events(
                 timestamp=e.timestamp,
                 user_id=str(e.user_id) if e.user_id else None,
                 details=e.details,
-                error_message=e.error_message,
+                error_message=reply_text(e.error_message),
             )
             for e in events
         ],
@@ -253,6 +253,7 @@ async def list_org_modules(
 
     service = ModuleService(db)
     org_modules = await service.get_org_modules(organization_id, include_disabled)
+    running = await service.running_module_ids(organization_id)
 
     # Build response with manifest info (skip modules no longer in registry)
     modules = []
@@ -261,10 +262,12 @@ async def list_org_modules(
         if manifest is None:
             # Module was removed/merged — skip stale DB rows
             continue
+        if not include_disabled and om.module_id not in running:
+            continue  # a preview, stored as enabled before setup stopped offering it
         modules.append(
             OrgModuleRead(
                 module_id=om.module_id,
-                is_enabled=om.is_enabled,
+                is_enabled=om.module_id in running,
                 enabled_at=om.enabled_at,
                 disabled_at=om.disabled_at,
                 settings=om.settings,
@@ -272,18 +275,17 @@ async def list_org_modules(
             )
         )
 
-    # Add available but not-enabled modules
-    if include_disabled:
-        enabled_ids = {m.module_id for m in modules}
-        for module in module_registry.modules.values():
-            if module.id not in enabled_ids:
-                modules.append(
-                    OrgModuleRead(
-                        module_id=module.id,
-                        is_enabled=False,
-                        manifest=ModuleManifestResponse(**module.manifest.to_dict()),
-                    )
+    # Add the modules nobody has switched on or off: they run, except a preview
+    listed = {m.module_id for m in modules}
+    for module in module_registry.modules.values():
+        if module.id not in listed and (include_disabled or module.id in running):
+            modules.append(
+                OrgModuleRead(
+                    module_id=module.id,
+                    is_enabled=module.id in running,
+                    manifest=ModuleManifestResponse(**module.manifest.to_dict()),
                 )
+            )
 
     return OrgModuleListResponse(modules=modules, total=len(modules))
 
@@ -401,6 +403,8 @@ async def update_module_settings(
 ) -> OrgModuleRead:
     """
     Update settings for an enabled module.
+
+    They are kept and returned. In this release nothing in FreeSDN acts on them.
     """
     _verify_org_access(current_user, organization_id, require_admin=True)
 

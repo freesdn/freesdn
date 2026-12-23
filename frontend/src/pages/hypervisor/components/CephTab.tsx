@@ -12,11 +12,12 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
 import { hypervisorApi } from '@/lib/api';
+import { getApiErrorMessage, parseApiError } from '@/lib/api/errors';
 import { formatBytes } from './helpers';
 import { formatDecimal, formatPercent } from '@/lib/number';
 
@@ -39,35 +40,63 @@ function healthBadge(health: string | undefined, t: (key: string) => string) {
 
 export function CephTab({ controllerId, nodes }: CephTabProps) {
   const { t } = useTranslation('hypervisor');
-  const queryNode = nodes[0]?.node || '';
+  // Any node with Ceph can answer for the cluster: ask the online ones in turn, not the first of the list.
+  const online = nodes.filter((n) => n.status === 'online');
+  const candidates = (online.length ? online : nodes).map((n) => n.node);
 
   // Ceph status (high-level cluster health + usage)
   const {
     data: statusResp,
     isLoading: statusLoading,
     isError: statusError,
+    error: statusFailure,
+    refetch: refetchStatus,
   } = useQuery({
-    queryKey: ['hypervisor', 'ceph-status', controllerId, queryNode],
-    queryFn: () => hypervisorApi.getCephStatus(controllerId, queryNode),
-    enabled: !!controllerId && !!queryNode,
+    queryKey: ['hypervisor', 'ceph-status', controllerId, candidates],
+    queryFn: async () => {
+      let failure: unknown;
+      for (const node of candidates) {
+        try {
+          return { node, status: (await hypervisorApi.getCephStatus(controllerId, node)).data };
+        } catch (error) {
+          // "No Ceph on this node" (404) says less than a read that broke, so that one is what the page shows.
+          if (failure === undefined || parseApiError(error).status !== 404) failure = error;
+        }
+      }
+      throw failure;
+    },
+    enabled: !!controllerId && candidates.length > 0,
     refetchInterval: pollUntilFinal(30_000),
   });
-  const cephStatus = statusResp?.data;
+  const cephStatus = statusResp?.status;
+  const queryNode = statusResp?.node ?? candidates[0] ?? '';
 
   // Ceph detail (OSDs, pools, mons, mds, crush_rules)
   const {
     data: detailResp,
     isLoading: detailLoading,
     isError: detailError,
+    error: detailFailure,
+    refetch: refetchDetail,
   } = useQuery({
     queryKey: ['hypervisor', 'ceph-detail', controllerId, queryNode],
     queryFn: () => hypervisorApi.getCephDetail(controllerId, queryNode),
-    enabled: !!controllerId && !!queryNode,
+    enabled: !!controllerId && !!queryNode && !statusLoading,
     refetchInterval: pollUntilFinal(30_000),
-  });  const detail: any = detailResp?.data || {};  const osds: any[] = detail.osds || [];  const pools: any[] = detail.pools || [];  // The API field is `monitors` (CephDetailResponse.monitors). Neither `mons`
+  });
+  const detail: any = detailResp?.data || {};
+  const osds: any[] = detail.osds || [];
+  const pools: any[] = detail.pools || [];
+  // The API field is `monitors` (CephDetailResponse.monitors). Neither `mons`
   // nor `mon` has ever existed on the payload, so the Monitors table always
   // rendered empty.
   const mons: any[] = detail.monitors || [];
+
+  // A part that could not be read is null and named in `unavailable` (an older backend: null only). Left out in silence
+  // it read as a cluster without OSDs, pools or monitors.
+  const unread = (['osds', 'pools', 'monitors'] as const).filter(
+    (part) => detailResp && (detail[part] === null || detail.unavailable?.includes(part)),
+  );
 
   if (nodes.length === 0) {
     return (
@@ -79,7 +108,7 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
     );
   }
 
-  if (statusLoading && detailLoading) {
+  if (statusLoading) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-40" />
@@ -88,12 +117,17 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
     );
   }
 
-  if (statusError && detailError) {
+  // The API answers 404 for "this node gave no Ceph status"; anything else is a read that failed.
+  if (statusError && parseApiError(statusFailure).status !== 404) {
+    return <ErrorState error={statusFailure} onRetry={() => void refetchStatus()} />;
+  }
+
+  if (statusError && (detailError || (!detailLoading && osds.length === 0 && pools.length === 0 && mons.length === 0))) {
     return (
       <EmptyState
         icon={HardDrive}
         title={t('CephTab.empty.notAvailable.title')}
-        description={t('CephTab.empty.notAvailable.description')}
+        description={t('CephTab.empty.notAvailable.description', { reason: getApiErrorMessage(statusFailure, t('CephTab.empty.notAvailable.title')) })}
       />
     );
   }
@@ -194,6 +228,15 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {!detailLoading && detailError && !statusError && (
+        <ErrorState variant="compact" error={detailFailure} onRetry={() => void refetchDetail()} />
+      )}
+      {unread.length > 0 && (
+        <p role="status" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+          {t('CephTab.status.unreadParts', { parts: unread.map((part) => t(`CephTab.${part}.title`)).join(', ') })}
+        </p>
       )}
 
       {/* ── OSDs Table ────────────────────────────────────────────────── */}
@@ -305,7 +348,7 @@ export function CephTab({ controllerId, nodes }: CephTabProps) {
                     </TableCell>
                     <TableCell className="text-xs">{pool.size || '-'}</TableCell>
                     <TableCell className="text-xs">{pool.pg_num || '-'}</TableCell>
-                    <TableCell className="text-xs">{pool.crush_rule ?? '-'}</TableCell>
+                    <TableCell className="text-xs">{pool.crush_rule_name ?? pool.crush_rule ?? '-'}</TableCell>
                     <TableCell className="text-xs">
                       {pool.bytes_used != null
                         ? `${formatBytes(pool.bytes_used)} (${pool.percent_used != null ? formatDecimal((pool.percent_used * 100), 1) + '%' : '-'})`

@@ -37,7 +37,8 @@ from fastapi import HTTPException
 
 from app.adapters.truenas.adapter import TrueNASAdapter
 from app.adapters.truenas.constants import POOL_LAYOUT_MIN_DISKS
-from app.core.url_secrets import reply_text
+from app.core.device_address import reached_address
+from app.core.url_secrets import exception_text, reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
 
@@ -234,9 +235,9 @@ def _validate_filename(name: str) -> str:
 async def build_truenas_adapter(ctrl: Controller) -> TrueNASAdapter:
     """Build a connected TrueNASAdapter from a controller record.
 
-    The generic ``_get_client`` pool path maps only username/password, never the
-    API key — so storage builds its own adapter, mirroring ``build_proxmox_adapter``.
-    ``Controller.password`` already auto-decrypts the API key from ``config``.
+    Storage builds its own adapter, mirroring ``build_proxmox_adapter``.
+    ``Controller.password`` already auto-decrypts the secret from ``config``, an API key
+    or a login password; the adapter tells which.
     """
     # A page's live read waits briefly for the box's turn, or is answered with
     # its last response (app/services/device_live_read.py).
@@ -244,11 +245,12 @@ async def build_truenas_adapter(ctrl: Controller) -> TrueNASAdapter:
     from app.services.device_live_read import take_device_turn
 
     await take_device_turn(controller_slot_key(ctrl))
+    address = reached_address("truenas", ctrl.host, ctrl.port or 443, None)
     adapter = TrueNASAdapter(
-        host=ctrl.host,
+        host=address.host,
         username=ctrl.username or "",
-        api_key=ctrl.password or "",
-        port=ctrl.port or 443,
+        password=ctrl.password or "",
+        port=address.port,
         verify_ssl=getattr(ctrl, "verify_ssl", True),
     )
     connected = await adapter.connect()
@@ -377,7 +379,7 @@ class GatewayTrueNASStorageService(GatewayServiceBase):
                     )
                 except DurableArtifactError as exc:
                     raise HTTPException(
-                        409, detail=reply_text(f"staged blob unavailable: {exc}")
+                        409, detail=reply_text(f"staged blob unavailable: {exception_text(exc)}")
                     ) from exc
 
                 result = await adapter.upload_file(

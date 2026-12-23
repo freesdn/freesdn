@@ -8,12 +8,15 @@
 import type { AxiosResponse } from 'axios';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import { trimFormText } from '@/lib/utils';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 import PBXDetailPage from '../PBXDetailPage';
+
+// Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
 
 const PBX_ID = '5b6c7d8e-1111-4222-8333-444455556666';
 const oldAdapter = api.defaults.adapter;

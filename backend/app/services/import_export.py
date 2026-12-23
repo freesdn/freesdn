@@ -21,12 +21,13 @@ import json
 import logging
 import re
 import secrets
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import Uuid, column, func, select, table, text
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,8 +37,8 @@ if TYPE_CHECKING:
 from app.core.private_files import read_private, write_private
 from app.core.redaction import redact_secrets
 from app.core.security_utils import MAX_CONFIG_IMPORT_BYTES
-from app.core.url_secrets import reply_text
-from app.models.devices import normalize_device_type
+from app.core.url_secrets import exception_text, reply_text
+from app.models.devices import device_mac, normalize_device_type
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,49 @@ DATA_DIR = Path("/tmp/freesdn_data")
 
 # Maximum rows exported per entity type to prevent OOM on large databases
 EXPORT_ROW_LIMIT = 10_000
+
+# The file of an export limited to some sites starts with this. Until 27.01.0-beta.2 such
+# a file held the whole organization and was named like any other, so a file without it is
+# not shown to a user limited to those sites (``exported_file_is_limited``).
+_LIMITED_FILE_PREFIX = "export_sites_"
+
+#: Foreign keys on one of the tables an import fills. Asked of the database and not of
+#: the models: a disabled plugin's table takes part in a delete too.
+_REFERENCES = text(
+    """
+    SELECT cn.nspname AS schema_name, c.relname AS table_name, a.attname AS column_name
+    FROM pg_constraint k
+    JOIN pg_class c ON c.oid = k.conrelid
+    JOIN pg_namespace cn ON cn.oid = c.relnamespace
+    JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = k.conkey[1]
+    WHERE k.contype = 'f' AND k.conparentid = 0 AND cardinality(k.conkey) = 1
+      AND k.confrelid = to_regclass(:parent)
+    ORDER BY 1, 2, 3
+    """
+)
+
+#: The tables FreeSDN fills by itself, by polling, scoring and logging. Their rows do not
+#: hold an import back: they go with the device, the controller or the site, or lose the
+#: reference to it. A table that is not named here (a plugin's, for one) holds.
+_SYSTEM_ROWS = frozenset(
+    {
+        "core.device_firmware_status",
+        "devices.device_clients",
+        "devices.device_health",
+        "devices.device_lifecycle_log",
+        "devices.device_ports",
+        "devices.discovered_hosts",
+        "devices.topology_edges",
+        "enterprise.health_daily_snapshots",
+        "events.alerts",
+        "events.incidents",
+        "network.client_roaming_events",
+        "network.dot1x_auth_events",
+        "network.link_aggregation_groups",
+        "network.topology_links",
+        "vpn.vpn_events",
+    }
+)
 
 _SLUG_STRIP = re.compile(r"[^a-z0-9-]+")
 
@@ -59,9 +103,46 @@ NO_TARGET_SITE = (
 )
 
 
+#: The import waited for another save of the same sites, and the database ended the wait.
+SITES_BUSY = (
+    "The sites of this file were being changed at the same time, so nothing was imported. "
+    "Try again: import the file once more in a moment."
+)
+
+
+def _why_not_stored(kind: str, row: dict[str, Any], error: Exception) -> str | Exception:
+    """Why a row of the file was not imported, for the job's list of errors. The database's
+    own text is its statement, which is hidden as one that may hold a credential: what is
+    already there, or what the row lacks, is said here, with the row's own value."""
+    from sqlalchemy.exc import DBAPIError
+
+    from app.core.controller_reach import lock_wait_lost
+
+    if not isinstance(error, DBAPIError):
+        return error
+    logger.warning("A %s of an import could not be stored", kind, exc_info=error)
+    if lock_wait_lost(error):
+        return f"Another change held this {kind} at the same time, so it was not stored"
+    code = getattr(error.orig, "sqlstate", None)
+    if code == "23505" and kind == "device":
+        return f"Another device already has the MAC address {row.get('mac_address')}"
+    if code == "23505" and kind == "site":
+        return f"Another site already has the name {row.get('name')}, or one like it"
+    column = getattr(getattr(error.orig, "__cause__", None), "column_name", None)
+    if code == "23502" and column:
+        return f"This {kind} has no {column} in the file"
+    return f"The database could not store this {kind}; check the values of its row"
+
+
 def _site_slug_base(name: str) -> str:
     slug = _SLUG_STRIP.sub("-", name.strip().lower()).strip("-")
     return slug[:80] or "site"
+
+
+def exported_file_is_limited(job: Any) -> bool:
+    """Whether the file of an export that names sites holds only those sites. True while
+    there is no file yet."""
+    return not job.file_path or Path(job.file_path).name.startswith(_LIMITED_FILE_PREFIX)
 
 
 class DataImportExportService:
@@ -142,8 +223,9 @@ class DataImportExportService:
         """
         from app.models.import_export import ExportJob, JobStatus
 
+        # Held until the caller's commit: the sweep of abandoned jobs leaves it alone.
         job = (
-            await session.execute(select(ExportJob).where(ExportJob.id == job_id))
+            await session.execute(select(ExportJob).where(ExportJob.id == job_id).with_for_update())
         ).scalar_one_or_none()
         if not job:
             return {"error": "Job not found"}
@@ -170,7 +252,8 @@ class DataImportExportService:
             content_bytes = content.encode("utf-8")
 
             # Write file
-            filename = f"export_{job.id}_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}"
+            prefix = _LIMITED_FILE_PREFIX if job.site_ids else "export_"
+            filename = f"{prefix}{job.id}_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}"
             ext = "yaml" if job.export_format == "yaml" else "json"
             filepath = DATA_DIR / f"{filename}.{ext}"
             write_private(filepath, content_bytes)
@@ -191,7 +274,7 @@ class DataImportExportService:
 
         except Exception as e:
             job.status = JobStatus.FAILED
-            job.error_message = reply_text(str(e))
+            job.error_message = reply_text(e)
             await session.flush()
             logger.error("Export job %s failed: %s", job_id, e)
             raise
@@ -226,9 +309,18 @@ class DataImportExportService:
         # data breach). org_id is always set by the endpoint (_org_id(user)
         # raises if absent), so unconditional scoping is correct.
         org_id = job.organization_id
-        org_sites_subq = select(Site.id).where(Site.organization_id == org_id).scalar_subquery()
+        # An export limited to some sites holds those sites' records only: it is shown to
+        # a user granted these sites and no other (``_export_visible_to``). Deleted rows
+        # stay out: an import made them live again.
+        only_sites = [UUID(str(s)) for s in job.site_ids or [] if s]
+        in_scope = [Site.organization_id == org_id, Site.deleted_at.is_(None)]
+        if job.site_ids:
+            in_scope.append(Site.id.in_(only_sites))
+        org_sites_subq = select(Site.id).where(*in_scope).scalar_subquery()
         org_devices_subq = (
-            select(Device.id).where(Device.site_id.in_(org_sites_subq)).scalar_subquery()
+            select(Device.id)
+            .where(Device.site_id.in_(org_sites_subq), Device.deleted_at.is_(None))
+            .scalar_subquery()
         )
 
         # --- Organizations ---
@@ -257,10 +349,7 @@ class DataImportExportService:
 
         # --- Sites ---
         if scope in ("full", "sites", "custom") and (scope != "custom" or "sites" in entity_types):
-            stmt = select(Site).where(Site.organization_id == org_id)
-            if job.site_ids:
-                stmt = stmt.where(Site.id.in_([UUID(s) for s in job.site_ids if s]))
-            stmt = stmt.limit(EXPORT_ROW_LIMIT)
+            stmt = select(Site).where(*in_scope).limit(EXPORT_ROW_LIMIT)
             sites = (await session.execute(stmt)).scalars().all()
             data["entities"]["sites"] = [
                 {
@@ -282,7 +371,10 @@ class DataImportExportService:
                 (
                     await session.execute(
                         select(Controller)
-                        .where(Controller.site_id.in_(org_sites_subq))
+                        .where(
+                            Controller.site_id.in_(org_sites_subq),
+                            Controller.deleted_at.is_(None),
+                        )
                         .limit(EXPORT_ROW_LIMIT)
                     )
                 )
@@ -311,7 +403,7 @@ class DataImportExportService:
                 (
                     await session.execute(
                         select(Device)
-                        .where(Device.site_id.in_(org_sites_subq))
+                        .where(Device.site_id.in_(org_sites_subq), Device.deleted_at.is_(None))
                         .limit(EXPORT_ROW_LIMIT)
                     )
                 )
@@ -338,6 +430,12 @@ class DataImportExportService:
                 for d in devices
             ]
             total += len(data["entities"]["devices"])
+            if job.site_ids:
+                left_behind = await DataImportExportService._controllers_of_other_sites(
+                    session, job, in_scope[0], [d.controller_id for d in devices], only_sites
+                )
+                if left_behind:
+                    data["warnings"] = left_behind
 
             # Ports
             ports = (
@@ -368,14 +466,19 @@ class DataImportExportService:
 
         # --- Users (sanitized, no passwords) ---
         if scope in ("full", "users", "custom") and (scope != "custom" or "users" in entity_types):
-            users = (
-                (
-                    await session.execute(
-                        select(User)
-                        .where(User.organization_id == org_id, User.deleted_at.is_(None))
-                        .limit(EXPORT_ROW_LIMIT)
+            from app.models.core import UserSiteAccess
+
+            org_users = [User.organization_id == org_id, User.deleted_at.is_(None)]
+            if job.site_ids:
+                # The accounts granted one of these sites; the others belong to the
+                # organization, not to a site.
+                org_users.append(
+                    User.id.in_(
+                        select(UserSiteAccess.user_id).where(UserSiteAccess.site_id.in_(only_sites))
                     )
                 )
+            users = (
+                (await session.execute(select(User).where(*org_users).limit(EXPORT_ROW_LIMIT)))
                 .scalars()
                 .all()
             )
@@ -400,12 +503,13 @@ class DataImportExportService:
         ):
             from app.models.agents import RemoteAgent
 
+            org_agents = [RemoteAgent.organization_id == org_id, RemoteAgent.deleted_at.is_(None)]
+            if job.site_ids:
+                org_agents.append(RemoteAgent.site_id.in_(only_sites))
             agents = (
                 (
                     await session.execute(
-                        select(RemoteAgent)
-                        .where(RemoteAgent.organization_id == org_id)
-                        .limit(EXPORT_ROW_LIMIT)
+                        select(RemoteAgent).where(*org_agents).limit(EXPORT_ROW_LIMIT)
                     )
                 )
                 .scalars()
@@ -429,8 +533,11 @@ class DataImportExportService:
         if scope in ("full", "vpn", "custom") and (scope != "custom" or "vpn" in entity_types):
             from app.models.vpn import VPNConnectionRecord
 
+            # A VPN connection belongs to the organization, not to a site.
             vpns = (
-                (
+                []
+                if job.site_ids
+                else (
                     await session.execute(
                         select(VPNConnectionRecord)
                         .where(VPNConnectionRecord.organization_id == org_id)
@@ -455,6 +562,47 @@ class DataImportExportService:
 
         data["total_entities"] = total
         return data
+
+    @staticmethod
+    async def _controllers_of_other_sites(
+        session: AsyncSession,
+        job: ExportJob,
+        own_site: Any,
+        used: list[UUID | None],
+        only_sites: list[UUID],
+    ) -> list[str]:
+        """A warning for each controller that manages exported devices but belongs to a
+        site the export leaves out: an import adds these devices without a controller.
+        Its record stays out, because the file is shown to a user of these sites, and its
+        name when whoever asked for the export may not see its site."""
+        from app.core.site_access import resolve_actor_site_grants
+        from app.models.core import Controller, Site
+
+        seen: set[UUID] | None = set()
+        if job.created_by is not None:
+            with suppress(PermissionError):
+                seen = await resolve_actor_site_grants(session, job.created_by)
+        rows = await session.execute(
+            select(Controller.id, Controller.name, Controller.site_id)
+            .join(Site, Controller.site_id == Site.id)
+            .where(
+                Controller.id.in_({c for c in used if c is not None}),
+                Controller.site_id.not_in(only_sites),
+                Controller.deleted_at.is_(None),
+                own_site,
+            )
+            .order_by(Controller.name)
+        )
+        return [
+            (
+                f'Controller "{row.name}"'
+                if seen is None or row.site_id in seen
+                else "A controller of another site"
+            )
+            + f" manages {used.count(row.id)} of these devices but belongs "
+            "to a site that is not part of this export: an import adds them without a controller"
+            for row in rows
+        ]
 
     # =========================================================================
     # Import Jobs
@@ -569,6 +717,10 @@ class DataImportExportService:
 
         if "format_version" not in data:
             warnings.append("No format_version found; assuming v2.0")
+        # What the export said about itself (``_controllers_of_other_sites``).
+        told = data.get("warnings")
+        if isinstance(told, list):
+            warnings += [str(w)[:500] for w in told[:20]]
         if "entities" not in data:
             errors.append("Missing 'entities' key")
             return {"valid": False, "errors": errors, "warnings": warnings}
@@ -716,8 +868,9 @@ class DataImportExportService:
         """
         from app.models.import_export import ImportJob, JobStatus
 
+        # Held until the caller's commit: the sweep of abandoned jobs leaves it alone.
         job = (
-            await session.execute(select(ImportJob).where(ImportJob.id == job_id))
+            await session.execute(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
         ).scalar_one_or_none()
         if not job:
             return {"error": "Job not found"}
@@ -816,7 +969,7 @@ class DataImportExportService:
 
         except Exception as e:
             job.status = JobStatus.FAILED
-            job.error_message = reply_text(str(e))
+            job.error_message = reply_text(e)
             job.rollback_data = rollback_data
             await session.flush()
             logger.error("Import job %s failed: %s", job_id, e)
@@ -830,8 +983,11 @@ class DataImportExportService:
         organization_id: UUID | None = None,
     ) -> dict[str, Any]:
         """Import FreeSDN native format."""
+        from sqlalchemy.exc import DBAPIError
+
         from app.models.core import Controller, Site
         from app.models.devices import Device
+        from app.services.site_contents import hold_live_sites
 
         entities = data.get("entities", {})
         imported = 0
@@ -863,6 +1019,24 @@ class DataImportExportService:
             ).all()
             if row.deleted_at is None
         ]
+        # The sites of the file that are here already are held until the import is saved,
+        # all before the first row (``hold_live_sites``). One that was being deleted is gone
+        # by now and is imported as a new one, as after the delete.
+        named: set[UUID] = set()
+        for site_data in entities.get("sites", []):
+            try:
+                named.add(UUID(str(site_data.get("id"))))
+            except ValueError:
+                continue  # without an id: a new site
+        named &= {row.id for row in org_sites}
+        try:
+            async with session.begin_nested():
+                held = await hold_live_sites(session, named, changes=conflict_resolution != "skip")
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) not in ("55P03", "40P01"):
+                raise
+            raise RuntimeError(SITES_BUSY) from exc
+        org_sites = [row for row in org_sites if row.id in held or row.id not in named]
         org_site_ids = {row.id for row in org_sites}
         taken_slugs = {row.slug for row in org_sites}
 
@@ -929,7 +1103,11 @@ class DataImportExportService:
             except Exception as e:
                 failed += 1
                 errors.append(
-                    {"entity": "site", "name": site_data.get("name"), "error": reply_text(str(e))}
+                    {
+                        "entity": "site",
+                        "name": site_data.get("name"),
+                        "error": reply_text(_why_not_stored("site", site_data, e)),
+                    }
                 )
 
         # Import controllers
@@ -960,13 +1138,14 @@ class DataImportExportService:
                 # row's error.
                 from app.services.same_box import refuse_another_spelling
 
-                await refuse_another_spelling(
-                    session, ctrl_data.get("host"), org_id=organization_id
-                )
+                host = ctrl_data.get("host")
+                if isinstance(host, str):
+                    host = host.strip()
+                await refuse_another_spelling(session, host, org_id=organization_id)
                 ctrl = Controller(
                     name=ctrl_data["name"],
                     controller_type=ctrl_data.get("controller_type", "generic"),
-                    host=ctrl_data.get("host"),
+                    host=host,
                     port=ctrl_data.get("port"),
                     site_id=new_site_id,
                 )
@@ -983,7 +1162,7 @@ class DataImportExportService:
                     {
                         "entity": "controller",
                         "name": ctrl_data.get("name"),
-                        "error": reply_text(str(e)),
+                        "error": reply_text(_why_not_stored("controller", ctrl_data, e)),
                     }
                 )
 
@@ -1017,7 +1196,7 @@ class DataImportExportService:
                 device = Device(
                     name=dev_data["name"],
                     device_type=normalize_device_type(dev_data.get("device_type")),
-                    mac_address=dev_data.get("mac_address"),
+                    mac_address=device_mac(dev_data.get("mac_address")),
                     ip_address=dev_data.get("ip_address"),
                     model=dev_data.get("model"),
                     site_id=new_site_id,
@@ -1031,7 +1210,11 @@ class DataImportExportService:
             except Exception as e:
                 failed += 1
                 errors.append(
-                    {"entity": "device", "name": dev_data.get("name"), "error": reply_text(str(e))}
+                    {
+                        "entity": "device",
+                        "name": dev_data.get("name"),
+                        "error": reply_text(_why_not_stored("device", dev_data, e)),
+                    }
                 )
 
         return {
@@ -1054,7 +1237,9 @@ class DataImportExportService:
         raw_id: Any,
         site_ids: set[UUID],
     ) -> UUID | None:
-        """The id of a controller or device that already exists on one of these sites."""
+        """The id of a live controller or device that already exists on one of these sites.
+        A deleted one does not count: the row was skipped as existing, and a new device
+        was linked to the deleted controller."""
         if raw_id is None or not site_ids:
             return None
         try:
@@ -1063,7 +1248,11 @@ class DataImportExportService:
             return None
         return (
             await session.execute(
-                select(model.id).where(model.id == wanted, model.site_id.in_(site_ids))
+                select(model.id).where(
+                    model.id == wanted,
+                    model.site_id.in_(site_ids),
+                    model.deleted_at.is_(None),
+                )
             )
         ).scalar_one_or_none()
 
@@ -1102,7 +1291,7 @@ class DataImportExportService:
             except Exception as e:
                 failed += 1
                 errors.append(
-                    {"entity": "device", "name": item.get("name"), "error": reply_text(str(e))}
+                    {"entity": "device", "name": item.get("name"), "error": reply_text(e)}
                 )
 
         return {
@@ -1149,7 +1338,7 @@ class DataImportExportService:
             except Exception as e:
                 failed += 1
                 errors.append(
-                    {"entity": "device", "name": item.get("name"), "error": reply_text(str(e))}
+                    {"entity": "device", "name": item.get("name"), "error": reply_text(e)}
                 )
 
         return {
@@ -1197,9 +1386,7 @@ class DataImportExportService:
                 imported += 1
             except Exception as e:
                 failed += 1
-                errors.append(
-                    {"entity": "device", "name": row.get("name"), "error": reply_text(str(e))}
-                )
+                errors.append({"entity": "device", "name": row.get("name"), "error": reply_text(e)})
 
         return {
             "imported": imported,
@@ -1219,11 +1406,19 @@ class DataImportExportService:
         session: AsyncSession,
         job_id: UUID,
     ) -> dict[str, Any]:
-        """Rollback a completed import by deleting created entities."""
+        """Rollback a completed import by deleting created entities.
+
+        Refused (``conflict``) when one of them now holds a row the import did not make:
+        the delete reaches everything below a site, a controller or a device, and it is
+        not a soft delete, so it removed devices added to an imported site since. What
+        FreeSDN writes by itself (``_SYSTEM_ROWS``) holds nothing: the first firmware
+        check or health score ended every rollback of an import with devices.
+        """
         from sqlalchemy import delete
 
         from app.models.core import Controller, Site
         from app.models.devices import Device
+        from app.models.enterprise import HealthDailySnapshot
         from app.models.import_export import ImportJob, JobStatus
 
         job = (
@@ -1238,10 +1433,22 @@ class DataImportExportService:
         if job.status not in (JobStatus.COMPLETED, JobStatus.FAILED):
             return {"error": "Job must be completed or failed to rollback"}
 
+        rollback = job.rollback_data or {}
+        models = {"sites": Site, "controllers": Controller, "devices": Device}
+        created = {kind: [UUID(str(i)) for i in rollback.get(kind, [])] for kind in models}
+        held = await DataImportExportService._held_by_others(session, models, created)
+        if held:
+            return {
+                "conflict": (
+                    "Nothing was deleted: rows that are not from this import now belong to "
+                    f"what it created. {'; '.join(held)}. Remove or move them first, or "
+                    "delete the imported sites, controllers or devices themselves."
+                )
+            }
+
         job.status = JobStatus.ROLLING_BACK
         await session.flush()
 
-        rollback = job.rollback_data or {}
         deleted = {}
 
         try:
@@ -1251,6 +1458,11 @@ class DataImportExportService:
                 "controllers": Controller,
                 "sites": Site,
             }
+            # The one reference to a site that neither cascades nor is cleared: the
+            # nightly health figures refused the delete.
+            await session.execute(
+                delete(HealthDailySnapshot).where(HealthDailySnapshot.site_id.in_(created["sites"]))
+            )
             for entity_type in ["devices", "controllers", "sites"]:
                 ids = rollback.get(entity_type, [])
                 if ids and entity_type in model_map:
@@ -1270,9 +1482,59 @@ class DataImportExportService:
 
         except Exception as e:
             job.status = JobStatus.FAILED
-            job.error_message = reply_text(f"Rollback failed: {str(e)}")
+            job.error_message = reply_text(f"Rollback failed: {exception_text(e)}")
             await session.flush()
             raise
+
+    @staticmethod
+    async def _held_by_others(
+        session: AsyncSession,
+        models: dict[str, Any],
+        created: dict[str, list[UUID]],
+    ) -> list[str]:
+        """What the import's sites, controllers and devices hold that it did not create,
+        as ``site "Branch": 2 devices, 1 vlans``, without what FreeSDN writes by itself
+        (``_SYSTEM_ROWS``). The created rows stay locked until the
+        transaction ends, so nothing is added to them between this and the delete."""
+        ours = {models[kind].__table__.fullname: ids for kind, ids in created.items()}
+        held: list[str] = []
+        for kind, model in models.items():
+            ids = created[kind]
+            if not ids:
+                continue
+            names = {
+                row.id: row.name
+                for row in await session.execute(
+                    select(model.id, model.name).where(model.id.in_(ids)).with_for_update()
+                )
+            }
+            found: dict[UUID, dict[str, int]] = {}
+            references = await session.execute(
+                _REFERENCES, {"parent": models[kind].__table__.fullname}
+            )
+            for schema_name, table_name, column_name in references.all():
+                if f"{schema_name}.{table_name}" in _SYSTEM_ROWS:
+                    continue
+                child = table(
+                    table_name,
+                    column(column_name, Uuid),
+                    column("id", Uuid),
+                    schema=schema_name,
+                )
+                parent = child.c[column_name]
+                stmt = select(parent, func.count()).where(parent.in_(ids)).group_by(parent)
+                own = ours.get(f"{schema_name}.{table_name}")
+                if own:
+                    stmt = stmt.where(child.c.id.not_in(own))
+                for parent_id, count in (await session.execute(stmt)).all():
+                    counts = found.setdefault(parent_id, {})
+                    counts[table_name] = max(count, counts.get(table_name, 0))
+            for parent_id, counts in found.items():
+                rows = ", ".join(f"{n} {name}" for name, n in sorted(counts.items()))
+                held.append(f'{kind[:-1]} "{names.get(parent_id, parent_id)}": {rows}')
+        if len(held) > 10:
+            held = [*held[:10], f"and {len(held) - 10} more"]
+        return held
 
     # =========================================================================
     # Job Summary

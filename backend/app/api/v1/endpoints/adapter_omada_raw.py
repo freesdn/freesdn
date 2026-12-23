@@ -209,30 +209,26 @@ async def raw_call(
 
     # Audit-log every raw call. The escape hatch
     # bypasses the staging table, so the audit log is the only record
-    # of what was called. Log BEFORE the controller fetch so the
-    # access intent is recorded even if the call fails.
-    from app.services.audit import AuditAction, AuditService, ResourceType
+    # of what was called. Committed BEFORE the controller fetch so the
+    # access intent is recorded even if the call fails, and a call that
+    # cannot be recorded is refused (E654).
+    from app.services.audit import AuditAction, ResourceType, record_before_handing_out
 
-    audit = AuditService(db=session)
-    try:
-        await audit.log(
-            action=AuditAction.READ,
-            resource_type=ResourceType.CONTROLLER,
-            resource_id=controller_id,
-            organization_id=user.organization_id,
-            actor_id=user.id,
-            extra_metadata={
-                "method": method_upper,
-                "path": canonical_path,
-                "requested_path": body.path,
-                "source": "gateway-raw",
-            },
-        )
-    except Exception as exc:
-        raise HTTPException(
-            503,
-            detail="audit log unavailable; refusing raw call",
-        ) from exc
+    await record_before_handing_out(
+        session,
+        refusal="audit log unavailable; refusing raw call",
+        action=AuditAction.READ,
+        resource_type=ResourceType.CONTROLLER,
+        resource_id=controller_id,
+        organization_id=user.organization_id,
+        actor_id=user.id,
+        extra_metadata={
+            "method": method_upper,
+            "path": canonical_path,
+            "requested_path": body.path,
+            "source": "gateway-raw",
+        },
+    )
 
     svc = _RawService(session)
     ctrl = await svc._get_controller(controller_id, user.organization_id)
@@ -247,7 +243,7 @@ async def raw_call(
         )
     except ValueError as exc:
         # Bad method (or other client-side rejection)
-        raise HTTPException(400, detail=reply_text(str(exc))) from exc
+        raise HTTPException(400, detail=reply_text(exc)) from exc
     except Exception as exc:
         import logging
 

@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "freesdn-backend"
-version = "27.01.0-beta.2"
+version = "27.01.0-beta.3"
 description = "FreeSDN - Unified Network Management Platform"
 license = "AGPL-3.0-only"
 authors = ["PyPV - Python Platform Ventures <contact@freesdn.org>"]
@@ -129,6 +129,9 @@ requests = ">=2.34.2"
 urllib3 = ">=2.8.0"
 # lxml: pulled by onvif-zeep / defusedxml, CVE-2026-41066
 lxml = ">=6.1.3"
+# zeep: pulled by onvif-zeep. 5.0.0 (2026-12-11) fixes CVE-2026-150361, a bypass of its check of signed
+# SOAP messages, which FreeSDN does not use (cameras log in with a user name token).
+zeep = ">=5.0.0"
 # python-dotenv: pulled by pydantic-settings, CVE-2026-28684
 python-dotenv = ">=1.2.3"
 # mako: pulled by alembic; includes GHSA-5639-2j2p-m4mx fix

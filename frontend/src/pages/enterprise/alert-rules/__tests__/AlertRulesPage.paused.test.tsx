@@ -72,6 +72,24 @@ describe('a paused alert rule', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   });
 
+  it('says to change the rule when the rule itself is why, not its author', async () => {
+    const why = 'no event of the type "device.offline" is recorded, so it can never fire';
+    open({
+      ...stored, rule_type: 'pattern', conditions: { event_type: 'device.offline', count: 3, window_seconds: 300 },
+      paused_reason: why, paused_reason_code: null, paused_site_name: null,
+    });
+    const banner = await screen.findByRole('status');
+    expect(banner).toHaveTextContent(`Paused: ${why}.`);
+    expect(banner).toHaveTextContent('Change what it counts and save it to run it again.');
+    // The events a rule can count are offered at the field, and named under it.
+    const field = screen.getByRole('combobox', { name: 'Event type' });
+    expect(field).toHaveValue('device.offline');
+    expect([...document.querySelectorAll('#countable-events option')].map((o) => o.getAttribute('value'))).toEqual([
+      'device.status.changed', 'camera.alert.face', 'camera.alert.intrusion', 'camera.alert.line_cross', 'camera.alert.tamper',
+    ]);
+    expect(field).toHaveAccessibleDescription(/records only these events.*camera\.alert\.line_cross/);
+  });
+
   it('shows no banner while the rule runs', async () => {
     open(stored);
     await screen.findByRole('button', { name: 'Update rule' });

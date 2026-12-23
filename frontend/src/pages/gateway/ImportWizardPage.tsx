@@ -34,10 +34,11 @@ import {
   XCircle,
   Loader2,
   AlertTriangle,
-
+  Info,
   Brain,
   Cpu,
 } from 'lucide-react';
+import { useMayWrite, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -56,6 +57,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ErrorState, FailedRead } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -66,7 +68,7 @@ import {
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/layout';
-import { vendorLabel } from '@/components/ui/type-badge';
+import { typeLabel, vendorLabel } from '@/components/ui/type-badge';
 import {
   gatewayOrchApi,
   sitePickerQuery,
@@ -90,7 +92,9 @@ const WIZARD_STEPS = [
 ] as const;
 
 type RoleAssignment = Record<string, 'brain' | 'limb'>;
-type ReconcileDecision = Record<string, 'import' | 'adopt_brain' | 'adopt_limb' | 'keep_both' | 'ignore'>;
+/** The API also takes adopt_brain (the same as import), keep_both (skipped without a word) and adopt_limb (always
+ *  answered "Not applied"); only the two that do what they say are offered. */
+type ReconcileDecision = Record<string, 'import' | 'ignore'>;
 
 interface DiscoveredDevice {
   name: string;
@@ -101,12 +105,37 @@ interface DiscoveredDevice {
   detected_version: string | null;
 }
 
+/** A row of `conflicts` (import_service.py): a device the scan could not read, a VLAN with DHCP on two sides, or a
+ *  VLAN tag the brain has twice (`duplicate_tag`, E528). */
+interface ScanConflict {
+  type: string;
+  device_id?: string;
+  error?: string;
+  vlan_tag?: number;
+  limb?: string;
+  message?: string;
+}
+
+/** The roles as the session keeps them: `{assignments: [{gateway_id, role}]}`, empty before the roles step. */
+function savedRoles(session: ImportSessionResponse): RoleAssignment {
+  const rows = session.role_assignments.assignments;
+  const roles: RoleAssignment = {};
+  for (const row of Array.isArray(rows) ? (rows as Array<{ gateway_id?: string; role?: string }>) : []) {
+    if (row.gateway_id && (row.role === 'brain' || row.role === 'limb')) roles[row.gateway_id] = row.role;
+  }
+  return roles;
+}
+
 // =============================================================================
 // Page
 // =============================================================================
 
 export default function ImportWizardPage() {
   const { t } = useTranslation('gateway');
+  // The server's own rule for every step of the wizard (modules/gateway/api/import_api.py).
+  const mayWrite = useMayWrite('gateway.import');
+  // Step 4 takes this one as well as soon as one VLAN is imported: it is written to the site's other gateways.
+  const mayDistribute = useMayWrite('gateway.distribute');
   const { toast } = useToast();
   const { sessionId } = useParams<{ sessionId?: string }>();
   const navigate = useNavigate();
@@ -126,13 +155,14 @@ export default function ImportWizardPage() {
   // ── Sites ────────────────────────────────────────────────────────────
   // The shared site-list query: one key, one fetch, one page size (the bare ['sites'] key was
   // fetched at 20 here and at 100 on the VPN page, so the first page to load decided for all).
-  const { data: sitesData } = useQuery(sitePickerQuery);
-  const sites: Site[] = sitesData?.items ?? [];
+  const sitesQuery = useQuery(sitePickerQuery);
+  const sites = useWritableSites<Site>(sitesQuery.data?.items ?? []);
 
   // ── Session ──────────────────────────────────────────────────────────
   const {
     data: sessionRes,
     isLoading: sessionLoading,
+    error: sessionLoadError,
     refetch: refetchSession,
   } = useQuery({
     queryKey: ['gateway', 'import', sessionId],
@@ -157,7 +187,8 @@ export default function ImportWizardPage() {
   useEffect(() => {
     if (session && currentStep >= 2 && Object.keys(roles).length === 0) {
       const discovered = session.discovered_devices as Record<string, DiscoveredDevice>;
-      if (Object.keys(discovered).length > 0 && Object.keys(session.role_assignments).length === 0) {
+      const saved = savedRoles(session);
+      if (Object.keys(discovered).length > 0 && Object.keys(saved).length === 0) {
         // Default first device to brain, rest to limb
         const ids = Object.keys(discovered);
         const defaults: RoleAssignment = {};
@@ -165,14 +196,9 @@ export default function ImportWizardPage() {
           defaults[id] = idx === 0 ? 'brain' : 'limb';
         });
         setRoles(defaults);
-      } else if (Object.keys(session.role_assignments).length > 0) {
+      } else if (Object.keys(saved).length > 0) {
         // Session already has roles - show as-is
-        const existing = session.role_assignments as Record<string, string>;
-        const r: RoleAssignment = {};
-        for (const [k, v] of Object.entries(existing)) {
-          r[k] = v as 'brain' | 'limb';
-        }
-        setRoles(r);
+        setRoles(saved);
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- roles excluded to avoid re-initialization fighting with user input
@@ -231,6 +257,9 @@ export default function ImportWizardPage() {
     onSuccess: () => {
       setShowCancelDialog(false);
       navigate('/firewall/orchestration');
+    },
+    onError: (err) => {
+      toast({ title: t('common:Toast.errorTitle'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
   });
 
@@ -342,11 +371,12 @@ export default function ImportWizardPage() {
                 ))}
               </SelectContent>
             </Select>
+            <FailedRead read={sitesQuery} />
           </div>
 
           <Button
             className="w-full"
-            disabled={!selectedSiteId || startMutation.isPending}
+            disabled={!mayWrite || !selectedSiteId || startMutation.isPending}
             onClick={handleStart}
           >
             {startMutation.isPending ? (
@@ -364,7 +394,7 @@ export default function ImportWizardPage() {
 
           {startMutation.isError && (
             <p className="text-sm text-destructive text-center">
-              {t('ImportWizardPage.siteSelection.startError')}
+              {getApiErrorMessage(startMutation.error, t('ImportWizardPage.siteSelection.startError'))}
             </p>
           )}
         </CardContent>
@@ -398,7 +428,7 @@ export default function ImportWizardPage() {
       );
     }
 
-    const hasBrain = Object.values(roles).some((r) => r === 'brain');
+    const brainCount = Object.values(roles).filter((r) => r === 'brain').length;
 
     return (
       <div className="space-y-4">
@@ -422,15 +452,15 @@ export default function ImportWizardPage() {
                 <div
                   key={gwId}
                   className={cn(
-                    'flex items-center justify-between p-4 rounded-lg border transition-colors',
+                    'flex flex-wrap items-center justify-between gap-3 p-4 rounded-lg border transition-colors',
                     role === 'brain'
                       ? 'border-purple-500/40 bg-purple-500/5'
                       : 'border-border',
                   )}
                 >
-                  <div className="flex items-center gap-4">
+                  <div className="flex min-w-0 items-center gap-4">
                     <div className={cn(
-                      'w-10 h-10 rounded-full flex items-center justify-center',
+                      'w-10 h-10 shrink-0 rounded-full flex items-center justify-center',
                       role === 'brain' ? 'bg-purple-500/20' : 'bg-muted',
                     )}>
                       {role === 'brain' ? (
@@ -439,9 +469,9 @@ export default function ImportWizardPage() {
                         <Cpu className="h-5 w-5 text-muted-foreground" />
                       )}
                     </div>
-                    <div>
-                      <p className="font-medium">{dev.name}</p>
-                      <p className="text-xs text-muted-foreground">
+                    <div className="min-w-0">
+                      <p className="font-medium break-words">{dev.name}</p>
+                      <p className="text-xs text-muted-foreground break-words">
                         {[vendorLabel(dev.vendor), dev.host, dev.detected_version].filter(Boolean).join(' · ')}
                       </p>
                       <div className="flex items-center gap-2 mt-1">
@@ -472,20 +502,20 @@ export default function ImportWizardPage() {
           </CardContent>
         </Card>
 
-        {!hasBrain && (
-          <div className="flex items-center gap-2 text-sm text-warning">
-            <AlertTriangle className="h-4 w-4" />
-            {t('ImportWizardPage.assignRoles.brainRequired')}
+        {brainCount !== 1 && (
+          <div role="alert" className="flex items-center gap-2 text-sm text-warning">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {brainCount === 0 ? t('ImportWizardPage.assignRoles.brainRequired') : t('ImportWizardPage.assignRoles.oneBrain')}
           </div>
         )}
 
         <div className="flex justify-end gap-3">
-          <Button variant="outline" onClick={() => setShowCancelDialog(true)}>
+          <Button disabled={!mayWrite} variant="outline" onClick={() => setShowCancelDialog(true)}>
             {t('ImportWizardPage.actions.cancel')}
           </Button>
           <Button
             onClick={handleSubmitRoles}
-            disabled={!hasBrain || isProcessing || advanceMutation.isPending}
+            disabled={!mayWrite || brainCount !== 1 || isProcessing || advanceMutation.isPending}
           >
             {isProcessing || advanceMutation.isPending ? (
               <>
@@ -530,11 +560,32 @@ export default function ImportWizardPage() {
     if (!session) return null;
 
     const scan = (session.scan_results ?? {}) as Record<string, unknown>;
-    const conflicts = (session.conflicts ?? []) as Array<{
-      type: string;
-      vlan_tag: number;
-      message: string;
-    }>;
+    const conflicts = (session.conflicts ?? []) as unknown as ScanConflict[];
+    const discovered = session.discovered_devices as Record<string, DiscoveredDevice>;
+    const deviceName = (id?: string) => (id && discovered[id]?.name) || t('ImportWizardPage.reconcile.unknownDevice');
+    const brainId = Object.entries(savedRoles(session)).find(([, role]) => role === 'brain')?.[0];
+    // The scan reads the brain's interfaces, VLANs and DHCP leases one by one; only a failed VLAN read (or a scan that
+    // failed as a whole) leaves its VLANs unknown.
+    const brainVlansUnread = conflicts.some((c) => c.type === 'scan_error' && c.device_id === brainId
+      && !/^(Interfaces|DHCP leases)\b/.test(c.error ?? ''));
+    /** What a conflict row says: its heading and the detail under it. */
+    const describe = (c: ScanConflict): [string, string] => {
+      if (c.type === 'scan_error') return [t('ImportWizardPage.reconcile.scanError', { device: deviceName(c.device_id) }), c.error ?? ''];
+      if (c.type === 'double_dhcp') {
+        return [
+          t('ImportWizardPage.reconcile.doubleDhcp', { tag: c.vlan_tag }),
+          t('ImportWizardPage.reconcile.doubleDhcpDetail', { device: deviceName(c.limb) }),
+        ];
+      }
+      if (c.type === 'duplicate_tag') {
+        // The server's sentence starts with this heading, then names the one it takes and the one it leaves.
+        return [
+          t('ImportWizardPage.reconcile.duplicateTag', { tag: c.vlan_tag }),
+          (c.message ?? '').replace(/^VLAN \d+ is on the brain more than once: /, ''),
+        ];
+      }
+      return [typeLabel(c.type), c.message ?? c.error ?? ''];
+    };
 
     // Extract discovered VLANs from scan_results
     const brainVlans = (scan.brain_vlans ?? []) as Array<{
@@ -543,6 +594,7 @@ export default function ImportWizardPage() {
       subnet: string;
       gateway_ip: string;
     }>;
+    const needsDistribute = brainVlans.some((vlan) => (decisions[`vlan:${vlan.tag}`] ?? 'import') === 'import');
 
     return (
       <div className="space-y-4">
@@ -560,20 +612,21 @@ export default function ImportWizardPage() {
             </CardHeader>
             <CardContent>
               <div className="space-y-3">
-                {conflicts.map((c, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-start gap-3 p-3 rounded-lg bg-warning/5 border border-warning/20"
-                  >
-                    <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
-                    <div>
-                      <p className="text-sm font-medium">
-                        {t('ImportWizardPage.reconcile.conflictItem', { type: c.type, tag: c.vlan_tag })}
-                      </p>
-                      <p className="text-xs text-muted-foreground">{c.message}</p>
+                {conflicts.map((c, idx) => {
+                  const [heading, detail] = describe(c);
+                  return (
+                    <div
+                      key={idx}
+                      className="flex items-start gap-3 p-3 rounded-lg bg-warning/5 border border-warning/20"
+                    >
+                      <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
+                      <div>
+                        <p className="text-sm font-medium">{heading}</p>
+                        {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </CardContent>
           </Card>
@@ -589,9 +642,16 @@ export default function ImportWizardPage() {
           </CardHeader>
           <CardContent>
             <div className="space-y-3">
+              {needsDistribute && !mayDistribute && (
+                <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+                  {t('ImportWizardPage.reconcile.needsDistribute')}
+                </p>
+              )}
               {brainVlans.length === 0 && (
                 <p className="text-sm text-muted-foreground text-center py-4">
-                  {t('ImportWizardPage.reconcile.noVlans')}
+                  {brainVlansUnread
+                    ? t('ImportWizardPage.reconcile.brainUnread', { device: deviceName(brainId) })
+                    : t('ImportWizardPage.reconcile.noVlans')}
                 </p>
               )}
               {brainVlans.map((vlan) => {
@@ -603,18 +663,18 @@ export default function ImportWizardPage() {
                   <div
                     key={vlan.tag}
                     className={cn(
-                      'flex items-center justify-between p-3 rounded-lg border',
+                      'flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border',
                       hasConflict ? 'border-warning/30 bg-warning/5' : 'border-border',
                     )}
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="w-12 h-8 rounded bg-muted flex items-center justify-center font-mono text-sm font-bold">
+                    <div className="flex min-w-0 flex-wrap items-center gap-3">
+                      <div className="w-12 h-8 shrink-0 rounded bg-muted flex items-center justify-center font-mono text-sm font-bold">
                         {vlan.tag}
                       </div>
                       <div>
                         <p className="text-sm font-medium">{vlan.description || t('ImportWizardPage.reconcile.vlanLabel', { tag: vlan.tag })}</p>
                         <p className="text-xs text-muted-foreground font-mono">
-                          {vlan.subnet} → {vlan.gateway_ip}
+                          {[vlan.subnet, vlan.gateway_ip].filter(Boolean).join(' → ') || t('ImportWizardPage.reconcile.noAddress')}
                         </p>
                       </div>
                       {hasConflict && (
@@ -633,9 +693,6 @@ export default function ImportWizardPage() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="import">{t('ImportWizardPage.reconcile.decisionImport')}</SelectItem>
-                        <SelectItem value="adopt_brain">{t('ImportWizardPage.reconcile.decisionAdoptBrain')}</SelectItem>
-                        <SelectItem value="adopt_limb">{t('ImportWizardPage.reconcile.decisionAdoptLimb')}</SelectItem>
-                        <SelectItem value="keep_both">{t('ImportWizardPage.reconcile.decisionKeepBoth')}</SelectItem>
                         <SelectItem value="ignore">{t('ImportWizardPage.reconcile.decisionIgnore')}</SelectItem>
                       </SelectContent>
                     </Select>
@@ -647,12 +704,12 @@ export default function ImportWizardPage() {
         </Card>
 
         <div className="flex justify-end gap-3">
-          <Button variant="outline" onClick={() => setShowCancelDialog(true)}>
+          <Button disabled={!mayWrite} variant="outline" onClick={() => setShowCancelDialog(true)}>
             {t('ImportWizardPage.actions.cancel')}
           </Button>
           <Button
             onClick={handleSubmitReconciliation}
-            disabled={isProcessing || advanceMutation.isPending}
+            disabled={!mayWrite || (needsDistribute && !mayDistribute) || isProcessing || advanceMutation.isPending}
           >
             {isProcessing || advanceMutation.isPending ? (
               <>
@@ -699,10 +756,16 @@ export default function ImportWizardPage() {
     const report = session.verification_report as {
       status?: string;
       timestamp?: string;
-      mismatches?: Array<{ vlan_tag: number; issue: string }>;
+      imported?: number[];
+      mismatches?: Array<{ vlan_tag: number | null; type?: string; issue: string }>;
     };
-    const verified = report?.status === 'verified';
     const mismatches = report?.mismatches ?? [];
+    // A session that imported nothing says `nothing_to_verify` since E447, and "verified" on an older server: there was
+    // nothing to find missing. A report from before the `imported` list says so by its distributions.
+    const imported = Array.isArray(report?.imported) ? report.imported : null;
+    const nothingImported = report?.status === 'nothing_to_verify'
+      || (imported ? imported.length === 0 : (session.distribution_ids ?? []).length === 0);
+    const verified = report?.status === 'verified' && !nothingImported;
 
     return (
       <div className="space-y-4 max-w-2xl mx-auto">
@@ -717,6 +780,17 @@ export default function ImportWizardPage() {
                 <p className="text-xl font-bold text-success">{t('ImportWizardPage.complete.verifiedTitle')}</p>
                 <p className="text-sm text-muted-foreground mt-1">
                   {t('ImportWizardPage.complete.verifiedDescription')}
+                  {imported && ` ${t('ImportWizardPage.reconcile.vlanLabel', { tag: imported.join(', ') })}`}
+                </p>
+              </>
+            ) : nothingImported ? (
+              <>
+                <Info className="h-14 w-14 mx-auto text-warning mb-4" />
+                <p className="text-xl font-bold">{t('ImportWizardPage.complete.nothingTitle')}</p>
+                <p className="text-sm text-muted-foreground mt-1">
+                  {mismatches.length > 0
+                    ? t('ImportWizardPage.complete.nothingWithReasons')
+                    : t('ImportWizardPage.complete.nothingDescription')}
                 </p>
               </>
             ) : (
@@ -744,7 +818,10 @@ export default function ImportWizardPage() {
                 >
                   <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
                   <div>
-                    <p className="text-sm font-medium">{t('ImportWizardPage.reconcile.vlanLabel', { tag: m.vlan_tag })}</p>
+                    <p className="text-sm font-medium">
+                      {/* The read-back of the whole brain failed: that row is about no single VLAN. */}
+                      {m.vlan_tag == null ? t('ImportWizardPage.complete.brainNotReadBack') : t('ImportWizardPage.reconcile.vlanLabel', { tag: m.vlan_tag })}
+                    </p>
                     <p className="text-xs text-muted-foreground">{m.issue}</p>
                   </div>
                 </div>
@@ -760,7 +837,7 @@ export default function ImportWizardPage() {
             </CardHeader>
             <CardContent>
               <p className="text-sm text-muted-foreground">
-                {t('ImportWizardPage.complete.distributionQueued', { count: (session.distribution_ids ?? []).length })}{' '}
+                {t('ImportWizardPage.complete.distributionsRan', { count: (session.distribution_ids ?? []).length })}{' '}
                 {t('ImportWizardPage.complete.distributionViewDetails')}{' '}
                 <Link to="/firewall/orchestration/distribution" className="text-primary underline">
                   {t('ImportWizardPage.complete.distributionTab')}
@@ -793,6 +870,8 @@ export default function ImportWizardPage() {
   // =============================================================================
 
   function renderFailed() {
+    // The roles step writes the site's role map at once; cancelling does not take it back.
+    const rolesSaved = !!session && Object.keys(savedRoles(session)).length > 0;
     return (
       <Card className="max-w-md mx-auto border-destructive/30">
         <CardContent noOffset className="py-12 text-center">
@@ -802,7 +881,7 @@ export default function ImportWizardPage() {
           </p>
           <p className="text-sm text-muted-foreground mt-2">
             {isCancelled
-              ? t('ImportWizardPage.failed.cancelledDescription')
+              ? rolesSaved ? t('ImportWizardPage.failed.cancelledRolesSaved') : t('ImportWizardPage.failed.cancelledDescription')
               : t('ImportWizardPage.failed.failedDescription')}
           </p>
           <div className="flex justify-center gap-3 mt-6">
@@ -834,6 +913,22 @@ export default function ImportWizardPage() {
           <Skeleton className="h-32 rounded-xl" />
           <Skeleton className="h-48 rounded-xl" />
         </div>
+      );
+    }
+
+    if (!session) {
+      return (
+        <Card className="max-w-md mx-auto">
+          <CardContent noOffset className="py-6 text-center">
+            <ErrorState error={sessionLoadError} onRetry={() => void refetchSession()} />
+            <Button variant="outline" asChild>
+              <Link to="/firewall/orchestration">
+                <ArrowLeft className="h-4 w-4 mr-2" />
+                {t('ImportWizardPage.actions.backToGateway')}
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
       );
     }
 
@@ -870,6 +965,7 @@ export default function ImportWizardPage() {
         actions={
           session && !isComplete && !isFailed && !isCancelled ? (
             <Button
+              disabled={!mayWrite}
               variant="outline"
               size="sm"
               className="text-destructive"
@@ -881,6 +977,8 @@ export default function ImportWizardPage() {
           ) : undefined
         }
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       {/* Show step indicator when we have a session */}
       {session && !isFailed && !isCancelled && renderStepIndicator()}
@@ -895,6 +993,7 @@ export default function ImportWizardPage() {
             <DialogTitle>{t('ImportWizardPage.cancelDialog.title')}</DialogTitle>
             <DialogDescription>
               {t('ImportWizardPage.cancelDialog.description')}
+              {session && Object.keys(savedRoles(session)).length > 0 && ` ${t('ImportWizardPage.cancelDialog.rolesSaved')}`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

@@ -8,7 +8,7 @@ the Celery task: no staged row, no record of what it did, and only the adapter
 client's own read-only gate in the way. A scheduled on/off sets the port's PoE
 administrative state, which the switch keeps until the next window, so it is a
 configuration change (STAGING-MIGRATION option 2): refused while read-only mode
-is on, and each port write is a ``direct.switch.port.poe.schedule`` ledger row.
+is on, and the ports of a switch are one ``direct.switch.port.poe.schedule`` ledger row.
 """
 
 from __future__ import annotations
@@ -43,9 +43,14 @@ class _Switch:
     async def __aexit__(self, *_exc: Any) -> bool:
         return False
 
-    async def configure_switch_port(self, mac: str, port: int, config: Any) -> AdapterResult:
-        self.calls.append((mac, port, config))
-        return AdapterResult.ok({})
+    async def read_switch_ports(self, _mac: str, _ports: list[int]) -> tuple[Any, dict[int, Any]]:
+        return None, {}
+
+    async def change_switch_ports(
+        self, mac: str, changes: dict[int, Any], seen: Any = None
+    ) -> dict[int, AdapterResult]:
+        self.calls += [(mac, port, change) for port, change in changes.items()]
+        return {port: AdapterResult.ok({}) for port in changes}
 
 
 @pytest.fixture
@@ -108,21 +113,23 @@ async def _rows(db_session) -> list[AdapterPendingChange]:
     )
 
 
-async def test_a_scheduled_power_off_is_recorded_per_port(
+async def test_a_scheduled_power_off_is_recorded_with_its_ports(
     db_session, device, switch, mode
 ) -> None:
     schedule = _schedule()
     await _apply_schedule_to_device(db_session, schedule, device, poe_enabled=False)
 
     assert switch.calls == [
-        ("aa:bb:cc:00:00:09", 3, {"poe": {"enable": False}}),
-        ("aa:bb:cc:00:00:09", 4, {"poe": {"enable": False}}),
+        ("aa:bb:cc:00:00:09", 3, {"poe_enabled": False}),
+        ("aa:bb:cc:00:00:09", 4, {"poe_enabled": False}),
     ]
-    rows = await _rows(db_session)
-    assert sorted(r.payload["port"] for r in rows) == [3, 4]
-    assert all(r.status == "applied" for r in rows)
-    assert all(r.payload["schedule_id"] == str(schedule.id) for r in rows)
-    assert all(r.payload["enabled"] is False for r in rows)
+    [row] = await _rows(db_session)
+    assert row.status == "applied"
+    assert row.payload == {
+        "schedule_id": str(schedule.id),
+        "enabled": False,
+        "changes": [{"ports": [3, 4], "config": {"poe_enabled": False}}],
+    }
 
 
 async def test_read_only_mode_refuses_a_scheduled_change(db_session, device, switch, mode) -> None:

@@ -12,6 +12,7 @@ import { Activity, ArrowLeftRight, Lightbulb, Zap } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import {
   Card,
   CardContent,
@@ -39,7 +40,7 @@ export interface OverviewTabPort {
   port_name: string;
   link_status: string;
   link_speed?: number;
-  poe_enabled: boolean;
+  poe_enabled: boolean | null;
   poe_status?: string;
   poe_power_draw?: number;
   poe_class?: number;
@@ -87,6 +88,8 @@ export interface OverviewTabProps {
 
 export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: OverviewTabProps) {
   const { t } = useTranslation('switches');
+  // The server's own rule for the locator LED (devices.py).
+  const mayFlashLed = useMayWrite('device:action');
   return (
     <>
       {/* Row 1: Port Status Breakdown + PoE Analysis */}
@@ -201,7 +204,7 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
                     {(() => {
                       const delivering = ports.filter((p) => p.poe_enabled && p.poe_status === 'delivering').length;
                       const enabled = ports.filter((p) => p.poe_enabled).length;
-                      const total = ports.filter((p) => p.poe_enabled !== undefined).length;
+                      const total = ports.filter((p) => p.poe_enabled !== null).length;
                       return (
                         <>
                           <div>
@@ -370,7 +373,7 @@ export function OverviewTab({ selectedSwitch, ports, ledPending, onFlashLed }: O
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={ledPending}
+                  disabled={!mayFlashLed || ledPending}
                   onClick={onFlashLed}
                 >
                   {ledPending ? t('OverviewTab.device.ledActivating') : t('OverviewTab.device.flashLed')}

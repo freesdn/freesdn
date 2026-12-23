@@ -13,6 +13,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useTranslation } from 'react-i18next';
 import { Activity, Archive, Lock, Power, RefreshCw, ScrollText, Search, Shield } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
+import { useAuthStore } from '@/stores/authStore';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -140,24 +142,30 @@ export function GatewaySystemTab({
   onHaltGateway,
 }: GatewaySystemTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
+  const mayAdmin = useMayWrite('firewall.admin');
+  // The configuration file is for super admins: it holds every secret of the gateway.
+  const mayDownload = useAuthStore((s) => !s.user || (s.user.role === 'super_admin' && s.hasPermission('controller:write')));
   const notSupported = useGatewayNotSupported();
   const readNotice = useGatewayReadNotice();
   const tableEmpty = useGatewayTableEmpty();
   const confirm = useConfirm();
   return (
     <>
-      <div className="flex items-center gap-2">
+      {/* Wraps: in Spanish the row was wider than a phone and Halt ran off the screen. */}
+      <div className="flex flex-wrap items-center gap-2">
         {onCheckUpdates && (
-          <Button variant="outline" size="sm" onClick={onCheckUpdates}>
+          <Button disabled={!mayWrite} variant="outline" size="sm" onClick={onCheckUpdates}>
             <Search className="h-4 w-4 mr-1" /> {t('GatewaySystemTab.actions.checkUpdates')}
           </Button>
         )}
         {onDownloadConfig && (
-          <Button variant="outline" size="sm" onClick={onDownloadConfig} disabled={isDownloadingConfig} aria-busy={isDownloadingConfig}>
+          <Button variant="outline" size="sm" onClick={onDownloadConfig} disabled={!mayDownload || isDownloadingConfig} aria-busy={isDownloadingConfig}>
             <Archive className="h-4 w-4 mr-1" /> {t('GatewaySystemTab.actions.downloadConfig')}
           </Button>
         )}
-        <Button variant="destructive" size="sm" onClick={async () => {
+        <Button disabled={!mayAdmin} variant="destructive" size="sm" onClick={async () => {
           const ok = await confirm({
             title: t('GatewaySystemTab.actions.haltTitle'),
             description: t('GatewaySystemTab.actions.haltBody'),

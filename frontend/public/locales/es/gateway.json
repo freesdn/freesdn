@@ -2,7 +2,7 @@
   "GatewayPage": {
     "header": {
       "title": "Orquestación",
-      "subtitle": "Distribución de VLAN, detección de desviaciones y gestión de recursos entre gateways"
+      "subtitle": "Distribución de VLAN, detección de desviaciones y gestión de recursos entre puertas de enlace"
     },
     "error": {
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -22,14 +22,23 @@
       "kept": "Conservado"
     },
     "toast": {
+      "driftCheckIncomplete": "Comprobación de desviaciones incompleta",
+      "driftCheckUnread_one": "No se pudo comparar {{count}} elemento. La pestaña Desviación lo muestra con el motivo.",
+      "driftCheckUnread_other": "No se pudieron comparar {{count}} elementos. La pestaña Desviación los muestra con los motivos.",
+      "vlanSavedTitle": "VLAN guardada en FreeSDN",
+      "vlanSavedBody": "No se envió nada a ninguna puerta de enlace. Para aplicar el cambio en las puertas de enlace, distribuye la VLAN.",
+      "templateRangeFailedTitle": "VLAN creada sin su rango DHCP",
+      "templateRangeFailedBody": "{{vlan}} está en FreeSDN, pero el rango no se guardó: {{reason}} Indícalo con Editar en la pestaña VLAN.",
+      "templateRangeFailedNoReason": "el servidor no indicó el motivo.",
       "error": "Error",
       "importComplete": {
         "title": "Importación completada",
-        "description": "VLAN importadas desde el dispositivo cerebro"
+        "description": "VLAN leídas del cerebro: {{created}} creadas, {{updated}} actualizadas, {{unchanged}} sin cambios."
       },
       "importFailed": {
         "title": "Error de importación",
-        "description": "No se pudo leer del cerebro"
+        "description": "No se pudo leer del cerebro",
+        "nothingImported": "No se importó nada: {{reasons}}"
       },
       "distributionComplete": {
         "title": "Distribución completada",
@@ -37,7 +46,8 @@
       },
       "distributionFailed": {
         "title": "Error de distribución",
-        "description": "No se pudo enviar a las extremidades"
+        "description": "No se pudo enviar a las extremidades",
+        "nothingSent": "No se envió nada a las extremidades: {{reasons}}"
       },
       "createVlanFailed": "No se pudo crear la VLAN",
       "deleteVlanFailed": "No se pudo eliminar la VLAN",
@@ -49,11 +59,11 @@
       "triggerDriftCheckFailed": "No se pudo iniciar la verificación de desviación",
       "retryDistributionFailed": "No se pudo reintentar la distribución",
       "rollbackDistributionFailed": "No se pudo revertir la distribución",
-      "rollbackStarted": "Reversión iniciada",
       "rollbackFailed": "No se pudo iniciar la reversión",
       "distributionDone": "Distribución terminada",
       "distributionStepFailed": "Un paso falló. La pestaña Distribución muestra cada paso.",
-      "driftCheckNone": "Comprobación de desviaciones terminada: ninguna desviación nueva",
+      "driftCheckNone": "Comprobación de desviaciones terminada: ningún evento nuevo",
+      "driftCheckNoneNote": "La respuesta es la misma si un dispositivo no se pudo leer o si el sitio no tiene mapa de roles.",
       "driftCheckFound_one": "Comprobación de desviaciones terminada: {{count}} desviación nueva",
       "driftCheckFound_other": "Comprobación de desviaciones terminada: {{count}} desviaciones nuevas",
       "distributionPartial": {
@@ -64,7 +74,37 @@
         "retry": "Reintentar los dispositivos fallidos",
         "unresolved_one": "Se perdió la respuesta de {{count}} escritura, así que su dispositivo puede tener la VLAN: compruébalo y descarta su cambio pendiente antes de reintentarlo.",
         "unresolved_many": "Se perdieron las respuestas de {{count}} escrituras, así que sus dispositivos pueden tener la VLAN: compruébalos y descarta sus cambios pendientes antes de reintentarlos.",
-        "unresolved_other": "Se perdieron las respuestas de {{count}} escrituras, así que sus dispositivos pueden tener la VLAN: compruébalos y descarta sus cambios pendientes antes de reintentarlos."
+        "unresolved_other": "Se perdieron las respuestas de {{count}} escrituras, así que sus dispositivos pueden tener la VLAN: compruébalos y descarta sus cambios pendientes antes de reintentarlos.",
+        "withErrors": "Se completaron {{distributed}} escrituras de VLAN, con estos problemas: {{reasons}}"
+      },
+      "importPartial": {
+        "title": "Importación incompleta",
+        "description": "{{created}} creadas, {{updated}} actualizadas, {{unchanged}} sin cambios. Problemas: {{reasons}}"
+      },
+      "driftResolved": {
+        "reapply": {
+          "title": "Evento marcado como corregido",
+          "description": "FreeSDN todavía no ha cambiado el dispositivo. Si el evento es de una VLAN, se solicita una nueva distribución: comprueba en la pestaña Distribución que se ejecutó."
+        },
+        "accept": {
+          "title": "Estado del dispositivo aceptado",
+          "description": "No se envió nada al dispositivo."
+        },
+        "ignore": {
+          "title": "Evento ignorado",
+          "description": "No se envió nada al dispositivo."
+        }
+      },
+      "templateApplied": {
+        "leftOut": "La VLAN no tiene estas opciones DHCP de la plantilla: {{options}}.",
+        "noRange": "Tiene DHCP activado y aún no tiene rango de direcciones: indícalo antes con Editar en la pestaña VLAN.",
+        "title": "VLAN creada en FreeSDN",
+        "description": "{{vlan}} en {{site}}. Para llevarla a los dispositivos, distribúyela desde la pestaña VLAN."
+      },
+      "rollbackRunFailed": "La reversión falló",
+      "rollbackFinished": {
+        "title": "Reversión terminada",
+        "description": "Sus pasos indican qué se quitó y qué se dejó en su sitio."
       }
     },
     "tabs": {
@@ -111,12 +151,13 @@
       "vlan": "VLAN",
       "name": "Nombre",
       "subnet": "Subred",
-      "gateway": "Gateway",
+      "gateway": "Puerta de enlace",
       "purpose": "Propósito",
       "dhcp": "DHCP",
       "state": "Estado"
     },
     "vlanActions": {
+      "edit": "Editar",
       "distribute": "Distribuir",
       "retract": "Retirar",
       "delete": "Eliminar",
@@ -131,6 +172,8 @@
     },
     "distColumns": {
       "resource": "Recurso",
+      "vlan": "VLAN",
+      "site": "Sitio",
       "action": "Acción",
       "status": "Estado",
       "started": "Iniciado",
@@ -154,7 +197,9 @@
       "keptTitle": "Conservado en su sitio",
       "keptDescription": "La reversión no quitó estos elementos, por el motivo indicado en cada uno.",
       "notLoaded": "Guardado en la puerta de enlace pero no cargado: no funciona hasta que la puerta de enlace se recargue.",
-      "carriedNote": "De la ejecución que esto reintenta: {{note}}"
+      "carriedNote": "De la ejecución que esto reintenta: {{note}}",
+      "noSteps": "No hay pasos registrados para esta ejecución.",
+      "deletedVlan": "VLAN eliminada"
     },
     "driftColumns": {
       "severity": "Gravedad",
@@ -170,17 +215,23 @@
       "ignore": "Ignorar"
     },
     "drift": {
+      "notCheckedTitle": "No comparado en esta verificación",
+      "notCheckedBody": "FreeSDN no pudo comparar esto. Que no haya eventos de desviación aquí no significa que no haya desviación.",
+      "notCheckedVlan": "VLAN",
+      "notCheckedDhcpScope": "Ámbitos DHCP",
+      "notCheckedDnsRecord": "Registros DNS",
+      "notCheckedDhcp": "Servidores DHCP en otras puertas de enlace",
       "severityPlaceholder": "Gravedad",
       "resolutionPlaceholder": "Resolución",
       "allSeverity": "Toda la gravedad",
       "allStatus": "Todos los estados",
       "runDriftCheck": "Ejecutar verificación de desviación",
-      "selectSiteHint": "Seleccione un sitio en el filtro del encabezado para ejecutar una verificación de desviación."
+      "selectSiteHint": "Selecciona un sitio en el filtro del encabezado para ejecutar una verificación de desviación."
     },
     "templateColumns": {
       "name": "Nombre",
       "vlanId": "ID de VLAN",
-      "subnetTemplate": "Plantilla de subred",
+      "subnetTemplate": "Subred",
       "purpose": "Propósito",
       "dhcp": "DHCP"
     },
@@ -189,7 +240,8 @@
       "deleteConfirm": "¿Eliminar esta plantilla de VLAN? Esta acción no se puede deshacer.",
       "deleteTitle": "¿Eliminar la plantilla de VLAN \"{{name}}\"?",
       "deleteBody": "Las VLAN ya creadas a partir de esta plantilla se conservan y no se cambia nada en ningún dispositivo.",
-      "deleteAction": "Eliminar plantilla"
+      "deleteAction": "Eliminar plantilla",
+      "apply": "Aplicar a un sitio"
     },
     "templates": {
       "createTemplate": "Crear plantilla"
@@ -228,12 +280,13 @@
       "ipAddress": "Dirección IP",
       "macAddress": "Dirección MAC",
       "hostname": "Nombre de host",
+      "gateway": "Puerta de enlace",
       "interface": "Interfaz",
       "status": "Estado"
     },
     "reconciliation": {
-      "selectSiteTitle": "Seleccione un sitio para ver el estado de reconciliación",
-      "selectSiteDescription": "Use el filtro de sitio en el encabezado para seleccionar un sitio.",
+      "selectSiteTitle": "Selecciona un sitio para ver el estado de reconciliación",
+      "selectSiteDescription": "Usa el filtro de sitio en el encabezado para seleccionar un sitio.",
       "importFromBrain": "Importar del cerebro",
       "distributeToLimbs": "Distribuir a las extremidades",
       "refresh": "Actualizar",
@@ -241,7 +294,15 @@
       "totalVlans": "Total de VLAN",
       "aligned": "Alineadas",
       "missing": "Faltantes",
-      "extra": "Adicionales"
+      "modified": "Modificadas",
+      "extra": "Adicionales",
+      "unread": "Sin leer",
+      "unreadNote_one": "No se pudo leer {{count}} dispositivo. La puntuación no lo incluye.",
+      "unreadNote_many": "No se pudieron leer {{count}} dispositivos. La puntuación no los incluye.",
+      "unreadNote_other": "No se pudieron leer {{count}} dispositivos. La puntuación no los incluye.",
+      "nothingComparedNote": "No se comparó ninguna VLAN con un dispositivo, así que no hay puntuación.",
+      "noRoleMapTitle": "Este sitio todavía no tiene mapa de roles",
+      "noRoleMapDescription": "FreeSDN no sabe qué puerta de enlace es aquí el cerebro ni qué dispositivos son las extremidades, así que no hay nada que comparar. El asistente de importación asigna los roles."
     },
     "alignmentTable": {
       "vlan": "VLAN",
@@ -251,8 +312,11 @@
       "status": "Estado"
     },
     "createVlanDialog": {
+      "editTitle": "Editar la VLAN {{vlanId}} \"{{name}}\"",
+      "editDescription": "Al guardar cambia solo el registro de FreeSDN. Lo que hay en tus puertas de enlace queda igual hasta que vuelvas a distribuir la VLAN.",
+      "editFixed": "El sitio y el ID de VLAN no se pueden cambiar. Para usar otro, crea una VLAN nueva.",
       "title": "Crear VLAN canónica",
-      "description": "Defina una nueva VLAN para distribuir en su topología cerebro/extremidad.",
+      "description": "Define una nueva VLAN para distribuir en tu topología cerebro/extremidad.",
       "submitLabel": "Crear VLAN",
       "site": "Sitio",
       "selectSite": "Seleccionar sitio",
@@ -262,7 +326,7 @@
       "namePlaceholder": "p. ej. WiFi de invitados",
       "subnet": "Subred",
       "subnetPlaceholder": "p. ej. 10.30.0.0/24",
-      "gatewayIp": "IP del gateway",
+      "gatewayIp": "IP de la puerta de enlace",
       "gatewayIpPlaceholder": "p. ej. 10.30.0.1",
       "purpose": "Propósito",
       "enableDhcp": "Habilitar DHCP",
@@ -272,6 +336,7 @@
       "dhcpRangeEndPlaceholder": "p. ej. 10.30.0.254"
     },
     "createTemplateDialog": {
+      "rangeNote": "Una plantilla no guarda ningún rango de direcciones DHCP. Lo indicas al aplicar la plantilla a un sitio.",
       "title": "Crear plantilla de VLAN",
       "description": "Las plantillas se pueden aplicar a cualquier sitio para crear rápidamente VLAN canónicas.",
       "submitLabel": "Crear plantilla",
@@ -280,8 +345,8 @@
       "descriptionLabel": "Descripción",
       "descriptionPlaceholder": "Descripción opcional",
       "vlanId": "ID de VLAN",
-      "subnetTemplate": "Plantilla de subred",
-      "subnetTemplatePlaceholder": "p. ej. 10.{site}.30.0/24",
+      "subnetTemplate": "Subred",
+      "subnetTemplatePlaceholder": "p. ej. 10.0.30.0/24",
       "purpose": "Propósito",
       "enableDhcp": "Habilitar DHCP"
     },
@@ -319,7 +384,8 @@
         "auto_fixed": "Corregida automáticamente",
         "manually_fixed": "Corregida manualmente",
         "accepted": "Aceptada",
-        "ignored": "Ignorada"
+        "ignored": "Ignorada",
+        "obsolete": "Ya no aplica"
       },
       "action": {
         "create": "Crear",
@@ -355,18 +421,39 @@
       "leaseStatus": {
         "active": "Activa",
         "expired": "Caducada"
+      },
+      "alignmentRole": {
+        "brain": "Cerebro",
+        "limb": "Extremidad"
+      },
+      "alignmentStatus": {
+        "aligned": "Alineada",
+        "missing": "Falta",
+        "extra": "Adicional",
+        "modified": "Modificada",
+        "error": "Sin leer"
       }
     },
     "itemNames": {
       "vlans": "VLAN",
       "distributions": "distribuciones",
-      "driftEvents": "eventos de deriva",
+      "driftEvents": "eventos de desviación",
       "templates": "plantillas",
       "firewallRules": "reglas de firewall",
       "natRules": "reglas NAT",
       "vpnTunnels": "túneles VPN",
       "interfaces": "interfaces",
       "dhcpLeases": "concesiones DHCP"
+    },
+    "list": {
+      "cut": "La lista se corta en {{shown}} filas: hay {{total}} {{items}}. La búsqueda y el orden solo abarcan las filas mostradas.",
+      "allGateways": "Aquí están juntas las filas de las {{gateways}} puertas de enlace. La lista no indica en cuál está cada una."
+    },
+    "applyTemplateDialog": {
+      "rangeHint": "Direcciones de {{subnet}} que DHCP puede asignar. La mayoría de las puertas de enlace necesitan un rango antes de distribuir la VLAN; también puedes indicarlo después con Editar.",
+      "title": "Aplicar a un sitio",
+      "description": "Crea la VLAN {{vlanId}} en FreeSDN para el sitio. No se envía nada a ningún dispositivo: distribuye la VLAN desde la pestaña VLAN.",
+      "submitLabel": "Crear VLAN"
     }
   },
   "ImportWizardPage": {
@@ -421,14 +508,15 @@
       "title": "Asignar roles de dispositivo",
       "descriptionBefore": "Designa un dispositivo como el",
       "brain": "cerebro",
-      "descriptionMiddle": "(puerta de enlace L3 autoritativa) y el resto como",
+      "descriptionMiddle": " (puerta de enlace L3 autoritativa) y el resto como",
       "limbs": "extremidades",
-      "descriptionAfter": "(conmutadores L2 o dispositivos secundarios). La configuración del cerebro es canónica y se distribuirá a las extremidades.",
+      "descriptionAfter": " (conmutadores L2 o dispositivos secundarios). La configuración del cerebro es canónica y se distribuirá a las extremidades.",
       "online": "En línea",
       "offline": "Sin conexión",
       "roleBrain": "Cerebro",
       "roleLimb": "Extremidad",
       "brainRequired": "Debes asignar al menos un dispositivo como cerebro.",
+      "oneBrain": "Solo un dispositivo puede ser el cerebro. Pon los demás como extremidad.",
       "scanning": "Escaneando…",
       "scanDevices": "Escanear dispositivos"
     },
@@ -437,21 +525,25 @@
       "description": "Obteniendo VLAN, interfaces, grupos DHCP y registros DNS del dispositivo cerebro…"
     },
     "reconcile": {
-      "conflictsTitle": "Conflictos detectados ({{count}})",
-      "conflictsDescription": "Estos recursos tienen configuraciones en conflicto entre los dispositivos cerebro y extremidad.",
-      "conflictItem": "{{type}} · VLAN {{tag}}",
+      "needsDistribute": "Importar una VLAN requiere el permiso para distribuir VLAN, que tu cuenta no tiene aquí. Puedes continuar si marcas todas las VLAN para ignorarlas.",
+      "duplicateTag": "La VLAN {{tag}} está más de una vez en el cerebro",
+      "conflictsTitle": "Revisa antes de aplicar ({{count}})",
+      "conflictsDescription": "Lo que el escaneo no pudo leer y las VLAN que conviene revisar antes de importarlas.",
       "discoveredVlansTitle": "VLAN descubiertas",
-      "discoveredVlansDescription": "Elige una acción para cada recurso descubierto. \"Importar\" crea una VLAN canónica y la distribuye a todas las extremidades.",
+      "discoveredVlansDescription": "Elige una acción para cada VLAN descubierta. \"Importar\" crea una VLAN canónica y la distribuye a todas las extremidades. \"Ignorar\" deja los dispositivos y FreeSDN como están.",
       "noVlans": "No se descubrieron VLAN en el dispositivo cerebro.",
       "vlanLabel": "VLAN {{tag}}",
       "conflictBadge": "Conflicto",
       "decisionImport": "Importar",
-      "decisionAdoptBrain": "Adoptar cerebro",
-      "decisionAdoptLimb": "Adoptar extremidad",
-      "decisionKeepBoth": "Mantener ambos",
       "decisionIgnore": "Ignorar",
       "applying": "Aplicando…",
-      "applyVerify": "Aplicar y verificar"
+      "applyVerify": "Aplicar y verificar",
+      "scanError": "{{device}} no se leyó por completo",
+      "doubleDhcp": "La VLAN {{tag}} puede tener dos servidores DHCP",
+      "doubleDhcpDetail": "El cerebro sirve DHCP en esta VLAN, y una extremidad también tiene la VLAN: {{device}}. Comprueba que la extremidad no reparta direcciones también.",
+      "unknownDevice": "Un dispositivo",
+      "brainUnread": "No se pudieron leer las VLAN de {{device}}, así que no hay nada que elegir. Comprueba que responde y empieza una importación nueva.",
+      "noAddress": "Sin dirección en el cerebro"
     },
     "applying": {
       "title": "Aplicando configuración",
@@ -459,35 +551,42 @@
     },
     "complete": {
       "verifiedTitle": "Importación verificada",
-      "verifiedDescription": "Todas las VLAN canónicas se distribuyeron y verificaron correctamente.",
+      "verifiedDescription": "Las VLAN importadas se distribuyeron, y cada una seguía en el cerebro al volver a leerlo.",
       "mismatchTitle": "Importación completada con discrepancias",
       "mismatchDescription": "Algunas configuraciones no se pudieron verificar. Revisa las discrepancias a continuación.",
       "mismatchesTitle": "Discrepancias ({{count}})",
       "distributionRecordsTitle": "Registros de distribución",
-      "distributionQueued_one": "{{count}} distribución en cola.",
-      "distributionQueued_other": "{{count}} distribuciónes en cola.",
+      "distributionsRan_other": "Se ejecutaron {{count}} distribuciones.",
+      "distributionsRan_one": "Se ejecutó {{count}} distribución.",
       "distributionViewDetails": "Ver detalles en la",
       "distributionTab": "pestaña Distribución",
-      "viewCanonicalVlans": "Ver VLAN canónicas"
+      "viewCanonicalVlans": "Ver VLAN canónicas",
+      "nothingTitle": "No se importó nada",
+      "nothingDescription": "No se eligió ninguna VLAN para importar. FreeSDN no creó ninguna VLAN ni envió nada a ningún dispositivo.",
+      "nothingWithReasons": "FreeSDN no creó ninguna VLAN ni envió nada a ningún dispositivo. Los motivos están abajo.",
+      "brainNotReadBack": "No se pudo volver a leer el cerebro",
+      "distributionsRan_many": "Se ejecutaron {{count}} distribuciones."
     },
     "failed": {
       "cancelledTitle": "Importación cancelada",
       "failedTitle": "Error de importación",
       "cancelledDescription": "Esta sesión de importación fue cancelada. No se realizaron cambios.",
       "failedDescription": "Ocurrió un error durante la importación. Inténtalo de nuevo.",
-      "retry": "Reintentar"
+      "retry": "Reintentar",
+      "cancelledRolesSaved": "Esta sesión de importación fue cancelada. No se importó ni se distribuyó nada. Los roles de dispositivo que asignaste siguen guardados para este sitio."
     },
     "cancelDialog": {
       "title": "¿Cancelar importación?",
       "description": "Esto cancelará la sesión de importación actual. No se guardarán los cambios que no se hayan aplicado. Esta acción no se puede deshacer.",
       "continue": "Continuar importando",
-      "cancelling": "Cancelando…"
+      "cancelling": "Cancelando…",
+      "rolesSaved": "Los roles de dispositivo que asignaste siguen guardados para este sitio."
     }
   },
   "GatewayBulkPage": {
     "header": {
       "title": "Operaciones masivas y plantillas",
-      "description": "Prepara operaciones masivas de dispositivos, SSID, clientes y plantillas de sitio. Nada se envía al controlador hasta que un operador lo aplique explícitamente con force=true."
+      "description": "Prepara operaciones masivas de dispositivos, SSID, clientes y plantillas de sitio. No se envía nada al controlador hasta que lo apliques en la página Cambios pendientes."
     },
     "target": {
       "title": "Destino",
@@ -508,9 +607,7 @@
     },
     "pending": {
       "title": "Cambios masivos y de plantillas pendientes",
-      "description": "Preparados en nuestra base de datos. Aplícalos explícitamente desde la pantalla de Cambios pendientes.",
-      "empty": "No hay cambios masivos pendientes",
-      "loadError": "No se pudieron cargar los cambios masivos pendientes"
+      "empty": "No hay cambios masivos pendientes"
     },
     "templatesTable": {
       "empty": "No hay plantillas",
@@ -585,16 +682,16 @@
   },
   "GatewayFirewallPage": {
     "header": {
-      "title": "Firewall de gateway",
-      "description": "Inspeccione los bloques de configuración del firewall del lado del controlador (DMZ, UPnP, defensa contra ataques, ALG, IDS/IPS). Todas las ediciones se preparan: aplíquelas explícitamente mediante Cambios pendientes."
+      "title": "Firewall de la puerta de enlace",
+      "description": "Inspecciona los bloques de configuración del firewall del lado del controlador (DMZ, UPnP, defensa contra ataques, ALG, IDS/IPS). Todas las ediciones se preparan: aplícalas explícitamente mediante Cambios pendientes."
     },
     "target": {
       "title": "Destino",
       "description": "Las configuraciones del firewall tienen alcance por sitio."
     },
     "emptyPicker": {
-      "title": "Seleccione un controlador y un sitio",
-      "description": "Las configuraciones del firewall son por sitio. Seleccione ambos para cargar el estado en vivo."
+      "title": "Selecciona un controlador y un sitio",
+      "description": "Las configuraciones del firewall son por sitio. Selecciona ambos para cargar el estado en vivo."
     },
     "tabs": {
       "configs": "Configuraciones",
@@ -610,9 +707,7 @@
     },
     "pending": {
       "title": "Cambios de firewall pendientes",
-      "description": "Preparados en nuestra base de datos. Aplíquelos explícitamente mediante la pantalla Cambios pendientes.",
-      "empty": "No hay cambios de firewall pendientes",
-      "loadError": "No se pudieron cargar los cambios de firewall pendientes"
+      "empty": "No hay cambios de firewall pendientes"
     },
     "table": {
       "feature": "Función",
@@ -626,7 +721,7 @@
     "controller": {
       "label": "Controlador",
       "placeholder": "Elegir controlador",
-      "empty": "No hay ningún controlador Omada en este sitio. Estas páginas de gateway solo funcionan con controladores Omada.",
+      "empty": "No hay ningún controlador Omada en este sitio. Estas páginas de puerta de enlace solo funcionan con controladores Omada.",
       "loading": "Cargando controladores…",
       "loadFailed": "No se pudieron cargar los controladores."
     },
@@ -662,7 +757,7 @@
     },
     "schedules": {
       "title": "Programaciones de actualización automática",
-      "description": "Los cambios de programación se preparan. Aplícalos desde la pestaña Pendientes.",
+      "description": "Los cambios de programación se preparan. Aplícalos en la página Cambios pendientes.",
       "loadError": "No se pudieron cargar las programaciones"
     },
     "history": {
@@ -671,9 +766,7 @@
     },
     "pending": {
       "title": "Cambios de firmware pendientes",
-      "description": "Preparados en nuestra base de datos. Nunca afectan al controlador a menos que los apliques con force=true Y OMADA_READ_ONLY esté desactivado en el entorno.",
-      "emptyTitle": "Sin cambios pendientes",
-      "emptyDescription": "No hay nada esperando para aplicarse."
+      "empty": "No hay cambios de firmware pendientes"
     },
     "common": {
       "yes": "Sí",
@@ -712,7 +805,7 @@
   "GatewayHotspotPage": {
     "header": {
       "title": "Hotspot",
-      "description": "Inspecciona operadores de hotspot, gateway SMS y políticas de autenticación libre. Todos los cambios quedan en preparación: aplícalos explícitamente desde Cambios pendientes."
+      "description": "Inspecciona operadores de hotspot, pasarela SMS y políticas de autenticación libre. Todos los cambios quedan en preparación: aplícalos explícitamente desde Cambios pendientes."
     },
     "target": {
       "title": "Destino",
@@ -724,7 +817,7 @@
     },
     "tabs": {
       "operators": "Operadores",
-      "sms": "Gateway SMS",
+      "sms": "Pasarela SMS",
       "freeAuth": "Autenticación libre",
       "pending": "Pendientes"
     },
@@ -741,9 +834,9 @@
       }
     },
     "sms": {
-      "title": "Gateway SMS",
+      "title": "Pasarela SMS",
       "description": "Configuración del proveedor usada por los portales de autenticación por SMS.",
-      "error": "No se pudo cargar el gateway SMS"
+      "error": "No se pudo cargar la pasarela SMS"
     },
     "freeAuth": {
       "title": "Políticas de autenticación libre",
@@ -759,20 +852,12 @@
     },
     "pending": {
       "title": "Cambios de hotspot pendientes",
-      "description": "Preparados en nuestra base de datos. Aplícalos explícitamente desde la pantalla de Cambios pendientes.",
-      "empty": "No hay cambios de hotspot pendientes",
-      "columns": {
-        "feature": "Función",
-        "operation": "Operación",
-        "target": "Destino",
-        "created": "Creado",
-        "status": "Estado"
-      }
+      "empty": "No hay cambios de hotspot pendientes"
     }
   },
   "GatewayInsightsPage": {
     "header": {
-      "title": "Información del gateway",
+      "title": "Información de la puerta de enlace",
       "description": "Telemetría de solo lectura: principales consumidores, anomalías, sugerencias de IA y topología de malla."
     },
     "target": {
@@ -866,30 +951,21 @@
     },
     "pending": {
       "title": "Cambios de perfil pendientes",
-      "description": "Preparados en nuestra base de datos. Aplícalos explícitamente desde la pantalla Cambios pendientes.",
-      "empty": "No hay cambios de perfil pendientes",
-      "loadError": "No se pudieron cargar los cambios de perfil pendientes",
-      "columns": {
-        "feature": "Función",
-        "operation": "Operación",
-        "target": "Destino",
-        "created": "Creado",
-        "status": "Estado"
-      }
+      "empty": "No hay cambios de perfil pendientes"
     }
   },
   "GatewayRoutingPage": {
     "header": {
       "title": "Enrutamiento avanzado",
-      "description": "Inspeccione VRRP, rutas estáticas IPv6, BGP, vecinos y la tabla de enrutamiento en vivo. Los cambios quedan preparados."
+      "description": "Inspecciona VRRP, rutas estáticas IPv6, BGP, vecinos y la tabla de enrutamiento en vivo. Los cambios quedan preparados."
     },
     "target": {
       "title": "Destino",
       "description": "Los datos de enrutamiento son por sitio."
     },
     "empty": {
-      "title": "Seleccione un controlador y un sitio",
-      "description": "Los datos de enrutamiento son por sitio. Seleccione ambos para cargar el estado en vivo."
+      "title": "Selecciona un controlador y un sitio",
+      "description": "Los datos de enrutamiento son por sitio. Selecciona ambos para cargar el estado en vivo."
     },
     "readTabs": {
       "vrrp": "VRRP",
@@ -903,9 +979,7 @@
     },
     "pending": {
       "title": "Cambios de enrutamiento pendientes",
-      "description": "Preparados en nuestra base de datos. Aplíquelos explícitamente desde la pantalla de Cambios pendientes.",
-      "empty": "No hay cambios de enrutamiento pendientes",
-      "loadError": "No se pudieron cargar los cambios de enrutamiento pendientes"
+      "empty": "No hay cambios de enrutamiento pendientes"
     },
     "loadError": "No se pudo cargar {{label}}",
     "table": {
@@ -919,7 +993,7 @@
   "GatewaySwitchAdvancedPage": {
     "header": {
       "title": "Conmutación avanzada",
-      "description": "Inspeccione sFlow, sesiones de duplicación y MSTP por conmutador. Todos los cambios se preparan; aplíquelos explícitamente mediante Cambios pendientes."
+      "description": "Inspecciona sFlow, sesiones de duplicación y MSTP por conmutador. Todos los cambios se preparan; aplícalos explícitamente mediante Cambios pendientes."
     },
     "target": {
       "title": "Destino",
@@ -930,12 +1004,12 @@
     },
     "empty": {
       "pickController": {
-        "title": "Seleccione un controlador y un sitio",
-        "description": "Los datos avanzados del conmutador son por sitio. Seleccione ambos y luego ingrese una MAC de conmutador."
+        "title": "Selecciona un controlador y un sitio",
+        "description": "Los datos avanzados del conmutador son por sitio. Selecciona ambos y luego ingresa una MAC de conmutador."
       },
       "enterMac": {
-        "title": "Ingrese una MAC de conmutador",
-        "description": "Proporcione la MAC del conmutador que desea inspeccionar."
+        "title": "Ingresa una MAC de conmutador",
+        "description": "Proporciona la MAC del conmutador que quieres inspeccionar."
       }
     },
     "tabs": {
@@ -962,16 +1036,7 @@
     },
     "pending": {
       "title": "Cambios avanzados del conmutador pendientes",
-      "description": "Preparados en nuestra base de datos. Aplíquelos explícitamente mediante la pantalla Cambios pendientes.",
-      "empty": "Sin cambios avanzados del conmutador pendientes",
-      "loadError": "No se pudieron cargar los cambios avanzados del conmutador pendientes",
-      "columns": {
-        "feature": "Función",
-        "operation": "Operación",
-        "target": "Destino",
-        "created": "Creado",
-        "status": "Estado"
-      }
+      "empty": "Sin cambios avanzados del conmutador pendientes"
     }
   },
   "GatewaySystemPage": {
@@ -1020,7 +1085,8 @@
       "download": "Descargar"
     },
     "adminsCard": {
-      "title": "Administradores del controlador"
+      "title": "Administradores del controlador",
+      "loadError": "No se pudieron cargar los administradores."
     },
     "adminsTable": {
       "empty": "Sin administradores",
@@ -1030,7 +1096,6 @@
     },
     "pendingCard": {
       "title": "Cambios de sistema pendientes",
-      "description": "En preparación en nuestra base de datos. Aplícalos explícitamente desde la pantalla de cambios pendientes.",
       "empty": "Sin cambios de sistema pendientes"
     },
     "pendingTable": {
@@ -1064,11 +1129,9 @@
     "activeConnections": "Conexiones activas",
     "noActiveSessions": "No hay sesiones activas",
     "pendingChanges": "Cambios de VPN pendientes",
-    "pendingChangesDescription": "Preparados en nuestra base de datos. La aplicación está restringida por OMADA_READ_ONLY + force=true.",
-    "noPendingChanges": "No hay cambios pendientes",
+    "noPendingChanges": "No hay cambios de VPN pendientes",
     "configLoadError": "No se pudo cargar la configuración de {{protocol}}",
     "statusLoadError": "No se pudieron cargar las conexiones activas de {{protocol}}",
-    "pendingLoadError": "No se pudieron cargar los cambios pendientes",
     "columns": {
       "nameId": "Nombre / ID",
       "detail": "Detalle",
@@ -1085,6 +1148,18 @@
     },
     "summary": {
       "ipsec": "{{local}} ↔ {{remote}} vía {{gateway}}"
+    }
+  },
+  "GatewayPendingCard": {
+    "description": "Preparados en FreeSDN. No se envía nada al controlador hasta que los apliques en la página Cambios pendientes.",
+    "open": "Abrir cambios pendientes",
+    "loadError": "No se pudieron cargar los cambios pendientes.",
+    "columns": {
+      "feature": "Función",
+      "operation": "Operación",
+      "target": "Objetivo",
+      "created": "Creado",
+      "status": "Estado"
     }
   }
 }

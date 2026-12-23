@@ -37,6 +37,7 @@ refused at the client layer by the ``ADAPTER_READ_ONLY`` gate.
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -284,10 +285,12 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
         #
         # We keep the task type / status / start time / end time
         # because operators legitimately need to see "what's running"
-        # on the cluster; we mask the ``user``, ``saved`` (mail
-        # endpoint), and ``upid``-embedded user fragment.
-        items = redact_list(result.data) if result.success else []
-        items = [_mask_task_actor(t) for t in items if isinstance(t, dict)]
+        # on the cluster; we mask ``user`` and ``saved`` (mail endpoint).
+        # The ``upid`` stays whole: the status and log routes are asked by it.
+        #
+        # The adapter answers task objects, not dicts; only dicts were kept
+        # here, so the list was always empty.
+        items = [_mask_task_actor(t) for t in redact_list([asdict(t) for t in result.data or []])]
         return {
             "controller_id": controller_id,
             "node": node,
@@ -314,7 +317,7 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             result = await adapter.get_task_status(node=node, upid=upid)
         finally:
             await adapter.disconnect()
-        if not result.success:
+        if not result.success or result.data is None:
             # REST semantics: an upstream cluster-read failure is a gateway
             # error, not a 200 with ok=false in the body (which clients silently
             # treated as success). Mirrors adapter_proxmox_node.py.
@@ -326,7 +329,8 @@ class GatewayProxmoxClusterService(GatewayServiceBase):
             "node": node,
             "upid": upid,
             "ok": result.success,
-            "data": redact_secrets(result.data),
+            # A task object: as a dict its ``user`` is masked, as in the list above.
+            "data": _mask_task_actor(redact_secrets(asdict(result.data))),
             "error": reply_text(result.error),
             "fetched_at": datetime.now(UTC),
         }

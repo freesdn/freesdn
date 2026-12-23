@@ -1,6 +1,7 @@
 {
   "SwitchesPage": {
     "actions": {
+      "copyName": "{{name}} (copy)",
       "back": "Back",
       "refresh": "Refresh",
       "refreshing": "Refreshing…",
@@ -24,7 +25,9 @@
       "portControlLabel": "Port control:",
       "poeControlLabel": "PoE control:",
       "portNotSupported": "Port management not supported for this device",
-      "poeNotSupported": "PoE management not supported for this device"
+      "poeNotSupported": "PoE management not supported for this device",
+      "notRead": "Could not check what this switch supports, so its port and PoE controls stay off.",
+      "checking": "Checking what this switch supports…"
     },
     "summary": {
       "ports": "Ports",
@@ -54,6 +57,15 @@
       "loadFailedDesc": "Could not fetch connected clients from the controller. The controller may be unreachable."
     },
     "portDialog": {
+      "shownOnly": "FreeSDN cannot change this. Set it on the controller.",
+      "taggedAll": "This port carries all VLANs tagged. Give it a list of its own on the controller, then sync the switch.",
+      "taggedUnknown": "FreeSDN does not know the tagged VLANs of this port, so it cannot change them. Sync the switch, or set them on the controller.",
+      "rateHint": "At least {{min}} kbps in one direction or both. 0 means no limit.",
+      "stormControlOffOnly": "FreeSDN can only switch it off. Set it up on the controller.",
+      "uncertain": "A change to this port failed half way. Until the next sync, the switch can have other settings than the ones shown here.",
+      "offTitle": "Switch these off on {{name}}?",
+      "offPoe": "A device powered through such a port loses its power.",
+      "offConfirm": "Switch off",
       "title": "Configure {{name}}",
       "description": "Adjust port settings including VLAN, PoE, security, and more",
       "tabs": {
@@ -103,7 +115,18 @@
       "multicastThreshold": "Multicast threshold (pps)",
       "unknownUnicastThreshold": "Unknown unicast threshold (pps)",
       "portIsolation": "Port isolation",
-      "portIsolationHint": "Prevent communication with other isolated ports"
+      "portIsolationHint": "Prevent communication with other isolated ports",
+      "mtu": "MTU",
+      "notReported": "Not reported",
+      "on": "On",
+      "off": "Off",
+      "refused": "the switch did not accept it",
+      "badVlan": "“{{value}}” is not a VLAN. Use whole numbers from 1 to 4094, separated by commas.",
+      "vlanModeHint": "The switch gets the native and the tagged VLANs. An access port has no tagged VLANs.",
+      "vlansNotReported": "The switch did not report the VLANs of this port. If you set them here, they replace what the switch has now.",
+      "nativeVlanNeeded": "Enter the native VLAN too: both are sent together.",
+      "poeModeNeeded": "Choose the PoE mode too: it is sent with the power limit.",
+      "portSecurityOffHint": "Off removes only a limit that was set in FreeSDN"
     },
     "lagDialog": {
       "editTitle": "Edit LAG",
@@ -163,6 +186,11 @@
       "portDisabled": "Port disabled"
     },
     "toast": {
+      "profileWritten_one": "Profile written to {{count}} port",
+      "profileWritten_other": "Profile written to {{count}} ports",
+      "profileLeftOut_one": "{{count}} port was left as it is: the profile has no setting for it.",
+      "profileLeftOut_other": "{{count}} ports were left as they are: the profile has no setting for them.",
+      "profileApplyFailed": "The profile was not applied",
       "switchRefreshed": "Switch data refreshed",
       "switchRefreshedDesc": "{{clients}}, {{entries}} synced",
       "switchRefreshFailed": "Failed to refresh switch data",
@@ -190,21 +218,30 @@
       "vlanAssignmentsFailed": "Failed to update VLAN assignments",
       "portConfigSaved": "Port configuration saved",
       "portConfigSaveFailed": "Failed to save port configuration",
-      "profileApplied_one": "Profile applied to {{count}} port",
-      "profileApplied_other": "Profile applied to {{count}} ports"
+      "profileApplied_one": "Profile recorded in FreeSDN for {{count}} port",
+      "profileApplied_other": "Profile recorded in FreeSDN for {{count}} ports",
+      "portConfigPartlySaved": "Some port settings were not saved",
+      "vlanAssignmentsPartlyFailed": "{{count}} ports were not changed",
+      "vlanAssignmentsPartlyFailed_one": "{{count}} port was not changed",
+      "profileNotOnSwitch": "The switch itself was not changed."
     },
     "applyProfile": {
+      "offTitle_one": "Switch these off on {{count}} port? The profile “{{name}}” says so.",
+      "offTitle_other": "Switch these off on {{count}} ports? The profile “{{name}}” says so.",
+      "writes": "The settings of the profile are written to the switch.",
       "title": "Apply port profile",
       "description_one": "Apply a saved profile to {{count}} selected port.",
       "description_other": "Apply a saved profile to {{count}} selected ports.",
       "profileLabel": "Profile",
       "profilePlaceholder": "Select a profile",
       "noProfiles": "No profiles available. Create one in the Profiles tab first.",
-      "apply": "Apply profile"
+      "apply": "Apply profile",
+      "recordOnly": "It is recorded in FreeSDN only, the switch itself is not changed."
     }
   },
   "AdvancedTab": {
     "common": {
+      "partlyApplied": "Not every port was changed ({{done}} of {{total}})",
       "apply": "Apply",
       "applying": "Applying…"
     },
@@ -225,11 +262,13 @@
       "applyFailed": "OUI VLAN assignment failed"
     },
     "cli": {
+      "portRangePlaceholder": "e.g. 1, 2, 5-8",
+      "badPort": "“{{value}}” is not a port. Use port numbers and ranges, like 1, 2, 5-8.",
       "title": "CLI configuration profile",
       "description": "Apply batch port configuration to multiple ports at once",
       "profileNameLabel": "Profile name",
       "profileNamePlaceholder": "e.g. Security Hardening",
-      "portRangeLabel": "Port range (comma-separated)",
+      "portRangeLabel": "Ports",
       "configLabel": "Configuration (JSON)",
       "keysHint": "Keys: {{keys}}",
       "applyProfile": "Apply profile",
@@ -329,7 +368,7 @@
       "rulesConfigured": "{{count}} rules configured",
       "rulesConfigured_one": "{{count}} rule configured",
       "any": "any",
-      "empty": "No ACL rules configured",
+      "empty": "No ACL rules came back from the controller. A failed read can look like this too, so check the controller before you rely on it.",
       "columns": {
         "name": "Name",
         "action": "Action",
@@ -338,7 +377,8 @@
         "destination": "Destination",
         "direction": "Direction",
         "status": "Status"
-      }
+      },
+      "loading": "Loading ACL rules…"
     }
   },
   "DiagnosticsTab": {
@@ -391,7 +431,6 @@
       "memberPorts": "Member ports:",
       "active": "Active:",
       "speed": "Speed:",
-      "speedValue": "{{value}} Mbps",
       "mode": "Mode:"
     }
   },
@@ -602,6 +641,7 @@
     }
   },
   "ProfilesTab": {
+    "leaveAsIs": "Leave as it is",
     "actions": {
       "createProfile": "Create profile",
       "edit": "Edit",
@@ -609,12 +649,28 @@
       "delete": "Delete"
     },
     "empty": {
+      "descriptionWrites": "Port profiles hold port settings under one name. Applying one writes them to the ports you choose.",
       "title": "No port profiles",
-      "description": "Create port profiles to quickly configure multiple ports."
+      "description": "Port profiles hold port settings under one name. Applying one is recorded in FreeSDN only, it does not change the switch."
     },
     "fields": {
+      "allVlans": "All VLANs",
       "profileType": "Profile type:",
       "portsUsing": "Ports using:"
+    },
+    "toast": {
+      "created": "Port profile created",
+      "saved": "Port profile saved",
+      "deleted": "Port profile deleted"
+    },
+    "deleteQuestion": "Delete the port profile \"{{name}}\"? Ports keep the settings they have now.",
+    "types": {
+      "custom": "Custom",
+      "ap": "Access point",
+      "camera": "Camera",
+      "voip": "VoIP phone",
+      "printer": "Printer",
+      "iot": "IoT"
     }
   },
   "SwitchClientsTab": {
@@ -662,6 +718,9 @@
       "list": "List view"
     },
     "matrix": {
+      "cannotClearUntagged": "{{ports}}: a port keeps its untagged VLAN until it gets another one. Choose that instead. Until then this is not sent.",
+      "taggedAll": "{{ports}}: all VLANs are tagged. Only the untagged VLAN can be changed here.",
+      "taggedUnknown": "{{ports}}: FreeSDN does not know all tagged VLANs. Only the untagged VLAN can be changed here.",
       "changes": "{{count}} changes",
       "changes_one": "{{count}} change",
       "title": "VLAN-to-Port assignment Matrix",
@@ -670,7 +729,10 @@
       "tagged": "Tagged",
       "emptyExcluded": "Empty = excluded",
       "portColumn": "Port",
-      "portRow": "Port {{index}}"
+      "portRow": "Port {{index}}",
+      "ports": "Ports {{ports}}",
+      "ports_one": "Port {{ports}}",
+      "cannotClear": "{{ports}}: FreeSDN cannot take the last tagged VLAN or the untagged VLAN off a port yet. Give the port another VLAN instead. Until then this is not sent."
     },
     "actions": {
       "discard": "Discard",
@@ -685,5 +747,9 @@
       "default": "Default",
       "vlanName": "VLAN {{vid}}"
     }
+  },
+  "ReadState": {
+    "loading": "Loading…",
+    "notServed": "This controller does not serve this."
   }
 }

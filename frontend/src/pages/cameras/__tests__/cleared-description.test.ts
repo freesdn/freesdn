@@ -16,6 +16,6 @@ it('the camera group dialog sends an emptied description on an edit', () => {
 });
 
 it('the NVR edit dialog sends an emptied description', () => {
-  expect(nvrDetail).toContain('nvrApi.update(nvrId, { name, port: portNum, description: description.trim() })');
+  expect(nvrDetail).toContain('nvrApi.update(nvrId, { name, port: portNum, description: description.trim(),');
   expect(nvrDetail).not.toMatch(/nvrApi\.update\([^)]*description: description \|\| undefined/);
 });

@@ -129,6 +129,10 @@ export const camerasApi = {
   getLiveMseWsUrl: (id: string, quality: 'main' | 'sub' = 'main'): string =>
     isDemoMode ? '' : `${getWebSocketUrl().replace(/\/ws$/, '')}/cameras/${e(id)}/live/mse?quality=${quality}`,
 
+  /** Counts by status of all cameras (of one site), whatever a list shows. */
+  getStats: (params?: { site_id?: string }) =>
+    api.get<components['schemas']['CameraStatsResponse']>('/cameras/stats', { params }),
+
   getStream: (id: string, quality?: string) => api.get(`/cameras/${e(id)}/stream`, { params: { quality } }),
 
   /** Recorded-footage availability (segments) for the scrubber, queried live
@@ -429,8 +433,9 @@ export const evidenceApi = {
   /** Place the SAME window on hold for many cameras at once (one sealed clip each). */
   createBatch: (data: { camera_ids: string[]; start_time: string; end_time: string; watermark?: boolean; note?: string }) =>
     api.post<{ items: EvidenceArchive[] }>('/cameras/evidence/batch', data),
+  /** The newest archives, 500 at most: a page filters them by camera itself. */
   list: (cameraId?: string) =>
-    api.get<{ items: EvidenceArchive[] }>('/cameras/evidence', { params: { camera_id: cameraId } }),
+    api.get<{ items: EvidenceArchive[] }>('/cameras/evidence', { params: { camera_id: cameraId, limit: 500 } }),
   /** Same-origin download URL (the httpOnly cookie authenticates the GET). */
   downloadUrl: (id: string) =>
     isDemoMode ? '#' : `${API_URL}/api/v1/cameras/evidence/${e(id)}/download`,

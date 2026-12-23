@@ -8,11 +8,14 @@
 import type { AxiosResponse } from 'axios';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 import PluginsPage from '../PluginsPage';
+
+// Whole pages: a test takes longer than 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
 
 const WARNING = 'Unsigned plugin: it was uploaded or downloaded directly, so no publisher signature vouches for its code.';
 const oldAdapter = api.defaults.adapter;

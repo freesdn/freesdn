@@ -427,6 +427,15 @@ class Backup(Base, UUIDMixin, AuditMixin):
         """Catalog state only; reading this property does not inspect storage."""
         return artifact_state(self.metadata_json)
 
+    @property
+    def secrets_left_out(self) -> dict[str, int] | None:
+        """How many records of each kind a full backup holds without a secret, because that
+        could not be opened (E614): ``{}`` when it has every one. None for a configuration
+        backup, which has no secrets, and for a backup from before 27.01, which did not say."""
+        metadata = self.metadata_json
+        found = metadata.get("secrets_left_out") if isinstance(metadata, dict) else None
+        return found if isinstance(found, dict) else None
+
     # Associations
     # NOTE C4: Direct org column eliminates the fragile inferred-from-joins
     # logic. Set at backup creation and enforced on every read query.

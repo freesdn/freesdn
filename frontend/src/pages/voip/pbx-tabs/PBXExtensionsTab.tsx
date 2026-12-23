@@ -8,6 +8,7 @@
  */
 import { useTranslation } from 'react-i18next';
 import { Phone, RefreshCw, Plus } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
@@ -38,6 +39,8 @@ export function PBXExtensionsTab({
   onSync,
 }: PBXExtensionsTabProps) {
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -51,7 +54,7 @@ export function PBXExtensionsTab({
           <Button variant="outline" size="sm" onClick={onRefresh}>
             <RefreshCw className="h-4 w-4 mr-2" /> {t('PBXExtensionsTab.actions.refresh')}
           </Button>
-          <Button size="sm" onClick={onCreate}>
+          <Button disabled={!mayWrite} size="sm" onClick={onCreate}>
             <Plus className="h-4 w-4 mr-2" /> {t('PBXExtensionsTab.actions.create')}
           </Button>
         </div>
@@ -70,7 +73,7 @@ export function PBXExtensionsTab({
           <EmptyState
             icon={Phone}
             title={t('PBXExtensionsTab.empty.title')}
-            action={{ label: t('PBXExtensionsTab.empty.syncAction'), onClick: onSync, icon: RefreshCw }}
+            action={mayWrite ? { label: t('PBXExtensionsTab.empty.syncAction'), onClick: onSync, icon: RefreshCw } : undefined}
           />
         }
       />

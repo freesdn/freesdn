@@ -32,6 +32,7 @@ DEFAULT_OLLAMA_URL = "http://localhost:11434"
 class OllamaProvider(BaseLLMProvider):
     PROVIDER_ID = "ollama"
     PROVIDER_NAME = "Ollama (Local)"
+    DEFAULT_MODEL = "llama3"
 
     def __init__(self, api_key: str = "", base_url: str = DEFAULT_OLLAMA_URL):
         self.base_url = base_url.rstrip("/")
@@ -94,7 +95,7 @@ class OllamaProvider(BaseLLMProvider):
     ) -> LLMResponse:
         # Use OpenAI-compatible endpoint
         payload: dict[str, Any] = {
-            "model": model or "llama3",
+            "model": self._model(model),
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -144,7 +145,7 @@ class OllamaProvider(BaseLLMProvider):
         max_tokens: int = 4096,
     ) -> AsyncIterator[LLMStreamChunk]:
         payload: dict[str, Any] = {
-            "model": model or "llama3",
+            "model": self._model(model),
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,

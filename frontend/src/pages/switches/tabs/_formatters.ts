@@ -10,7 +10,7 @@
 import { formatSpan } from '@/lib/duration';
 import { relativeTime } from '@/lib/relativeTime';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
-import { formatDecimal } from '@/lib/number';
+import { formatDecimal, formatMeasure } from '@/lib/number';
 
 export const formatUptime = (seconds?: number) => {
   if (seconds == null) return '-';
@@ -23,10 +23,7 @@ export const formatBytes = (bytes: number) => {
 
 export const formatSpeed = (speed?: number) => {
   if (!speed) return '-';
-  if (speed >= 10000) return '10 Gbps';
-  if (speed >= 2500) return '2.5 Gbps';
-  if (speed >= 1000) return '1 Gbps';
-  return `${speed} Mbps`;
+  return speed >= 1000 ? formatMeasure(speed / 1000, 'Gbps') : formatMeasure(speed, 'Mbps');
 };
 
 export const formatActivity = (bytesPerSec?: number) => {

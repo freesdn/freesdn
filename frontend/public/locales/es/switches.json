@@ -1,6 +1,7 @@
 {
   "SwitchesPage": {
     "actions": {
+      "copyName": "{{name}} (copia)",
       "back": "Atrás",
       "refresh": "Actualizar",
       "refreshing": "Actualizando…",
@@ -24,7 +25,9 @@
       "portControlLabel": "Control de puertos:",
       "poeControlLabel": "Control PoE:",
       "portNotSupported": "La administración de puertos no es compatible con este dispositivo",
-      "poeNotSupported": "La administración PoE no es compatible con este dispositivo"
+      "poeNotSupported": "La administración PoE no es compatible con este dispositivo",
+      "notRead": "No se pudo comprobar qué admite este switch, por eso los controles de puertos y PoE quedan desactivados.",
+      "checking": "Comprobando qué admite este switch…"
     },
     "summary": {
       "ports": "Puertos",
@@ -54,8 +57,17 @@
       "loadFailedDesc": "No se pudieron obtener los clientes conectados del controlador. Es posible que el controlador no esté accesible."
     },
     "portDialog": {
+      "shownOnly": "FreeSDN no puede cambiar esto. Configúralo en el controlador.",
+      "taggedAll": "Este puerto lleva todas las VLAN etiquetadas. Asígnale una lista propia en el controlador y luego sincroniza el switch.",
+      "taggedUnknown": "FreeSDN no conoce las VLAN etiquetadas de este puerto, así que no puede cambiarlas. Sincroniza el switch o configúralas en el controlador.",
+      "rateHint": "Al menos {{min}} kbps en una dirección o en ambas. 0 significa sin límite.",
+      "stormControlOffOnly": "FreeSDN solo puede desactivarlo. Configúralo en el controlador.",
+      "uncertain": "Un cambio en este puerto falló a medias. Hasta la próxima sincronización, el switch puede tener ajustes distintos de los que se muestran aquí.",
+      "offTitle": "¿Desactivar esto en {{name}}?",
+      "offPoe": "Un dispositivo alimentado por un puerto así se queda sin energía.",
+      "offConfirm": "Desactivar",
       "title": "Configurar {{name}}",
-      "description": "Ajuste la configuración del puerto, incluyendo VLAN, PoE, seguridad y más",
+      "description": "Ajusta la configuración del puerto, incluyendo VLAN, PoE, seguridad y más",
       "tabs": {
         "general": "General",
         "vlan": "VLAN",
@@ -103,13 +115,24 @@
       "multicastThreshold": "Umbral de multidifusión (pps)",
       "unknownUnicastThreshold": "Umbral de unidifusión desconocida (pps)",
       "portIsolation": "Aislamiento de puerto",
-      "portIsolationHint": "Impedir la comunicación con otros puertos aislados"
+      "portIsolationHint": "Impedir la comunicación con otros puertos aislados",
+      "mtu": "MTU",
+      "notReported": "No informado",
+      "on": "Activado",
+      "off": "Desactivado",
+      "refused": "el switch no lo aceptó",
+      "badVlan": "“{{value}}” no es una VLAN. Usa números enteros de 1 a 4094, separados por comas.",
+      "vlanModeHint": "El switch recibe la VLAN nativa y las VLAN etiquetadas. Un puerto de acceso no tiene VLAN etiquetadas.",
+      "vlansNotReported": "El switch no informó las VLAN de este puerto. Si las defines aquí, reemplazan las que el switch tiene ahora.",
+      "nativeVlanNeeded": "Escribe también la VLAN nativa: ambas se envían juntas.",
+      "poeModeNeeded": "Elige también el modo PoE: se envía junto con el límite de potencia.",
+      "portSecurityOffHint": "Desactivado quita solo un límite que se definió en FreeSDN"
     },
     "lagDialog": {
       "editTitle": "Editar LAG",
       "createTitle": "Crear LAG",
       "editDescription": "Actualizar la configuración del grupo de agregación de enlaces.",
-      "createDescription": "Agrupe puertos para aumentar el ancho de banda y la redundancia.",
+      "createDescription": "Agrupa puertos para aumentar el ancho de banda y la redundancia.",
       "name": "Nombre",
       "namePlaceholder": "p. ej. Enlace de servidor",
       "mode": "Modo",
@@ -123,14 +146,14 @@
     },
     "lagDelete": {
       "title": "Eliminar LAG",
-      "description": "¿Está seguro de que desea eliminar \"{{name}}\"? Los puertos miembros volverán al funcionamiento individual."
+      "description": "¿Seguro que quieres eliminar \"{{name}}\"? Los puertos miembros volverán al funcionamiento individual."
     },
     "header": {
       "title": "Switches y puertos",
       "description": "Administre configuraciones de switches, ajustes de puertos, VLAN y más"
     },
     "errorState": {
-      "message": "No se pudieron obtener los datos del switch. Verifique su conexión e inténtelo de nuevo."
+      "message": "No se pudieron obtener los datos del switch. Verifica tu conexión e inténtalo de nuevo."
     },
     "stats": {
       "totalSwitches": "Total de switches",
@@ -145,7 +168,7 @@
     },
     "empty": {
       "title": "No se encontraron switches",
-      "description": "Aún no se han descubierto ni configurado switches. Ejecute un escaneo de descubrimiento o agregue un controlador para llenar esta lista."
+      "description": "Aún no se han descubierto ni configurado switches. Ejecuta un escaneo de descubrimiento o agrega un controlador para llenar esta lista."
     },
     "list": {
       "portsUp": "{{up}}/{{total}} puertos activos",
@@ -163,6 +186,11 @@
       "portDisabled": "Puerto deshabilitado"
     },
     "toast": {
+      "profileWritten_one": "Perfil escrito en {{count}} puerto",
+      "profileWritten_other": "Perfil escrito en {{count}} puertos",
+      "profileLeftOut_one": "{{count}} puerto quedó como estaba: el perfil no tiene ningún ajuste para él.",
+      "profileLeftOut_other": "{{count}} puertos quedaron como estaban: el perfil no tiene ningún ajuste para ellos.",
+      "profileApplyFailed": "No se aplicó el perfil",
       "switchRefreshed": "Datos del switch actualizados",
       "switchRefreshedDesc": "Sincronización: {{clients}}, {{entries}}",
       "switchRefreshFailed": "Error al actualizar los datos del switch",
@@ -171,7 +199,7 @@
       "poeCycleInitiated": "Ciclo de energía PoE iniciado",
       "poeCycleFailed": "Error al reiniciar el puerto PoE",
       "portBounced": "Puerto reiniciado correctamente",
-      "portBounceFailed": "Error al reiniciar el puerto · el puerto puede haber quedado deshabilitado. Verifique el estado del puerto.",
+      "portBounceFailed": "Error al reiniciar el puerto · el puerto puede haber quedado deshabilitado. Verifica el estado del puerto.",
       "portEnabled": "Puerto habilitado correctamente",
       "portDisabled": "Puerto deshabilitado correctamente",
       "portEnableFailed": "Error al habilitar el puerto",
@@ -190,21 +218,30 @@
       "vlanAssignmentsFailed": "Error al actualizar las asignaciones de VLAN",
       "portConfigSaved": "Configuración del puerto guardada",
       "portConfigSaveFailed": "Error al guardar la configuración del puerto",
-      "profileApplied_one": "Perfil aplicado a {{count}} puerto",
-      "profileApplied_other": "Perfil aplicado a {{count}} puertos"
+      "profileApplied_one": "Perfil registrado en FreeSDN para {{count}} puerto",
+      "profileApplied_other": "Perfil registrado en FreeSDN para {{count}} puertos",
+      "portConfigPartlySaved": "Algunos ajustes del puerto no se guardaron",
+      "vlanAssignmentsPartlyFailed": "{{count}} puertos no se cambiaron",
+      "vlanAssignmentsPartlyFailed_one": "{{count}} puerto no se cambió",
+      "profileNotOnSwitch": "El switch no se modificó."
     },
     "applyProfile": {
+      "offTitle_one": "¿Desactivar esto en {{count}} puerto? Así lo indica el perfil “{{name}}”.",
+      "offTitle_other": "¿Desactivar esto en {{count}} puertos? Así lo indica el perfil “{{name}}”.",
+      "writes": "Los ajustes del perfil se escriben en el switch.",
       "title": "Aplicar perfil de puerto",
       "description_one": "Aplicar un perfil guardado a {{count}} puerto seleccionado.",
       "description_other": "Aplicar un perfil guardado a {{count}} puertos seleccionados.",
       "profileLabel": "Perfil",
-      "profilePlaceholder": "Seleccione un perfil",
-      "noProfiles": "No hay perfiles disponibles. Cree uno primero en la pestaña Perfiles.",
-      "apply": "Aplicar perfil"
+      "profilePlaceholder": "Selecciona un perfil",
+      "noProfiles": "No hay perfiles disponibles. Crea uno primero en la pestaña Perfiles.",
+      "apply": "Aplicar perfil",
+      "recordOnly": "Solo se registra en FreeSDN, el switch no cambia."
     }
   },
   "AdvancedTab": {
     "common": {
+      "partlyApplied": "No se cambiaron todos los puertos ({{done}} de {{total}})",
       "apply": "Aplicar",
       "applying": "Aplicando…"
     },
@@ -225,11 +262,13 @@
       "applyFailed": "Error al asignar VLAN por OUI"
     },
     "cli": {
+      "portRangePlaceholder": "p. ej. 1, 2, 5-8",
+      "badPort": "“{{value}}” no es un puerto. Usa números de puerto y rangos, como 1, 2, 5-8.",
       "title": "Perfil de configuración CLI",
       "description": "Aplica configuración de puertos por lotes a varios puertos a la vez",
       "profileNameLabel": "Nombre del perfil",
       "profileNamePlaceholder": "p. ej. Refuerzo de seguridad",
-      "portRangeLabel": "Rango de puertos (separados por comas)",
+      "portRangeLabel": "Puertos",
       "configLabel": "Configuración (JSON)",
       "keysHint": "Claves: {{keys}}",
       "applyProfile": "Aplicar perfil",
@@ -329,7 +368,7 @@
       "rulesConfigured": "{{count}} reglas configuradas",
       "rulesConfigured_one": "{{count}} regla configurada",
       "any": "cualquiera",
-      "empty": "No hay reglas ACL configuradas",
+      "empty": "El controlador no devolvió reglas ACL. Una lectura fallida también puede verse así: compruébalo en el controlador antes de confiar en este dato.",
       "columns": {
         "name": "Nombre",
         "action": "Acción",
@@ -338,7 +377,8 @@
         "destination": "Destino",
         "direction": "Dirección",
         "status": "Estado"
-      }
+      },
+      "loading": "Cargando reglas ACL…"
     }
   },
   "DiagnosticsTab": {
@@ -382,7 +422,7 @@
     },
     "empty": {
       "title": "Sin grupos de agregación de enlaces",
-      "description": "Cree LAG para agrupar puertos y aumentar el ancho de banda y la redundancia."
+      "description": "Crea LAG para agrupar puertos y aumentar el ancho de banda y la redundancia."
     },
     "card": {
       "subtitle": "LAG {{lagId}} • {{mode}}"
@@ -391,7 +431,6 @@
       "memberPorts": "Puertos miembros:",
       "active": "Activos:",
       "speed": "Velocidad:",
-      "speedValue": "{{value}} Mbps",
       "mode": "Modo:"
     }
   },
@@ -602,6 +641,7 @@
     }
   },
   "ProfilesTab": {
+    "leaveAsIs": "Dejar como está",
     "actions": {
       "createProfile": "Crear perfil",
       "edit": "Editar",
@@ -609,12 +649,28 @@
       "delete": "Eliminar"
     },
     "empty": {
+      "descriptionWrites": "Los perfiles de puerto guardan ajustes de puerto con un nombre. Al aplicar uno, se escriben en los puertos que elijas.",
       "title": "Sin perfiles de puerto",
-      "description": "Cree perfiles de puerto para configurar rápidamente varios puertos."
+      "description": "Los perfiles de puerto guardan ajustes de puerto con un nombre. Aplicar uno solo se registra en FreeSDN, no cambia el switch."
     },
     "fields": {
+      "allVlans": "Todas las VLAN",
       "profileType": "Tipo de perfil:",
       "portsUsing": "Puertos en uso:"
+    },
+    "toast": {
+      "created": "Perfil de puerto creado",
+      "saved": "Perfil de puerto guardado",
+      "deleted": "Perfil de puerto eliminado"
+    },
+    "deleteQuestion": "¿Eliminar el perfil de puerto \"{{name}}\"? Los puertos conservan la configuración que tienen ahora.",
+    "types": {
+      "custom": "Personalizado",
+      "ap": "Punto de acceso",
+      "camera": "Cámara",
+      "voip": "Teléfono VoIP",
+      "printer": "Impresora",
+      "iot": "IoT"
     }
   },
   "SwitchClientsTab": {
@@ -662,15 +718,21 @@
       "list": "Vista de lista"
     },
     "matrix": {
+      "cannotClearUntagged": "{{ports}}: un puerto conserva su VLAN sin etiquetar hasta que recibe otra. Elige esa en su lugar. Mientras tanto, esto no se envía.",
+      "taggedAll": "{{ports}}: todas las VLAN están etiquetadas. Aquí solo se puede cambiar la VLAN sin etiquetar.",
+      "taggedUnknown": "{{ports}}: FreeSDN no conoce todas las VLAN etiquetadas. Aquí solo se puede cambiar la VLAN sin etiquetar.",
       "changes": "{{count}} cambios",
       "changes_one": "{{count}} cambio",
       "title": "Matriz de asignación VLAN a puerto",
-      "toggleHint": "Haga clic en las celdas para alternar:",
+      "toggleHint": "Haz clic en las celdas para alternar:",
       "untagged": "Sin etiquetar (nativa)",
       "tagged": "Etiquetada",
       "emptyExcluded": "Vacío = excluida",
       "portColumn": "Puerto",
-      "portRow": "Puerto {{index}}"
+      "portRow": "Puerto {{index}}",
+      "ports": "Puertos {{ports}}",
+      "ports_one": "Puerto {{ports}}",
+      "cannotClear": "{{ports}}: FreeSDN aún no puede quitar de un puerto la última VLAN etiquetada ni la VLAN sin etiquetar. Asigna otra VLAN al puerto en su lugar. Mientras tanto, esto no se envía."
     },
     "actions": {
       "discard": "Descartar",
@@ -685,5 +747,9 @@
       "default": "Predeterminada",
       "vlanName": "VLAN {{vid}}"
     }
+  },
+  "ReadState": {
+    "loading": "Cargando…",
+    "notServed": "Este controlador no ofrece estos datos."
   }
 }

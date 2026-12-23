@@ -31,8 +31,11 @@ from sqlalchemy import select
 from app.services.backup_contributors import (
     ContributorPayload,
     RestoreResult,
+    StoredLogin,
     restore_records,
 )
+from app.services.backup_contributors.restore_helpers import add_login_fingerprints
+from app.services.backup_contributors.vault_settings import VaultSecrets
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,6 +65,12 @@ _VPN_PLAIN_FIELDS = (
     "openvpn_config_path",
     "openvpn_protocol",
     "netbird_management_url",
+)
+
+#: What a connection's secrets were entered for. The first two are whole configurations, and
+#: the list shows these fields as their address.
+_VPN_LOGIN = StoredLogin(
+    ("vpn_type", "endpoint", "port", "remote_ip", "netbird_management_url"), _VPN_SECRET_FIELDS
 )
 
 
@@ -94,9 +103,7 @@ class VpnBackupContributor:
             .all()
         )
 
-        if include_secrets:
-            from app.core.crypto import decrypt_credential, is_encrypted
-
+        secrets = VaultSecrets()
         data: list[dict[str, Any]] = []
         for r in rows:
             d: dict[str, Any] = {
@@ -106,10 +113,11 @@ class VpnBackupContributor:
             for f in _VPN_PLAIN_FIELDS:
                 d[f] = getattr(r, f, None)
             if include_secrets:
-                for f in _VPN_SECRET_FIELDS:
-                    v = getattr(r, f, None)
-                    d[f] = decrypt_credential(v) if (isinstance(v, str) and is_encrypted(v)) else v
+                sealed = {f: getattr(r, f, None) for f in _VPN_SECRET_FIELDS}
+                secrets.columns(d, sealed, "vpn_connections")
             data.append(d)
+        if options.get("for_undo"):
+            add_login_fingerprints(data, rows, [_VPN_LOGIN])
 
         return ContributorPayload(
             schema_version=self.schema_version,
@@ -119,6 +127,7 @@ class VpnBackupContributor:
                 "captured_at": time.time(),
                 "source": "vpn_contributor.collect",
                 "secrets_excluded": not include_secrets,
+                **secrets.metadata(),
             },
         )
 
@@ -164,5 +173,7 @@ class VpnBackupContributor:
             overwrite=bool(options.get("overwrite_existing", False)),
             force_org=organization_id,
             blocked_fields=blocked,
+            logins=[_VPN_LOGIN],
+            include_secrets=include_secrets,
         )
         return result

@@ -26,7 +26,15 @@ export const siteGroups: S['SiteGroupResponse'][] = [
   { id: sg(4), organization_id: org, name: 'Infrastructure', description: 'Datacenter and backup sites, no end users.', parent_id: null, created_at: iso(80_000), updated_at: iso(30_000) },
 ];
 
-// ── Device groups (auto-populated from match_rules) ─────────────────────────
+/** The sites of each group: a site is in one group at most, so "All offices" holds its two subgroups and no site. */
+const groupSites: Record<string, { id: string; name: string }[]> = {
+  [sg(2)]: [{ id: demoIds.hq, name: 'HQ Campus' }],
+  [sg(3)]: [{ id: demoIds.branch, name: 'Branch Office' }],
+  [sg(4)]: [{ id: demoIds.dc, name: 'Datacenter' }],
+};
+export const siteGroupSites = (groupId: string) => groupSites[groupId] ?? [];
+
+// ── Device groups (match_rules are stored only, nothing evaluates them) ─────────────────────────
 const dg = (n: number) => id('c2100000', n);
 export const deviceGroups: S['DeviceGroupResponse'][] = [
   { id: dg(1), organization_id: org, site_id: demoIds.hq, name: 'HQ access points', description: 'Every AP on the HQ campus.', match_rules: { device_type: 'access_point' }, is_active: true, created_at: iso(70_000), updated_at: iso(3_000) },
@@ -51,31 +59,55 @@ export const configTemplates: S['ConfigTemplateResponse'][] = [
 // ── Bulk operations (push_config | reboot | firmware_update) ────────────────
 const bo = (n: number) => id('c4000000', n);
 export const bulkOperations: S['BulkOperationResponse'][] = [
-  { job_id: bo(1), operation: 'push_config', status: 'running', devices_total: 24, devices_completed: 15, devices_failed: 0, devices_skipped: 1, current_stage: 2, created_at: iso(12), started_at: iso(11), completed_at: null, error_message: null },
-  { job_id: bo(2), operation: 'firmware_update', status: 'paused', devices_total: 18, devices_completed: 6, devices_failed: 1, devices_skipped: 0, current_stage: 1, created_at: iso(300), started_at: iso(298), completed_at: null, error_message: 'Paused after stage 1: one device failed its health check.' },
-  { job_id: bo(3), operation: 'reboot', status: 'completed', devices_total: 9, devices_completed: 9, devices_failed: 0, devices_skipped: 0, current_stage: 1, created_at: iso(1_500), started_at: iso(1_500), completed_at: iso(1_488), error_message: null },
-  { job_id: bo(4), operation: 'push_config', status: 'rolled_back', devices_total: 12, devices_completed: 4, devices_failed: 3, devices_skipped: 0, current_stage: 1, created_at: iso(2_900), started_at: iso(2_899), completed_at: iso(2_870), error_message: 'Failure threshold reached (25%); configuration rolled back on 4 devices.' },
-  { job_id: bo(5), operation: 'firmware_update', status: 'completed', devices_total: 31, devices_completed: 30, devices_failed: 0, devices_skipped: 1, current_stage: 3, created_at: iso(5_800), started_at: iso(5_790), completed_at: iso(5_400), error_message: null },
-  { job_id: bo(6), operation: 'reboot', status: 'failed', devices_total: 2, devices_completed: 0, devices_failed: 2, devices_skipped: 0, current_stage: 1, created_at: iso(8_700), started_at: iso(8_700), completed_at: iso(8_698), error_message: 'Both devices were unreachable.' },
+  { job_id: bo(1), operation: 'firmware_update', status: 'running', devices_total: 24, devices_completed: 14, devices_failed: 0, devices_skipped: 0, current_stage: 1, created_at: iso(12), started_at: iso(11), completed_at: null, error_message: null },
+  { job_id: bo(2), operation: 'firmware_update', status: 'failed', devices_total: 18, devices_completed: 6, devices_failed: 1, devices_skipped: 0, current_stage: 0, created_at: iso(300), started_at: iso(298), completed_at: iso(240), error_message: 'Failure threshold exceeded' },
+  { job_id: bo(3), operation: 'reboot', status: 'completed', devices_total: 9, devices_completed: 9, devices_failed: 0, devices_skipped: 0, current_stage: 0, created_at: iso(1_500), started_at: iso(1_500), completed_at: iso(1_488), error_message: null },
+  { job_id: bo(4), operation: 'push_config', status: 'failed', devices_total: 12, devices_completed: 0, devices_failed: 1, devices_skipped: 0, current_stage: 0, created_at: iso(2_900), started_at: iso(2_899), completed_at: iso(2_899), error_message: 'Failure threshold exceeded' },
+  { job_id: bo(5), operation: 'firmware_update', status: 'completed', devices_total: 31, devices_completed: 31, devices_failed: 0, devices_skipped: 0, current_stage: 2, created_at: iso(5_800), started_at: iso(5_790), completed_at: iso(5_400), error_message: null },
+  { job_id: bo(6), operation: 'reboot', status: 'failed', devices_total: 2, devices_completed: 0, devices_failed: 2, devices_skipped: 0, current_stage: 0, created_at: iso(8_700), started_at: iso(8_700), completed_at: iso(8_698), error_message: null },
   { job_id: bo(7), operation: 'push_config', status: 'pending', devices_total: 6, devices_completed: 0, devices_failed: 0, devices_skipped: 0, current_stage: 0, created_at: iso(2), started_at: null, completed_at: null, error_message: null },
   { job_id: bo(8), operation: 'push_config', status: 'cancelled', devices_total: 40, devices_completed: 0, devices_failed: 0, devices_skipped: 0, current_stage: 0, created_at: iso(10_100), started_at: null, completed_at: iso(10_090), error_message: null },
 ];
 
+/** Why each kind of job failed on a device. A config push is refused for every device (device_writes.py). */
+const BULK_ERRORS: Record<string, string> = {
+  push_config:
+    "Bulk config push is not available for this device: FreeSDN's Omada adapter cannot apply a full configuration. Nothing was sent. "
+    + 'Config templates, drift and bulk config push are records in FreeSDN only and never touch a device. A change across firewalls '
+    + 'goes through Firewall > Orchestration (VLANs and VLAN templates, distribution with rollback, drift check).',
+  firmware_update: 'The device did not come back within 10 minutes.',
+  reboot: 'The controller did not answer within 10 seconds.',
+};
+
+/** GET /enterprise/bulk-operations/{id}: the job with one result per device it tried (the list leaves them out). */
+export function bulkOperation(jobId: string, devices: { id: string; name: string; device_type?: string | null }[]) {
+  const job = bulkOperations.find((b) => b.job_id === jobId);
+  if (!job) return null;
+  const targets = devices.filter((d) => d.device_type === 'access_point' || d.device_type === 'switch');
+  const tried = targets.slice(0, job.devices_completed + job.devices_failed);
+  return {
+    ...job,
+    device_results: tried.map((d, i) => (i < job.devices_completed
+      ? { device_id: d.id, device_name: d.name, status: 'success', error: null, duration_ms: 42_000 + i * 700 }
+      : { device_id: d.id, device_name: d.name, status: 'failed', error: BULK_ERRORS[job.operation], duration_ms: 90 })),
+  };
+}
+
 // ── SLA policies and breaches ───────────────────────────────────────────────
 const sp = (n: number) => id('c5000000', n);
 export const slaPolicies: S['SLAPolicyResponse'][] = [
-  { id: sp(1), organization_id: org, name: 'HQ network availability', description: 'Campus uptime and health for the service desk report.', status: 'active', scope: 'site', scope_id: demoIds.hq, scope_name: 'HQ Campus', thresholds: { uptime_percent_min: 99.9, health_score_min: 85 }, evaluation_window_minutes: 15, breach_after_consecutive: 3, warning_threshold_percent: 95, notification_channels: { email: ['noc@example.com'] }, escalation_policy: null, current_compliance_percent: 99.2, last_evaluated_at: iso(4), created_at: iso(80_000), updated_at: iso(4) },
-  { id: sp(2), organization_id: org, name: 'Branch WAN quality', description: 'Latency and loss on branch uplinks.', status: 'active', scope: 'site_group', scope_id: sg(3), scope_name: 'Branches', thresholds: { latency_ms_max: 60, packet_loss_percent_max: 1 }, evaluation_window_minutes: 15, breach_after_consecutive: 3, warning_threshold_percent: 90, notification_channels: { email: ['noc@example.com'] }, escalation_policy: { after_minutes: 60, notify: ['it-lead@example.com'] }, current_compliance_percent: 91.8, last_evaluated_at: iso(4), created_at: iso(60_000), updated_at: iso(4) },
-  { id: sp(3), organization_id: org, name: 'Lobby camera uptime', description: 'Cameras covering the public entrance.', status: 'active', scope: 'device_group', scope_id: dg(3), scope_name: 'Lobby cameras', thresholds: { uptime_percent_min: 99.5 }, evaluation_window_minutes: 60, breach_after_consecutive: 2, warning_threshold_percent: 95, notification_channels: null, escalation_policy: null, current_compliance_percent: 98.1, last_evaluated_at: iso(18), created_at: iso(40_000), updated_at: iso(18) },
-  { id: sp(4), organization_id: org, name: 'Guest Wi-Fi experience', description: 'Being tuned before it goes live.', status: 'draft', scope: 'ssid', scope_id: null, scope_name: 'Guest', thresholds: { client_satisfaction_min: 80, error_rate_max: 2 }, evaluation_window_minutes: 30, breach_after_consecutive: 3, warning_threshold_percent: 90, notification_channels: null, escalation_policy: null, current_compliance_percent: null, last_evaluated_at: null, created_at: iso(2_000), updated_at: iso(2_000) },
+  { id: sp(1), organization_id: org, name: 'HQ campus health', description: 'Campus health for the service desk report.', status: 'active', scope: 'site', scope_id: demoIds.hq, scope_name: 'HQ Campus', thresholds: { health_score_min: 85 }, evaluation_window_minutes: 15, breach_after_consecutive: 3, warning_threshold_percent: 95, notification_channels: { email: ['noc@example.com'] }, escalation_policy: null, current_compliance_percent: 99.2, last_evaluated_at: iso(4), created_at: iso(80_000), updated_at: iso(4) },
+  { id: sp(2), organization_id: org, name: 'All sites health', description: 'Every device of the organization.', status: 'active', scope: 'organization', scope_id: null, scope_name: null, thresholds: { health_score_min: 95 }, evaluation_window_minutes: 15, breach_after_consecutive: 3, warning_threshold_percent: 90, notification_channels: { email: ['noc@example.com'] }, escalation_policy: { after_minutes: 60, notify: ['it-lead@example.com'] }, current_compliance_percent: 91.8, last_evaluated_at: iso(4), created_at: iso(60_000), updated_at: iso(4) },
+  { id: sp(3), organization_id: org, name: 'Front door camera uptime', description: 'The camera on the public entrance.', status: 'active', scope: 'camera', scope_id: demoCameraId('cam-front-door'), scope_name: 'Front Door Camera', thresholds: { uptime_percent_min: 99.5 }, evaluation_window_minutes: 60, breach_after_consecutive: 2, warning_threshold_percent: 95, notification_channels: null, escalation_policy: null, current_compliance_percent: 98.1, last_evaluated_at: iso(18), created_at: iso(40_000), updated_at: iso(18) },
+  { id: sp(4), organization_id: org, name: 'Datacenter health', description: 'Being tuned before it goes live.', status: 'draft', scope: 'site', scope_id: demoIds.dc, scope_name: 'Datacenter', thresholds: { health_score_min: 90 }, evaluation_window_minutes: 30, breach_after_consecutive: 3, warning_threshold_percent: 90, notification_channels: null, escalation_policy: null, current_compliance_percent: null, last_evaluated_at: null, created_at: iso(2_000), updated_at: iso(2_000) },
 ];
 
 const sb = (n: number) => id('c5100000', n);
 export const slaBreaches: S['SLABreachResponse'][] = [
-  { id: sb(1), policy_id: sp(2), organization_id: org, severity: 'critical', status: 'active', violated_metric: 'latency_ms_max', threshold_value: 60, actual_value: 142, deviation_percent: 136.7, started_at: iso(48), resolved_at: null, acknowledged_at: null, acknowledged_by: null, duration_minutes: null, context: { site: 'BR-LTE', window_minutes: 15 }, notes: null },
-  { id: sb(2), policy_id: sp(3), organization_id: org, severity: 'warning', status: 'acknowledged', violated_metric: 'uptime_percent_min', threshold_value: 99.5, actual_value: 98.1, deviation_percent: 1.4, started_at: iso(400), resolved_at: null, acknowledged_at: iso(380), acknowledged_by: 'Dana Ortiz', duration_minutes: null, context: { camera: 'Lobby East' }, notes: 'PoE budget on the lobby switch; replacement injector ordered.' },
+  { id: sb(1), policy_id: sp(2), organization_id: org, severity: 'critical', status: 'active', violated_metric: 'health_score_min', threshold_value: 95, actual_value: 87.2, deviation_percent: 8.2, started_at: iso(48), resolved_at: null, acknowledged_at: null, acknowledged_by: null, duration_minutes: null, context: { window_minutes: 15 }, notes: null },
+  { id: sb(2), policy_id: sp(3), organization_id: org, severity: 'warning', status: 'acknowledged', violated_metric: 'uptime_percent_min', threshold_value: 99.5, actual_value: 98.1, deviation_percent: 1.4, started_at: iso(400), resolved_at: null, acknowledged_at: iso(380), acknowledged_by: 'Dana Ortiz', duration_minutes: null, context: { camera: 'Front Door Camera' }, notes: 'PoE budget on the lobby switch; replacement injector ordered.' },
   { id: sb(3), policy_id: sp(1), organization_id: org, severity: 'warning', status: 'resolved', violated_metric: 'health_score_min', threshold_value: 85, actual_value: 79, deviation_percent: 7.1, started_at: iso(1_300), resolved_at: iso(1_240), acknowledged_at: iso(1_290), acknowledged_by: 'Sam Lee', duration_minutes: 60, context: {}, notes: 'Firmware rollout on HQ APs.' },
-  { id: sb(4), policy_id: sp(2), organization_id: org, severity: 'critical', status: 'resolved', violated_metric: 'packet_loss_percent_max', threshold_value: 1, actual_value: 4.2, deviation_percent: 320, started_at: iso(4_400), resolved_at: iso(4_310), acknowledged_at: null, acknowledged_by: null, duration_minutes: 90, context: { site: 'BR-LTE' }, notes: null },
+  { id: sb(4), policy_id: sp(2), organization_id: org, severity: 'critical', status: 'resolved', violated_metric: 'health_score_min', threshold_value: 95, actual_value: 71.5, deviation_percent: 24.7, started_at: iso(4_400), resolved_at: iso(4_310), acknowledged_at: null, acknowledged_by: null, duration_minutes: 90, context: { site: 'BR-LTE' }, notes: null },
 ];
 
 const filterBy = <T>(rows: T[], q: Record<string, unknown>, keys: (keyof T & string)[]) =>
@@ -133,4 +165,31 @@ export function resolvedConfig(device: { id: string; site_id?: string | null; de
     }
   }
   return { device_id: device.id, resolved_config, template_chain };
+}
+
+/**
+ * GET /enterprise/devices/{id}/config: what the last reconcile run recorded. Desired is the merged templates. Nothing was
+ * ever pushed (no adapter applies a full config) and nothing records a running configuration, so there is no drift to show.
+ */
+export function deviceConfig(device: Parameters<typeof resolvedConfig>[0]): S['DeviceConfigResponse'] {
+  return {
+    device_id: device.id,
+    organization_id: org,
+    desired_config: resolvedConfig(device).resolved_config,
+    pushed_config: {},
+    running_config: {},
+    desired_updated_at: iso(35),
+    pushed_at: null,
+    push_result: null,
+    push_error: null,
+    running_synced_at: null,
+    has_drift: false,
+    drift_check: 'not_checked',
+    drift_details: null,
+    drift_detected_at: null,
+    drift_acknowledged: false,
+    auto_remediate: false,
+    config_version: 1,
+    device_overrides: {},
+  };
 }

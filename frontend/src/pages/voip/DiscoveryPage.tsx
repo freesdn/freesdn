@@ -16,20 +16,22 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { isValid } from 'date-fns';
 import {
   Radar, Play, RefreshCw, ArrowLeft,
-  Network, Upload, Eye, Monitor, CheckCircle2,
+  Network, Eye, Monitor, CheckCircle2,
   Clock, Terminal, Phone,
   Signal, Globe, XCircle,
   ChevronRight, StopCircle, Trash2, ChevronDown,
   Lock, Unlock, PhoneCall, AlertTriangle,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -56,6 +58,8 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useToastHelpers } from '@/components/ui/toast';
+import { ErrorState, InlineErrorBanner, FailedRead } from '@/components/ui/empty-state';
+import { useSiteStore } from '@/stores/siteStore';
 import { voipApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { ScanStatusBadge, VendorLabel, formatTimeAgo } from './components';
@@ -67,6 +71,7 @@ import { formatPercent } from '@/lib/number';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { everyPhoneTemplate } from './voipQueries';
 // ─── Phase configuration for visual display ─────────────────────────────────
 
 const PHASE_STEPS = [
@@ -146,10 +151,14 @@ export default function DiscoveryPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('voip');
-  const navigate = useNavigate();
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   const queryClient = useQueryClient();
   const logEndRef = useRef<HTMLDivElement>(null);
   const toast = useToastHelpers();
+
+  // The phones found are added to this site; with "All sites" the backend takes the oldest one the user may use.
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // ── State ──
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
@@ -160,7 +169,7 @@ export default function DiscoveryPage() {
   const [deleteTarget, setDeleteTarget] = useState<DiscoveryScan | null>(null);
 
   const [scanForm, setScanForm] = useState({
-    subnet: '192.168.1.0/24',
+    subnet: '',
     scan_type: 'full',
     auto_onboard: false,
     default_template_id: '',
@@ -175,7 +184,7 @@ export default function DiscoveryPage() {
   // Scan history
   const { data: scansRes, isLoading: scansLoading, isFetching: scansFetching, isError: scansError, error: scansErrorObj, refetch: refetchScans } = useQuery({
     queryKey: ['voip-discovery-scans'],
-    queryFn: () => voipApi.getDiscoveryScans({ limit: 50 }),
+    queryFn: () => voipApi.getDiscoveryScans({ limit: 100 }),
     refetchInterval: activeScanId ? 5_000 : 15_000,
   });
   const scans: DiscoveryScan[] = useMemo(() => scansRes?.data?.items ?? [], [scansRes?.data?.items]);
@@ -217,19 +226,22 @@ export default function DiscoveryPage() {
   }, [liveStatus?.progress?.log?.length]);
 
   // Scan detail for results dialog
-  const { data: scanDetailRes, isLoading: detailLoading } = useQuery({
+  const { data: scanDetailRes, isLoading: detailLoading, isError: detailError, error: detailErrorObj, refetch: refetchDetail } = useQuery({
     queryKey: ['voip-discovery-scan', selectedScan?.id],
     queryFn: () => voipApi.getDiscoveryScan(selectedScan!.id),
     enabled: !!selectedScan?.id && showResultsDialog,
   });
   const scanDetail: DiscoveryScan | undefined = scanDetailRes?.data;
+  // A failed scan stores its error as a row without a device.
+  const scanDevices = (scanDetail?.discovered_devices ?? scanDetail?.results ?? []).filter((d) => d.ip || d.ip_address);
 
   // Templates for auto-onboard
-  const { data: templatesRes } = useQuery({
+  const templatesQuery = useQuery({
     queryKey: ['voip-templates-list'],
-    queryFn: () => voipApi.getTemplates({ limit: 100 }),
+    queryFn: () => everyPhoneTemplate(),
     staleTime: 60_000,
   });
+  const templatesRes = templatesQuery.data;
   const templates = templatesRes?.data?.items ?? [];
 
   // ── Mutations ──
@@ -286,14 +298,17 @@ export default function DiscoveryPage() {
   }, [subnetError]);
 
   const handleStartScan = useCallback(() => {
-    const error = validateSubnet(scanForm.subnet, t);
+    // Blank with a site selected: the backend scans the network declared on that site.
+    const subnet = scanForm.subnet.trim();
+    const error = !subnet && selectedSiteId ? null : validateSubnet(subnet, t);
     if (error) {
       setSubnetError(error);
       return;
     }
     setSubnetError(null);
     const payload: any = {
-      subnet: scanForm.subnet,
+      site_id: selectedSiteId ?? undefined,
+      subnet: subnet || undefined,
       scan_type: scanForm.scan_type,
       auto_onboard: scanForm.auto_onboard,
       default_template_id: scanForm.default_template_id || undefined,
@@ -308,7 +323,7 @@ export default function DiscoveryPage() {
       };
     }
     triggerScanMutation.mutate(payload);
-  }, [scanForm, triggerScanMutation, t]);
+  }, [scanForm, selectedSiteId, triggerScanMutation, t]);
 
   // ── Derived state ──
 
@@ -328,7 +343,14 @@ export default function DiscoveryPage() {
     {
       id: 'status',
       header: t('VoipDiscoveryPage.columns.status'),
-      cell: (row) => <ScanStatusBadge status={row.status} />,
+      cell: (row) => (
+        <div className="space-y-1">
+          <ScanStatusBadge status={row.status} />
+          {row.error_message && (
+            <p title={row.error_message} className="max-w-[220px] line-clamp-3 break-words text-xs text-destructive">{row.error_message}</p>
+          )}
+        </div>
+      ),
     },
     {
       id: 'subnet',
@@ -338,7 +360,7 @@ export default function DiscoveryPage() {
     {
       id: 'scan_type',
       header: t('VoipDiscoveryPage.columns.type'),
-      cell: (row) => <Badge variant="outline">{row.scan_type?.toUpperCase()}</Badge>,
+      cell: (row) => <Badge variant="outline">{row.scan_type === 'full' ? t('VoipDiscoveryPage.scanTypes.fullShort') : t(`VoipDiscoveryPage.scanTypes.${row.scan_type}`, row.scan_type ?? '-')}</Badge>,
     },
     {
       id: 'devices_found',
@@ -381,7 +403,7 @@ export default function DiscoveryPage() {
               size="sm"
               className="text-destructive hover:text-destructive"
               onClick={() => setDeleteTarget(row)}
-              disabled={deleteScanMutation.isPending}
+              disabled={!mayWrite || deleteScanMutation.isPending}
             >
               <Trash2 className="h-4 w-4" />
             </Button>
@@ -476,15 +498,12 @@ export default function DiscoveryPage() {
     {
       id: 'actions',
       header: '',
-      cell: (row) => row.is_new ? (
-        <Button asChild size="sm" variant="outline"><Link to="/voip/phones?action=add">
-          <Upload className="h-3.5 w-3.5 mr-1" /> {t('VoipDiscoveryPage.actions.onboard')}
-        </Link></Button>
-      ) : (
-        <Button size="sm" variant="ghost" disabled={!row.phone_id} onClick={() => row.phone_id && navigate(`/voip/phones/${row.phone_id}`)}>
+      // The scan recorded every phone it lists. Its page offers Onboard when the phone still needs it.
+      cell: (row) => row.phone_id ? (
+        <Button asChild size="sm" variant="ghost"><Link to={`/voip/phones/${row.phone_id}`}>
           <Eye className="h-3.5 w-3.5 mr-1" /> {t('VoipDiscoveryPage.actions.view')}
-        </Button>
-      ),
+        </Link></Button>
+      ) : null,
     },
   ];
 
@@ -512,13 +531,15 @@ export default function DiscoveryPage() {
               {t('VoipDiscoveryPage.actions.refresh')}
             </Button>
             {!isScanning && (
-              <Button onClick={() => setShowScanForm(true)}>
+              <Button disabled={!mayWrite} onClick={() => setShowScanForm(true)}>
                 <Play className="h-4 w-4 mr-2" /> {t('VoipDiscoveryPage.actions.newScan')}
               </Button>
             )}
           </>
         }
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       {scansError && (
         <Card className="border-destructive">
@@ -531,14 +552,15 @@ export default function DiscoveryPage() {
 
       {/* ── Stats Cards ── */}
       <StatsGrid
-        columns={4}
+        columns={isScanning ? 4 : 3}
         stats={[
-          { title: t('VoipDiscoveryPage.stats.totalScans'), value: scansUnknown ? '-' : scans.length, icon: Radar, variant: 'info' },
+          { title: t('VoipDiscoveryPage.stats.totalScans'), value: scansUnknown ? '-' : scansRes?.data?.total ?? scans.length, icon: Radar, variant: 'info' },
           { title: t('VoipDiscoveryPage.stats.runningNow'), value: scansUnknown ? '-' : runningScans, icon: RefreshCw, variant: runningScans > 0 ? 'warning' : 'default' },
           { title: t('VoipDiscoveryPage.stats.devicesFound'), value: scansUnknown ? '-' : totalDevicesFound, icon: Network, variant: 'success' },
-          { title: t('VoipDiscoveryPage.stats.scanTime'), value: isScanning ? formatElapsed(elapsed) : '-', icon: Clock, variant: 'default' },
+          ...(isScanning ? [{ title: t('VoipDiscoveryPage.stats.scanTime'), value: formatElapsed(elapsed), icon: Clock, variant: 'default' as const }] : []),
         ]}
       />
+      <ListCapNote shown={scans.length} total={scansRes?.data?.total} />
 
       {/* ══════════════════════════════════════════════════════════════════════
           LIVE SCAN PANEL (shown when a scan is active)
@@ -596,7 +618,7 @@ export default function DiscoveryPage() {
                     variant="destructive"
                     size="sm"
                     onClick={() => cancelScanMutation.mutate(activeScanId!)}
-                    disabled={cancelScanMutation.isPending}
+                    disabled={!mayWrite || cancelScanMutation.isPending}
                   >
                     <StopCircle className="h-4 w-4 mr-1" />
                     {cancelScanMutation.isPending ? t('VoipDiscoveryPage.liveScan.stopping') : t('VoipDiscoveryPage.liveScan.stopScan')}
@@ -773,9 +795,9 @@ export default function DiscoveryPage() {
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-2">
-                <Label>{t('VoipDiscoveryPage.scanForm.subnetLabel')}<RequiredMark /></Label>
+                <Label>{t('VoipDiscoveryPage.scanForm.subnetLabel')}{!selectedSiteId && <RequiredMark />}</Label>
                 <div className="flex gap-1">
-                  <Input required verbatim aria-label={t('VoipDiscoveryPage.scanForm.subnetLabel')}
+                  <Input required={!selectedSiteId} verbatim aria-label={t('VoipDiscoveryPage.scanForm.subnetLabel')}
                     placeholder="192.168.1.0/24"
                     value={scanForm.subnet}
                     onChange={(e) => handleSubnetChange(e.target.value)}
@@ -805,6 +827,9 @@ export default function DiscoveryPage() {
                 {subnetError && (
                   <p className="text-xs text-destructive">{subnetError}</p>
                 )}
+                <p className="text-xs text-muted-foreground">
+                  {selectedSiteId ? t('VoipDiscoveryPage.scanForm.siteSubnetHint') : t('VoipDiscoveryPage.scanForm.allSitesHint')}
+                </p>
               </div>
               <div className="space-y-2">
                 <Label>{t('VoipDiscoveryPage.scanForm.scanTypeLabel')}</Label>
@@ -832,7 +857,7 @@ export default function DiscoveryPage() {
               </div>
               {scanForm.auto_onboard && (
                 <div className="space-y-2">
-                  <Label>{t('VoipDiscoveryPage.scanForm.defaultTemplateLabel')}</Label>
+                  <Label>{t('VoipDiscoveryPage.scanForm.defaultTemplateLabel')}<RequiredMark /></Label>
                   <Select
                     value={scanForm.default_template_id}
                     onValueChange={(v) => setScanForm({ ...scanForm, default_template_id: v })}
@@ -844,6 +869,11 @@ export default function DiscoveryPage() {
                       ))}
                     </SelectContent>
                   </Select>
+                  <FailedRead read={templatesQuery} />
+                  {/* Without one the scan runs and onboards nothing. */}
+                  {!scanForm.default_template_id && (
+                    <p className="text-xs text-muted-foreground">{t('VoipDiscoveryPage.scanForm.templateNeeded')}</p>
+                  )}
                 </div>
               )}
             </div>
@@ -909,7 +939,12 @@ export default function DiscoveryPage() {
               <Button variant="outline" onClick={() => setShowScanForm(false)}>{t('VoipDiscoveryPage.common.cancel')}</Button>
               <Button
                 onClick={handleStartScan}
-                disabled={triggerScanMutation.isPending || !scanForm.subnet}
+                disabled={
+                  !mayWrite
+                  || triggerScanMutation.isPending
+                  || (!selectedSiteId && !scanForm.subnet.trim())
+                  || (scanForm.auto_onboard && !scanForm.default_template_id)
+                }
               >
                 <Play className="h-4 w-4 mr-2" />
                 {triggerScanMutation.isPending ? t('VoipDiscoveryPage.scanForm.starting') : t('VoipDiscoveryPage.scanForm.startDiscovery')}
@@ -930,7 +965,7 @@ export default function DiscoveryPage() {
               <CardDescription>{t('VoipDiscoveryPage.history.description')}</CardDescription>
             </div>
             {!showScanForm && !isScanning && (
-              <Button variant="outline" size="sm" onClick={() => setShowScanForm(true)}>
+              <Button disabled={!mayWrite} variant="outline" size="sm" onClick={() => setShowScanForm(true)}>
                 <Play className="h-3.5 w-3.5 mr-1" /> {t('VoipDiscoveryPage.actions.newScan')}
               </Button>
             )}
@@ -951,7 +986,7 @@ export default function DiscoveryPage() {
               <div className="flex flex-col items-center gap-3 py-12">
                 <Radar className="h-12 w-12 text-muted-foreground/30" />
                 <p className="text-muted-foreground">{t('VoipDiscoveryPage.history.empty')}</p>
-                <Button onClick={() => setShowScanForm(true)}>
+                <Button disabled={!mayWrite} onClick={() => setShowScanForm(true)}>
                   <Play className="h-4 w-4 mr-2" /> {t('VoipDiscoveryPage.actions.startFirstScan')}
                 </Button>
               </div>
@@ -968,7 +1003,7 @@ export default function DiscoveryPage() {
             <DialogDescription>
               {selectedScan && (
                 <>
-                  {selectedScan.subnet} · {selectedScan.scan_type?.toUpperCase()} ·{' '}
+                  {selectedScan.subnet} · {t(`VoipDiscoveryPage.scanTypes.${selectedScan.scan_type}`, selectedScan.scan_type ?? '-')} ·{' '}
                   {t('VoipDiscoveryPage.resultsDialog.devicesFound', { count: selectedScan.devices_found ?? 0 })}
                 </>
               )}
@@ -978,16 +1013,29 @@ export default function DiscoveryPage() {
             <div className="flex items-center justify-center h-32">
               <RefreshCw className="h-5 w-5 animate-spin text-muted-foreground" />
             </div>
-          ) : scanDetail?.results?.length || scanDetail?.discovered_devices?.length ? (
-            <DataTable
-              data={scanDetail.discovered_devices || scanDetail.results || []}
-              columns={deviceColumns}
-              itemName={t('VoipDiscoveryPage.itemName.devices')}
-              paginated
-              defaultPageSize={10}
-            />
+          ) : detailError && !scanDetail ? (
+            <ErrorState error={detailErrorObj} onRetry={() => void refetchDetail()} />
           ) : (
-            <p className="text-center text-muted-foreground py-8">{t('VoipDiscoveryPage.resultsDialog.empty')}</p>
+            <>
+              {scanDetail?.status === 'failed' && (
+                <InlineErrorBanner>
+                  {scanDetail.error_message
+                    ? t('VoipDiscoveryPage.resultsDialog.failedReason', { reason: scanDetail.error_message })
+                    : t('VoipDiscoveryPage.resultsDialog.failedNoReason')}
+                </InlineErrorBanner>
+              )}
+              {scanDevices.length > 0 ? (
+                <DataTable
+                  data={scanDevices}
+                  columns={deviceColumns}
+                  itemName={t('VoipDiscoveryPage.itemName.devices')}
+                  paginated
+                  defaultPageSize={10}
+                />
+              ) : scanDetail?.status !== 'failed' && (
+                <p className="text-center text-muted-foreground py-8">{t('VoipDiscoveryPage.resultsDialog.empty')}</p>
+              )}
+            </>
           )}
         </DialogContent>
       </Dialog>

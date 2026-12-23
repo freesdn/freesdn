@@ -36,6 +36,7 @@ from uuid import UUID
 
 from app.core.fabric.execution import OperationContext, OperationResult
 from app.core.fabric.operations import Operation, OperationTier
+from app.core.url_secrets import exception_text
 
 if TYPE_CHECKING:
     from app.core.fabric.artifact_broker import ArtifactBroker
@@ -49,6 +50,20 @@ PLUGIN_ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
 #: Cap on a plugin operation's JSON output (prevents memory blowups from a
 #: misbehaving/hostile plugin returning a giant dict).
 PLUGIN_OUTPUT_MAX_BYTES = 256 * 1024
+
+
+async def _module_is_off(op: Operation, ctx: OperationContext) -> bool:
+    """Whether the organization switched off the module that declares ``op``.
+
+    The module's own routes answer 403 then, while a Fabric call, a connection, an
+    automation or the assistant still ran the operation (E415). Only an explicit "off"
+    counts, as in ``app/modules/enablement.py``. The Fabric's own operations belong to
+    no module."""
+    if ctx.db is None or op.provider_id in ("", "fabric"):
+        return False
+    from app.modules.enablement import is_module_explicitly_disabled
+
+    return await is_module_explicitly_disabled(ctx.db, ctx.organization_id, op.provider_id)
 
 
 class OperationExecutor:
@@ -71,6 +86,12 @@ class OperationExecutor:
         try:
             if op.tier is OperationTier.PLUGIN:
                 return await self._execute_plugin(op, ctx)
+            if await _module_is_off(op, ctx):
+                return OperationResult.fail(
+                    f"operation {op.id} refused: the '{op.provider_id}' module is disabled "
+                    "for this organization",
+                    "MODULE_DISABLED",
+                )
             if op.write:
                 return await self._execute_native_write(op, ctx)
             if op.live_action:
@@ -265,7 +286,7 @@ class OperationExecutor:
             try:
                 payload = op.stage_payload(payload)
             except ValueError as exc:
-                return OperationResult.fail(str(exc), "BAD_INPUT")
+                return OperationResult.fail(exception_text(exc), "BAD_INPUT")
 
         # A write op that consumes an input artifact (accepts non-empty, e.g.
         # storage.store_blob) is unappliable without one — fail CLEARLY here
@@ -286,6 +307,7 @@ class OperationExecutor:
         # and stamp only a small reference into the staged payload — never the
         # bytes themselves (keeps the staging row small + secret-free).
         durable_token: str | None = None
+        artifact: dict[str, dict[str, object]] | None = None
         if ctx.input_artifact is not None and ctx.artifacts is not None:
             from app.core.fabric.durable_store import durable_store
 
@@ -294,7 +316,7 @@ class OperationExecutor:
                 ref = await durable_store.put(
                     data, ctx.organization_id, ctx.input_artifact.media_type
                 )
-                payload["_artifact"] = ref
+                artifact = {"_artifact": ref}
                 durable_token = ref.get("durable_token")
             except Exception:  # noqa: BLE001 — normalize for the negotiator
                 logger.warning("Fabric: artifact persistence for operation %s failed", op.id)
@@ -317,6 +339,7 @@ class OperationExecutor:
                 target_id=target_id,
                 notes=f"Staged by Fabric operation {op.id}",
                 actor_id=ctx.actor_id,
+                _own=artifact,
             )
         except Exception:  # noqa: BLE001
             logger.warning("Fabric: staging operation %s failed", op.id)

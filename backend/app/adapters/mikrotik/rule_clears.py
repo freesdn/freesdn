@@ -19,7 +19,10 @@ addresses, deleted after):
 
 So an edit whose result the router would refuse is refused before anything is written,
 cleared ports go before a change to a protocol without ports, and the protocol is
-cleared last. A step the router refuses after an earlier one went through is reported
+cleared last. Without its port and with its old protocol a rule matches more than before
+and after the edit (a drop of tcp port 23 on its way to icmp dropped all of tcp for a
+moment, FreeSDN's own connection too, E529), so a rule that is on is switched off for
+that. A step the router refuses after an earlier one went through is reported
 with what was done: RouterOS has no transaction across calls.
 """
 
@@ -102,6 +105,22 @@ def edit_problem(current: dict[str, Any], sets: dict[str, Any], clears: list[str
     return None
 
 
+def _ports_go_first(sets: dict[str, Any], clears: list[str]) -> bool:
+    protocol = str(sets.get("protocol") or "").strip().lower()
+    return (
+        "protocol" in sets
+        and protocol not in _PORT_PROTOCOLS
+        and any(key in clears for key in (*PORT_MATCHES, "to-ports"))
+    )
+
+
+def matches_more_midway(current: dict[str, Any], sets: dict[str, Any], clears: list[str]) -> bool:
+    """Whether the rule ``current`` is on, and matches more than before and after this edit
+    between its steps (``off_first`` of :func:`apply_rule_edit`)."""
+    off = str(current.get("disabled") or "").strip().lower() in ("true", "yes")
+    return not off and _ports_go_first(sets, clears)
+
+
 async def apply_rule_edit(
     client: Any,
     menu: str,
@@ -109,20 +128,23 @@ async def apply_rule_edit(
     sets: dict[str, Any],
     clears: list[str],
     *,
+    off_first: bool = False,
     force: bool = False,
 ) -> Any:
     """PATCH what the edit sets and unset what it clears, in an order RouterOS takes.
 
     The PATCH goes first (a mistyped value is refused before anything changes), unless
-    it moves the rule to a protocol without ports: then the cleared ports go first.
+    it moves the rule to a protocol without ports: then the cleared ports go first, and
+    with ``off_first`` the rule is off until the PATCH, which switches it on again.
     The protocol is cleared last. Returns the PATCH's answer, or what was cleared.
     """
     port_clears = [key for key in clears if key in PORT_MATCHES or key == "to-ports"]
     later = [key for key in clears if key not in port_clears and key != "protocol"]
     if "protocol" in clears:
         later.append("protocol")
-    new_protocol = str(sets.get("protocol") or "").strip().lower()
-    ports_first = "protocol" in sets and new_protocol not in _PORT_PROTOCOLS
+    ports_first = _ports_go_first(sets, clears)
+    if off_first:
+        sets = {"disabled": "false", **sets}
 
     def unset(name: str) -> tuple[str, str, Callable[[], Awaitable[Any]]]:
         return (
@@ -140,6 +162,17 @@ async def apply_rule_edit(
     if sets:
         steps = [*steps, patch] if ports_first else [patch, *steps]
     steps += [unset(name) for name in later]
+    if off_first:
+        steps.insert(
+            0,
+            (
+                "switching the rule off",
+                "switched the rule off, to be on again at the end",
+                lambda: client.patch(
+                    f"/ip/firewall/{menu}/{rid}", {"disabled": "true"}, force=force
+                ),
+            ),
+        )
 
     done: list[str] = []
     answer: Any = None

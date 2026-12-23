@@ -21,6 +21,7 @@ import {
   Wifi,
   XCircle,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -114,6 +115,8 @@ export function MikroTikInterfacesTab({
   gatewayName,
 }: MikroTikInterfacesTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_interfaces.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const ctx = gatewayName ? `${gatewayName}: ` : '';
@@ -132,6 +135,7 @@ export function MikroTikInterfacesTab({
     id: string;
     name: string;
     enabled: boolean;
+    bridge?: boolean;
   } | null>(null);
 
   const ethernet = useQuery({
@@ -229,6 +233,7 @@ export function MikroTikInterfacesTab({
       setToggleTarget(null);
       queryClient.invalidateQueries({ queryKey: ALL_IFACE_KEY(controllerId) });
       queryClient.invalidateQueries({ queryKey: ETHERNET_KEY(controllerId) });
+      queryClient.invalidateQueries({ queryKey: BRIDGES_KEY(controllerId) });
     },
     onError: (err) =>
       toast({
@@ -388,7 +393,7 @@ export function MikroTikInterfacesTab({
                 {t('MikroTikInterfacesTab.bridges.description')}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={openNewBridge}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewBridge}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikInterfacesTab.actions.addBridge')}
             </Button>
           </div>
@@ -404,7 +409,7 @@ export function MikroTikInterfacesTab({
               variant="compact"
               title={t('MikroTikInterfacesTab.bridges.emptyTitle')}
               description={t('MikroTikInterfacesTab.bridges.emptyDescription')}
-              action={{ label: t('MikroTikInterfacesTab.actions.addBridge'), onClick: openNewBridge, icon: Plus }}
+              action={mayWrite ? { label: t('MikroTikInterfacesTab.actions.addBridge'), onClick: openNewBridge, icon: Plus } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -430,7 +435,8 @@ export function MikroTikInterfacesTab({
                       <tr key={id || row.name || Math.random()} className="border-b last:border-0">
                         <td className="px-3 py-2 font-medium">{asStr(row.name)}</td>
                         <td className="px-3 py-2 font-mono text-xs">{asStr(row['mac-address'])}</td>
-                        <td className="px-3 py-2">{asStr(row.protocol)}</td>
+                        {/* RouterOS names the field protocol-mode; a plain protocol was never sent and the column read "-". */}
+                        <td className="px-3 py-2">{asStr(row['protocol-mode'] ?? row.protocol)}</td>
                         <td className="px-3 py-2">{asStr(row.mtu)}</td>
                         <td className="px-3 py-2">
                           <Badge variant={flagOn(row['vlan-filtering']) ? 'default' : 'secondary'}>
@@ -455,6 +461,15 @@ export function MikroTikInterfacesTab({
                             <Button
                               variant="ghost"
                               size="sm"
+                              disabled={!mayWrite || !id || toggleMut.isPending}
+                              onClick={() => setToggleTarget({ id, name: bridgeLabel, enabled: isEnabled(row), bridge: true })}
+                            >
+                              {t(isEnabled(row) ? 'MikroTikInterfacesTab.actions.disable' : 'MikroTikInterfacesTab.actions.enable')}
+                            </Button>
+                            <Button
+                              disabled={!mayWrite}
+                              variant="ghost"
+                              size="sm"
                               aria-label={t('MikroTikInterfacesTab.actions.editBridgeAria', { name: bridgeLabel })} title={t('MikroTikInterfacesTab.actions.editBridgeAria', { name: bridgeLabel })}
                               onClick={() => openEditBridge(row)}
                             >
@@ -463,7 +478,7 @@ export function MikroTikInterfacesTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikInterfacesTab.actions.deleteBridgeAria', { name: bridgeLabel })} title={t('MikroTikInterfacesTab.actions.deleteBridgeAria', { name: bridgeLabel })}
                               onClick={() => confirmDeleteBridge(row)}
                             >
@@ -545,7 +560,7 @@ export function MikroTikInterfacesTab({
                           <Button
                             variant="ghost"
                             size="sm"
-                            disabled={!id || toggleMut.isPending}
+                            disabled={!mayWrite || !id || toggleMut.isPending}
                             onClick={() => {
                               if (!id) return;
                               // open shadcn AlertDialog instead
@@ -655,6 +670,7 @@ export function MikroTikInterfacesTab({
               {t('MikroTikInterfacesTab.deleteDialog.descriptionPrefix')}{' '}
               <span className="font-mono">{asStr(deleteTarget?.name)}</span>
               {t('MikroTikInterfacesTab.deleteDialog.descriptionSuffix')}
+              {deleteTarget && isEnabled(deleteTarget) && ` ${t('MikroTikInterfacesTab.deleteDialog.disableFirst')}`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -686,7 +702,7 @@ export function MikroTikInterfacesTab({
         </DialogContent>
       </Dialog>
 
-      {/* Wireless toggle confirmation replaces window.confirm */}
+      {/* Switching a bridge or a wireless interface on or off */}
       <Dialog
         open={toggleTarget !== null}
         onOpenChange={(open) => {
@@ -696,14 +712,15 @@ export function MikroTikInterfacesTab({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {toggleTarget?.enabled
-                ? t('MikroTikInterfacesTab.toggleDialog.disableTitle')
-                : t('MikroTikInterfacesTab.toggleDialog.enableTitle')}
+              {toggleTarget?.bridge
+                ? t(toggleTarget.enabled ? 'MikroTikInterfacesTab.toggleDialog.disableBridgeTitle' : 'MikroTikInterfacesTab.toggleDialog.enableBridgeTitle')
+                : t(toggleTarget?.enabled ? 'MikroTikInterfacesTab.toggleDialog.disableTitle' : 'MikroTikInterfacesTab.toggleDialog.enableTitle')}
             </DialogTitle>
             <DialogDescription>
               {t('MikroTikInterfacesTab.toggleDialog.descriptionPrefix')}{' '}
               <span className="font-mono">{toggleTarget?.name ?? ''}</span>
               {t('MikroTikInterfacesTab.toggleDialog.descriptionSuffix')}
+              {toggleTarget?.bridge && toggleTarget.enabled && ` ${t('MikroTikInterfacesTab.toggleDialog.disableBridgeNote')}`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

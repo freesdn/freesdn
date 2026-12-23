@@ -41,8 +41,14 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.base import AdapterResult
+from app.adapters.freepbx.rest_client import (
+    ROUTE_KEEPS_ITS_NUMBER,
+    ROUTE_NEEDS_ITS_CALLER_ID,
+    ROUTE_NEEDS_ITS_DESTINATION,
+    blanks_the_number,
+)
 from app.core.url_secrets import reply_text
-from app.services.adapter_freepbx_base import FreePBXServiceBase
+from app.services.adapter_freepbx_base import FreePBXServiceBase, failed_change
 from app.services.adapter_redaction import redact_list, redact_secrets
 
 # (feature, operation) -> the FreePBX client method the applier calls. The
@@ -52,6 +58,10 @@ _APPLY: dict[tuple[str, str], str] = {
     ("pbx.inbound_route.update", "update"): "update_did",
     ("pbx.inbound_route.delete", "delete"): "delete_did",
 }
+
+#: What a change of an inbound route cannot keep (E580): FreePBX's API neither shows nor
+#: takes it, and sets it to its default when it writes the route again.
+INDICATION_ZONE_NOTE = "FreePBX sets the route's indication zone to its default with this change."
 
 
 class FreePBXInboundRoutesService(FreePBXServiceBase):
@@ -120,6 +130,8 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
                     f"service; expected one of {sorted(_ALLOWED_FEATURES)}"
                 ),
             )
+        if operation == "update":
+            notes = f"{notes} {INDICATION_ZONE_NOTE}" if notes else INDICATION_ZONE_NOTE
 
         return await self._stage(
             feature=feature,
@@ -132,7 +144,64 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
             actor_id=actor_id,
         )
 
+    @staticmethod
+    def _is_catch_all(target_id: str | None, payload: dict[str, Any]) -> bool:
+        """The route without a DID, asked for in so many words: no target, and an
+        ``extension`` that is there and blank. A change that only lacks its target is
+        never taken for it."""
+        return not target_id and payload.get("extension") == ""
+
+    @staticmethod
+    def _refuse_an_unnamed_route(target_id: str | None, payload: dict[str, Any]) -> None:
+        """A new caller ID without the route's own one: the change named the DID's route
+        without a caller ID, which can be another route (E203)."""
+        named = "/" in (target_id or "") or "old_cidnum" in payload
+        if payload.get("cidnum") and not named:
+            raise HTTPException(400, detail=ROUTE_NEEDS_ITS_CALLER_ID)
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Refuse a change of no route when it is staged: it was recorded, reviewed and
+        always refused at apply (E441)."""
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if operation == "create":
+            return payload, target_id
+        if not target_id and not self._is_catch_all(target_id, payload or {}):
+            raise HTTPException(
+                400, detail=f"inbound_route {operation} requires target_id; nothing was staged"
+            )
+        if operation == "update":
+            self._refuse_an_unnamed_route(target_id, payload or {})
+            if blanks_the_number(target_id, payload):
+                raise HTTPException(422, detail=ROUTE_KEEPS_ITS_NUMBER)
+            if not payload.get("destination"):
+                raise HTTPException(400, detail=ROUTE_NEEDS_ITS_DESTINATION)
+        return payload, target_id
+
     # ── Apply path ──────────────────────────────────────────────────────
+
+    @staticmethod
+    async def _catch_all_id(client: Any, cidnum: str | None) -> str:
+        """FreePBX's own id of the route without a DID ("/" and its caller ID), looked up in
+        its list now, so a route that is gone is said to be."""
+        result = await client.list_dids()
+        if not result.success:
+            raise HTTPException(502, detail=reply_text(result.error) or "list_dids failed")
+        for route in result.data or []:
+            same_caller = str(route.get("cidnum") or "") == str(cidnum or "")
+            if route.get("id") and not route.get("extension") and same_caller:
+                return str(route["id"])
+        raise HTTPException(
+            404, detail="The PBX lists no such inbound route without a DID. Nothing was deleted."
+        )
 
     @staticmethod
     def _route_id(target_id: str, cidnum: str | None) -> str:
@@ -165,6 +234,9 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
             method_name = method_map.get(c.feature)
             if method_name is None:
                 raise HTTPException(400, detail=f"no applier for feature={c.feature!r}")
+            self._refuse_emergency_settings(c.payload)
+            if c.feature == "pbx.inbound_route.update":
+                self._refuse_an_unnamed_route(c.target_id, c.payload or {})
 
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
@@ -186,23 +258,24 @@ class FreePBXInboundRoutesService(FreePBXServiceBase):
             if c.feature == "pbx.inbound_route.create":
                 result = await method(payload, force=True)
             elif c.feature == "pbx.inbound_route.update":
-                if not target_id:
+                if not target_id and not self._is_catch_all(target_id, payload):
                     raise HTTPException(400, detail="inbound_route update requires target_id")
                 # ``old_cidnum`` identifies the existing row; ``cidnum`` (if
                 # present in the payload) is the new value the adapter applies.
-                did_id = self._route_id(target_id, payload.get("old_cidnum"))
+                did_id = self._route_id(target_id or "", payload.get("old_cidnum"))
                 result = await method(did_id, payload, force=True)
             else:  # delete
-                if not target_id:
+                if self._is_catch_all(target_id, payload):
+                    did_id = await self._catch_all_id(client, payload.get("cidnum"))
+                elif not target_id:
                     raise HTTPException(400, detail="inbound_route delete requires target_id")
-                did_id = self._route_id(target_id, payload.get("cidnum"))
+                else:
+                    did_id = self._route_id(target_id, payload.get("cidnum"))
                 result = await method(did_id, force=True)
 
             if isinstance(result, AdapterResult):
                 if not result.success:
-                    raise HTTPException(
-                        502, detail=reply_text(result.error) or "freepbx rejected the change"
-                    )
+                    raise failed_change(result)
                 return (
                     result.data
                     if result.data is not None

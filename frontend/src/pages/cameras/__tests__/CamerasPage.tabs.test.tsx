@@ -84,13 +84,13 @@ describe('Cameras Dashboard and List tabs', () => {
   it('unticks list rows when the bulk bar clears the selection', async () => {
     renderAt('/cameras/list');
     const table = await screen.findByRole('table');
-    const rowBoxes = await within(table).findAllByRole('checkbox', { name: 'Select row' });
+    const rowBoxes = await within(table).findAllByRole('checkbox', { name: /^Select (?!all)/ });
     fireEvent.click(rowBoxes[0]);
     await waitFor(() => expect(rowBoxes[0]).toBeChecked());
 
     fireEvent.click(await screen.findByRole('button', { name: 'Clear selection' }));
     await waitFor(() =>
-      expect(within(screen.getByRole('table')).getAllByRole('checkbox', { name: 'Select row' })[0]).not.toBeChecked(),
+      expect(within(screen.getByRole('table')).getAllByRole('checkbox', { name: /^Select (?!all)/ })[0]).not.toBeChecked(),
     );
   }, 20_000);
 
@@ -104,7 +104,7 @@ describe('Cameras Dashboard and List tabs', () => {
     expect(await screen.findByText('2 selected')).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText('Search cameras…'), { target: { value: 'Front Door' } });
-    expect(await screen.findByText('1 selected')).toBeInTheDocument();
+    expect(await screen.findByText('1 selected', undefined, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.queryByText('2 selected')).toBeNull();
 
     fireEvent.change(screen.getByPlaceholderText('Search cameras…'), { target: { value: '' } });
@@ -120,7 +120,7 @@ describe('Cameras Dashboard and List tabs', () => {
     fireEvent.click(box!);
     expect(await screen.findByRole('button', { name: /Acknowledge 1/ })).toBeInTheDocument();
 
-    const statusFilter = screen.getAllByRole('combobox').find((c) => /All status/.test(c.textContent ?? ''));
+    const statusFilter = screen.getAllByRole('combobox').find((c) => /All statuses/.test(c.textContent ?? ''));
     expect(statusFilter).toBeDefined();
     await act(async () => {
       fireEvent.pointerDown(statusFilter!, { button: 0, pointerType: 'mouse' });

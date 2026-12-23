@@ -58,13 +58,7 @@ class GatewayOpnsenseCronService(GatewayServiceBase):
     async def list_jobs(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        # close the httpx pool deterministically; without
-        # this every read leaked an open session for the lifetime of
-        # the request.
-        try:
-            items = await client.get_cron_jobs()
-        finally:
-            await client.close()
+        items = await client.get_cron_jobs()
         return {
             "controller_id": controller_id,
             "items": search_rows(items),
@@ -85,54 +79,48 @@ class GatewayOpnsenseCronService(GatewayServiceBase):
         async def _apply(c: Any) -> Any:
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
-            try:
-                payload = c.payload or {}
-                target_id = c.target_id
+            payload = c.payload or {}
+            target_id = c.target_id
 
-                method_name = _APPLY.get((c.feature, c.operation))
-                if method_name is None:
-                    raise HTTPException(
-                        400,
-                        detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
-                    )
-                method = getattr(client, method_name, None)
-                if method is None:
-                    raise HTTPException(
-                        501,
-                        detail=(
-                            f"OPNsense adapter has no method {method_name!r}; "
-                            "missing implementation"
-                        ),
-                    )
+            method_name = _APPLY.get((c.feature, c.operation))
+            if method_name is None:
+                raise HTTPException(
+                    400,
+                    detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
+                )
+            method = getattr(client, method_name, None)
+            if method is None:
+                raise HTTPException(
+                    501,
+                    detail=(
+                        f"OPNsense adapter has no method {method_name!r}; missing implementation"
+                    ),
+                )
 
-                # Dispatch by feature/operation. Each call gets force=True.
-                if c.feature == "opnsense.cron.job":
-                    if c.operation == "create":
-                        return await method(payload, force=True)
-                    if c.operation == "update":
-                        if not target_id:
-                            raise HTTPException(
-                                400,
-                                detail=(f"update on {c.feature} requires target_id"),
-                            )
-                        # Defense-in-depth: re-validate at apply time.
-                        validate_id(str(target_id), label="target_id")
-                        return await method(target_id, payload, force=True)
-                    if c.operation == "delete":
-                        if not target_id:
-                            raise HTTPException(
-                                400,
-                                detail=(f"delete on {c.feature} requires target_id"),
-                            )
-                        validate_id(str(target_id), label="target_id")
-                        return await method(target_id, force=True)
-                if c.feature == "opnsense.cron.apply":
-                    # No payload, no target — just commit.
-                    return await method(force=True)
-                raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
-            finally:
-                # close the httpx pool even when the apply
-                # raises, so the controller session does not leak.
-                await client.close()
+            # Dispatch by feature/operation. Each call gets force=True.
+            if c.feature == "opnsense.cron.job":
+                if c.operation == "create":
+                    return await method(payload, force=True)
+                if c.operation == "update":
+                    if not target_id:
+                        raise HTTPException(
+                            400,
+                            detail=(f"update on {c.feature} requires target_id"),
+                        )
+                    # Defense-in-depth: re-validate at apply time.
+                    validate_id(str(target_id), label="target_id")
+                    return await method(target_id, payload, force=True)
+                if c.operation == "delete":
+                    if not target_id:
+                        raise HTTPException(
+                            400,
+                            detail=(f"delete on {c.feature} requires target_id"),
+                        )
+                    validate_id(str(target_id), label="target_id")
+                    return await method(target_id, force=True)
+            if c.feature == "opnsense.cron.apply":
+                # No payload, no target: just commit.
+                return await method(force=True)
+            raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
         return _apply

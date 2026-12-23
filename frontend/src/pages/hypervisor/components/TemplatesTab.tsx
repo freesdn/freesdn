@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { FileBox, Server, Cpu, MemoryStick, HardDrive, Rocket, Loader2 } from 'lucide-react';
+import { useMayOperate } from '../useMayOperate';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,9 +28,12 @@ import type { HypervisorVM } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDecimal } from '@/lib/number';
 import { guestIdOk, guestNameOk } from './helpers';
+import { useStableRequestIds } from './stableRequestIds';
+import { isRefusedReceipt, RefusedReceipt } from './RefusedReceipt';
 
 export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTabProps) {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   const { toast } = useToast();
 
   // Fetch all VMs + CTs to find templates
@@ -70,26 +74,38 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
   const deployIdOk = guestIdOk(deployId);
   const deployNameOk = !deployName.trim() || guestNameOk(deployName.trim());
 
+  // The same deployment tried again reuses its request id (a second id would stage a second clone); another VMID,
+  // name or node is another request.
+  const { idFor, reset: resetRequestIds } = useStableRequestIds();
   const cloneMutation = useMutation({
+    retry: false,
     mutationFn: () => {
       if (!deployFrom) throw new Error('No template selected');
-      return hypervisorApi.cloneVM(controllerId, deployFrom.node, deployFrom.vm_type, deployFrom.vmid, {
+      const data = {
         newid: Number(deployId),
         name: deployName.trim() || undefined,
         target: deployNode || undefined,
         full: deployFull,
+      };
+      return hypervisorApi.cloneVM(controllerId, deployFrom.node, deployFrom.vm_type, deployFrom.vmid, {
+        ...data,
+        request_id: idFor(JSON.stringify([deployFrom.node, deployFrom.vm_type, deployFrom.vmid, data])),
       });
     },
-    onSuccess: () => {
+    // A 202 only says FreeSDN took the request: the receipt says whether Proxmox did. Anything but "applied" has not
+    // started, so the dialog stays open and says so.
+    onSuccess: (response) => {
+      queryClient.invalidateQueries({ queryKey: ['hypervisor'] });
+      if (response.data.status !== 'applied') return;
       toast({ title: t('TemplatesTab.toast.deployStarted.title'), description: t('TemplatesTab.toast.deployStarted.description', { name: deployFrom?.name }) });
       setDeployFrom(null);
-      queryClient.invalidateQueries({ queryKey: ['hypervisor'] });
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     onError: (err: any) => {
-      toast({ title: t('TemplatesTab.toast.deployFailed.title'), description: getApiErrorMessage(err), variant: 'destructive' });
+      toast({ title: t('TemplatesTab.toast.deployFailed.title'), description: `${t('HypervisorPage.toast.operationResponseLost')} ${getApiErrorMessage(err)}`, variant: 'destructive' });
     },
   });
+  const deployReceipt = cloneMutation.data?.data;
 
   const isLoading = vmsLoading || ctsLoading;
   const isError = vmsError || ctsError;
@@ -157,6 +173,7 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
                 </div>
               )}
               <Button
+                disabled={!mayOperate}
                 size="sm"
                 className="w-full"
                 onClick={() => {
@@ -166,6 +183,8 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
                   setDeployFull(true);
                   setDeployStart(false);
                   setDeployNewId('');
+                  resetRequestIds();
+                  cloneMutation.reset();
                 }}
               >
                 <Rocket className="h-3.5 w-3.5 mr-1" /> {t('TemplatesTab.actions.deploy')}
@@ -225,6 +244,10 @@ export function TemplatesTab({ controllerId, nodes, queryClient }: HypervisorTab
               <Checkbox id="deploy-full" checked={deployFull} onCheckedChange={(v) => setDeployFull(!!v)} />
               <Label htmlFor="deploy-full">{t('TemplatesTab.dialog.fullClone')}</Label>
             </div>
+            {deployReceipt && isRefusedReceipt(deployReceipt) && <RefusedReceipt controllerId={controllerId} receipt={deployReceipt} />}
+            {deployReceipt && !isRefusedReceipt(deployReceipt) && deployReceipt.status !== 'applied' && (
+              <p role="alert" className="rounded border border-warning/40 p-3 text-sm">{t('TemplatesTab.dialog.waiting')}</p>
+            )}
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setDeployFrom(null)}>{t('TemplatesTab.actions.cancel')}</Button>

@@ -43,18 +43,17 @@
       "allDeviceTypes": "所有设备类型",
       "clearFilters": "清除筛选"
     },
-    "deviceTypes": {
-      "switches": "交换机",
-      "routers": "路由器",
-      "accessPoints": "接入点",
-      "cameras": "摄像头",
-      "nvrs": "NVR"
-    },
-    "toasts": {
-      "export": {
-        "title": "导出",
-        "description": "批量导出：尚未实现。"
-      }
+    "capabilityNames": {
+      "discovery": "发现",
+      "monitoring": "监控",
+      "firmware": "固件",
+      "configuration": "配置",
+      "clients": "客户端",
+      "streams": "视频流",
+      "firewall_rules": "防火墙规则",
+      "vpn": "VPN",
+      "dhcp": "DHCP",
+      "inventory": "清单"
     },
     "dialog": {
       "versionLabel": "版本 {{version}}"

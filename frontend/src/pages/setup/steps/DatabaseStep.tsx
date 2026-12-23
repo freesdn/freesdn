@@ -5,6 +5,7 @@
  */
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { refusalOr } from '@/lib/api/errors';
 import { setupApi, type DatabaseCheckResponse } from '@/lib/setup-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -45,8 +46,8 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
     try {
       const response = await setupApi.checkDatabase();
       setData(response);
-    } catch (_err) {
-      setError(t('DatabaseStep.errors.checkFailed'));
+    } catch (err) {
+      setError(refusalOr(err, t('DatabaseStep.errors.checkFailed')));
     } finally {
       setLoading(false);
     }
@@ -62,8 +63,8 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
     try {
       await setupApi.runMigrations();
       await loadData();
-    } catch (_err) {
-      setError(t('DatabaseStep.errors.migrationsFailed'));
+    } catch (err) {
+      setError(refusalOr(err, t('DatabaseStep.errors.migrationsFailed')));
     } finally {
       setMigrating(false);
     }
@@ -108,8 +109,8 @@ export function DatabaseStep({ onNext, onPrevious }: DatabaseStepProps) {
           </div>
         </CardHeader>
         <CardContent>
-          {error && !data && (
-            <div className="p-4 bg-destructive/10 border border-destructive/20 rounded-lg mb-4">
+          {error && (
+            <div role="alert" className="p-4 bg-destructive/10 border border-destructive/20 rounded-lg mb-4">
               <p className="text-destructive">{error}</p>
             </div>
           )}

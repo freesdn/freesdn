@@ -30,6 +30,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
+import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { ErrorState } from '@/components/ui/empty-state';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -77,17 +78,22 @@ import {
 import { switchesApi, deviceControlApi, configApi } from '@/lib/api';
 import type {
   SwitchPort as ApiSwitchPort,
-  StaticRoute,
-  MACTableEntry, LLDPNeighbor,
-  SwitchEvent, SwitchClient,
+  SwitchClient,
   SwitchPortProfile,
 } from '@/lib/api';
 import { StatsGrid } from '@/components/ui/stats-grid';
-import { EmptyState } from '@/components/ui/empty-state';
-import { useDeviceCapabilities, useToast } from '@/hooks';
+import { EmptyState, InlineErrorBanner } from '@/components/ui/empty-state';
+import { useConfirm, useDeviceCapabilities, useToast } from '@/hooks';
 import { downloadCsv, escapeCell } from '@/lib/csv';
+import { cn } from '@/lib/utils';
 import { SwitchClientsTab } from './tabs/SwitchClientsTab';
-import { ProfilesTab } from './tabs/ProfilesTab';
+import { ProfilesTab, PROFILE_TYPES } from './tabs/ProfilesTab';
+import {
+  MIN_RATE, parseVlanList, portFormFrom, portProblem, portRequests, savePort, switchedOff, vlanFacts, type PortForm,
+} from './portForm';
+import { PortFacts } from './PortFacts';
+import { PortToggle } from './PortToggle';
+import { refusedPorts, refusedText, type MatrixPort, type VlanAssignment } from './vlanMatrix';
 import { LagsTab } from './tabs/LagsTab';
 import { LogsTab } from './tabs/LogsTab';
 import { ConfigHistoryTab } from './tabs/ConfigHistoryTab';
@@ -103,10 +109,12 @@ import { formatSpan } from '@/lib/duration';
 import { formatDecimal, formatPercent } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 import { localDate } from '@/lib/localInput';
+import { readAllPages } from '@/lib/api/readAllPages';
 
 // Types
 interface SwitchDevice {
   id: string;
+  site_id?: string;
   name: string;
   model: string;
   model_version?: string;
@@ -146,11 +154,13 @@ interface Port {
   enabled: boolean;
   link_status: string;
   link_speed?: number;
-  vlan_mode: string;
-  native_vlan: number;
+  /** Null: the server did not read this port's VLANs. */
+  vlan_mode: string | null;
+  native_vlan: number | null;
   tagged_vlans: number[];
   voice_vlan?: number;
-  poe_enabled: boolean;
+  /** Null: the server sent no PoE part (no PoE, or not known to have it). */
+  poe_enabled: boolean | null;
   poe_status?: string;
   poe_power_draw?: number;
   poe_class?: number;
@@ -180,6 +190,8 @@ interface LAG {
   lag_id: number;
   mode: string;
   member_ports: number[];
+  lacp_mode?: string;
+  lacp_timeout?: string;
   status: string;
   active_ports: number;
   aggregate_speed: number;
@@ -222,6 +234,7 @@ export default function SwitchesPage() {
   const { deviceId: deviceIdFromUrl, tab: tabFromUrl } = useParams<{ deviceId?: string; tab?: string }>();
   const navigate = useNavigate();
   const [selectedSwitch, setSelectedSwitch] = useState<SwitchDevice | null>(null);
+  usePageSite(selectedSwitch?.site_id);
   const [activeTab, setActiveTab] = useState(tabFromUrl || 'overview');
   const [expandedSwitches, setExpandedSwitches] = useState<string[]>([]);
   // Diff range is keyed by version UUIDs (not version_numbers).
@@ -276,8 +289,9 @@ export default function SwitchesPage() {
     native_vlan: string;
     tagged_vlans: string;
     voice_vlan: string;
-    poe_enabled: boolean;
-    stp_enabled: boolean;
+    /** Null: the profile leaves it as it is on the port. */
+    poe_enabled: boolean | null;
+    stp_enabled: boolean | null;
   };
   const emptyProfileForm: ProfileForm = {
     name: '',
@@ -286,12 +300,14 @@ export default function SwitchesPage() {
     native_vlan: '',
     tagged_vlans: '',
     voice_vlan: '',
-    poe_enabled: false,
-    stp_enabled: false,
+    poe_enabled: null,
+    stp_enabled: null,
   };
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [profileForm, setProfileForm] = useState<ProfileForm>(emptyProfileForm);
+  // The edited profile as it was when the dialog opened.
+  const [profileWas, setProfileWas] = useState<ProfileForm>(emptyProfileForm);
   const [profileDeleteConfirm, setProfileDeleteConfirm] = useState<SwitchPortProfile | null>(null);
 
   // Site context
@@ -305,10 +321,8 @@ export default function SwitchesPage() {
     refetch: _refetchSwitches,
   } = useQuery({
     queryKey: ['switches', { siteId: selectedSiteId }],
-    queryFn: async () => {
-      const response = await switchesApi.listSwitches({ ...(selectedSiteId ? { site_id: selectedSiteId } : {}), per_page: 200 });
-      return response.data.items;
-    },
+    queryFn: () => readAllPages<SwitchDevice>(200, (page) =>
+      switchesApi.listSwitches({ ...(selectedSiteId ? { site_id: selectedSiteId } : {}), page, per_page: 200 })),
     staleTime: 30000,
   });
 
@@ -363,6 +377,8 @@ export default function SwitchesPage() {
   const {
     data: profiles,
     isLoading: profilesLoading,
+    error: profilesError,
+    refetch: refetchProfiles,
   } = useQuery({
     queryKey: ['port-profiles'],
     queryFn: async () => {
@@ -376,6 +392,8 @@ export default function SwitchesPage() {
   const {
     data: lags,
     isLoading: lagsLoading,
+    error: lagsError,
+    refetch: refetchLags,
   } = useQuery({
     queryKey: ['switch-lags', selectedSwitch?.id],
     queryFn: async (): Promise<LAG[]> => {
@@ -388,7 +406,7 @@ export default function SwitchesPage() {
   });
 
   // Network tab queries (lazy-loaded)
-  const { data: stpConfig, isError: stpError } = useQuery({
+  const stpRead = useQuery({
     queryKey: ['switch-stp', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return null;
@@ -399,7 +417,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: aclRules, isError: aclError } = useQuery({
+  const aclRead = useQuery({
     queryKey: ['switch-acl', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return [];
@@ -410,7 +428,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: igmpConfig, isError: igmpError } = useQuery({
+  const igmpRead = useQuery({
     queryKey: ['switch-igmp', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return null;
@@ -421,7 +439,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: mirrorConfig, isError: mirrorError } = useQuery({
+  const mirrorRead = useQuery({
     queryKey: ['switch-mirror', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return null;
@@ -432,7 +450,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: qosConfig, isError: qosError } = useQuery({
+  const qosRead = useQuery({
     queryKey: ['switch-qos', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return null;
@@ -443,7 +461,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: dhcpSnoopingConfig, isError: dhcpSnoopingError } = useQuery({
+  const dhcpSnoopingRead = useQuery({
     queryKey: ['switch-dhcp-snooping', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return null;
@@ -454,7 +472,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: staticRoutes, isError: staticRoutesError } = useQuery({
+  const routesRead = useQuery({
     queryKey: ['switch-routes', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return [];
@@ -465,7 +483,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: dhcpConfig, isError: dhcpError } = useQuery({
+  const dhcpRead = useQuery({
     queryKey: ['switch-dhcp', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return null;
@@ -476,7 +494,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: lldpNeighbors, isError: lldpError } = useQuery({
+  const lldpRead = useQuery({
     queryKey: ['switch-lldp', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return [];
@@ -487,7 +505,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: macTable, isError: macTableError } = useQuery({
+  const macRead = useQuery({
     queryKey: ['switch-mac-table', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return [];
@@ -498,7 +516,7 @@ export default function SwitchesPage() {
     staleTime: 30000,
   });
 
-  const { data: switchEvents } = useQuery({
+  const eventsRead = useQuery({
     queryKey: ['switch-events', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return [];
@@ -509,7 +527,7 @@ export default function SwitchesPage() {
     staleTime: 15000,
   });
 
-  const { data: switchAlerts } = useQuery({
+  const alertsRead = useQuery({
     queryKey: ['switch-alerts', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return [];
@@ -536,25 +554,21 @@ export default function SwitchesPage() {
     staleTime: 15000,
   });
 
-  // Aggregate error flags for the Config and Network tabs. If any of the
-  // per-feature queries fail, surface a single ErrorState (with retry) for
-  // that tab, as the Clients tab does through its table.
-  const configError = stpError || aclError || igmpError || mirrorError || qosError || dhcpSnoopingError;
-  const networkError = staticRoutesError || dhcpError || lldpError || macTableError;
-
   // Config history queries (lazy-loaded)
-  const { data: configVersions, isLoading: configVersionsLoading } = useQuery({
+  const {
+    data: configVersions, isLoading: configVersionsLoading, error: configVersionsError, refetch: refetchConfigVersions,
+  } = useQuery({
     queryKey: ['config-versions', selectedSwitch?.id],
     queryFn: async () => {
       if (!selectedSwitch) return null;
-      const response = await configApi.getVersions(selectedSwitch.id);
+      const response = await configApi.getVersions(selectedSwitch.id, 100);
       return response.data;
     },
     enabled: !!selectedSwitch && activeTab === 'config-history',
     staleTime: 30000,
   });
 
-  const { data: configDiff, isLoading: diffLoading } = useQuery({
+  const { data: configDiff, isLoading: diffLoading, error: diffError } = useQuery({
     queryKey: ['config-diff', selectedSwitch?.id, diffVersions?.a, diffVersions?.b],
     queryFn: async () => {
       if (!selectedSwitch || !diffVersions) return null;
@@ -572,16 +586,27 @@ export default function SwitchesPage() {
     canPoeControl,
     canPortControl,
     getDisabledReason,
-    isLoading: _capsLoading,
+    capabilities,
+    error: capabilitiesError,
+    refetch: refetchCapabilities,
   } = useDeviceCapabilities(selectedSwitch?.id);
 
   // Determine which controls should be shown based on capabilities
   const showPoeControls = !selectedSwitch || canPoeControl;
   const showPortControls = !selectedSwitch || canPortControl;
   const poeDisabledReason = selectedSwitch ? getDisabledReason('port.poe_control') : undefined;
-  const portDisabledReason = selectedSwitch ? getDisabledReason('port.admin_control') : undefined;
+  // Not read yet, or the read failed: the controls stay off, but that is not "not supported".
+  const portDisabledReason = !selectedSwitch
+    ? undefined
+    : capabilities
+      ? getDisabledReason('port.admin_control')
+      : t(capabilitiesError ? 'SwitchesPage.capabilities.notRead' : 'SwitchesPage.capabilities.checking');
 
   const { toast } = useToast();
+  const confirm = useConfirm();
+  // The server's own rules: switches.py for the switch, devices.py for its locator LED.
+  const mayWrite = useMayWrite('network:write');
+  const mayFlashLed = useMayWrite('device:action');
 
   // LED toggle mutation
   const refreshMutation = useMutation({
@@ -599,8 +624,8 @@ export default function SwitchesPage() {
         description: t('SwitchesPage.toast.switchRefreshedDesc', { clients: t('common:Counted.clients', { count: d.connected_clients }), entries: t('common:Counted.macEntries', { count: d.mac_table_entries }) }),
       });
     },
-    onError: () => {
-      toast({ title: t('SwitchesPage.toast.switchRefreshFailed'), variant: 'destructive' });
+    onError: (err) => {
+      toast({ title: t('SwitchesPage.toast.switchRefreshFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
   });
 
@@ -610,8 +635,8 @@ export default function SwitchesPage() {
     onSuccess: () => {
       toast({ title: t('SwitchesPage.toast.ledUpdated') });
     },
-    onError: () => {
-      toast({ title: t('SwitchesPage.toast.ledUpdateFailed'), variant: 'destructive' });
+    onError: (err) => {
+      toast({ title: t('SwitchesPage.toast.ledUpdateFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
   });
 
@@ -625,8 +650,8 @@ export default function SwitchesPage() {
         queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
       }
     },
-    onError: () => {
-      toast({ title: t('SwitchesPage.toast.poeCycleFailed'), variant: 'destructive' });
+    onError: (err) => {
+      toast({ title: t('SwitchesPage.toast.poeCycleFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     },
   });
 
@@ -649,8 +674,8 @@ export default function SwitchesPage() {
         queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
       }
     },
-    onError: () => {
-      toast({ title: t('SwitchesPage.toast.portBounceFailed'), variant: 'destructive' });
+    onError: (err) => {
+      toast({ title: t('SwitchesPage.toast.portBounceFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
       if (selectedSwitch) {
         queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
       }
@@ -667,8 +692,12 @@ export default function SwitchesPage() {
         queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
       }
     },
-    onError: (_err, variables) => {
-      toast({ title: variables.enabled ? t('SwitchesPage.toast.portEnableFailed') : t('SwitchesPage.toast.portDisableFailed'), variant: 'destructive' });
+    onError: (err, variables) => {
+      toast({
+        title: variables.enabled ? t('SwitchesPage.toast.portEnableFailed') : t('SwitchesPage.toast.portDisableFailed'),
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      });
     },
   });
 
@@ -682,8 +711,12 @@ export default function SwitchesPage() {
         queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
       }
     },
-    onError: (_err, variables) => {
-      toast({ title: variables.enabled ? t('SwitchesPage.toast.poeEnableFailed') : t('SwitchesPage.toast.poeDisableFailed'), variant: 'destructive' });
+    onError: (err, variables) => {
+      toast({
+        title: variables.enabled ? t('SwitchesPage.toast.poeEnableFailed') : t('SwitchesPage.toast.poeDisableFailed'),
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      });
     },
   });
 
@@ -711,6 +744,15 @@ export default function SwitchesPage() {
     onError: (err: any) => toast({ title: getApiErrorMessage(err, t('SwitchesPage.toast.lagUpdateFailed')), variant: 'destructive' }),
   });
 
+  // Only what differs from the group as served: the server merges, and a field sent back would overwrite the switch.
+  const lagChanges: Partial<typeof lagForm> = {};
+  if (editingLag) {
+    if (lagForm.name !== editingLag.name) lagChanges.name = lagForm.name;
+    if (lagForm.mode !== editingLag.mode) lagChanges.mode = lagForm.mode;
+    if ([...lagForm.member_ports].sort().join() !== [...editingLag.member_ports].sort().join()) lagChanges.member_ports = lagForm.member_ports;
+    if (lagForm.mode === 'lacp' && lagForm.lacp_mode !== editingLag.lacp_mode) lagChanges.lacp_mode = lagForm.lacp_mode;
+  }
+
   const lagDeleteMutation = useMutation({
     mutationFn: (lagId: number) => switchesApi.deleteLAG(selectedSwitch!.id, lagId),
     onSuccess: () => {
@@ -727,15 +769,12 @@ export default function SwitchesPage() {
       const n = parseInt(v.trim(), 10);
       return Number.isFinite(n) ? n : undefined;
     };
-    const tagged = form.tagged_vlans
-      .split(',')
-      .map((s) => parseInt(s.trim(), 10))
-      .filter((n) => Number.isFinite(n));
+    const tagged = parseVlanList(form.tagged_vlans).vlans;
     return {
       name: form.name.trim(),
-      description: form.description.trim() || undefined,
+      // null clears it; a left-out field keeps its old value.
+      description: form.description.trim() || null,
       profile_type: form.profile_type,
-      ...(selectedSiteId ? { site_id: selectedSiteId } : {}),
       native_vlan: parseVlan(form.native_vlan) ?? null,
       tagged_vlans: tagged.length ? tagged : null,
       voice_vlan: parseVlan(form.voice_vlan) ?? null,
@@ -745,26 +784,28 @@ export default function SwitchesPage() {
   };
 
   const profileCreateMutation = useMutation({
-    mutationFn: (form: ProfileForm) => switchesApi.createProfile(profileFormToPayload(form)),
+    // The site only when it is created: sent with an edit it would move the profile to the selected site.
+    mutationFn: (form: ProfileForm) =>
+      switchesApi.createProfile({ ...profileFormToPayload(form), ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['port-profiles'] });
       setProfileDialogOpen(false);
       setProfileForm(emptyProfileForm);
-      toast({ title: t('ProfilesTab.actions.createProfile') });
+      toast({ title: t('ProfilesTab.toast.created') });
     },
     onError: (err: any) =>
       toast({ title: getApiErrorMessage(err, t('common:error', { ns: 'common' })), variant: 'destructive' }),
   });
 
   const profileUpdateMutation = useMutation({
-    mutationFn: ({ id, form }: { id: string; form: ProfileForm }) =>
-      switchesApi.updateProfile(id, profileFormToPayload(form)),
+    mutationFn: ({ id, changes }: { id: string; changes: Partial<SwitchPortProfile> }) =>
+      switchesApi.updateProfile(id, changes),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['port-profiles'] });
       setProfileDialogOpen(false);
       setEditingProfileId(null);
       setProfileForm(emptyProfileForm);
-      toast({ title: t('common:save', { ns: 'common' }) });
+      toast({ title: t('ProfilesTab.toast.saved') });
     },
     onError: (err: any) =>
       toast({ title: getApiErrorMessage(err, t('common:error', { ns: 'common' })), variant: 'destructive' }),
@@ -775,27 +816,73 @@ export default function SwitchesPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['port-profiles'] });
       setProfileDeleteConfirm(null);
-      toast({ title: t('common:delete', { ns: 'common' }) });
+      toast({ title: t('ProfilesTab.toast.deleted') });
     },
     onError: (err: any) =>
       toast({ title: getApiErrorMessage(err, t('common:error', { ns: 'common' })), variant: 'destructive' }),
   });
 
+  // A server that reports whether a write failed half way is one that writes a profile to the switch; an older one
+  // changes FreeSDN's own record only. Its answer does not say which.
+  const profilesReachSwitch = !!portsData?.some((p) => p.uncertain !== undefined);
+
   // Apply a DB-backed profile to the ports the user selected in PortsTab.
   const applyProfileMutation = useMutation({
-    mutationFn: ({ profileId, portIds }: { profileId: string; portIds: string[] }) =>
-      switchesApi.applyProfile(selectedSwitch!.id, { profile_id: profileId, port_ids: portIds }),
-    onSuccess: (res: any) => {
-      queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch?.id] });
-      queryClient.invalidateQueries({ queryKey: ['port-profiles'] });
+    mutationFn: ({ profileId, portIds, confirmed }: { profileId: string; portIds: string[]; confirmed: boolean }) =>
+      switchesApi.applyProfile(selectedSwitch!.id, {
+        profile_id: profileId, port_ids: portIds, ...(confirmed ? { confirm_switch_off: true } : {}),
+      }),
+    onSuccess: (res: any, { portIds }) => {
       setApplyProfileDialogOpen(false);
       setApplyProfileId('');
       setSelectedPortIdsForProfile([]);
-      toast({ title: t('SwitchesPage.toast.profileApplied', { count: res?.data?.ports_updated ?? selectedPortIdsForProfile.length }) });
+      const count: number = res?.data?.ports_updated ?? portIds.length;
+      if (!profilesReachSwitch) {
+        toast({
+          title: t('SwitchesPage.toast.profileApplied', { count }),
+          description: t('SwitchesPage.toast.profileNotOnSwitch'),
+        });
+        return;
+      }
+      const left = portIds.length - count;
+      toast({
+        title: t('SwitchesPage.toast.profileWritten', { count }),
+        ...(left > 0 ? { description: t('SwitchesPage.toast.profileLeftOut', { count: left }) } : {}),
+      });
     },
-    onError: (err: any) =>
-      toast({ title: getApiErrorMessage(err, t('common:error', { ns: 'common' })), variant: 'destructive' }),
+    onError: (err: any) => toast({
+      title: t('SwitchesPage.toast.profileApplyFailed'),
+      description: getApiErrorMessage(err, t('common:error', { ns: 'common' })),
+      variant: 'destructive',
+    }),
+    // Also after a failure: some of the ports can have the profile.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch?.id] });
+      queryClient.invalidateQueries({ queryKey: ['port-profiles'] });
+    },
   });
+
+  /** Asks before settings go off on a port, and says what that means for a device powered by it. */
+  const askSwitchOff = (title: string, items: string[], poe: boolean) => confirm({
+    title,
+    items,
+    description: poe ? t('SwitchesPage.portDialog.offPoe') : undefined,
+    confirmLabel: t('SwitchesPage.portDialog.offConfirm'),
+    destructive: true,
+  });
+
+  const handleApplyProfile = async () => {
+    const profile = profiles?.find((p) => p.id === applyProfileId);
+    const portIds = selectedPortIdsForProfile;
+    if (!profile || portIds.length === 0) return;
+    const poeOff = profile.poe_enabled === false && !!portsData?.some((p) => p.poe_config && portIds.includes(p.id));
+    const off = [...(poeOff ? ['PoE'] : []), ...(profile.stp_enabled === false ? ['STP'] : [])];
+    const confirmed = profilesReachSwitch && off.length > 0;
+    if (confirmed && !(await askSwitchOff(
+      t('SwitchesPage.applyProfile.offTitle', { count: portIds.length, name: profile.name }), off, poeOff,
+    ))) return;
+    applyProfileMutation.mutate({ profileId: profile.id, portIds, confirmed });
+  };
 
   const openCreateProfile = () => {
     setEditingProfileId(null);
@@ -810,26 +897,40 @@ export default function SwitchesPage() {
     native_vlan: p.native_vlan != null ? String(p.native_vlan) : '',
     tagged_vlans: (p.tagged_vlans || []).join(', '),
     voice_vlan: p.voice_vlan != null ? String(p.voice_vlan) : '',
-    poe_enabled: !!p.poe_enabled,
-    stp_enabled: !!p.stp_enabled,
+    poe_enabled: p.poe_enabled ?? null,
+    stp_enabled: p.stp_enabled ?? null,
   });
 
   const openEditProfile = (p: SwitchPortProfile) => {
     setEditingProfileId(p.id);
     setProfileForm(profileToForm(p));
+    setProfileWas(profileToForm(p));
     setProfileDialogOpen(true);
   };
 
   const openDuplicateProfile = (p: SwitchPortProfile) => {
     setEditingProfileId(null);
-    setProfileForm({ ...profileToForm(p), name: `${p.name} (copy)` });
+    setProfileForm({ ...profileToForm(p), name: t('SwitchesPage.actions.copyName', { name: p.name }) });
     setProfileDialogOpen(true);
   };
 
+  const badProfileVlan = parseVlanList(profileForm.tagged_vlans).bad;
+
+  // Only what the user changed: an empty tagged list sent back would become "no setting", or the other way round.
+  const profileChanges: Partial<SwitchPortProfile> = {};
+  if (editingProfileId) {
+    const was = profileFormToPayload(profileWas);
+    const now = profileFormToPayload(profileForm);
+    for (const key of Object.keys(now) as (keyof SwitchPortProfile)[]) {
+      if (JSON.stringify(now[key]) !== JSON.stringify(was[key])) Object.assign(profileChanges, { [key]: now[key] });
+    }
+  }
+  const profileUnchanged = !!editingProfileId && Object.keys(profileChanges).length === 0;
+
   const submitProfile = () => {
-    if (!profileForm.name.trim()) return;
+    if (!profileForm.name.trim() || badProfileVlan !== undefined || profileUnchanged) return;
     if (editingProfileId) {
-      profileUpdateMutation.mutate({ id: editingProfileId, form: profileForm });
+      profileUpdateMutation.mutate({ id: editingProfileId, changes: profileChanges });
     } else {
       profileCreateMutation.mutate(profileForm);
     }
@@ -837,46 +938,33 @@ export default function SwitchesPage() {
 
   // VLAN port assignment mutation
   const vlanAssignMutation = useMutation({
-    mutationFn: (assignments: Array<{ port_index: number; native_vlan: number | null; tagged_vlans: number[] }>) =>
+    mutationFn: (assignments: VlanAssignment[]) =>
       switchesApi.bulkVlanAssignment(selectedSwitch!.id, { assignments }),
-    onSuccess: () => {
+    onSuccess: ({ data }) => {
       queryClient.invalidateQueries({ queryKey: ['switch-vlans', selectedSwitch?.id] });
       queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch?.id] });
-      toast({ title: t('SwitchesPage.toast.vlanAssignmentsUpdated') });
+      const refused = refusedPorts(data);
+      if (refused.length === 0) {
+        toast({ title: t('SwitchesPage.toast.vlanAssignmentsUpdated') });
+        return;
+      }
+      toast({
+        title: t('SwitchesPage.toast.vlanAssignmentsPartlyFailed', { count: refused.reduce((n, r) => n + r.ports.length, 0) }),
+        description: refusedText(t, data),
+        variant: 'destructive',
+      });
     },
     onError: (err: any) => toast({ title: getApiErrorMessage(err, t('SwitchesPage.toast.vlanAssignmentsFailed')), variant: 'destructive' }),
   });
 
-  // Port form state
-  const [portForm, setPortForm] = useState({
-    name: '',
-    description: '',
-    enabled: true,
-    vlan_mode: 'access',
-    native_vlan: 1,
-    tagged_vlans: [] as number[],
-    poe_enabled: true,
-    poe_mode: 'auto',
-    poe_limit: 30,
-    flow_control: false,
-    mtu: 1500,
-    stp_enabled: true,
-    // STP protocol mode, must match backend StpConfig.mode Literal: rstp | stp | mstp.
-    stp_mode: 'rstp',
-    security_enabled: false,
-    mac_limit: 3,
-    storm_control_enabled: false,
-    storm_broadcast_rate: 500,
-    storm_multicast_rate: 500,
-    storm_unknown_unicast_rate: 500,
-    rate_limit_enabled: false,
-    rate_limit_ingress: 0,
-    rate_limit_egress: 0,
-    isolation_enabled: false,
-  });
+  // The port dialog: the form, and what the server reported when it opened. Only the difference is sent.
+  const [portEdit, setPortEdit] = useState<{ form: PortForm; was: PortForm } | null>(null);
+  const [portSaving, setPortSaving] = useState(false);
+  const setPort = (change: Partial<PortForm>) =>
+    setPortEdit((edit) => edit && { ...edit, form: { ...edit.form, ...change } });
 
   // Map API ports to internal Port type
-  const ports: Port[] = useMemo(() => {
+  const ports: (Port & MatrixPort)[] = useMemo(() => {
     if (!portsData) return [];
     return portsData.map((p: ApiSwitchPort) => ({
       id: p.id,
@@ -886,10 +974,11 @@ export default function SwitchesPage() {
       enabled: p.enabled,
       link_status: p.status?.link_status || 'down',
       link_speed: p.status?.link_speed,
-      vlan_mode: p.vlan_config?.mode || 'access',
-      native_vlan: p.vlan_config?.native_vlan || 1,
+      vlan_mode: p.vlan_config?.mode ?? null,
+      native_vlan: p.vlan_config?.native_vlan ?? null,
       tagged_vlans: p.vlan_config?.tagged_vlans || [],
-      poe_enabled: p.poe_config?.enabled || false,
+      ...vlanFacts(p),
+      poe_enabled: p.poe_config?.enabled ?? null,
       poe_status: p.status?.poe_status,
       poe_power_draw: p.status?.poe_power_draw,
       poe_class: p.status?.poe_class,
@@ -944,108 +1033,49 @@ export default function SwitchesPage() {
   };
 
   const handlePortEdit = (port: Port) => {
+    const served = portsData?.find((p) => p.id === port.id);
+    if (!served) return;
+    const form = portFormFrom(served);
     setSelectedPort(port);
-    setPortForm({
-      name: port.port_name,
-      description: '',
-      enabled: port.enabled,
-      vlan_mode: port.vlan_mode,
-      native_vlan: port.native_vlan,
-      tagged_vlans: port.tagged_vlans,
-      poe_enabled: port.poe_enabled,
-      poe_mode: 'auto',
-      poe_limit: 30,
-      flow_control: false,
-      mtu: 1500,
-      stp_enabled: true,
-      stp_mode: 'rstp',
-      security_enabled: false,
-      mac_limit: 3,
-      storm_control_enabled: false,
-      storm_broadcast_rate: 500,
-      storm_multicast_rate: 500,
-      storm_unknown_unicast_rate: 500,
-      rate_limit_enabled: false,
-      rate_limit_ingress: 0,
-      rate_limit_egress: 0,
-      isolation_enabled: false,
-    });
+    setPortEdit({ form, was: form });
     setPortDialogOpen(true);
   };
 
+  const portForm = portEdit?.form;
+  const portIssue = portEdit && portProblem(portEdit.form, portEdit.was);
+  const portCanSave = !!portEdit && !portIssue && !portSaving && portRequests(portEdit.form, portEdit.was).length > 0;
+  const badTaggedVlan = portForm && portForm.vlan_mode !== 'access' ? parseVlanList(portForm.tagged_vlans).bad : undefined;
+
+  // What is only shown: the dialog cannot change it.
+  const servedPort = portsData?.find((p) => p.id === selectedPort?.id);
+
   const handlePortSave = async () => {
-    if (!selectedSwitch || !selectedPort) return;
-    try {
-      // Save main port config
-      await switchesApi.updatePort(selectedSwitch.id, selectedPort.port_index, {
-        name: portForm.name || undefined,
-        enabled: portForm.enabled,
-        vlan_config: {
-          mode: portForm.vlan_mode,
-          native_vlan: portForm.native_vlan,
-          tagged_vlans: portForm.tagged_vlans,
-        },
-        poe_config: {
-          enabled: portForm.poe_enabled,
-          mode: portForm.poe_mode,
-          power_limit: portForm.poe_limit,
-        },
-        stp_config: {
-          enabled: portForm.stp_enabled,
-          mode: portForm.stp_mode,
-          bpdu_filter: false,
-          bpdu_guard: false,
-        },
-        flow_control: portForm.flow_control,
-        mtu: portForm.mtu,
-        // Only send mac_limit when port security is actually on. The dialog
-        // hides the field when the toggle is off but kept sending its value,
-        // and the backend applied it regardless.
-        security_config: {
-          enabled: portForm.security_enabled,
-          ...(portForm.security_enabled ? { mac_limit: portForm.mac_limit } : {}),
-        },
-      });
-
-      // Apply per-port settings via dedicated endpoints (fire-and-forget, best-effort)
-      const portIdx = selectedPort.port_index;
-      const sid = selectedSwitch.id;
-
-      await Promise.allSettled([
-        switchesApi.setPortFlowControl(sid, portIdx, portForm.flow_control),
-        portForm.isolation_enabled !== false
-          ? switchesApi.setPortIsolation(sid, portIdx, portForm.isolation_enabled)
-          : Promise.resolve(),
-        portForm.rate_limit_enabled
-          ? switchesApi.setPortBandwidth(sid, portIdx, {
-              bandwidth_ctrl_type: 1,
-              ingress_rate: portForm.rate_limit_ingress || undefined,
-              egress_rate: portForm.rate_limit_egress || undefined,
-            })
-          : switchesApi.setPortBandwidth(sid, portIdx, { bandwidth_ctrl_type: 0 }),
-        portForm.storm_control_enabled
-          ? switchesApi.setPortStormControl(sid, portIdx, {
-              broadcast_enabled: true,
-              broadcast_rate: portForm.storm_broadcast_rate,
-              multicast_enabled: true,
-              multicast_rate: portForm.storm_multicast_rate,
-              unknown_unicast_enabled: true,
-              unknown_unicast_rate: portForm.storm_unknown_unicast_rate,
-            })
-          : switchesApi.setPortStormControl(sid, portIdx, {
-              broadcast_enabled: false,
-              multicast_enabled: false,
-              unknown_unicast_enabled: false,
-            }),
-      ]);
-
-      queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
+    if (!selectedSwitch || !selectedPort || !portEdit || !portCanSave) return;
+    const off = switchedOff(portEdit.form, portEdit.was);
+    if (off.length > 0 && !(await askSwitchOff(
+      t('SwitchesPage.portDialog.offTitle', { name: selectedPort.port_name }),
+      off.map((l) => t(`SwitchesPage.portDialog.${l}`)), off.includes('tabs.poe'),
+    ))) return;
+    setPortSaving(true);
+    const result = await savePort(
+      selectedSwitch.id, selectedPort.port_index, portEdit.form, portEdit.was, t('SwitchesPage.portDialog.refused'),
+    );
+    setPortSaving(false);
+    queryClient.invalidateQueries({ queryKey: ['switch-ports', selectedSwitch.id] });
+    if (result.failed.length === 0) {
       toast({ title: t('SwitchesPage.toast.portConfigSaved') });
       setPortDialogOpen(false);
-    } catch (error) {
-      console.error('Failed to save port configuration:', error);
-      toast({ title: t('SwitchesPage.toast.portConfigSaveFailed'), variant: 'destructive' });
+      return;
     }
+    // The dialog stays open with what was not saved, so Save sends only that again.
+    setPortEdit({ form: portEdit.form, was: result.was });
+    toast({
+      title: t(result.saved ? 'SwitchesPage.toast.portConfigPartlySaved' : 'SwitchesPage.toast.portConfigSaveFailed'),
+      description: result.failed
+        .map((f) => `${f.labels.map((l) => t(`SwitchesPage.portDialog.${l}`)).join(', ')}: ${f.reason}`)
+        .join('; '),
+      variant: 'destructive',
+    });
   };
 
   // Switch detail view
@@ -1075,7 +1105,7 @@ export default function SwitchesPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={refreshMutation.isPending}
+                  disabled={!mayWrite || refreshMutation.isPending}
                   onClick={() => refreshMutation.mutate(selectedSwitch.id)}
                 >
                   <RefreshCw className={`mr-2 h-4 w-4 ${refreshMutation.isPending ? 'animate-spin' : ''}`} />
@@ -1106,8 +1136,15 @@ export default function SwitchesPage() {
             }
           />
 
+        <ViewOnlyNote show={!mayWrite && !mayFlashLed} />
+
         {/* Capability Warning Banner */}
-        {selectedSwitch && (!showPortControls || !showPoeControls) && (
+        {!capabilities && capabilitiesError && (
+          <InlineErrorBanner onRetry={() => { void refetchCapabilities(); }}>
+            {t('SwitchesPage.capabilities.notRead')} {getApiErrorMessage(capabilitiesError)}
+          </InlineErrorBanner>
+        )}
+        {capabilities && (!showPortControls || !showPoeControls) && (
           <div className="rounded-lg border border-warning/30 bg-warning/10 p-4">
             <div className="flex items-start gap-3">
               <AlertTriangle className="h-5 w-5 text-warning mt-0.5" />
@@ -1305,14 +1342,17 @@ export default function SwitchesPage() {
                 ports={ports}
                 switchVlans={switchVlans}
                 vlanAssignPending={vlanAssignMutation.isPending}
-                onApply={(assignments) => vlanAssignMutation.mutate(assignments)}
+                onApply={(assignments) => vlanAssignMutation.mutateAsync(assignments).then(
+                  ({ data }) => refusedPorts(data).flatMap((r) => r.ports),
+                  () => assignments.map((a) => a.port_index),
+                )}
               />
             )}
           </TabsContent>
 
           {/* ═══ LAGs Tab ═══ */}
           <TabsContent value="lags" className="space-y-4">
-            <LagsTab
+            {lagsError ? <ErrorState error={lagsError} onRetry={() => { void refetchLags(); }} /> : <LagsTab
               lags={lags}
               lagsLoading={lagsLoading}
               onCreate={() => {
@@ -1325,92 +1365,53 @@ export default function SwitchesPage() {
                   name: lag.name,
                   mode: lag.mode as 'lacp' | 'static',
                   member_ports: lag.member_ports,
-                  lacp_mode: 'active',
-                  lacp_timeout: 'long',
+                  lacp_mode: (lag.lacp_mode ?? 'active') as 'active' | 'passive',
+                  lacp_timeout: (lag.lacp_timeout ?? 'long') as 'long' | 'short',
                 });
               }}
               onDelete={(lag) => setLagDeleteConfirm(lag)}
-            />
+            />}
           </TabsContent>
 
           {/* ═══ Profiles Tab ═══ */}
           <TabsContent value="profiles" className="space-y-4">
-            <ProfilesTab
+            {profilesError ? <ErrorState error={profilesError} onRetry={() => { void refetchProfiles(); }} /> : <ProfilesTab
               profiles={profiles}
               profilesLoading={profilesLoading}
+              reachSwitch={profilesReachSwitch}
               onCreate={openCreateProfile}
               onEdit={openEditProfile}
               onDuplicate={openDuplicateProfile}
               onDelete={setProfileDeleteConfirm}
-            />
+            />}
           </TabsContent>
 
           {/* ═══ Network Tab ═══ */}
           <TabsContent value="network" className="space-y-4">
-            {networkError ? (
-              <ErrorState
-                message={t('SwitchesPage.errorState.message')}
-                onRetry={() => {
-                  queryClient.invalidateQueries({ queryKey: ['switch-routes', selectedSwitch?.id] });
-                  queryClient.invalidateQueries({ queryKey: ['switch-dhcp', selectedSwitch?.id] });
-                  queryClient.invalidateQueries({ queryKey: ['switch-lldp', selectedSwitch?.id] });
-                  queryClient.invalidateQueries({ queryKey: ['switch-mac-table', selectedSwitch?.id] });
-                }}
-              />
-            ) : (
-              <NetworkTab
-                lldpNeighbors={lldpNeighbors as LLDPNeighbor[] | undefined}
-                staticRoutes={staticRoutes as StaticRoute[] | undefined}
-                dhcpConfig={dhcpConfig}
-                macTable={macTable as MACTableEntry[] | undefined}
-              />
-            )}
+            <NetworkTab lldp={lldpRead} routes={routesRead} dhcp={dhcpRead} mac={macRead} />
           </TabsContent>
 
           {/* ═══ Config Tab ═══ */}
           <TabsContent value="config" className="space-y-4">
-            {configError ? (
-              <ErrorState
-                message={t('SwitchesPage.errorState.message')}
-                onRetry={() => {
-                  queryClient.invalidateQueries({ queryKey: ['switch-stp', selectedSwitch?.id] });
-                  queryClient.invalidateQueries({ queryKey: ['switch-acl', selectedSwitch?.id] });
-                  queryClient.invalidateQueries({ queryKey: ['switch-igmp', selectedSwitch?.id] });
-                  queryClient.invalidateQueries({ queryKey: ['switch-mirror', selectedSwitch?.id] });
-                  queryClient.invalidateQueries({ queryKey: ['switch-qos', selectedSwitch?.id] });
-                  queryClient.invalidateQueries({ queryKey: ['switch-dhcp-snooping', selectedSwitch?.id] });
-                }}
-              />
-            ) : (
-              <ConfigTab
-                stpConfig={stpConfig}
-                aclRules={aclRules}
-                igmpConfig={igmpConfig}
-                mirrorConfig={mirrorConfig}
-                qosConfig={qosConfig}
-                dhcpSnoopingConfig={dhcpSnoopingConfig}
-              />
-            )}
+            <ConfigTab stp={stpRead} acl={aclRead} igmp={igmpRead} mirror={mirrorRead} qos={qosRead} dhcpSnooping={dhcpSnoopingRead} />
           </TabsContent>
 
           {/* ═══ Config History Tab ═══ */}
           <TabsContent value="config-history" className="space-y-4">
-            <ConfigHistoryTab
+            {configVersionsError ? <ErrorState error={configVersionsError} onRetry={() => { void refetchConfigVersions(); }} /> : <ConfigHistoryTab
               configVersions={configVersions}
               configVersionsLoading={configVersionsLoading}
               configDiff={configDiff}
               diffLoading={diffLoading}
+              diffError={diffError}
               diffVersions={diffVersions}
               onSelectDiff={setDiffVersions}
-            />
+            />}
           </TabsContent>
 
           {/* ═══ Logs Tab ═══ */}
           <TabsContent value="logs" className="space-y-4">
-            <LogsTab
-              switchAlerts={switchAlerts as SwitchEvent[] | undefined}
-              switchEvents={switchEvents as SwitchEvent[] | undefined}
-            />
+            <LogsTab alerts={alertsRead} events={eventsRead} />
           </TabsContent>
 
           {/* ═══ Clients Tab ═══ */}
@@ -1439,6 +1440,7 @@ export default function SwitchesPage() {
         </Tabs>
 
         {/* Port Configuration Dialog */}
+        {portEdit && portForm && (
         <Dialog open={portDialogOpen} onOpenChange={setPortDialogOpen}>
           <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
@@ -1447,7 +1449,12 @@ export default function SwitchesPage() {
                 {t('SwitchesPage.portDialog.description')}
               </DialogDescription>
             </DialogHeader>
-            <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handlePortSave(); }}>
+            <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); void handlePortSave(); }}>
+            {servedPort?.uncertain && (
+              <p role="status" className="rounded-md border border-warning/40 px-3 py-2 text-sm text-foreground">
+                {t('SwitchesPage.portDialog.uncertain')}
+              </p>
+            )}
 
             <Tabs defaultValue="general" className="w-full">
               <TabsList className="grid w-full grid-cols-4">
@@ -1462,23 +1469,14 @@ export default function SwitchesPage() {
                   <Label>{t('SwitchesPage.portDialog.portName')}</Label>
                   <Input aria-label={t('SwitchesPage.portDialog.portName')}
                     value={portForm.name}
-                    onChange={(e) => setPortForm({ ...portForm, name: e.target.value })}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label>{t('SwitchesPage.portDialog.descriptionLabel')}</Label>
-                  <Textarea aria-label={t('SwitchesPage.portDialog.descriptionLabel')}
-                    value={portForm.description}
-                    onChange={(e) => setPortForm({ ...portForm, description: e.target.value })}
-                    placeholder={t('SwitchesPage.portDialog.descriptionPlaceholder')}
-                    rows={2}
+                    onChange={(e) => setPort({ name: e.target.value })}
                   />
                 </div>
                 <div className="flex items-center justify-between">
                   <Label>{t('SwitchesPage.portDialog.portEnabled')}</Label>
                   <Switch aria-label={t('SwitchesPage.portDialog.portEnabled')}
                     checked={portForm.enabled}
-                    onCheckedChange={(checked) => setPortForm({ ...portForm, enabled: checked })}
+                    onCheckedChange={(checked) => setPort({ enabled: checked })}
                   />
                 </div>
                 <div className="flex items-center justify-between">
@@ -1486,32 +1484,27 @@ export default function SwitchesPage() {
                     <Label>{t('SwitchesPage.portDialog.flowControl')}</Label>
                     <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.flowControlHint')}</p>
                   </div>
-                  <Switch aria-label={t('SwitchesPage.portDialog.flowControl')}
-                    checked={portForm.flow_control}
-                    onCheckedChange={(checked) => setPortForm({ ...portForm, flow_control: checked })}
+                  <PortToggle label={t('SwitchesPage.portDialog.flowControl')}
+                    reported={portEdit.was.flow_control} value={portForm.flow_control}
+                    onChange={(on) => setPort({ flow_control: on })}
                   />
                 </div>
-                <div className="space-y-2">
-                  <Label>MTU</Label>
-                  <IntegerInput aria-label={"MTU"}
-                    min={1500}
-                    max={9216}
-                    value={portForm.mtu}
-                    onValueChange={(n) => setPortForm({ ...portForm, mtu: n })}
-                  />
-                  <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.mtuHint')}</p>
-                </div>
+                <PortFacts
+                  hint={t('SwitchesPage.portDialog.shownOnly')}
+                  // 1500 is what the server fills in when it does not know it.
+                  facts={[[t('SwitchesPage.portDialog.mtu'), servedPort?.mtu && servedPort.mtu !== 1500 ? String(servedPort.mtu) : t('SwitchesPage.portDialog.notReported')]]}
+                />
               </TabsContent>
 
               <TabsContent value="vlan" className="space-y-4">
                 <div className="space-y-2">
                   <Label>{t('SwitchesPage.portDialog.vlanMode')}</Label>
                   <Select
-                    value={portForm.vlan_mode}
-                    onValueChange={(v) => setPortForm({ ...portForm, vlan_mode: v })}
+                    value={portForm.vlan_mode ?? ''}
+                    onValueChange={(v) => setPort({ vlan_mode: v })}
                   >
                     <SelectTrigger aria-label={t('SwitchesPage.portDialog.vlanMode')}>
-                      <SelectValue />
+                      <SelectValue placeholder={t('SwitchesPage.portDialog.notReported')} />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="access">{t('SwitchesPage.portDialog.vlanModeAccess')}</SelectItem>
@@ -1519,6 +1512,9 @@ export default function SwitchesPage() {
                       <SelectItem value="hybrid">{t('SwitchesPage.portDialog.vlanModeHybrid')}</SelectItem>
                     </SelectContent>
                   </Select>
+                  <p className="text-xs text-muted-foreground">
+                    {t(portEdit.was.vlan_mode === null ? 'SwitchesPage.portDialog.vlansNotReported' : 'SwitchesPage.portDialog.vlanModeHint')}
+                  </p>
                 </div>
 
                 <div className="space-y-2">
@@ -1527,24 +1523,37 @@ export default function SwitchesPage() {
                     min={1}
                     max={4094}
                     value={portForm.native_vlan}
-                    onValueChange={(n) => setPortForm({ ...portForm, native_vlan: n })}
+                    placeholder={t('SwitchesPage.portDialog.notReported')}
+                    onValueChange={(n) => setPort({ native_vlan: n })}
                   />
+                  {portIssue?.field === 'native' && (
+                    <p className="text-xs text-destructive">{t('SwitchesPage.portDialog.nativeVlanNeeded')}</p>
+                  )}
                 </div>
 
-                {portForm.vlan_mode !== 'access' && (
+                {portForm.vlan_mode !== 'access' && portEdit.was.tagged_known !== 'list' && (
+                  <div className="space-y-1">
+                    <Label>{t('SwitchesPage.portDialog.taggedVlans')}</Label>
+                    <p className="text-sm text-muted-foreground">
+                      {t(portEdit.was.tagged_known === 'all' ? 'SwitchesPage.portDialog.taggedAll' : 'SwitchesPage.portDialog.taggedUnknown')}
+                    </p>
+                  </div>
+                )}
+                {portForm.vlan_mode !== 'access' && portEdit.was.tagged_known === 'list' && (
                   <div className="space-y-2">
                     <Label>{t('SwitchesPage.portDialog.taggedVlans')}</Label>
                     <Input aria-label={t('SwitchesPage.portDialog.taggedVlans')}
                       placeholder={t('SwitchesPage.portDialog.taggedVlansPlaceholder')}
-                      value={portForm.tagged_vlans.join(', ')}
-                      onChange={(e) => {
-                        const vlans = e.target.value
-                          .split(',')
-                          .map(v => parseInt(v.trim()))
-                          .filter(v => !isNaN(v) && v >= 1 && v <= 4094);
-                        setPortForm({ ...portForm, tagged_vlans: vlans });
-                      }}
+                      value={portForm.tagged_vlans}
+                      onChange={(e) => setPort({ tagged_vlans: e.target.value })}
+                      aria-invalid={badTaggedVlan !== undefined}
+                      aria-describedby={badTaggedVlan !== undefined ? 'port-tagged-vlans-problem' : undefined}
                     />
+                    {badTaggedVlan !== undefined && (
+                      <p id="port-tagged-vlans-problem" className="text-xs text-destructive">
+                        {t('SwitchesPage.portDialog.badVlan', { value: badTaggedVlan })}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -1553,90 +1562,44 @@ export default function SwitchesPage() {
               <TabsContent value="poe" className="space-y-4">
                 <div className="flex items-center justify-between">
                   <Label>{t('SwitchesPage.portDialog.poeEnabled')}</Label>
-                  <Switch aria-label={t('SwitchesPage.portDialog.poeEnabled')}
-                    checked={portForm.poe_enabled}
-                    onCheckedChange={(checked) => setPortForm({ ...portForm, poe_enabled: checked })}
+                  <PortToggle label={t('SwitchesPage.portDialog.poeEnabled')}
+                    reported={portEdit.was.poe_enabled} value={portForm.poe_enabled}
+                    onChange={(on) => setPort({ poe_enabled: on })}
                   />
                 </div>
 
-                {portForm.poe_enabled && (
-                  <>
-                    <div className="space-y-2">
-                      <Label>{t('SwitchesPage.portDialog.poeMode')}</Label>
-                      <Select
-                        value={portForm.poe_mode}
-                        onValueChange={(v) => setPortForm({ ...portForm, poe_mode: v })}
-                      >
-                        <SelectTrigger aria-label={t('SwitchesPage.portDialog.poeMode')}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {/* Values must match backend PoeConfig.mode Literal: auto | manual | fixed.
-                              Wattage is controlled separately via the Power Limit field below. */}
-                          <SelectItem value="auto">{t('SwitchesPage.portDialog.poeModeAuto')}</SelectItem>
-                          <SelectItem value="manual">{t('SwitchesPage.portDialog.poeModeManual')}</SelectItem>
-                          <SelectItem value="fixed">{t('SwitchesPage.portDialog.poeModeFixed')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label>{t('SwitchesPage.portDialog.powerLimit')}</Label>
-                      <IntegerInput aria-label={t('SwitchesPage.portDialog.powerLimit')}
-                        min={1}
-                        max={100}
-                        value={portForm.poe_limit}
-                        onValueChange={(n) => setPortForm({ ...portForm, poe_limit: n })}
-                      />
-                    </div>
-
-                  </>
-                )}
+                <PortFacts
+                  hint={t('SwitchesPage.portDialog.shownOnly')}
+                  facts={[[
+                    t('SwitchesPage.portDialog.powerLimit'),
+                    servedPort?.poe_config?.power_limit != null ? String(servedPort.poe_config.power_limit) : t('SwitchesPage.portDialog.notReported'),
+                  ]]}
+                />
               </TabsContent>
 
               <TabsContent value="security" className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <Label>{t('SwitchesPage.portDialog.portSecurity')}</Label>
-                    <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.portSecurityHint')}</p>
-                  </div>
-                  <Switch aria-label={t('SwitchesPage.portDialog.portSecurity')}
-                    checked={portForm.security_enabled}
-                    onCheckedChange={(checked) => setPortForm({ ...portForm, security_enabled: checked })}
-                  />
-                </div>
-
-                {portForm.security_enabled && (
-                  <div className="space-y-2">
-                    <Label>{t('SwitchesPage.portDialog.macAddressLimit')}</Label>
-                    <IntegerInput aria-label={t('SwitchesPage.portDialog.macAddressLimit')}
-                      min={1}
-                      max={1024}
-                      value={portForm.mac_limit}
-                      onValueChange={(n) => setPortForm({ ...portForm, mac_limit: n })}
-                    />
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between">
-                  <div>
                     <Label>{t('SwitchesPage.portDialog.rateLimiting')}</Label>
                     <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.rateLimitingHint')}</p>
                   </div>
-                  <Switch aria-label={t('SwitchesPage.portDialog.rateLimiting')}
-                    checked={portForm.rate_limit_enabled}
-                    onCheckedChange={(checked) => setPortForm({ ...portForm, rate_limit_enabled: checked })}
+                  <PortToggle label={t('SwitchesPage.portDialog.rateLimiting')}
+                    reported={null} value={portForm.rate_limit_enabled}
+                    onChange={(on) => setPort({ rate_limit_enabled: on })}
                   />
                 </div>
                 {portForm.rate_limit_enabled && (
                   <div className="grid grid-cols-2 gap-3 pl-2">
+                    <p className={cn('col-span-2 text-xs', portIssue?.field === 'rate' ? 'text-destructive' : 'text-muted-foreground')}>
+                      {t('SwitchesPage.portDialog.rateHint', { min: MIN_RATE })}
+                    </p>
                     <div className="space-y-1">
                       <Label className="text-xs">{t('SwitchesPage.portDialog.ingress')}</Label>
                       <IntegerInput aria-label={t('SwitchesPage.portDialog.ingress')}
                         min={0}
                         max={10000000}
                         value={portForm.rate_limit_ingress}
-                        onValueChange={(n) => setPortForm({ ...portForm, rate_limit_ingress: n })}
+                        onValueChange={(n) => setPort({ rate_limit_ingress: n })}
                       />
                     </div>
                     <div className="space-y-1">
@@ -1645,7 +1608,7 @@ export default function SwitchesPage() {
                         min={0}
                         max={10000000}
                         value={portForm.rate_limit_egress}
-                        onValueChange={(n) => setPortForm({ ...portForm, rate_limit_egress: n })}
+                        onValueChange={(n) => setPort({ rate_limit_egress: n })}
                       />
                     </div>
                   </div>
@@ -1654,50 +1617,21 @@ export default function SwitchesPage() {
                 <div className="flex items-center justify-between">
                   <div>
                     <Label>{t('SwitchesPage.portDialog.stormControl')}</Label>
-                    <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.stormControlHint')}</p>
+                    <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.stormControlOffOnly')}</p>
                   </div>
-                  <Switch aria-label={t('SwitchesPage.portDialog.stormControl')}
-                    checked={portForm.storm_control_enabled}
-                    onCheckedChange={(checked) => setPortForm({ ...portForm, storm_control_enabled: checked })}
+                  <PortToggle label={t('SwitchesPage.portDialog.stormControl')} offOnly
+                    reported={null} value={portForm.storm_control_enabled}
+                    onChange={(on) => setPort({ storm_control_enabled: on === null ? null : false })}
                   />
                 </div>
-                {portForm.storm_control_enabled && (
-                  <div className="space-y-2 pl-2">
-                    <div className="space-y-1">
-                      <Label className="text-xs">{t('SwitchesPage.portDialog.broadcastThreshold')}</Label>
-                      <IntegerInput aria-label={t('SwitchesPage.portDialog.broadcastThreshold')}
-                        min={0}
-                        value={portForm.storm_broadcast_rate}
-                        onValueChange={(n) => setPortForm({ ...portForm, storm_broadcast_rate: n })}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs">{t('SwitchesPage.portDialog.multicastThreshold')}</Label>
-                      <IntegerInput aria-label={t('SwitchesPage.portDialog.multicastThreshold')}
-                        min={0}
-                        value={portForm.storm_multicast_rate}
-                        onValueChange={(n) => setPortForm({ ...portForm, storm_multicast_rate: n })}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs">{t('SwitchesPage.portDialog.unknownUnicastThreshold')}</Label>
-                      <IntegerInput aria-label={t('SwitchesPage.portDialog.unknownUnicastThreshold')}
-                        min={0}
-                        value={portForm.storm_unknown_unicast_rate}
-                        onValueChange={(n) => setPortForm({ ...portForm, storm_unknown_unicast_rate: n })}
-                      />
-                    </div>
-                  </div>
-                )}
-
                 <div className="flex items-center justify-between">
                   <div>
                     <Label>{t('SwitchesPage.portDialog.portIsolation')}</Label>
                     <p className="text-xs text-muted-foreground">{t('SwitchesPage.portDialog.portIsolationHint')}</p>
                   </div>
-                  <Switch aria-label={t('SwitchesPage.portDialog.portIsolation')}
-                    checked={portForm.isolation_enabled}
-                    onCheckedChange={(checked) => setPortForm({ ...portForm, isolation_enabled: checked })}
+                  <PortToggle label={t('SwitchesPage.portDialog.portIsolation')}
+                    reported={null} value={portForm.isolation_enabled}
+                    onChange={(on) => setPort({ isolation_enabled: on })}
                   />
                 </div>
               </TabsContent>
@@ -1707,11 +1641,15 @@ export default function SwitchesPage() {
               <Button type="button" variant="outline" onClick={() => setPortDialogOpen(false)}>
                 {t('SwitchesPage.actions.cancel')}
               </Button>
-              <Button type="submit">{t('SwitchesPage.actions.saveChanges')}</Button>
+              <Button type="submit" disabled={!mayWrite || !portCanSave}>
+                {portSaving && <RefreshCw className="mr-2 h-4 w-4 animate-spin" />}
+                {t('SwitchesPage.actions.saveChanges')}
+              </Button>
             </DialogFooter>
             </form>
           </DialogContent>
         </Dialog>
+        )}
 
         {/* LAG Create/Edit Dialog */}
         <Dialog open={lagDialogOpen || !!editingLag} onOpenChange={(open) => {
@@ -1725,7 +1663,7 @@ export default function SwitchesPage() {
               </DialogDescription>
             </DialogHeader>
             <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (editingLag) {
-                    lagUpdateMutation.mutate({ lagId: editingLag.lag_id, data: lagForm });
+                    lagUpdateMutation.mutate({ lagId: editingLag.lag_id, data: lagChanges });
                   } else {
                     lagCreateMutation.mutate(lagForm);
                   } }}>
@@ -1792,7 +1730,8 @@ export default function SwitchesPage() {
                 {t('SwitchesPage.actions.cancel')}
               </Button>
               <Button
-                disabled={!lagForm.name || lagForm.member_ports.length < 2 || lagCreateMutation.isPending || lagUpdateMutation.isPending}
+                disabled={!lagForm.name || lagForm.member_ports.length < 2 || lagCreateMutation.isPending || lagUpdateMutation.isPending
+                  || (!!editingLag && Object.keys(lagChanges).length === 0)}
                 type="submit"
               >
                 {(lagCreateMutation.isPending || lagUpdateMutation.isPending) && (
@@ -1837,7 +1776,9 @@ export default function SwitchesPage() {
               <DialogTitle>
                 {editingProfileId ? t('ProfilesTab.actions.edit') : t('ProfilesTab.actions.createProfile')}
               </DialogTitle>
-              <DialogDescription>{t('ProfilesTab.empty.description')}</DialogDescription>
+              <DialogDescription>
+                {t(profilesReachSwitch ? 'ProfilesTab.empty.descriptionWrites' : 'ProfilesTab.empty.description')}
+              </DialogDescription>
             </DialogHeader>
             <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitProfile(); }}>
             <div className="space-y-4">
@@ -1862,12 +1803,9 @@ export default function SwitchesPage() {
                 <Select value={profileForm.profile_type} onValueChange={(v) => setProfileForm(f => ({ ...f, profile_type: v }))}>
                   <SelectTrigger aria-label={t('ProfilesTab.fields.profileType')}><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="custom">custom</SelectItem>
-                    <SelectItem value="ap">ap</SelectItem>
-                    <SelectItem value="camera">camera</SelectItem>
-                    <SelectItem value="voip">voip</SelectItem>
-                    <SelectItem value="printer">printer</SelectItem>
-                    <SelectItem value="iot">iot</SelectItem>
+                    {PROFILE_TYPES.map((type) => (
+                      <SelectItem key={type} value={type}>{t(`ProfilesTab.types.${type}`)}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -1896,22 +1834,29 @@ export default function SwitchesPage() {
                 <Input aria-label={t('SwitchesPage.portDialog.taggedVlans')}
                   value={profileForm.tagged_vlans}
                   onChange={(e) => setProfileForm(f => ({ ...f, tagged_vlans: e.target.value }))}
-                  placeholder={t('SwitchesPage.portDialog.taggedVlansPlaceholder')}
+                  placeholder={profiles?.find((p) => p.id === editingProfileId)?.tagged_mode === 'all'
+                    ? t('ProfilesTab.fields.allVlans') : t('SwitchesPage.portDialog.taggedVlansPlaceholder')}
+                  aria-invalid={badProfileVlan !== undefined}
+                  aria-describedby={badProfileVlan !== undefined ? 'profile-tagged-vlans-problem' : undefined}
                 />
+                {badProfileVlan !== undefined && (
+                  <p id="profile-tagged-vlans-problem" className="text-xs text-destructive">
+                    {t('SwitchesPage.portDialog.badVlan', { value: badProfileVlan })}
+                  </p>
+                )}
               </div>
               <div className="flex items-center justify-between">
                 <Label>{t('SwitchesPage.portDialog.poeEnabled')}</Label>
-                <Switch aria-label={t('SwitchesPage.portDialog.poeEnabled')}
-                  checked={profileForm.poe_enabled}
-                  onCheckedChange={(v) => setProfileForm(f => ({ ...f, poe_enabled: v }))}
+                <PortToggle label={t('SwitchesPage.portDialog.poeEnabled')} keepLabel={t('ProfilesTab.leaveAsIs')}
+                  reported={null} value={profileForm.poe_enabled}
+                  onChange={(v) => setProfileForm(f => ({ ...f, poe_enabled: v }))}
                 />
               </div>
               <div className="flex items-center justify-between">
                 <Label>STP</Label>
-                <Switch
-                  aria-label="STP"
-                  checked={profileForm.stp_enabled}
-                  onCheckedChange={(v) => setProfileForm(f => ({ ...f, stp_enabled: v }))}
+                <PortToggle label="STP" keepLabel={t('ProfilesTab.leaveAsIs')}
+                  reported={null} value={profileForm.stp_enabled}
+                  onChange={(v) => setProfileForm(f => ({ ...f, stp_enabled: v }))}
                 />
               </div>
             </div>
@@ -1920,7 +1865,7 @@ export default function SwitchesPage() {
                 {t('SwitchesPage.actions.cancel')}
               </Button>
               <Button
-                disabled={!profileForm.name.trim() || profileCreateMutation.isPending || profileUpdateMutation.isPending}
+                disabled={!profileForm.name.trim() || badProfileVlan !== undefined || profileUnchanged || profileCreateMutation.isPending || profileUpdateMutation.isPending}
                 type="submit"
               >
                 {(profileCreateMutation.isPending || profileUpdateMutation.isPending) && (
@@ -1941,7 +1886,8 @@ export default function SwitchesPage() {
             <DialogHeader>
               <DialogTitle>{t('SwitchesPage.applyProfile.title')}</DialogTitle>
               <DialogDescription>
-                {t('SwitchesPage.applyProfile.description', { count: selectedPortIdsForProfile.length })}
+                {t('SwitchesPage.applyProfile.description', { count: selectedPortIdsForProfile.length })}{' '}
+                {t(profilesReachSwitch ? 'SwitchesPage.applyProfile.writes' : 'SwitchesPage.applyProfile.recordOnly')}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
@@ -1968,7 +1914,7 @@ export default function SwitchesPage() {
               </Button>
               <Button
                 disabled={!applyProfileId || selectedPortIdsForProfile.length === 0 || applyProfileMutation.isPending}
-                onClick={() => applyProfileMutation.mutate({ profileId: applyProfileId, portIds: selectedPortIdsForProfile })}
+                onClick={() => { void handleApplyProfile(); }}
               >
                 {applyProfileMutation.isPending && <RefreshCw className="mr-2 h-4 w-4 animate-spin" />}
                 {t('SwitchesPage.applyProfile.apply')}
@@ -1983,7 +1929,7 @@ export default function SwitchesPage() {
             <DialogHeader>
               <DialogTitle>{t('ProfilesTab.actions.delete')}</DialogTitle>
               <DialogDescription>
-                {t('SwitchesPage.lagDelete.description', { name: profileDeleteConfirm?.name })}
+                {t('ProfilesTab.deleteQuestion', { name: profileDeleteConfirm?.name })}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>

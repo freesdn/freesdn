@@ -18,6 +18,7 @@ import {
   FileText, Plus, Pencil, Trash2, Copy, Settings, AlertTriangle,
   Loader2,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -44,6 +45,7 @@ import { VendorLabel, formatTimeAgo } from './components';
 import type { ConfigTemplate } from './types';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { everyPhoneTemplate } from './voipQueries';
 
 interface TemplateForm {
   name: string;
@@ -73,12 +75,16 @@ export default function TemplatesPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
   const [showDialog, setShowDialog] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // The template a new one is a copy of: the form shows only some of its settings, Save sends the rest too.
+  const [copyOf, setCopyOf] = useState<ConfigTemplate | null>(null);
   const [form, setForm] = useState<TemplateForm>({ ...emptyForm });
 
   // Site context
@@ -86,9 +92,9 @@ export default function TemplatesPage() {
 
   // ── Queries ──
 
-  const { data: templatesRes, isLoading, isError, refetch } = useQuery({
+  const { data: templatesRes, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['voip-templates', { siteId: selectedSiteId }],
-    queryFn: () => voipApi.getTemplates({ limit: 200, site_id: selectedSiteId ?? undefined }),
+    queryFn: () => everyPhoneTemplate(selectedSiteId),
     staleTime: 30_000,
   });
 
@@ -118,12 +124,14 @@ export default function TemplatesPage() {
 
   function openCreate() {
     setEditingId(null);
+    setCopyOf(null);
     setForm({ ...emptyForm });
     setShowDialog(true);
   }
 
   function openEdit(t: ConfigTemplate) {
     setEditingId(t.id);
+    setCopyOf(null);
     setForm({
       name: t.name,
       description: t.description || '',
@@ -158,7 +166,17 @@ export default function TemplatesPage() {
     if (editingId) {
       updateMutation.mutate({ id: editingId, data: payload });
     } else {
-      createMutation.mutate({ ...payload, site_id: selectedSiteId ?? undefined });
+      createMutation.mutate({
+        ...(copyOf && {
+          provisioning_settings: copyOf.provisioning_settings,
+          feature_settings: copyOf.feature_settings,
+          line_key_settings: copyOf.line_key_settings,
+          raw_overrides: copyOf.raw_overrides,
+          firmware_version: copyOf.firmware_version ?? undefined,
+        }),
+        ...payload,
+        site_id: copyOf?.site_id ?? selectedSiteId ?? undefined,
+      });
     }
   }
 
@@ -212,14 +230,16 @@ export default function TemplatesPage() {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => openEdit(row)}>
+            <DropdownMenuItem disabled={!mayWrite} onClick={() => openEdit(row)}>
               <Pencil className="h-4 w-4 mr-2" /> {t('VoipTemplatesPage.actions.edit')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => {
+            <DropdownMenuItem disabled={!mayWrite} onClick={() => {
               setEditingId(null);
+              setCopyOf(row);
               setForm({
                 ...emptyForm,
                 name: t('VoipTemplatesPage.duplicateName', { name: row.name }),
+                description: row.description || '',
                 vendor: row.vendor || 'grandstream',
                 model_pattern: row.model_pattern || '',
                 sip_settings: JSON.stringify(row.sip_settings || {}, null, 2),
@@ -230,7 +250,7 @@ export default function TemplatesPage() {
               <Copy className="h-4 w-4 mr-2" /> {t('VoipTemplatesPage.actions.duplicate')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={deleteMutation.isPending} onClick={async () => {
+            <DropdownMenuItem disabled={!mayWrite || deleteMutation.isPending} onClick={async () => {
               const ok = await confirm({
                 title: t('VoipTemplatesPage.confirmDelete.title', { name: row.name }),
                 description: t('VoipTemplatesPage.confirmDelete.description'),
@@ -256,11 +276,13 @@ export default function TemplatesPage() {
       <PageHeader
         icon={FileText}
         title={t('VoipTemplatesPage.header.title')}
-        subtitle={t('VoipTemplatesPage.header.subtitle', { count: templates.length })}
+        subtitle={t('VoipTemplatesPage.header.subtitle', { count: templatesRes ? templates.length : ('-' as unknown as number) })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
-        primaryAction={{ label: t('VoipTemplatesPage.actions.newTemplate'), icon: Plus, onClick: openCreate }}
+        primaryAction={{ label: t('VoipTemplatesPage.actions.newTemplate'), icon: Plus, onClick: openCreate, disabled: !mayWrite }}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       {isError && (
         <Card className="border-destructive">
@@ -275,6 +297,8 @@ export default function TemplatesPage() {
         data={templates}
         columns={columns}
         isLoading={isLoading}
+        error={isError ? error : undefined}
+        onRetry={() => void refetch()}
         searchable
         itemName={t('VoipTemplatesPage.itemName')}
         paginated
@@ -283,7 +307,7 @@ export default function TemplatesPage() {
           <div className="flex flex-col items-center gap-3 py-12">
             <FileText className="h-12 w-12 text-muted-foreground/30" />
             <p className="text-muted-foreground">{t('VoipTemplatesPage.empty.title')}</p>
-            <Button onClick={openCreate}>
+            <Button disabled={!mayWrite} onClick={openCreate}>
               <Plus className="h-4 w-4 mr-2" /> {t('VoipTemplatesPage.empty.createFirst')}
             </Button>
           </div>
@@ -300,6 +324,9 @@ export default function TemplatesPage() {
             </DialogDescription>
           </DialogHeader>
           <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); handleSave(); }}>
+          {copyOf && (
+            <p className="text-sm text-muted-foreground">{t('VoipTemplatesPage.dialog.duplicateNote', { name: copyOf.name })}</p>
+          )}
 
           <div className="grid gap-4 py-4">
             {/* Basic Info */}

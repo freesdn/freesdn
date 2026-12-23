@@ -25,7 +25,11 @@ _INSTALLED_FLAG = "__freesdn_runtime_alias__"
 
 def install_freesdn_sdk_alias() -> None:
     """Register ``freesdn_sdk`` (+ ``.base`` / ``.context``) in sys.modules,
-    re-exporting the runtime implementations from ``app.plugins.*``. Idempotent."""
+    re-exporting the runtime implementations from ``app.plugins.*``. Idempotent.
+
+    ``freesdn`` is the same module under the short name the published ``freesdn``
+    package gives it: a plugin that used it worked at its author's desk and was refused
+    at install."""
     existing = sys.modules.get("freesdn_sdk")
     if existing is not None and getattr(existing, _INSTALLED_FLAG, False):
         return
@@ -105,5 +109,6 @@ def install_freesdn_sdk_alias() -> None:
     pkg.context = ctx
 
     sys.modules["freesdn_sdk"] = pkg
+    sys.modules["freesdn"] = pkg
     sys.modules["freesdn_sdk.base"] = base
     sys.modules["freesdn_sdk.context"] = ctx

@@ -27,12 +27,19 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 from app.modules.firewall.models import GatewayConnection
 from app.modules.gateway.adapter_helpers import build_adapter
+from app.modules.gateway.managed_marker import managed_name
 from app.modules.gateway.models import (
     ImportSession,
     ImportStatus,
+)
+from app.modules.gateway.services.drift_service import (
+    _answers_dhcp,
+    _scope_names,
+    _why_unread,
 )
 from app.modules.gateway.services.sync_service import _as_int, _first, _rows
 
@@ -54,7 +61,7 @@ class ImportSessionNotFoundError(ImportWizardError):
 # page's own choices were refused and the wizard could not finish (fsdn-lab,
 # 2026-12-10), while the apply step acted on "import" alone.
 WIZARD_DECISIONS = frozenset({"import", "adopt_brain", "adopt_limb", "keep_both", "ignore"})
-_IMPORT_DECISIONS = frozenset({"import", "adopt_brain"})
+IMPORT_DECISIONS = frozenset({"import", "adopt_brain"})
 WIZARD_ROLES = frozenset({"brain", "limb"})
 
 
@@ -117,10 +124,13 @@ def _wizard_vlans(data: Any, interfaces: list[dict[str, Any]]) -> list[dict[str,
         )
         if not address and device:
             address, subnet = by_device.get(device, ("", ""))
+        label = str(_first(row, "description", "descr", "comment", "name") or "")
+        # A VLAN a distribution made carries FreeSDN's marker: its name is the one in it.
+        marked = managed_name(label)
         vlans.append(
             {
                 "tag": tag,
-                "description": str(_first(row, "description", "descr", "comment", "name") or ""),
+                "description": label if marked is None else marked,
                 "parent": str(_first(row, "parent", "if", "interface") or ""),
                 "device": device,
                 "subnet": subnet,
@@ -128,6 +138,93 @@ def _wizard_vlans(data: Any, interfaces: list[dict[str, Any]]) -> list[dict[str,
             }
         )
     return vlans
+
+
+def _known_as(vlan: Any, gateway_id: Any) -> tuple[str, str]:
+    """What tells a VLAN FreeSDN has among the brain's rows of its tag: the port an earlier
+    import read it from on that gateway, and its network ("" for none). Up to 26.12 an
+    import stored 0.0.0.0/0 for an address it could not read."""
+    port = str((vlan.external_ids or {}).get(str(gateway_id)) or "")
+    subnet = _l3(vlan.subnet, "")[1] or str(vlan.subnet or "")
+    return port, "" if subnet == "0.0.0.0/0" else subnet
+
+
+def _port(vlan: dict[str, Any]) -> str:
+    return str(vlan["device"] or vlan["parent"])
+
+
+def _one_per_port(there: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A tag's rows without those that are the same VLAN again: OpenWrt lists each network
+    on a device, and ``wan`` and ``wan6`` are both on eth0.2. The one with an address stays."""
+    addressed = {_port(v) for v in there if v["subnet"]}
+    kept: dict[tuple[str, str], dict[str, Any]] = {}
+    for v in there:
+        if v["subnet"] or _port(v) not in addressed:
+            kept.setdefault((_port(v), v["subnet"]), v)
+    return list(kept.values())
+
+
+def _the_known_one(there: list[dict[str, Any]], port: str, subnet: str) -> dict[str, Any] | None:
+    """The one of a tag's rows that is the VLAN FreeSDN has: the one in its network, on
+    whatever port that is now, else the one on its port. The port came first, and an import
+    took back the subnet somebody had set to say which one it is. None when neither tells:
+    the first one with an address could be another network, and the import moved the VLAN
+    to it."""
+    # Up to 26.12 the port stored was the parent interface, and an OpenWrt VLAN's subnet
+    # its bare address.
+    on_port = [v for v in there if port and v["device"] == port] or [
+        v for v in there if port and v["parent"] == port
+    ]
+    if same := [v for v in there if subnet and subnet in (v["subnet"], v["gateway_ip"])]:
+        return next((v for v in same if v in on_port), same[0])
+    mine = on_port or there
+    addressed = [v for v in mine if v["subnet"]]
+    if (on_port or not subnet) and len({v["subnet"] for v in addressed}) <= 1:
+        return (addressed or mine)[0]
+    return None
+
+
+def _one_per_tag(
+    vlans: list[dict[str, Any]], known: dict[int, tuple[str, str]] | None = None
+) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    """A brain can have one tag on several ports, and a site has one FreeSDN VLAN per tag:
+    the VLAN to take for each, and what to say of a tag that was there twice. Both imports:
+    one failed whole on the second, the other took the last one without a word (E528). Two
+    networks on one device (OpenWrt's ``wan`` and ``wan6`` on eth0.2) are one VLAN: nothing
+    to say.
+
+    A new VLAN takes the first with an address. For one FreeSDN has (``known``, by tag:
+    ``_known_as``) it is the one that is that VLAN; where nothing tells which, the tag is
+    not among the VLANs, only in what to say."""
+    by_tag: dict[int, list[dict[str, Any]]] = {}
+    for vlan in vlans:
+        by_tag.setdefault(vlan["tag"], []).append(vlan)
+    chosen: list[dict[str, Any]] = []
+    said: dict[int, str] = {}
+    for tag, rows in by_tag.items():
+        there = _one_per_port(rows)
+        taken = next((v for v in there if v["subnet"]), there[0])
+        if len(there) > 1 and known and tag in known:
+            the_one = _the_known_one(there, *known[tag])
+            if the_one is None:
+                found = ", ".join(f"{_port(v)} with {v['subnet'] or 'no address'}" for v in there)
+                said[tag] = (
+                    f"VLAN {tag} is on the brain more than once ({found}), and FreeSDN cannot "
+                    f"tell which one is its VLAN {tag} ({known[tag][1] or 'no subnet'}): an "
+                    "import leaves that VLAN as it is. Remove the one that is not needed on "
+                    "the brain, or set the VLAN's subnet and gateway address to the right ones "
+                    "through the API (PATCH /api/v1/firewall/vlans/<id>), then import again"
+                )
+                continue
+            taken = the_one
+        chosen.append(taken)
+        others = list(dict.fromkeys(_port(v) for v in there if _port(v) != _port(taken)))
+        if others:
+            said[tag] = (
+                f"VLAN {tag} is on the brain more than once: FreeSDN takes the one on "
+                f"{_port(taken)}, not the one on {' or '.join(others)}"
+            )
+    return chosen, said
 
 
 def _decision_tag(key: str) -> int | None:
@@ -351,14 +448,23 @@ class ImportService:
             )
             gw_map = {str(gw.id): gw for gw in gw_result.scalars().all()}
 
-        def unread(gw_id: Any, what: str) -> None:
+        # What each limb's own DHCP servers answer on, by every name of the interface.
+        limb_dhcp: dict[str, set[str]] = {}
+        # Why a limb's DHCP servers cannot be read at all (pfSense's adapter has no such read).
+        limb_dhcp_unread: dict[str, str] = {}
+
+        def scan_error(gw_id: Any, text: str) -> None:
             conflicts.append(
                 {
                     "type": "scan_error",
                     "device_id": str(gw_id),
-                    "error": f"{what} could not be read",
+                    "error": text,
+                    "message": f"{gw_map[str(gw_id)].name}: {text}",  # what the page shows
                 }
             )
+
+        def unread(gw_id: Any, what: str) -> None:
+            scan_error(gw_id, f"{what} could not be read")
 
         for assignment in assignments:
             gw_id = assignment.get("gateway_id")
@@ -384,7 +490,19 @@ class ImportService:
 
                         vlan_res = await adapter.get_vlan_devices()
                         if vlan_res.success:
-                            results["brain_vlans"] = _wizard_vlans(vlan_res.data, interfaces)
+                            results["brain_vlans"], twice = _one_per_tag(
+                                _wizard_vlans(vlan_res.data, interfaces)
+                            )
+                            conflicts.extend(
+                                {
+                                    "type": "duplicate_tag",
+                                    "vlan_id": tag,
+                                    "vlan_tag": tag,
+                                    "device_id": str(gw_id),
+                                    "message": text,
+                                }
+                                for tag, text in twice.items()
+                            )
                         else:
                             unread(gw_id, "VLANs")
 
@@ -410,18 +528,25 @@ class ImportService:
                             results["limb_vlans"][str(gw_id)] = _wizard_vlans(vlan_res.data, [])
                         else:
                             unread(gw_id, "VLANs")
+
+                        scope_res = await adapter.get_dhcp_scopes()
+                        if scope_res.success:
+                            for scope in _rows(scope_res.data, "scopes"):
+                                if _answers_dhcp(scope):
+                                    limb_dhcp.setdefault(str(gw_id), set()).update(
+                                        _scope_names(scope)
+                                    )
+                        elif scope_res.error_code == "NOT_SUPPORTED":
+                            limb_dhcp_unread[str(gw_id)] = _why_unread(scope_res)
+                        else:
+                            unread(gw_id, "DHCP servers")
             except Exception as exc:
                 logger.warning("Scan failed for device %s: %s", gw_id, exc)
-                conflicts.append(
-                    {
-                        "type": "scan_error",
-                        "device_id": str(gw_id),
-                        "error": reply_text(f"Device scan failed ({type(exc).__name__})"),
-                    }
-                )
+                scan_error(gw_id, reply_text(f"Device scan failed ({failure_name(exc)})"))
 
-        # A limb carrying a VLAN the brain serves DHCP on (its leases name the VLAN's
-        # device, or vlan<tag>).
+        # A limb with a DHCP server of its own on a VLAN the brain serves DHCP on (its
+        # leases name the VLAN's device, or vlan<tag>). Every limb that only carried such
+        # a VLAN was reported; its DHCP was never read (E449).
         dhcp_ifaces = {
             str(_first(lease, "interface", "if", "iface") or "")
             for lease in results.get("brain_dhcp", [])
@@ -432,9 +557,10 @@ class ImportService:
             if v.get("device") in dhcp_ifaces or f"vlan{v['tag']}" in dhcp_ifaces
         }
         for limb_id, limb_vlans in results.get("limb_vlans", {}).items():
+            answered = limb_dhcp.get(limb_id, set())
             for lv in limb_vlans:
                 vlan_tag = lv.get("tag")
-                if vlan_tag in served:
+                if vlan_tag in served and answered & {lv.get("device"), f"vlan{vlan_tag}"}:
                     conflicts.append(
                         {
                             "type": "double_dhcp",
@@ -443,6 +569,21 @@ class ImportService:
                             "brain": "brain",
                             "limb": limb_id,
                             "message": f"VLAN {vlan_tag} has DHCP on both brain and limb",
+                        }
+                    )
+                elif vlan_tag in served and limb_id in limb_dhcp_unread:
+                    # Not read is not "none": a second server there went unsaid.
+                    conflicts.append(
+                        {
+                            "type": "dhcp_not_checked",
+                            "vlan_id": vlan_tag,
+                            "vlan_tag": vlan_tag,
+                            "limb": limb_id,
+                            "message": (
+                                f"Could not check whether {gw_map[limb_id].name} hands out DHCP "
+                                f"on VLAN {vlan_tag} as well as the brain: "
+                                f"{limb_dhcp_unread[limb_id]}. Look there before you import it"
+                            ),
                         }
                     )
 
@@ -519,7 +660,7 @@ class ImportService:
                     "devices were left as they are.",
                 )
                 continue
-            if action not in _IMPORT_DECISIONS:
+            if action not in IMPORT_DECISIONS:
                 continue
             match = brain_vlans.get(tag)
             if match is None:
@@ -545,7 +686,7 @@ class ImportService:
                 organization_id=session.organization_id,
                 site_id=session.site_id,
                 vlan_id=tag,
-                name=(match.get("description") or f"VLAN {tag}")[:255],
+                name=(match.get("description") or f"VLAN {tag}")[:64],
                 subnet=match.get("subnet") or "",
                 gateway_ip=match.get("gateway_ip") or "",
                 dhcp_enabled=False,
@@ -583,7 +724,8 @@ class ImportService:
     async def _verify(
         self, session: ImportSession, imported: list[int], issues: list[dict[str, Any]]
     ) -> dict[str, Any]:
-        """Re-read the brain and confirm each imported VLAN is still there."""
+        """Re-read the brain and confirm each imported VLAN is still there. With nothing
+        imported there is nothing to confirm, which is not "verified" (E447)."""
         mismatches: list[dict[str, Any]] = list(issues)
 
         assignments = (session.role_assignments or {}).get("assignments", [])
@@ -601,8 +743,8 @@ class ImportService:
                 )
             )
             gw = gw_result.scalar_one_or_none()
+        live: set[int] | None = None
         if gw is not None:
-            live: set[int] | None = None
             try:
                 async with build_adapter(gw) as adapter:
                     vlan_res = await adapter.get_vlan_devices()
@@ -610,27 +752,30 @@ class ImportService:
                         live = {v["tag"] for v in _wizard_vlans(vlan_res.data, [])}
             except Exception as exc:
                 logger.warning("Verification scan failed: %s", exc)
-            if live is None:
+        if imported and live is None:
+            mismatches.append(
+                {
+                    "vlan_tag": None,
+                    "type": "verify_failed",
+                    "issue": "The brain's VLANs could not be read back.",
+                }
+            )
+        for tag in imported:
+            if live is not None and tag not in live:
                 mismatches.append(
                     {
-                        "vlan_tag": None,
-                        "type": "verify_failed",
-                        "issue": "The brain's VLANs could not be read back.",
+                        "vlan_tag": tag,
+                        "type": "vlan_missing_on_device",
+                        "issue": "Not on the brain when read back.",
                     }
                 )
-            else:
-                for tag in imported:
-                    if tag not in live:
-                        mismatches.append(
-                            {
-                                "vlan_tag": tag,
-                                "type": "vlan_missing_on_device",
-                                "issue": "Not on the brain when read back.",
-                            }
-                        )
 
+        if mismatches:
+            verdict = "mismatches_found"
+        else:
+            verdict = "verified" if imported else "nothing_to_verify"
         return {
-            "status": "verified" if not mismatches else "mismatches_found",
+            "status": verdict,
             "timestamp": datetime.now(UTC).isoformat(),
             "imported": imported,
             "mismatches": mismatches,

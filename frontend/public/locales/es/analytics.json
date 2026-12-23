@@ -8,9 +8,11 @@
       "loadFailed": "No se pudieron cargar los datos de analítica"
     },
     "subtitle": {
-      "updated": "Actualizado {{timestamp}} · ventana de {{window}}",
+      "updated": "Actualizado {{timestamp}}",
       "default": "Información en tiempo real de flota, seguridad, clientes y tráfico"
     },
+    "timeRange": "Período de los inicios de sesión y de los eventos de seguridad y auditoría. Lo demás son valores actuales.",
+    "allSitesShort": "Todos los sitios, no solo el seleccionado",
     "tabs": {
       "overview": "Resumen",
       "insights": "Análisis",
@@ -51,9 +53,9 @@
         "devicesDesc": "{{online}} en línea · {{offline}} fuera de línea",
         "networkClients": "Clientes de red",
         "networkClientsDesc": "{{online}} en línea",
-        "activeAlerts": "Alertas activas",
-        "activeAlertsDesc": "{{total}} incidentes en total",
-        "activeAlertsDesc_one": "{{total}} incidente en total",
+        "activeIncidents": "Incidentes activos",
+        "activeIncidentsDesc": "{{total}} incidentes en total",
+        "activeIncidentsDesc_one": "{{total}} incidente en total",
         "avgCpu": "CPU promedio",
         "avgMemory": "Memoria promedio",
         "avgTemperature": "Temperatura promedio",
@@ -67,6 +69,7 @@
         "critical": "Crítico"
       },
       "siteHealth": {
+        "noData": "Sin datos (sin dispositivos): {{sites}}",
         "title": "Estado del sitio",
         "description": "Puntuación de estado por sitio en la organización",
         "empty": "No hay sitios configurados",
@@ -90,17 +93,19 @@
       },
       "topCpu": {
         "title": "Mayor consumo de CPU",
-        "description": "Mayor uso de CPU en la ventana",
+        "description": "Mayor uso de CPU en este momento",
         "empty": "Sin telemetría de CPU"
       },
       "topMemory": {
         "title": "Mayor consumo de memoria",
-        "description": "Mayor uso de memoria en la ventana",
+        "description": "Mayor uso de memoria en este momento",
         "empty": "Sin telemetría de memoria"
       }
     },
     "insights": {
+      "allSitesSecurity": "Las cifras de seguridad se cuentan en todos los sitios, no solo en el seleccionado.",
       "securityPosture": "Postura de seguridad",
+      "allSites": "La seguridad, la auditoría y los incidentes se cuentan en todos los sitios, no solo en el seleccionado.",
       "eventsLabel": "Eventos",
       "totalLabel": "Total",
       "stats": {
@@ -112,6 +117,7 @@
         "avgClientSignal": "Señal promedio de clientes"
       },
       "security": {
+        "platformOnly": "Solo administradores de la plataforma",
         "failedLogins": "Inicios de sesión fallidos",
         "activeIpBlocks": "Bloqueos de IP activos",
         "unresolvedAnomalies": "Anomalías sin resolver",
@@ -124,10 +130,10 @@
         "resolved": "Resuelto",
         "other": "Otro"
       },
-      "auditByLevel": {
-        "title": "Eventos de auditoría por nivel",
-        "description": "{{count}} eventos en total",
-        "description_one": "{{count}} evento en total",
+      "auditByResult": {
+        "title": "Eventos de auditoría por resultado",
+        "description": "{{count}} eventos en las últimas {{hours}} h",
+        "description_one": "{{count}} evento en las últimas {{hours}} h",
         "empty": "No hay datos de auditoría"
       },
       "auditBySource": {
@@ -171,7 +177,8 @@
       },
       "healthProfile": {
         "title": "Perfil de estado de Wi-Fi",
-        "description": "Puntuación compuesta de señal, calidad, diversidad y tiempo activo",
+        "description": "Puntuaciones de señal, calidad, bandas y clientes en línea",
+        "empty": "No hay clientes inalámbricos con lectura de señal",
         "radarName": "Estado"
       }
     },
@@ -263,14 +270,14 @@
         "empty": "No se registró tráfico"
       },
       "poeBudget": {
-        "title": "Presupuesto de potencia PoE",
+        "title": "Potencia PoE",
         "description": "{{count}} puertos habilitados para PoE",
         "description_one": "{{count}} puerto habilitado para PoE",
         "wattsConsumed": "Vatios consumidos"
       },
       "portErrors": {
         "title": "Errores de puerto",
-        "recentDetected": "Errores recientes detectados",
+        "recentDetected": "Contados por los puertos desde su último reinicio",
         "healthy": "Saludable · sin errores",
         "totalErrors": "Total de errores de puerto",
         "noErrorsDetected": "No se detectaron errores de puerto"
@@ -285,10 +292,10 @@
   "CrossSiteComparisonPage": {
     "header": {
       "title": "Comparación entre sitios",
-      "description": "Métricas comparadas de todos los sitios de su organización"
+      "description": "Métricas comparadas de todos los sitios de tu organización"
     },
     "error": {
-      "loadFailed": "No se pudo cargar la comparación. Intente actualizar."
+      "loadFailed": "No se pudo cargar la comparación. Intenta actualizar."
     },
     "summary": {
       "sites": "Sitios",
@@ -338,8 +345,8 @@
       "generated": "Generado {{timestamp}} · se actualiza cada 30 s"
     },
     "empty": {
-      "prefix": "No hay sitios en su organización.",
-      "createOne": "Cree uno",
+      "prefix": "No hay sitios en tu organización.",
+      "createOne": "Crea uno",
       "suffix": "para empezar a comparar.",
       "before": "No hay sitios en tu organización.",
       "after": "para empezar a comparar."

@@ -22,10 +22,11 @@ for the classification logic.
 import hashlib
 import logging
 from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.task_time_limit import time_limit_in
@@ -33,7 +34,10 @@ from app.core.url_secrets import reply_text
 from app.services.notification import (
     DeliveryResult,
     DeliveryStatus,
+    NotificationCategory,
     NotificationChannel,
+    NotificationPayload,
+    NotificationPreferences,
     NotificationService,
 )
 
@@ -74,6 +78,62 @@ def bounded_title(title: str) -> str:
     return title[: NOTIFICATION_TITLE_MAX - 1] + "\u2026"
 
 
+async def turned_off_by_user(
+    db: AsyncSession, channel: NotificationChannel, recipient: Any
+) -> tuple[UUID, str] | None:
+    """The user whose bell or mail address ``recipient`` is, and why their saved
+    preferences turn an alert off there; None when they do not, or it is nobody's own.
+
+    The preferences were saved and never read (E124). For alerts and automation only:
+    mail about the account itself (a password reset) goes through
+    ``NotificationService.send`` and always goes out. Quiet hours are not applied: they
+    are stored without the time zone the page asks for, and the severity is not known
+    here, so they would hold back critical alerts, at the wrong hours."""
+    from app.models.core import User
+    from app.models.notification import NotificationPreference
+
+    if channel == NotificationChannel.EMAIL:
+        whose = func.lower(User.email) == str(recipient).strip().lower()
+    elif channel == NotificationChannel.IN_APP:
+        try:
+            whose = User.id == UUID(str(recipient))
+        except ValueError:
+            return None
+    else:
+        return None
+    saved = (
+        await db.execute(
+            select(
+                NotificationPreference.user_id,
+                NotificationPreference.enabled_channels,
+                NotificationPreference.category_settings,
+            )
+            .join(User, User.id == NotificationPreference.user_id)
+            .where(whose, User.deleted_at.is_(None))
+            .limit(1)
+        )
+    ).first()
+    if saved is None or not isinstance(saved.enabled_channels, list):
+        return None
+    prefs = NotificationPreferences(
+        user_id=saved.user_id,
+        enabled_channels=saved.enabled_channels,
+        category_settings=saved.category_settings or {},
+    )
+    reason = prefs.turned_off(channel, NotificationCategory.ALERT.value)
+    return (saved.user_id, reason) if reason else None
+
+
+@dataclass(frozen=True)
+class SeveralSites:
+    """For a notice about several sites: which, and what it says in the bell of someone
+    who may see one of them but not all. Who may see none of them is not told."""
+
+    site_ids: frozenset[UUID]
+    title: str
+    body: str
+
+
 async def dispatch_notifications(
     db: AsyncSession,
     channels_config: dict[str, Any] | None,
@@ -87,6 +147,8 @@ async def dispatch_notifications(
     only: Collection[str] | None = None,
     site_id: UUID | None = None,
     alert_id: UUID | None = None,
+    severity: str | None = None,
+    several_sites: SeveralSites | None = None,
 ) -> list[DeliveryResult]:
     """
     Parse a notification_channels JSONB config and send notifications.
@@ -99,6 +161,10 @@ async def dispatch_notifications(
             "teams": {"webhook_url": "https://..."},
         }
 
+    Each recipient is sent to through the first provider of its channel, and through the
+    next one only when that one failed or is at its own limit (E547,
+    :meth:`NotificationService.send`).
+
     Returns a list of DeliveryResult for each send attempt. Transient
     failures are also enqueued onto the retry queue — the original
     ``DeliveryResult(success=False)`` is still returned so callers can
@@ -107,15 +173,21 @@ async def dispatch_notifications(
     ``skip``: recipients (:func:`recipient_key`) a caller settled before; not sent.
     ``alert_id``: the alert a firing notification announces: a retry of it is not sent
     once the alert has resolved (G05-8 M4).
-    ``site_id``: the subject's site: an in-app channel naming no one reaches only the
-    users who may see it (:func:`who_may_see_site`); None, the whole organization.
+    ``several_sites``: the subject is about these sites: the bell, also of a person the
+    channel names, tells only who may see one of them, and what they may see of it.
+    ``site_id``: the subject's site: the bell, also of a person the channel names, tells
+    only who may see it (:func:`who_may_see_site`); None, the whole organization.
     ``outcomes``: filled with each recipient sent to: ``made`` (sent, or skipped by the
     user's preferences), ``handed`` (failed, and the retry queue took it), ``refused``
     (failed for good: retrying cannot help) or ``failed`` (failed, and nothing will
     send it again: no retry was queued); and with each enabled channel that has no
     destination (``recipient_key(channel, "")``: ``no_destination``, logged), or whose
-    in-app recipients could not be read (``recipient_key("in_app", "*")``: ``failed``).
+    in-app recipients could not be read (``recipient_key("in_app", "*")``: ``failed``), or
+    none of them may see the subject's sites (``recipient_key("in_app", "")``: ``unseen``,
+    logged once: it is owed to nobody, so a caller that keeps it in ``skip`` is done).
     A channel stored with ``enabled: false`` is not sent to.
+    ``severity``: what the message is about, kept with its delivery: of the messages a
+    provider's limit holds back, the most severe go first (E125).
     ``only``: when given, a recipient outside it is not sent to now: its outcome is
     ``held`` (an alert's resolve notification to a recipient its firing has not reached
     yet).
@@ -141,8 +213,23 @@ async def dispatch_notifications(
     # Prepare sends without sharing the session across concurrent tasks
     async def _send_one(
         ch_name: str, ch_enum: NotificationChannel, recipient: str
-    ) -> tuple[str, NotificationChannel, str, DeliveryResult]:
+    ) -> DeliveryResult:
         try:
+            if off := await turned_off_by_user(db, ch_enum, recipient):
+                result = DeliveryResult(
+                    success=True, channel=ch_enum, status=DeliveryStatus.SKIPPED, error=off[1]
+                )
+                # In the delivery log, so that "why did I get no mail" has an answer.
+                await service._track_delivery(
+                    user_id=off[0],
+                    organization_id=organization_id,
+                    channel=ch_enum,
+                    result=result,
+                    payload=NotificationPayload(title=title, body=body),
+                    category_override=NotificationCategory.ALERT.value,
+                    severity_override=severity,
+                )
+                return result
             result = await service.send(
                 channel=ch_enum,
                 recipient=recipient,
@@ -150,6 +237,7 @@ async def dispatch_notifications(
                 body=body,
                 body_html=body_html,
                 organization_id=organization_id,
+                severity=severity or None,
             )
             if result.success:
                 logger.debug("Notification attempt completed via %s", ch_name)
@@ -167,7 +255,7 @@ async def dispatch_notifications(
                 status=DeliveryStatus.FAILED,
                 error="Notification attempt failed",
             )
-        return (ch_name, ch_enum, recipient, result)
+        return result
 
     # The in_app channel has NO provider in NotificationService.send (only
     # email/slack/teams/webhook are registered), so routing it through send()
@@ -179,6 +267,13 @@ async def dispatch_notifications(
     in_app_cfg = channels_config.get("in_app")
     if in_app_cfg is not None:
         in_app_targets = _extract_recipients("in_app", in_app_cfg)
+        seen_in_part: set[str] = set()
+        nobody = recipient_key("in_app", "")
+        sites = several_sites.site_ids if several_sites else None
+        if sites is None and site_id is not None and in_app_targets:
+            # People named once: their access may have changed since, or never covered this
+            # site, and the notice told them what the page keeps from them.
+            sites = frozenset({site_id})
         if not in_app_targets:
             # The Alert Rules dialog offers In-App as a bare enable toggle and
             # collects no user IDs at all, so this list was ALWAYS empty and the
@@ -190,7 +285,10 @@ async def dispatch_notifications(
             if organization_id is not None:
                 try:
                     in_app_targets = [
-                        str(uid) for uid in await _org_user_ids(db, organization_id, site_id)
+                        str(uid)
+                        for uid in await _org_user_ids(
+                            db, organization_id, None if several_sites else site_id
+                        )
                     ]
                 except Exception as exc:
                     if time_limit_in(exc):
@@ -200,13 +298,35 @@ async def dispatch_notifications(
                         "Could not resolve in_app recipients for org %s", organization_id
                     )
                     told[recipient_key("in_app", "*")] = "failed"
-            if not in_app_targets and recipient_key("in_app", "*") not in told:
+        if sites is not None and in_app_targets:
+            try:
+                whole, seen_in_part = await _who_sees(db, in_app_targets, sites)
+                in_app_targets = [uid for uid in in_app_targets if uid in whole | seen_in_part]
+                if not in_app_targets:
+                    told[nobody] = "unseen"
+            except Exception as exc:
+                if time_limit_in(exc):
+                    raise
+                logger.warning("Could not resolve who may see a notice of org %s", organization_id)
+                in_app_targets = []
+                told[recipient_key("in_app", "*")] = "failed"
+        if told.get(nobody) == "unseen":
+            if nobody in skip:
+                del told[nobody]  # said before
+            else:
+                logger.warning(
+                    "in_app notification not sent: nobody it is for may see its site "
+                    "(organization_id=%s)",
+                    organization_id,
+                )
+        elif not in_app_targets:
+            if recipient_key("in_app", "*") not in told:
                 logger.warning(
                     "in_app notification channel is enabled but resolved no "
                     "recipients (organization_id=%s)",
                     organization_id,
                 )
-                told[recipient_key("in_app", "")] = "no_destination"
+                told[nobody] = "no_destination"
         for uid in in_app_targets:
             key = recipient_key("in_app", uid)
             if key in skip:
@@ -215,10 +335,22 @@ async def dispatch_notifications(
                 told[key] = "held"
                 continue
             try:
+                if off := await turned_off_by_user(db, NotificationChannel.IN_APP, uid):
+                    results.append(
+                        DeliveryResult(
+                            success=True,
+                            channel=NotificationChannel.IN_APP,
+                            status=DeliveryStatus.SKIPPED,
+                            error=off[1],
+                        )
+                    )
+                    told[key] = "made"
+                    continue
+                part = several_sites if uid in seen_in_part else None
                 await service.create_in_app(
                     user_id=UUID(str(uid)),
-                    title=title,
-                    body=body,
+                    title=bounded_title(part.title) if part else title,
+                    body=part.body if part else body,
                     organization_id=organization_id,
                     commit=False,
                 )
@@ -287,7 +419,10 @@ async def dispatch_notifications(
     # that session. Construct no background coroutines: cancellation propagates
     # immediately and later recipients have not started. Collect all outcomes
     # before retry publication so a cancelled dispatch publishes no retries.
-    raw_results = [await _send_one(*task) for task in tasks]
+    raw_results = [
+        (ch_name, recipient, await _send_one(ch_name, ch_enum, recipient))
+        for ch_name, ch_enum, recipient in tasks
+    ]
 
     # Import here to avoid pulling Celery into hot import paths.
     from app.tasks.notification_retry import (
@@ -299,8 +434,7 @@ async def dispatch_notifications(
     )
 
     announced = str(alert_id) if alert_id is not None else None
-    for outcome in raw_results:
-        ch_name, _ch_enum, recipient, result = outcome
+    for ch_name, recipient, result in raw_results:
         results.append(result)
         key = recipient_key(ch_name, recipient)
 
@@ -321,6 +455,9 @@ async def dispatch_notifications(
             told.setdefault(key, "failed")
             continue
 
+        # One retry for the message, which begins with the channel's first provider; after
+        # a try with no clear end, through that provider only (E547).
+        provider_id = result.through
         # The retry is recorded with its delivery first (committed with it), so one
         # the broker loses is sent by the sweep (G11-1).
         transient = is_transient_error(result.error)
@@ -329,7 +466,7 @@ async def dispatch_notifications(
             delivery_id=delivery_id,
             attempt=1,
             payload=retry_payload(
-                provider_id=None,
+                provider_id=provider_id,
                 recipient=recipient,
                 body=body,
                 body_html=body_html,
@@ -338,17 +475,19 @@ async def dispatch_notifications(
                 alert_id=announced,
             ),
         )
-        if transient and not recorded and outcomes is not None:
+        if transient and not recorded and outcomes is not None and provider_id is None:
             # Not recorded, a retry the broker lost would leave the sweep nothing, and
             # its caller would count it handed (gate 11, High 7). A caller that
             # collects outcomes owes the resend: not queued, reported failed, it sends
             # again. Any other caller keeps the queued retry, its only further attempt
-            # (High 5: a fired alert's or an SLA breach's notification was lost).
+            # (High 5: a fired alert's or an SLA breach's notification was lost),
+            # and so does a message that may have arrived: sent again by its caller, it
+            # would begin with another provider.
             told[key] = "failed"
             continue
         queued = schedule_retry(
             delivery_id=delivery_id,
-            provider_id=None,  # dispatch path uses in-memory provider
+            provider_id=provider_id,
             channel=result.channel.value,
             recipient=recipient,
             title=title,
@@ -479,13 +618,49 @@ def who_may_see_site(site_id: Any) -> Any:
         return None
     from app.models.core import User, UserSiteAccess
 
-    # Any grant makes a user site-limited, as a request reads it (every grant the user
-    # holds); the caller's query keeps to the organization.
-    granted = select(UserSiteAccess.user_id).scalar_subquery()
     this_site = (
         select(UserSiteAccess.user_id).where(UserSiteAccess.site_id == site_id).scalar_subquery()
     )
-    return User.role.in_(_EVERY_SITE_ROLES) | User.id.not_in(granted) | User.id.in_(this_site)
+    return _sees_every_site() | User.id.in_(this_site)
+
+
+def _sees_every_site() -> Any:
+    """The users no site grant limits, as a clause on ``User``."""
+    from app.models.core import User, UserSiteAccess
+
+    # Any grant makes a user site-limited, as a request reads it (every grant the user
+    # holds); the caller's query keeps to the organization.
+    granted = select(UserSiteAccess.user_id).scalar_subquery()
+    return User.role.in_(_EVERY_SITE_ROLES) | User.id.not_in(granted)
+
+
+async def _who_sees(
+    db: Any, user_ids: list[str], site_ids: Collection[UUID]
+) -> tuple[set[str], set[str]]:
+    """Of ``user_ids`` those who may see all of ``site_ids``, and those who may see only
+    some of them. One that is no id is among the first: it is refused when it is told."""
+    from app.models.core import User, UserSiteAccess
+
+    whole: set[str] = set()
+    ids: dict[UUID, str] = {}
+    for user_id in user_ids:
+        try:
+            ids[UUID(user_id)] = user_id
+        except ValueError:
+            whole.add(user_id)
+    unlimited = await db.scalars(
+        select(User.id).where(User.id.in_(list(ids)), User.deleted_at.is_(None), _sees_every_site())
+    )
+    whole |= {ids[user_id] for user_id in unlimited}
+    granted = await db.execute(
+        select(UserSiteAccess.user_id, func.count(UserSiteAccess.site_id.distinct()))
+        .where(UserSiteAccess.user_id.in_(list(ids)), UserSiteAccess.site_id.in_(site_ids))
+        .group_by(UserSiteAccess.user_id)
+    )
+    part: set[str] = set()
+    for user_id, sites in granted:
+        (whole if sites == len(site_ids) else part).add(ids[user_id])
+    return whole, part - whole
 
 
 async def _org_user_ids(db: Any, organization_id: Any, site_id: Any = None) -> list[Any]:

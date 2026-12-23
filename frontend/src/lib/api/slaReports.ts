@@ -8,7 +8,17 @@ export type ReportScheduleInput =
   components["schemas"]["SLAReportScheduleCreate"];
 export type ReportDelivery = components["schemas"]["SLAReportDeliveryResponse"];
 
+/** An email provider a schedule may name: enabled, verified, SMTP or Gmail. The default one comes first. */
+export interface ReportEmailProvider {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
+
 export const slaReportsApi = {
+  // The list of all providers is for organization administrators only; this one takes config:write, as a schedule does.
+  emailProviders: () =>
+    api.get<ReportEmailProvider[]>("/sla/report-schedules/email-providers/"),
   list: (offset: number) =>
     api.get<{ reports: Report[]; total: number }>("/sla/reports", {
       params: { limit: 25, offset },

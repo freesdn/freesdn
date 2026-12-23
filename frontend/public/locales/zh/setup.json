@@ -11,7 +11,9 @@
       "mobileTitle": "FreeSDN 设置",
       "mobileStep": "第 {{current}}/{{total}} 步 · {{step}}",
       "wizard": "设置向导",
-      "stepOf": "第 {{current}} 步，共 {{total}} 步"
+      "stepOf": "第 {{current}} 步，共 {{total}} 步",
+      "openSteps": "显示设置步骤",
+      "closeSteps": "隐藏设置步骤"
     },
     "environment": {
       "production": "生产环境",
@@ -61,13 +63,13 @@
     },
     "banner": {
       "emailLabel": "您的电子邮件地址",
-      "text": "用于登录 FreeSDN。用户名是在界面中显示的名称。"
+      "text": "或用户名均可用于登录 FreeSDN。用户名也是界面中显示的名称。"
     },
     "fields": {
       "email": {
         "label": "电子邮件地址 *",
         "placeholder": "admin@example.com",
-        "helper": "您将使用此电子邮件登录"
+        "helper": "您可以使用此地址或用户名登录"
       },
       "firstName": {
         "label": "名字"
@@ -77,7 +79,7 @@
       },
       "username": {
         "label": "用户名 *",
-        "helper": "在界面中显示的名称（不用于登录）"
+        "helper": "显示在界面中，也可用于登录"
       },
       "password": {
         "label": "密码 *",
@@ -114,6 +116,10 @@
       "passwordRequirements": "密码不符合所有要求",
       "passwordMismatch": "密码不一致",
       "createFailed": "创建管理员用户失败"
+    },
+    "formatsNotSaved": {
+      "title": "时间和日期格式未保存",
+      "description": "账户和组织已创建。请在完成设置后，到站点“Main site”的页面设置格式。"
     }
   },
   "AccessModeStep": {
@@ -133,7 +139,19 @@
     },
     "actions": {
       "previous": "上一步",
-      "continue": "继续"
+      "continue": "继续",
+      "applying": "正在开启“仅监控”模式…",
+      "retry": "重试"
+    },
+    "errors": {
+      "notApplied": "未能开启“仅监控”模式：{{error}}。此安装仍可更改设备。请在添加控制器之前重试。",
+      "notInForce": "服务器已响应，但未开启“仅监控”模式。此安装仍可更改设备。请在添加控制器之前重试。",
+      "noAnswer": "服务器没有响应",
+      "checkFailed": "无法检查只读模式是否已开启。如果已开启，即使选择“管理”，FreeSDN 也不会更改设备。"
+    },
+    "alreadyOn": {
+      "environment": "服务器上的 ADAPTER_READ_ONLY=true 使此安装保持只读，因此这里无法选择“管理”。如需让 FreeSDN 更改设备，请在服务器的 .env 文件中设置 ADAPTER_READ_ONLY=false 并重启 FreeSDN。",
+      "setting": "“仅监控”模式已开启。向导不会将其关闭。如需让 FreeSDN 更改设备，请在完成向导后，到“设置”的“只读 / 写入权限”中关闭只读模式。"
     }
   },
   "CompleteStep": {
@@ -141,17 +159,14 @@
       "finalizing": "正在完成配置…",
       "installingSampleData": "正在安装示例数据（可能需要一些时间）…",
       "installingAndDiscovery": "正在安装示例数据并启动发现…",
-      "startingDiscovery": "正在启动设备发现…",
-      "enablingMonitorOnly": "正在启用仅监控（只读）模式…"
+      "startingDiscovery": "正在启动设备发现…"
     },
     "errors": {
-      "failed": "无法完成设置",
-      "monitorOnlyFailed": "无法启用仅监控模式"
+      "failed": "无法完成设置"
     },
     "done": {
       "heading": "设置完成！",
-      "subtitle": "FreeSDN 已可使用",
-      "monitorOnlyWarning": "设置已完成，但无法启用仅监控（只读）模式：{{error}}。您可以在“设置”中启用它。"
+      "subtitle": "FreeSDN 已可使用"
     },
     "summary": {
       "title": "设置摘要",
@@ -236,8 +251,6 @@
       "omadaIdPlaceholder": "例如：7f1346dcd01b17a65ad23024e55effe5",
       "omadaIdHintBefore": "在您的 Omada Cloud URL 中以 ",
       "omadaIdHintAfter": " 参数的形式查找。",
-      "siteId": "站点 ID（可选）",
-      "siteIdPlaceholder": "留空以使用默认值",
       "verifySsl": "验证 SSL 证书"
     },
     "actions": {
@@ -424,6 +437,9 @@
       "continue": "继续"
     },
     "restore": {
+      "doneTitle": "实例已恢复",
+      "doneNotes": "继续之前请阅读这些说明，并记下需要的内容：此列表不会再次显示。",
+      "toSignIn": "前往登录",
       "toggle": "改为从备份还原",
       "help": "已有来自其他实例的完整备份（.fsdnvault）？在此还原以重建本实例，站点、设备、账户和凭据都会恢复，并可用现有密码登录。（配置快照 .fsdn 不能在此使用，它不含账户。）",
       "fileLabel": "备份文件（.fsdnvault）",

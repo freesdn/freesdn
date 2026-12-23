@@ -98,6 +98,8 @@ from app.services.enterprise import (
     LifecycleService,
     TemplateResolver,
 )
+from app.services.managed_devices import managed_devices
+from app.services.poe_schedules import release_from_group
 
 logger = logging.getLogger("freesdn.api.enterprise")
 
@@ -180,6 +182,18 @@ async def _verify_site_org(
         raise HTTPException(status_code=404, detail="Site not found")
     if user is not None:
         assert_can_access_site(user, site_id, detail="Site not found")
+
+
+def _refuse_limited_to_sites(user: Any) -> None:
+    """A site group reaches every site in it, also those the caller has no grant for: an
+    account limited to some sites neither makes, changes nor deletes one (as with
+    templates for the organization or a site group). Deleting a group took all its sites
+    out of it. Putting a site it may change into a group stays possible."""
+    if getattr(user, "is_site_limited", False):
+        raise HTTPException(
+            status_code=403,
+            detail="An account limited to some sites cannot create, change or delete site groups",
+        )
 
 
 async def _walk_site_group_ancestors(
@@ -301,6 +315,16 @@ async def _verify_template_scope(
         assert_can_access_site(user, dg_site_id, detail="Device group not found")
 
 
+async def _verify_stored_scope(db: AsyncSession, template: ConfigTemplate, user: Any) -> None:
+    """Hold a site-limited caller to the scope a stored template has: a create refused it,
+    while a duplicate, an edit or a delete of a template for sites it has no grant for went
+    through (E427). Only that caller is checked: an administrator must be able to delete a
+    template whose site is gone."""
+    if getattr(user, "is_site_limited", False):
+        scope_id = None if template.scope == "organization" else template.scope_id
+        await _verify_template_scope(db, template.scope, scope_id, template.organization_id, user)
+
+
 # Templates can carry RADIUS secrets, WiFi PSKs, SNMP communities, API tokens —
 # `config:read` is enough to read a template, so secret VALUES must be redacted
 # before serialising back to the client. Key detection is delegated to the
@@ -338,7 +362,7 @@ def _unredact_config(incoming: Any, existing: Any, *, depth: int = 0) -> Any:
     any key, anything deeper than 12 levels), so a sentinel at any place puts back
     the stored value at that same place; one with no stored value there is dropped
     rather than persisted (in a list, kept as sent: dropping it would move the items
-    after it).
+    after it). The place of an entry of a list is :func:`_stored_entry`'s.
     """
     if incoming == "***REDACTED***" and existing is not None:
         return existing  # keep the real stored value
@@ -355,10 +379,62 @@ def _unredact_config(incoming: Any, existing: Any, *, depth: int = 0) -> Any:
     if isinstance(incoming, list):
         existing_l = existing if isinstance(existing, list) else []
         return [
-            _unredact_config(v, existing_l[i] if i < len(existing_l) else None, depth=depth + 1)
+            _unredact_config(v, _stored_entry(i, incoming, existing_l), depth=depth + 1)
             for i, v in enumerate(incoming)
         ]
     return incoming
+
+
+#: What names an entry of a list of a template, such as an SSID or a RADIUS server.
+_ENTRY_KEYS = ("id", "ssid", "name", "host", "hostname", "server", "ip", "ip_address", "address")
+
+
+def _stored_entry(index: int, incoming: list[Any], stored: list[Any]) -> Any:
+    """The stored entry whose hidden values ``incoming[index]`` still shows: the one that
+    reads the same, else the one of the same name, else the one at the same place.
+
+    By place alone, removing the first of two SSIDs gave the second the first one's
+    password (E427), and so did removing one server and adding another in one save. Entries
+    that share their name (an SSID on two bands) are told apart by the rest of what they
+    show, then by place. An entry is refused when it has a name no stored one has, when its
+    names are those of different ones (a list numbered again), or when nothing says which
+    one it was; a value entered again needs none of this."""
+    entry = incoming[index]
+    if not stored or not _contains_redaction_sentinel(entry):
+        return None
+    shown = [_redact_template_config(s) for s in stored]
+    same = [s for s, seen in zip(stored, shown, strict=True) if seen == entry]
+    twins = [i for i, sent in enumerate(incoming) if sent == entry]
+    if len(same) == 1 or len(same) == len(twins):
+        return same[twins.index(index)] if len(same) > 1 else same[0]
+    names = [
+        (key, entry[key])
+        for key in _ENTRY_KEYS
+        if isinstance(entry, dict)
+        and isinstance(entry.get(key), str | int)
+        and entry[key] not in ("", "***REDACTED***")
+    ]
+    named = [
+        {i for i, s in enumerate(stored) if isinstance(s, dict) and s.get(key) == name}
+        for key, name in names
+    ]
+    found = [places for places in named if places]
+    left = set.intersection(*found) if found else set()
+    if len(left) > 1 and len(found) == len(named):
+        alike = {
+            i: sum(shown[i].get(key) == value for key, value in entry.items())
+            for i in left
+            if shown[i] not in incoming
+        }
+        left = {i for i, count in alike.items() if count == max(alike.values())}
+        if index in left and len(incoming) == len(stored):
+            left = {index}
+    if len(left) == 1:
+        return stored[left.pop()]
+    if not same and not names and len(incoming) == len(stored) and shown[index] not in incoming:
+        return stored[index]
+    which = f"of {str(names[0][1])[:100]}" if names else f"of entry {index + 1}"
+    raise HTTPException(status_code=422, detail=f"Enter the secret {which} again")
 
 
 def _contains_redaction_sentinel(value: Any, *, depth: int = 0) -> bool:
@@ -423,6 +499,7 @@ async def create_site_group(
 ) -> Any:
     """Create a new site group."""
     org_id = _org_id(user)
+    _refuse_limited_to_sites(user)
 
     # SECURITY: parent_id was previously passed directly
     # into the INSERT — a foreign UUID either pointed at another tenant's
@@ -477,6 +554,7 @@ async def update_site_group(
 ) -> Any:
     """Update a site group."""
     org_id = _org_id(user)
+    _refuse_limited_to_sites(user)
     result = await db.execute(
         select(SiteGroup).where(
             SiteGroup.id == group_id,
@@ -532,6 +610,7 @@ async def delete_site_group(
 ) -> None:
     """Delete a site group. Sites in the group are unlinked (not deleted)."""
     org_id = _org_id(user)
+    _refuse_limited_to_sites(user)
     result = await db.execute(
         select(SiteGroup).where(
             SiteGroup.id == group_id,
@@ -840,6 +919,8 @@ async def delete_device_group(
     dg_id_for_event = dg.id
     dg_name_for_event = dg.name
     dg_site_id_for_event = dg.site_id
+    # Its PoE schedules go with it: the ports they hold off get their power back.
+    await release_from_group(db, group_id)
     await db.delete(dg)
     await db.commit()
     try:
@@ -959,6 +1040,9 @@ async def remove_device_from_group(
     # SITE-GRANT: a site-limited operator may only mutate group
     # membership for groups in granted sites.
     assert_can_access_site(user, grp.site_id, detail="Device group not found")
+    # A PoE schedule of the group no longer covers it: the ports it holds off get their
+    # power back.
+    await release_from_group(db, group_id, device_id)
     await db.execute(
         delete(DeviceGroupMembership).where(
             DeviceGroupMembership.device_id == device_id,
@@ -999,12 +1083,14 @@ async def set_device_tags(
     await _verify_device_org(db, device_id, org_id, user)
     # Delete existing tags
     await db.execute(delete(DeviceTag).where(DeviceTag.device_id == device_id))
-    # Insert new tags
-    for tag in set(payload.tags):
-        db.add(DeviceTag(device_id=device_id, tag=tag.strip().lower()))
+    # Insert new tags, each once as it is stored: "Core" and "core " were two rows of one
+    # tag, which the table refuses, and the save answered 500 (E426).
+    tags = sorted({tag.strip().lower() for tag in payload.tags} - {""})
+    for tag in tags:
+        db.add(DeviceTag(device_id=device_id, tag=tag))
 
     await db.commit()
-    return DeviceTagsResponse(device_id=device_id, tags=payload.tags)
+    return DeviceTagsResponse(device_id=device_id, tags=tags)
 
 
 # ==========================================================================
@@ -1151,6 +1237,7 @@ async def duplicate_config_template(
     src = result.scalar_one_or_none()
     if not src:
         raise HTTPException(status_code=404, detail="Template not found")
+    await _verify_stored_scope(db, src, user)
 
     template = ConfigTemplate(
         organization_id=org_id,
@@ -1213,6 +1300,7 @@ async def update_config_template(
     template = result.scalar_one_or_none()
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
+    await _verify_stored_scope(db, template, user)
 
     update_data = payload.model_dump(exclude_unset=True)
     # If a future schema migration adds scope_id to the update payload,
@@ -1260,6 +1348,7 @@ async def delete_config_template(
     template = result.scalar_one_or_none()
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
+    await _verify_stored_scope(db, template, user)
 
     template.deleted_at = datetime.now(UTC)
     await db.commit()
@@ -1964,8 +2053,13 @@ async def get_top_issues(
         assert_can_access_site(user, site_id, detail="Site not found")
         q = q.where(DeviceHealth.site_id == site_id)
 
+    # A healthy device is no issue: with fewer problems than ``limit`` the list was filled
+    # up with devices that score 100 (E499).
     q = (
-        q.where(DeviceHealth.measured_score.is_not(None))
+        q.where(
+            DeviceHealth.measured_score.is_not(None),
+            DeviceHealth.health_status != HealthStatus.HEALTHY,
+        )
         .order_by(DeviceHealth.measured_score.asc())
         .limit(limit)
     )
@@ -2360,14 +2454,8 @@ async def trigger_reconciliation(
         # SITE-GRANT: a site-limited operator may only reconcile a
         # site they were granted.
         assert_can_access_site(user, payload.scope_id, detail="Site not found")
-        result = await db.execute(
-            select(Device.id).where(
-                Device.site_id == payload.scope_id,
-                Device.lifecycle_state == LifecycleState.MANAGED.value,
-                Device.deleted_at == None,  # noqa: E711
-            )
-        )
-        device_ids = [str(r[0]) for r in result.all()]
+        managed = await managed_devices(db, Device.site_id == payload.scope_id)
+        device_ids = [str(d.id) for d in managed]
     elif payload.scope == "organization":
         # org-wide reconcile dispatches one Celery task per managed
         # device with no batching/cooldown — repeated triggers can flood the
@@ -2386,18 +2474,9 @@ async def trigger_reconciliation(
         # SITE-GRANT: for a site-limited operator, an "org-wide"
         # reconcile is constrained to their granted sites — it must never fan
         # out to sibling sites they can't see. No-op for unrestricted admins.
-        result = await db.execute(
-            select(Device.id).where(
-                # SITE-GRANT: tenant_filter folds the org filter
-                # (reached via Site) AND the per-user site grant — an "org-wide"
-                # reconcile for a site-limited operator is constrained to their
-                # granted sites and never fans out to sibling sites.
-                tenant_filter(Device, user),
-                Device.lifecycle_state == LifecycleState.MANAGED.value,
-                Device.deleted_at == None,  # noqa: E711
-            )
-        )
-        device_ids = [str(r[0]) for r in result.all()]
+        # tenant_filter folds the org filter (reached via Site) AND the per-user site
+        # grant.
+        device_ids = [str(d.id) for d in await managed_devices(db, tenant_filter(Device, user))]
 
     # Dispatch tasks
     for did in device_ids:
@@ -2452,96 +2531,6 @@ BULK_OPERATION_PERMISSIONS: dict[str, str] = {
 }
 
 
-async def _resolve_bulk_target_site_ids(
-    db: AsyncSession,
-    target: Any,
-    org_id: UUID,
-) -> set[UUID]:
-    """Resolve a BulkTarget spec to the distinct set of site_ids it hits.
-
-    Used by the /bulk-operations endpoint to enforce per-site access BEFORE
-    queueing the Celery task. Every returned site_id is already constrained
-    to the caller's organization via the join on Site.organization_id.
-    """
-    from app.models.enterprise import DeviceGroup, DeviceGroupMembership, DeviceTag
-
-    scope = target.scope
-    scope_id = target.scope_id
-    device_type = target.device_type
-
-    conditions = [
-        Device.lifecycle_state == LifecycleState.MANAGED.value,
-        Device.deleted_at == None,  # noqa: E711
-    ]
-    if device_type:
-        conditions.append(Device.device_type == device_type)
-
-    site_ids: set[UUID] = set()
-
-    if scope == "site":
-        if scope_id is None:
-            return site_ids
-        site_check = await db.execute(
-            select(Site.id).where(
-                Site.id == scope_id,
-                Site.organization_id == org_id,
-                Site.deleted_at.is_(None),
-            )
-        )
-        row = site_check.scalar_one_or_none()
-        if row is not None:
-            site_ids.add(row)
-        return site_ids
-
-    if scope == "device_list" and target.device_ids:
-        result = await db.execute(
-            select(Device.site_id)
-            .join(Site, Device.site_id == Site.id)
-            .where(
-                Device.id.in_(target.device_ids),
-                Site.organization_id == org_id,
-                *conditions,
-            )
-            .distinct()
-        )
-        return {r[0] for r in result.all() if r[0] is not None}
-
-    if scope == "device_group" and scope_id is not None:
-        result = await db.execute(
-            select(Device.site_id)
-            .join(DeviceGroupMembership, DeviceGroupMembership.device_id == Device.id)
-            .join(DeviceGroup, DeviceGroupMembership.group_id == DeviceGroup.id)
-            .join(Site, Device.site_id == Site.id)
-            .where(
-                DeviceGroupMembership.group_id == scope_id,
-                DeviceGroup.organization_id == org_id,
-                Site.organization_id == org_id,
-                *conditions,
-            )
-            .distinct()
-        )
-        return {r[0] for r in result.all() if r[0] is not None}
-
-    if scope == "tag" and target.tag:
-        result = await db.execute(
-            select(Device.site_id)
-            .join(DeviceTag, DeviceTag.device_id == Device.id)
-            .join(Site, Device.site_id == Site.id)
-            .where(
-                # Normalised to match the persisted form -- see the note in
-                # tasks/bulk_operations._resolve_device_ids. This site selects the
-                # SITES the permission check runs against; the two must agree.
-                DeviceTag.tag == (target.tag or "").strip().lower(),
-                Site.organization_id == org_id,
-                *conditions,
-            )
-            .distinct()
-        )
-        return {r[0] for r in result.all() if r[0] is not None}
-
-    return site_ids
-
-
 @router.post(
     "/bulk-operations",
     response_model=BulkOperationResponse,
@@ -2556,7 +2545,9 @@ async def create_bulk_operation(
     Create and dispatch a bulk operation job.
 
     Supports push_config, reboot, and firmware_update operations
-    with optional staged rollout and automatic rollback. push_config reaches no
+    with optional staged rollout. A job whose failures pass its threshold stops: the
+    devices left are not touched, and what was done to the others stays; nothing is
+    rolled back. push_config reaches no
     device: no adapter applies a whole configuration, so each device's result is the
     refusal, and nothing is sent. A change across firewalls goes through the gateway
     endpoints.
@@ -2567,7 +2558,7 @@ async def create_bulk_operation(
     broader config-write powers.
     """
     from app.services.enterprise import BulkOperationService
-    from app.tasks.bulk_operations import execute_bulk_operation
+    from app.tasks.bulk_operations import bulk_target_devices, execute_bulk_operation
 
     # fail fast for users who hold none of the bulk-op permissions
     # at all — avoids exposing the operation enum to unauthenticated probers.
@@ -2639,8 +2630,10 @@ async def create_bulk_operation(
     # A user with site-restricted access cannot launch a bulk op against
     # a site they don't have the right access_level for, even if they hold
     # the required role-level permission.
-    target_site_ids = await _resolve_bulk_target_site_ids(db, payload.target, org_id)
-    for site_id in target_site_ids:
+    target = await bulk_target_devices(
+        db, payload.target.model_dump(mode="json"), org_id, payload.operation
+    )
+    for site_id in target.site_ids:
         if not user.has_site_permission(required_perm, site_id=site_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -2651,14 +2644,10 @@ async def create_bulk_operation(
     # tag matching nothing) — used to 201 a no-op job that wasted
     # Celery capacity and showed up as ``0/0 completed`` clutter. Fail
     # fast so the operator can fix the target.
-    if not target_site_ids and payload.target.scope != "site":
-        # ``scope=site`` is already 404'd above; reaching this branch
-        # for site means scope_id was None, which was already an empty-
-        # target case worth refusing.
-        raise HTTPException(
-            status_code=400,
-            detail="Bulk target resolved to zero accessible devices",
-        )
+    if not target.devices and payload.target.scope != "site":
+        # A site without a device to act on makes a job that ends as failed with
+        # the same reason.
+        raise HTTPException(status_code=400, detail=target.nothing_matched)
     if payload.target.scope == "site" and payload.target.scope_id is None:
         raise HTTPException(
             status_code=400,
@@ -2670,7 +2659,7 @@ async def create_bulk_operation(
         organization_id=org_id,
         operation=payload.operation,
         target=payload.target.model_dump(mode="json"),
-        device_ids=[],  # resolved by the Celery task
+        device_ids=[device.id for device in target.devices],
         config=payload.config,
         rollout_strategy=payload.rollout.model_dump() if payload.rollout else None,
         triggered_by=user.id,
@@ -2763,11 +2752,13 @@ def _bulk_op_response(
         devices_completed=job.devices_completed,
         devices_failed=job.devices_failed,
         devices_skipped=getattr(job, "devices_skipped", 0) or 0,
-        current_stage=job.current_stage,
+        # Stored from 0, and told as it is counted, from 1: the first stage read "-" and
+        # the second "Stage 1" (E500).
+        current_stage=job.current_stage + 1 if getattr(job, "started_at", None) else 0,
         created_at=job.created_at,
         started_at=getattr(job, "started_at", None),
         completed_at=getattr(job, "completed_at", None),
-        error_message=getattr(job, "error_message", None),
+        error_message=reply_text(getattr(job, "error_message", None)),
         device_results=device_results,
     )
 
@@ -2883,7 +2874,7 @@ async def cancel_bulk_operation(
         # Benign FSM violation (cancel of already-terminal job) — used
         # to be ERROR with full stack trace which spammed logs.
         logger.info("Cannot cancel bulk operation %s: %s", job_id, exc)
-        raise HTTPException(status_code=422, detail=reply_text(str(exc)))
+        raise HTTPException(status_code=422, detail=reply_text(exc))
 
     await _emit_bulk_op_event("bulkop.cancelled", job, user_id=user.id)
     return {"status": "cancelled", "job_id": str(job_id)}

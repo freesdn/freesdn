@@ -417,7 +417,7 @@ class Controller(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
     @property
     def site_mappings(self) -> dict[str, str]:
         """Get Omada-site-ID → FreeSdn-site-UUID mappings from config JSONB."""
-        return self.config.get("site_mappings", {}) if self.config else {}
+        return (self.config or {}).get("site_mappings") or {}
 
     @site_mappings.setter
     def site_mappings(self, value: dict[str, str]) -> None:
@@ -457,6 +457,12 @@ CONTROLLER_REACH_CONFIG_KEYS = (
     "site",
     "is_unifi_os",
 )
+#: The secrets in a controller's ``config``, each encrypted on its own under this
+#: instance's SECRET_KEY. The only list of them: a vault opens these and a restore
+#: encrypts them again under the new instance's key, a config import never takes them
+#: from a file, and a change of address drops them. A key missing here travelled as a
+#: ciphertext the restored instance could not open (a Proxmox token, E331).
+CONTROLLER_SECRET_CONFIG_KEYS = ("password", "client_secret", "token_secret")
 
 
 def _reach_of(config: Any) -> dict[str, Any]:

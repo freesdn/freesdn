@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { NavLink, useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -19,6 +19,7 @@ import {
   BellOff,
   Clock,
   LayoutDashboard,
+  X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import {
@@ -55,6 +56,8 @@ import {
 } from '../../stores/sidebarStore';
 import {
   buildSections,
+  mayOpenNavItem,
+  withCurrentNames,
   type NavItem,
   type NavSection,
 } from '../../lib/nav-data';
@@ -84,6 +87,8 @@ interface IncidentItem {
 interface SidebarProps {
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
+  /** The screen is below lg, so the sidebar is a drawer over the page. */
+  drawer?: boolean;
   /** Mobile drawer open state (sub-lg breakpoint). */
   mobileOpen?: boolean;
   /** Called when the mobile drawer wants to open or close (backdrop click, navigation, etc.) */
@@ -93,13 +98,16 @@ interface SidebarProps {
 export function Sidebar({
   collapsed,
   onCollapsedChange,
+  drawer = false,
   mobileOpen = false,
   onMobileOpenChange,
 }: SidebarProps) {
   const { t } = useTranslation('common');
   const [searchQuery, setSearchQuery] = useState('');
   const location = useLocation();
-  const { isAuthenticated } = useAuthStore();
+  const { isAuthenticated, user, hasPermission } = useAuthStore();
+  // Only an organization administrator may read the security events (GET /audit/security: 403 for anyone else).
+  const isOrgAdmin = useAuthStore((s) => !!(s.user?.is_org_admin || s.user?.is_superuser));
   // Subscribe to the enabledModules ARRAY (not the stable isModuleEnabled
   // function): selecting the function never changes reference, so the sidebar
   // would not re-render when a module is enabled/disabled — leaving the nav
@@ -128,7 +136,7 @@ export function Sidebar({
       const response = await api.get('/audit/security', { params: { per_page: 200 } });
       return response.data;
     },
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && isOrgAdmin,
     staleTime: 30_000,
     refetchInterval: 60_000,
   });
@@ -173,8 +181,10 @@ export function Sidebar({
   const { data: incidentsData } = useQuery({
     queryKey: ['sidebar-incidents'],
     queryFn: async () => {
-      const response = await api.get('/correlation/incidents', { params: { limit: 200, status: 'open' } });
-      return response.data;
+      // One status per read, and the badge counts all three: a resolved incident must not push an active one off the page.
+      const pages = await Promise.all(['open', 'investigating', 'mitigating'].map((status) =>
+        api.get('/correlation/incidents', { params: { limit: 200, status } })));
+      return { incidents: pages.flatMap((page) => page.data?.incidents ?? []) as IncidentItem[] };
     },
     enabled: isAuthenticated && needsItemLevel && badgePrefs.sources.incidents,
     staleTime: 30_000,
@@ -221,7 +231,7 @@ export function Sidebar({
     // Incidents
     if (sources.incidents) {
       if (needsItemLevel) {
-        const incidents: IncidentItem[] = incidentsData?.data?.incidents || incidentsData?.incidents || [];
+        const incidents: IncidentItem[] = incidentsData?.incidents ?? [];
         count += incidents.filter((i: IncidentItem) => {
           if (!['open', 'investigating', 'mitigating'].includes(i.status)) return false;
           if (cutoff && new Date(i.opened_at || i.created_at || '').getTime() <= cutoff) return false;
@@ -247,7 +257,7 @@ export function Sidebar({
     });
 
   const filterByModule = (items: NavItem[]): NavItem[] =>
-    items.filter((item) => !item.moduleId || enabledModules.includes(item.moduleId));
+    items.filter((item) => (!item.moduleId || enabledModules.includes(item.moduleId)) && mayOpenNavItem(item, { user, hasPermission }));
 
   const allSections: NavSection[] = useMemo(() => {
     const built = buildSections(totalAlertCount, t);
@@ -265,7 +275,7 @@ export function Sidebar({
     // labels live. Omitting it froze the sidebar in the boot language until a
     // full page refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [totalAlertCount, isInSite, enabledModules, t]);
+  }, [totalAlertCount, isInSite, enabledModules, user, hasPermission, t]);
 
   // Dashboard is the home page · pinned at the top of the sidebar, always visible.
   const isDashboardActive =
@@ -314,6 +324,17 @@ export function Sidebar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSectionId]);
 
+  // The open page's entry can be below the fold of a long menu: bring it into view, once its section has opened (0.15 s).
+  // The entries of modules arrive a moment later and push the others down, so their number counts too.
+  const activeHref = activeItem?.href;
+  useEffect(() => {
+    if (!activeHref) return;
+    const timer = setTimeout(() => {
+      asideRef.current?.querySelector('nav [aria-current="page"]')?.scrollIntoView({ block: 'nearest' });
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [activeHref, allItems.length]);
+
   // ── Auto-expand all sections that match the current search ──
   useEffect(() => {
     if (!trimmedQuery) return;
@@ -325,12 +346,32 @@ export function Sidebar({
 
   // ── Recent routes (excluding current path) ──
   const recentItems = useMemo(() => {
-    return recentRoutes
-      .filter((r) => r.path !== location.pathname)
-      .slice(0, 3);
-  }, [recentRoutes, location.pathname]);
+    return withCurrentNames(
+      recentRoutes.filter((r) => r.path !== location.pathname).slice(0, 3),
+      t,
+    );
+  }, [recentRoutes, location.pathname, t]);
 
   const closeMobile = () => onMobileOpenChange?.(false);
+
+  // Open as a drawer it is a dialog: it takes the focus, Escape closes it, and the focus returns to the menu button.
+  // MainLayout keeps the page behind it out of reach.
+  const asideRef = useRef<HTMLElement>(null);
+  const isOpenDrawer = drawer && mobileOpen;
+  useEffect(() => {
+    if (!isOpenDrawer) return;
+    const before = document.activeElement as HTMLElement | null;
+    asideRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      // A menu open inside the drawer has already used this Escape.
+      if (e.key === 'Escape' && !e.defaultPrevented) onMobileOpenChange?.(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      before?.focus();
+    };
+  }, [isOpenDrawer, onMobileOpenChange]);
 
   return (
     <TooltipProvider delayDuration={0}>
@@ -350,11 +391,16 @@ export function Sidebar({
       </AnimatePresence>
 
       <motion.aside
+        ref={asideRef}
+        inert={drawer && !mobileOpen}
+        {...(isOpenDrawer
+          ? { role: 'dialog', 'aria-modal': true, 'aria-label': t('Sidebar.navAriaLabel'), tabIndex: -1 }
+          : {})}
         initial={false}
         animate={{ width: collapsed ? 72 : 256 }}
         transition={{ duration: 0.2, ease: 'easeInOut' }}
         className={cn(
-          'flex flex-col h-screen fixed left-0 top-0 z-50 bg-sidebar border-r border-border overflow-hidden',
+          'flex flex-col h-screen fixed left-0 top-0 z-50 bg-sidebar border-r border-border overflow-hidden focus:outline-none',
           'transition-transform duration-200 ease-in-out lg:translate-x-0',
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
         )}
@@ -378,6 +424,16 @@ export function Sidebar({
               )}
             </AnimatePresence>
           </div>
+          {isOpenDrawer && !collapsed && (
+            <button
+              type="button"
+              onClick={closeMobile}
+              className="ml-auto inline-flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
+              aria-label={t('TopBar.actions.close')}
+            >
+              <X className="h-5 w-5" />
+            </button>
+          )}
         </div>
 
         {/* Read-only posture · subtle indicator under the logo (null when read-write) */}
@@ -420,8 +476,9 @@ export function Sidebar({
           {/* ── Dashboard · pinned home item, always visible at the top ── */}
           {!trimmedQuery && (
             <div className={cn('mb-2', !collapsed && 'pb-2 border-b border-border/50')}>
-              <NavLink
+              <Link
                 to="/"
+                aria-current={isDashboardActive ? 'page' : undefined}
                 onClick={closeMobile}
                 className={cn(
                   'relative flex items-center gap-3 h-9 rounded-lg px-3 text-[13px] font-medium transition-all',
@@ -440,7 +497,7 @@ export function Sidebar({
                 )}
                 <LayoutDashboard className={cn('h-4 w-4 flex-shrink-0', collapsed && 'h-5 w-5')} />
                 {!collapsed && <span className="truncate">{t('Sidebar.dashboard')}</span>}
-              </NavLink>
+              </Link>
             </div>
           )}
 
@@ -456,7 +513,7 @@ export function Sidebar({
               </div>
               <div className="space-y-0.5">
                 {recentItems.map((r) => (
-                  <NavLink
+                  <Link
                     key={r.path}
                     to={r.path}
                     onClick={closeMobile}
@@ -464,7 +521,7 @@ export function Sidebar({
                   >
                     <Clock className="h-3.5 w-3.5 flex-shrink-0 opacity-60" />
                     <span title={r.label} className="truncate">{r.label}</span>
-                  </NavLink>
+                  </Link>
                 ))}
               </div>
               <div className="my-2 mx-3 border-t border-border/50" />
@@ -552,7 +609,8 @@ export function Sidebar({
         {/* Footer */}
         <div className="border-t border-border p-3 space-y-1">
           <SidebarItem
-            item={{ name: t('Sidebar.settings'), href: '/settings', icon: Settings }}
+            // Without `settings:read` only the account page of the settings opens.
+            item={{ name: t('Sidebar.settings'), href: hasPermission('settings:read') ? '/settings' : '/settings/security', icon: Settings }}
             collapsed={collapsed}
             isActive={location.pathname === '/settings' || location.pathname.startsWith('/settings/')}
             onNavigate={closeMobile}
@@ -698,8 +756,10 @@ function SidebarItem({ item, collapsed, isActive, onNavigate }: SidebarItemProps
   const settingsMenu = !collapsed && hasBadgeSettings ? badgeWithSettings : null;
 
   const content = (
-    <NavLink
+    <Link
       to={item.href}
+      // One entry only: a NavLink marks every entry whose address the open page starts with, so /voip beside /voip/calls.
+      aria-current={isActive ? 'page' : undefined}
       onClick={() => onNavigate?.()}
       className={cn(
         'relative flex items-center gap-3 h-9 rounded-lg px-3 text-sm font-medium transition-all duration-200',
@@ -733,7 +793,7 @@ function SidebarItem({ item, collapsed, isActive, onNavigate }: SidebarItemProps
         <span className="whitespace-nowrap text-[13px]">{item.name}</span>
       )}
       {!settingsMenu && badgeWithSettings}
-    </NavLink>
+    </Link>
   );
 
   if (collapsed) {

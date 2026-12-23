@@ -40,17 +40,8 @@ import pytest
 
 # ── the plugin actually starts ──────────────────────────────────
 
-
-def test_marketplace_install_starts_the_plugin():
-    """
-    The whole bug in one assertion. Without this call the endpoint installs a
-    plugin that cannot run.
-    """
-    from app.api.v1.endpoints.marketplace import install_from_marketplace
-
-    src = inspect.getsource(install_from_marketplace)
-    body = "\n".join(ln for ln in src.splitlines() if not ln.strip().startswith("#"))
-    assert "_start_plugin_everywhere(" in body, "a marketplace install never starts the plugin"
+# What runs after a marketplace install, and what the reply says then:
+# test_plugin_install_row_and_hooks.py, with the real loader.
 
 
 def test_marketplace_install_takes_the_request_it_needs_to_start_it():
@@ -63,18 +54,6 @@ def test_marketplace_install_takes_the_request_it_needs_to_start_it():
 
     params = inspect.signature(install_from_marketplace).parameters
     assert "request" in params, "no request, so no app, so nothing can be mounted"
-
-
-def test_it_starts_before_it_reports_success():
-    """
-    Order matters: a start that fails must not be reported as an install that
-    worked. ``_start_plugin_everywhere`` rolls back the organisations it already
-    started and re-raises, and that has to happen inside the try.
-    """
-    from app.api.v1.endpoints.marketplace import install_from_marketplace
-
-    src = inspect.getsource(install_from_marketplace)
-    assert src.index("_start_plugin_everywhere(") < src.index('"status": "installed"')
 
 
 # ── reinstall after uninstall ───────────────────────────────────

@@ -9,10 +9,11 @@
  * components so the test exercises only the orchestration logic.
  */
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
-import { screen } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import SetupPage from '@/pages/setup/SetupPage';
 import { useSetupStore } from '@/stores/setupStore';
+import { useAuthStore, type User } from '@/stores/authStore';
 import { setupApi } from '@/lib/setup-api';
 import { renderWithProviders } from '@/test-utils';
 
@@ -47,6 +48,9 @@ vi.mock('@/pages/setup/steps/AdminStep', () => ({
 vi.mock('@/pages/setup/steps/ModulesStep', () => ({
   ModulesStep: () => <div data-testid="modules-step">ModulesStep</div>,
 }));
+vi.mock('@/pages/setup/steps/AccessModeStep', () => ({
+  AccessModeStep: () => <div data-testid="access-step">AccessModeStep</div>,
+}));
 vi.mock('@/pages/setup/steps/ControllersStep', () => ({
   ControllersStep: () => <div data-testid="controllers-step">ControllersStep</div>,
 }));
@@ -54,11 +58,19 @@ vi.mock('@/pages/setup/steps/CompleteStep', () => ({
   CompleteStep: () => <div data-testid="complete-step">CompleteStep</div>,
 }));
 
+const navigate = vi.fn();
+vi.mock('react-router-dom', async (original) => ({
+  ...(await original<typeof import('react-router-dom')>()),
+  useNavigate: () => navigate,
+}));
+
 const mockedGetStatus = setupApi.getStatus as unknown as Mock;
 
 beforeEach(() => {
   useSetupStore.getState().reset();
   mockedGetStatus.mockReset();
+  navigate.mockReset();
+  useAuthStore.setState({ user: null, isAuthenticated: false, _isAuthInitialized: false });
 });
 
 describe('SetupPage', () => {
@@ -109,5 +121,66 @@ describe('SetupPage', () => {
 
     expect(await screen.findByText(/setup error/i)).toBeInTheDocument();
     expect(screen.getByText(/failed to check setup status/i)).toBeInTheDocument();
+  });
+});
+
+/** The server calls setup complete as soon as the admin and the organization exist. */
+describe('SetupPage after a reload', () => {
+  const INSTALLED = { is_complete: true, current_step: 'complete', steps_completed: [] };
+  const ADMIN = { id: 'admin-1', is_superuser: true } as unknown as User;
+  const progress = (currentStep: number) =>
+    useSetupStore.setState({ currentStep, stepsCompleted: [0, 1, 2, 3, 4], adminId: 'admin-1' });
+  const signIn = (user: User | null) =>
+    act(() => useAuthStore.setState({ user, isAuthenticated: !!user, _isAuthInitialized: true }));
+
+  beforeEach(() => mockedGetStatus.mockResolvedValue(INSTALLED));
+
+  it('goes on with the unfinished wizard for the signed-in admin', async () => {
+    progress(5);
+    renderWithProviders(<SetupPage />);
+    // Until the session is checked, neither the wizard nor the sign-in page.
+    await waitFor(() => expect(mockedGetStatus).toHaveBeenCalled());
+    expect(navigate).not.toHaveBeenCalled();
+
+    signIn(ADMIN);
+
+    expect(await screen.findByTestId('access-step')).toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('does not reopen a step from before the admin existed', async () => {
+    progress(2);
+    signIn(ADMIN);
+    renderWithProviders(<SetupPage />);
+    expect(await screen.findByTestId('modules-step')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['nobody is signed in', null],
+    ['another account is signed in', { id: 'other', is_superuser: true } as unknown as User],
+    ['the account is not a super admin', { id: 'admin-1', is_superuser: false } as unknown as User],
+  ])('goes to sign-in when %s', async (_name, user) => {
+    progress(5);
+    signIn(user);
+    renderWithProviders(<SetupPage />);
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', { replace: true }));
+    expect(screen.queryByTestId('access-step')).not.toBeInTheDocument();
+  });
+
+  it('goes to sign-in when there is no unfinished progress, also for the admin', async () => {
+    signIn(ADMIN);
+    renderWithProviders(<SetupPage />);
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', { replace: true }));
+  });
+});
+
+describe('SetupPage step list', () => {
+  it('does not skip a step that was not confirmed', async () => {
+    mockedGetStatus.mockResolvedValue({ is_complete: false, current_step: 'modules', steps_completed: [] });
+    useSetupStore.setState({ currentStep: 5, stepsCompleted: [0, 1, 2, 3, 4] });
+    renderWithProviders(<SetupPage />);
+    expect(await screen.findByTestId('access-step')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /controllers/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /modules/i })).toBeEnabled();
   });
 });

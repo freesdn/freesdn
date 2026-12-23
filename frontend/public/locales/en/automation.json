@@ -11,7 +11,7 @@
     },
     "filters": {
       "allTriggers": "All triggers",
-      "allStatus": "All status",
+      "allStatus": "All statuses",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "refresh": "Refresh"
@@ -85,6 +85,11 @@
       "history": {
         "title": "No execution history yet",
         "description": "Once your automation rules fire, their execution records will appear here."
+      },
+      "filtered": {
+        "title": "No rules match these filters",
+        "description": "Choose another trigger or status, or clear the filters.",
+        "action": "Clear filters"
       }
     },
     "createModal": {
@@ -144,6 +149,7 @@
       }
     },
     "toast": {
+      "runFailed": "The rule ran, but an action failed",
       "errorTitle": "Error",
       "successTitle": "Success",
       "updateFailed": "Failed to update rule: {{error}}",
@@ -153,13 +159,14 @@
     },
     "confirm": {
       "delete": "Delete rule \"{{name}}\"?",
-      "deleteDescription": "The rule stops running, and its execution history is deleted with it.",
+      "deleteDescription": "The rule stops running. Its past runs stay in the execution history.",
       "deleteAction": "Delete rule"
     },
     "errors": {
       "loadFailed": "Failed to load automation data"
     },
     "paused": {
+      "conditionsUnreadable": "Paused: its conditions cannot be read, so no event starts it. Saving it on this page does not help. Create the rule again, or set its conditions through the API.",
       "badge": "Paused",
       "reasons": {
         "author_cannot_edit": "its author can no longer edit automation rules"

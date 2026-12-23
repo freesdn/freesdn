@@ -73,11 +73,12 @@ async def _fabric_overlay_status_handler(ctx: Any) -> Any:
     peer identities). A safe read; failures normalize to a result, never a 500."""
     from app.core.config import settings
     from app.core.fabric.execution import OperationResult
+    from app.services.overlay_discovery import overlay_off
 
-    # When VPN is off (the default), no overlay daemon is reachable from the api —
-    # return immediately rather than invoking the tailscale/netbird CLIs (which
-    # block ~10s on connect-retry timeouts). Same guard as discover_overlay_devices.
-    if settings.resolved_vpn_mode == "off":
+    # With no overlay daemon to ask (the default), return immediately rather than
+    # invoking the tailscale/netbird CLIs (which block ~10s on connect-retry
+    # timeouts). Same guard as discover_overlay_devices.
+    if await overlay_off():
         return OperationResult.ok(
             output={
                 "mode": "off",
@@ -118,11 +119,11 @@ async def _fabric_vpn_routes_handler(ctx: Any) -> Any:
     """Fabric read handler for ``vpn.routes.list`` — subnets reachable through any
     connected VPN provider (Tailscale advertised routes / NetBird routes /
     WireGuard allowed-IPs). Node-local; a safe read, off-guarded so it doesn't
-    block on the overlay CLIs when VPN is off (the default)."""
-    from app.core.config import settings
+    block on the overlay CLIs when there is no overlay (the default)."""
     from app.core.fabric.execution import OperationResult
+    from app.services.overlay_discovery import overlay_off
 
-    if settings.resolved_vpn_mode == "off":
+    if await overlay_off():
         return OperationResult.ok(output={"routes": [], "count": 0, "mode": "off"})
     try:
         from app.services.vpn_integration import VPNManagerService
@@ -721,7 +722,10 @@ class NetworkModule(BaseModule):
                 description="The overlay-mesh enumeration is reachable again (recovery).",
                 payload_schema={
                     "type": "object",
-                    "properties": {"organization_id": {"type": "string"}},
+                    "properties": {
+                        "organization_id": {"type": "string"},
+                        "detail": {"type": "string"},
+                    },
                 },
                 tier=OperationTier.NATIVE,
                 provider_id="network",

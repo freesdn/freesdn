@@ -97,9 +97,23 @@ def test_one_device_reconcile_is_database_only(monkeypatch) -> None:
             return {"vlan": 10}
 
     monkeypatch.setattr(reconciliation, "TemplateResolver", _Resolver)
-    device = SimpleNamespace(id=uuid4(), lifecycle_state="managed")
+    device = SimpleNamespace(
+        id=uuid4(),
+        lifecycle_state="managed",
+        status="online",
+        deleted_at=None,
+        is_active=True,
+        is_managed=True,
+        is_adopted=True,
+        controller_id=None,
+        device_metadata={},
+    )
     config = SimpleNamespace(
-        pushed_config={"vlan": 20}, running_config=None, has_drift=False, drift_details=None
+        desired_config={},
+        pushed_config={"vlan": 20},
+        running_config=None,
+        has_drift=False,
+        drift_details=None,
     )
     session = _Session(device, config)
     monkeypatch.setattr(reconciliation, "AsyncSessionLocal", lambda: session)

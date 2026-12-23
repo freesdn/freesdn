@@ -4,7 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { notificationApi, type SLAPolicy } from "@/lib/api";
+import type { SLAPolicy } from "@/lib/api";
 import {
   slaReportsApi,
   type Report,
@@ -137,7 +137,6 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [recipients, setRecipients] = useState("");
   const [policyIds, setPolicyIds] = useState<string[]>([]);
-  const [schedulePolicies, setSchedulePolicies] = useState("");
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [format, setFormat] = useState("pdf");
@@ -155,8 +154,7 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
   });
   const providers = useQuery({
     queryKey: [...key, "providers"],
-    queryFn: async () =>
-      (await notificationApi.getProviders("email", true)).data,
+    queryFn: async () => (await slaReportsApi.emailProviders()).data,
     enabled: canWrite,
   });
   const deliveries = useQuery({
@@ -173,7 +171,14 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
   const scheduleRows = Array.isArray(schedules.data?.schedules)
     ? schedules.data.schedules
     : [];
+  const storedPolicies = (
+    scheduleRows.find((s) => s.id === editing)?.sla_policy_ids ?? []
+  ).filter(
+    (id): id is string =>
+      typeof id === "string" && !policies.some((p) => p.id === id),
+  );
   const deliveryRows = Array.isArray(deliveries.data) ? deliveries.data : [];
+  const providerRows = Array.isArray(providers.data) ? providers.data : [];
   const refresh = () => client.invalidateQueries({ queryKey: key });
   const save = useMutation({
     mutationFn: (data: ReportScheduleInput) =>
@@ -184,7 +189,6 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
       setEditing(null);
       setForm(emptySchedule());
       setRecipients("");
-      setSchedulePolicies("");
       void refresh();
     },
   });
@@ -230,7 +234,6 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
       delivery_provider_id: schedule.delivery_provider_id,
     });
     setRecipients((schedule.recipients ?? []).join(", "));
-    setSchedulePolicies((schedule.sla_policy_ids ?? []).join(", "));
     save.reset();
   }
   async function download(report: Pick<Report, "id" | "format">) {
@@ -253,10 +256,6 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
     event.preventDefault();
     save.mutate({
       ...form,
-      sla_policy_ids: schedulePolicies
-        .split(",")
-        .map((v) => v.trim())
-        .filter(Boolean),
       recipients: recipients
         .split(/[,;\n]/)
         .map((v) => v.trim())
@@ -684,11 +683,35 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                 </label>
               </div>
               <label className="block text-sm">
-                {t("SLAReportsPanel.form.policyIds")}
-                <Input
-                  value={schedulePolicies}
-                  onChange={(e) => setSchedulePolicies(e.target.value)}
-                />
+                {t("SLAReportsPanel.form.policies")}
+                <select
+                  className={selectClass}
+                  multiple
+                  value={form.sla_policy_ids ?? []}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      sla_policy_ids: Array.from(
+                        e.target.selectedOptions,
+                        (o) => o.value,
+                      ),
+                    })
+                  }
+                >
+                  {policies.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                  {/* A stored policy the list does not carry stays an option, so an edit does not drop it. */}
+                  {storedPolicies.map((id) => (
+                    <option key={id} value={id}>
+                      {t("SLAReportsPanel.form.policyNotListed", {
+                        id: id.slice(0, 8),
+                      })}
+                    </option>
+                  ))}
+                </select>
               </label>
               <p className="text-xs text-muted-foreground">
                 {t("SLAReportsPanel.form.policyHint")}
@@ -743,18 +766,11 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                   <option value="">
                     {t("SLAReportsPanel.form.providerPlaceholder")}
                   </option>
-                  {providers.data
-                    ?.filter(
-                      (p) =>
-                        p.is_verified &&
-                        p.is_enabled &&
-                        ["smtp", "gmail_smtp"].includes(p.provider_type),
-                    )
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
+                  {providerRows.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
                 </select>
               </label>
               <div className="flex gap-3">
@@ -771,7 +787,6 @@ export function SLAReportsPanel({ policies }: { policies: SLAPolicy[] }) {
                       setEditing(null);
                       setForm(emptySchedule());
                       setRecipients("");
-                      setSchedulePolicies("");
                     }}
                   >
                     {t("SLAReportsPanel.form.cancelEdit")}

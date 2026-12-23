@@ -774,7 +774,7 @@ class ServiceProber:
                 elif port == 554:
                     results[port] = await self.probe_rtsp(host, port)
             except Exception as e:
-                results[port] = {"error": reply_text(str(e))}
+                results[port] = {"error": reply_text(e)}
         await self._identify(host, open_ports, results)
         return results
 

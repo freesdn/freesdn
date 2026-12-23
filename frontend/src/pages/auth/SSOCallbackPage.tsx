@@ -150,27 +150,27 @@ export default function SSOCallbackPage() {
         {status === 'processing' && (
           <>
             <Loader2 className="mx-auto h-10 w-10 animate-spin text-primary" />
-            <p className="mt-4 text-sm text-muted-foreground">
+            <h1 className="mt-4 text-sm text-muted-foreground">
               {t('SSOCallbackPage.processing')}
-            </p>
+            </h1>
           </>
         )}
 
         {status === 'success' && (
           <>
             <CheckCircle className="mx-auto h-10 w-10 text-success" />
-            <p className="mt-4 text-sm text-muted-foreground">
+            <h1 className="mt-4 text-sm text-muted-foreground">
               {t('SSOCallbackPage.success')}
-            </p>
+            </h1>
           </>
         )}
 
         {status === 'error' && (
           <>
             <AlertCircle className="mx-auto h-10 w-10 text-destructive" />
-            <p className="mt-3 font-medium text-destructive">
+            <h1 className="mt-3 font-medium text-destructive">
               {t('SSOCallbackPage.failedHeading')}
-            </p>
+            </h1>
             <p className="mt-1 text-sm text-muted-foreground">
               {errorMsg}
             </p>

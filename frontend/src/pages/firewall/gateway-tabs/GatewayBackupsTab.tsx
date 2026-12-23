@@ -11,6 +11,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, Archive, Download, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
+import { useAuthStore } from '@/stores/authStore';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -61,6 +63,10 @@ export function GatewayBackupsTab({
   onRetryConfigDiff,
 }: GatewayBackupsTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
+  // The configuration file is for super admins: it holds every secret of the gateway.
+  const mayDownload = useAuthStore((s) => !s.user || (s.user.role === 'super_admin' && s.hasPermission('controller:write')));
   const notSupported = useGatewayNotSupported();
   // Revert confirmation, destructive overwrite of running config.
   const [pendingRevert, setPendingRevert] = useState<{ filename: string; inventory: GatewayBackupMetadata[] } | null>(null);
@@ -85,10 +91,10 @@ export function GatewayBackupsTab({
     )},
     { id: 'actions', header: '', cell: (r) => (
       <div className="flex gap-1">
-        <Button variant="ghost" size="sm" onClick={() => { if (backups && !backupsLoading) setPendingRevert({ filename: r.filename, inventory: backups }); }}>
+        <Button disabled={!mayWrite} variant="ghost" size="sm" onClick={() => { if (backups && !backupsLoading) setPendingRevert({ filename: r.filename, inventory: backups }); }}>
           <RotateCcw className="h-3.5 w-3.5 mr-1" /> {t('GatewayBackupsTab.actions.revert')}
         </Button>
-        <Button variant="ghost" size="sm" aria-label={t('GatewayBackupsTab.actions.deleteBackup', { filename: r.filename })} title={t('GatewayBackupsTab.actions.deleteBackup', { filename: r.filename })} onClick={() => { if (backups && !backupsLoading) onDeleteBackup(r.filename); }}>
+        <Button disabled={!mayWrite} variant="ghost" size="sm" aria-label={t('GatewayBackupsTab.actions.deleteBackup', { filename: r.filename })} title={t('GatewayBackupsTab.actions.deleteBackup', { filename: r.filename })} onClick={() => { if (backups && !backupsLoading) onDeleteBackup(r.filename); }}>
           <Trash2 className="h-3.5 w-3.5 text-destructive" />
         </Button>
 
@@ -107,7 +113,7 @@ export function GatewayBackupsTab({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {onDownloadConfig && (
-                <Button variant="outline" size="sm" onClick={onDownloadConfig} disabled={isDownloadingConfig} aria-busy={isDownloadingConfig}>
+                <Button variant="outline" size="sm" onClick={onDownloadConfig} disabled={!mayDownload || isDownloadingConfig} aria-busy={isDownloadingConfig}>
                   <Download className="h-4 w-4 mr-1" />
                   {t('GatewayBackupsTab.actions.exportConfig', { defaultValue: 'Export configuration' })}
                 </Button>

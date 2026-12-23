@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hmac
 import json
-from datetime import UTC, datetime
+import logging
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast, overload
 from uuid import UUID, uuid4
 
@@ -22,11 +24,28 @@ from app.core.audit_state import (
     MAX_REVISION,
     AuditPosition,
     AuditState,
+    AuditStateSignatureError,
     decode_state,
     encode_state,
+    name_key,
+    position_key,
     sign_state,
+    validate_state,
 )
-from app.models.security_audit import AuditChainState, AuditLogRecord
+from app.models.security_audit import AUDIT_APPEND_SEQUENCE, AuditChainState, AuditLogRecord
+
+logger = logging.getLogger(__name__)
+
+#: Docker makes this file when it creates a container, and does not touch it at a restart.
+_CONTAINER_MARK = Path("/.dockerenv")
+#: Containers created within this of each other are not told apart by age: the clocks of two
+#: hosts differ, by seconds as a rule.
+_CLOCKS_DIFFER = timedelta(minutes=1)
+_told_of_earlier_key = False
+
+
+class AuditOtherKeyError(ValueError):
+    """A row from before a change of the audit key that no key still known verifies."""
 
 
 class AuditSnapshotRowError(ValueError):
@@ -84,15 +103,57 @@ def _key() -> bytes:
     return _resolve_hmac_key()
 
 
-def verify_body(row: AuditLogRecord) -> None:
+def _earlier_keys() -> list[bytes]:
+    from app.services.audit import _earlier_hmac_keys
+
+    return _earlier_hmac_keys()
+
+
+def _signed_with(row: AuditLogRecord, key: bytes) -> bool:
     from app.services.audit import _compute_row_hmac
 
+    return row.row_hmac is not None and hmac.compare_digest(
+        _compute_row_hmac(row.prev_hash, row, key), row.row_hmac
+    )
+
+
+def verify_body(row: AuditLogRecord, *, earlier: bool = False) -> None:
+    """Check the row's signature; for one written before a change of the key
+    (``earlier``) also against the keys used before, as far as they are known."""
     if row.row_hmac is None:
         if row.append_sequence is not None:
             raise ValueError("Unsigned sequenced audit row")
         return
-    if not hmac.compare_digest(_compute_row_hmac(row.prev_hash, row), row.row_hmac):
-        raise ValueError("Audit row body or position signature mismatch")
+    keys = [_key(), *_earlier_keys()] if earlier else [_key()]
+    if any(_signed_with(row, key) for key in keys):
+        return
+    if earlier:
+        raise AuditOtherKeyError(
+            "Audit row is signed with another key, or was altered: the audit key was changed "
+            "after it was written"
+        )
+    raise ValueError("Audit row body or position signature mismatch")
+
+
+def before_segment(row: AuditLogRecord, state: AuditState | None) -> bool:
+    """Whether the row was written before the audit key was last changed."""
+    segment = state.get("segment") if state is not None else None
+    return segment is not None and position_key(position(row)) < position_key(segment["start"])
+
+
+def earlier_key_gone(state: AuditState | None) -> bool:
+    """Whether the rows from before the recorded change of the key cannot be checked: no
+    known key verified them then, or the one that did is not known any more, since
+    SECRET_KEY was changed after AUDIT_HMAC_KEY was set.
+
+    The signed state names that key. The rows do not tell: whoever can write to the
+    database can make every one of them fail."""
+    segment = state.get("segment") if state is not None else None
+    if state is None or segment is None:
+        return False
+    return segment["key"] not in {
+        name_key(key, state["epoch"]) for key in (_key(), *_earlier_keys())
+    }
 
 
 _CAPTURE = """
@@ -132,18 +193,185 @@ async def load_locked_state(db: AsyncSession) -> tuple[int, AuditState]:
     ).first()
     if raw is None:
         raise ValueError("Missing audit chain state; refusing silent genesis")
-    state = decode_state(raw.revision, bytes(raw.state_bytes), raw.state_hmac, _key())
+    try:
+        state = decode_state(raw.revision, bytes(raw.state_bytes), raw.state_hmac, _key())
+    except AuditStateSignatureError:
+        if raw.revision == MAX_REVISION:
+            raise ValueError("Audit state revision exhausted") from None
+        state, known = await _state_before_change(
+            db, raw.revision, bytes(raw.state_bytes), raw.state_hmac
+        )
+        _refuse_with_the_earlier_key(bytes(raw.state_bytes))
+        return await _begin_segment(db, raw.revision, state, known=known)
     if raw.revision == MAX_REVISION:
         raise ValueError("Audit state revision exhausted")
     if state is None:
         # A migration-created unsealed marker is not authentication of old
         # history. Preserve old fields/signatures and remember unsigned rows.
         state = captured_state(await db.scalar(text(_CAPTURE)))
+        newest = await _newest_locked_row(db)
+        if newest is not None and newest.row_hmac is not None:
+            # The rows may be signed with another key than the state will be: this start
+            # may be the first with AUDIT_HMAC_KEY, too. The same three cases as below.
+            try:
+                verify_body(newest)
+            except ValueError:
+                known = next((k for k in _earlier_keys() if _signed_with(newest, k)), None)
+                return await _begin_segment(db, raw.revision, state, known=known)
     return raw.revision, state
 
 
-async def check_locked_tail(db: AsyncSession, state: AuditState) -> None:
-    row = (
+def _signed_with_earlier_key(row: AuditLogRecord) -> bool:
+    try:
+        verify_body(row, earlier=True)
+    except AuditOtherKeyError:
+        return False
+    return True
+
+
+async def _state_before_change(
+    db: AsyncSession, revision: int, data: bytes, signature: str | None
+) -> tuple[AuditState, bytes | None]:
+    """The state to go on from when its signature fails, and the key used before that
+    verified it, if one did.
+
+    A changed key and an altered state both fail the signature, and are told apart so:
+
+    * The state verifies with a key used before that is still known (the one derived from
+      SECRET_KEY, now that AUDIT_HMAC_KEY is set). The change is proven, and the earlier
+      rows go on being checked with that key.
+    * It does not, but the newest row verifies with a known key. The key is the same, so the
+      state was altered: refused, as before.
+    * Neither verifies. The key was changed to or from one that is not known here, or both
+      were altered; nothing here can tell. The new part starts, is marked as not proven, and
+      the chain check answers that it is not valid for as long as earlier rows are kept.
+    """
+    for key in _earlier_keys():
+        try:
+            state = decode_state(revision, data, signature, key)
+        except AuditStateSignatureError:
+            continue
+        if state is not None:
+            await check_locked_tail(db, state, earlier=True)
+            return state, key
+    newest = await _newest_locked_row(db)
+    if newest is not None and _signed_with_earlier_key(newest):
+        raise AuditStateSignatureError("Audit state signature mismatch")
+    return captured_state(await db.scalar(text(_CAPTURE))), None
+
+
+def _container_created() -> datetime | None:
+    """When the container of this process was created. Its environment is from then, and with
+    it the audit key, however late the process itself was started in it. None outside one."""
+    try:
+        return datetime.fromtimestamp(_CONTAINER_MARK.stat().st_mtime, UTC)
+    except OSError:
+        return None
+
+
+def _refuse_with_the_earlier_key(data: bytes) -> None:
+    """Raise in a container older than the one that recorded the change of the key.
+
+    ``docker compose up -d`` can start the new api while the old workers finish their tasks.
+    One of them took the new key for a change to its own, recorded that, and the check failed
+    for 90 days. The two containers are compared, not this one and the time of the record: the
+    api that records a change was itself created before. ``data`` cannot be verified here, so
+    all it can do is to refuse, as an altered state does; a new container goes on.
+    """
+    global _told_of_earlier_key
+    created = _container_created()
+    if created is None:
+        return
+    try:
+        state = json.loads(data)
+        validate_state(state)
+        recorder = datetime.fromisoformat(state["segment"]["container"])
+        since = state["segment"]["start"]["timestamp"]
+    except Exception:  # no change recorded, or not by whom; nothing vouches for these bytes
+        return
+    if not created + _CLOCKS_DIFFER < recorder <= datetime.now(UTC) + _CLOCKS_DIFFER:
+        return
+    if not _told_of_earlier_key:
+        _told_of_earlier_key = True
+        logger.warning(
+            "This process still has the audit key from before the change of %s, so it writes no "
+            "audit entries. Replace its container with docker compose up -d (a restart keeps the "
+            "old key). If nobody changed the key, treat this as tampering.",
+            since,
+        )
+    raise AuditStateSignatureError("This process still has the audit key from before the change")
+
+
+async def _begin_segment(
+    db: AsyncSession, revision: int, state: AuditState, *, known: bytes | None
+) -> tuple[int, AuditState]:
+    """Go on under a changed key: every audit write failed from then on (E545).
+
+    The first row signed with the new key records the change, linked to the row before it.
+    ``known``: the key used before that what came before was verified with.
+    """
+    before = state.get("segment")
+    name = None
+    if known is not None and (before is None or before["key"] is not None):
+        name = name_key(known, state["epoch"])
+    text_said = (
+        "The audit key was changed. The entries before this one were verified with the key "
+        "derived from SECRET_KEY, and can be checked while that one stays the same."
+        if known
+        else "The audit key was changed, or the audit log was altered: the entries before this "
+        "one cannot be verified with the current key. If nobody changed AUDIT_HMAC_KEY or "
+        "SECRET_KEY, treat this as tampering."
+    )
+    logger.log(logging.WARNING if known else logging.CRITICAL, "%s", text_said)
+    now = datetime.now(UTC)
+    row = AuditLogRecord(
+        id=uuid4(),
+        timestamp=now,
+        action="update",
+        resource_type="settings",
+        resource_id="audit_key",
+        resource_name="Audit log key",
+        actor_type="system",
+        status="success" if known else "failure",
+        error_message=None if known else text_said,
+        tags=[],
+        extra_metadata={
+            "event": "audit_key_changed",
+            "message": text_said,
+            "earlier_entries_verified": known is not None,
+            "earlier_entries": state["live_rows"],
+        },
+    )
+    await append_locked(db, state, row)
+    start = position(row)
+    state["v"] = 2
+    state["segment"] = {"start": start, "key": name}
+    created = _container_created()
+    if created is not None:
+        state["segment"]["container"] = created.isoformat()
+    await store_locked_state(db, revision, state)
+    return revision + 1, state
+
+
+async def append_locked(db: AsyncSession, state: AuditState, record: AuditLogRecord) -> None:
+    """Sign a new row onto the checked tail and advance ``state``; the caller stores it."""
+    from app.services.audit import _compute_row_hmac
+
+    tail = state["tail"]
+    record.prev_hash = tail["hash"] if tail is not None else None
+    sequence = cast(int, await db.scalar(AUDIT_APPEND_SEQUENCE.next_value()))
+    record.append_sequence = sequence
+    if sequence <= (tail["sequence"] or 0 if tail else 0):
+        raise ValueError("Audit append sequence does not advance retained state")
+    record.row_hmac = _compute_row_hmac(record.prev_hash, record)
+    db.add(record)
+    await db.flush()
+    state["tail"] = position(record)
+    state["live_rows"] += 1
+
+
+async def _newest_locked_row(db: AsyncSession) -> AuditLogRecord | None:
+    row: AuditLogRecord | None = (
         await db.scalars(
             select(AuditLogRecord)
             .order_by(
@@ -156,10 +384,15 @@ async def check_locked_tail(db: AsyncSession, state: AuditState) -> None:
             .execution_options(populate_existing=True)
         )
     ).first()
+    return row
+
+
+async def check_locked_tail(db: AsyncSession, state: AuditState, *, earlier: bool = False) -> None:
+    row = await _newest_locked_row(db)
     if state["live_rows"]:
         if row is None or position(row) != state["tail"]:
             raise ValueError("Audit tail differs from authenticated state")
-        verify_body(row)
+        verify_body(row, earlier=earlier)
     elif row is not None or state["tail"] != state["boundary"]:
         raise ValueError("Empty audit history differs from authenticated boundary")
 
@@ -208,12 +441,40 @@ async def prune_prefix(db: AsyncSession, cutoff: datetime, *, batch_size: int = 
             ).all()
         )
         expected = state["boundary"]["hash"] if state["boundary"] is not None else None
+        segment = state.get("segment")
+        unproven = earlier_key_gone(state)
+        if segment is not None and unproven and rows and before_segment(rows[0], state):
+            # The times of these rows are not proven either: whoever altered them could date
+            # them back, and have retention remove what the check still reports. The row that
+            # records the change is signed with the current key. They go when it is past the
+            # cutoff itself, so the check says ``valid: false`` for a whole retention period.
+            if datetime.fromisoformat(segment["start"]["timestamp"]) >= cutoff:
+                return 0
+            if state["boundary"] is None:
+                # The boundary was in the state that could not be verified.
+                expected = rows[0].prev_hash
         saw_signature = expected is not None
+
+        def verify(row: AuditLogRecord) -> None:
+            try:
+                verify_body(row, earlier=before_segment(row, state))
+            except AuditOtherKeyError:
+                # No key left to check it with: its links are, and the change that made it
+                # so is on record. Refusing would keep these rows for good.
+                if not unproven:
+                    logger.critical(
+                        "Audit retention refused: the entry %s, from before the change of the "
+                        "audit key, does not verify, and its key is still known. Treat it as "
+                        "altered.",
+                        row.id,
+                    )
+                    raise
+
         chosen = []
         for row in rows[:batch_size]:
             if row.timestamp >= cutoff:
                 break
-            verify_body(row)
+            verify(row)
             if row.prev_hash != expected:
                 raise ValueError("Audit retention would hide a broken link")
             if row.row_hmac is None and saw_signature:
@@ -228,7 +489,7 @@ async def prune_prefix(db: AsyncSession, cutoff: datetime, *, batch_size: int = 
             raise ValueError("Audit retention count differs from authenticated state")
         if len(chosen) < len(rows):
             following = rows[len(chosen)]
-            verify_body(following)
+            verify(following)
             if saw_signature and (following.row_hmac is None or following.prev_hash != expected):
                 raise ValueError("Audit retention boundary does not link to the retained row")
         elif len(chosen) != state["live_rows"] or position(chosen[-1]) != state["tail"]:
@@ -236,6 +497,11 @@ async def prune_prefix(db: AsyncSession, cutoff: datetime, *, batch_size: int = 
         state["boundary"] = position(chosen[-1])
         state["live_rows"] -= len(chosen)
         state["legacy_rows"] -= sum(row.append_sequence is None for row in chosen)
+        unverified = [row.timestamp for row in chosen if unproven and before_segment(row, state)]
+        if segment is not None and not before_segment(chosen[-1], state):
+            # Nothing signed with an earlier key is left.
+            del state["segment"]
+            state["v"] = 1
         result = await db.execute(
             delete(AuditLogRecord).where(
                 AuditLogRecord.id.in_([row.id for row in chosen]),
@@ -244,6 +510,21 @@ async def prune_prefix(db: AsyncSession, cutoff: datetime, *, batch_size: int = 
         if cast(CursorResult[Any], result).rowcount != len(chosen):
             raise ValueError("Audit retention delete count changed")
         await store_locked_state(db, revision, state)
+        if segment is not None and unverified:
+            # The last that is heard of them. Nothing proves the times they give, nor, where
+            # no key verified them, that the key was changed at all.
+            logger.critical(
+                "Audit retention removes %d entries, dated %s to %s: %s",
+                len(unverified),
+                min(unverified).isoformat(),
+                max(unverified).isoformat(),
+                "no known key verified them when the audit key was changed. If nobody changed "
+                "AUDIT_HMAC_KEY or SECRET_KEY, treat this as tampering."
+                if segment["key"] is None
+                else "the key they were signed with is not known any more, since SECRET_KEY was "
+                "changed after AUDIT_HMAC_KEY was set. Whether one was altered since then could "
+                "not be checked.",
+            )
         return len(chosen)
 
 
@@ -332,13 +613,39 @@ async def snapshot(
     return meta, rows
 
 
-def verified_snapshot_state(meta: dict[str, Any]) -> AuditState | None:
+def verified_snapshot_state(meta: dict[str, Any]) -> tuple[AuditState | None, bool]:
+    """The state, and whether the key was changed since it was signed (nothing has been
+    written since: the next entry records the change)."""
     raw = meta["anchor"]
     if raw is None:
         raise ValueError("Missing audit chain state")
-    state = decode_state(raw["revision"], bytes.fromhex(raw["bytes"]), raw["signature"], _key())
+    signed = (raw["revision"], bytes.fromhex(raw["bytes"]), raw["signature"])
+    changed = False
+    try:
+        state = decode_state(*signed, _key())
+    except AuditStateSignatureError as current:
+        for key in _earlier_keys():
+            try:
+                state = decode_state(*signed, key)
+                changed = True
+                break
+            except AuditStateSignatureError:
+                continue
+        else:
+            raise AuditStateSignatureError(
+                "Audit state signature mismatch: it was altered, or the audit key was changed "
+                "and nothing has been written since"
+            ) from current
     if state is None:
-        return None
+        # Not sealed yet: the first write does it, and then looks at the key the same way.
+        newest = from_json(meta["tail"])
+        if newest is None or newest.row_hmac is None:
+            return None, False
+        try:
+            verify_body(newest)
+        except ValueError:
+            return None, _signed_with_earlier_key(newest)
+        return None, False
     if (
         meta["stats"]["live_rows"] != state["live_rows"]
         or meta["stats"]["legacy_rows"] != state["legacy_rows"]
@@ -351,11 +658,11 @@ def verified_snapshot_state(meta: dict[str, Any]) -> AuditState | None:
         if tail is None or position(tail) != state["tail"]:
             raise ValueError("Audit tail differs from authenticated state")
         try:
-            verify_body(tail)
+            verify_body(tail, earlier=changed)
         except ValueError as exc:
             # Preserve the known row for diagnostics without accepting its body.
             # Earlier state/count/position failures do not identify a bad row.
             raise AuditSnapshotRowError(str(exc), tail) from exc
     elif tail is not None or state["tail"] != state["boundary"]:
         raise ValueError("Empty retained audit history differs from authenticated boundary")
-    return state
+    return state, changed

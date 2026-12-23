@@ -61,6 +61,7 @@ async def test_every_read_parses_the_real_replies() -> None:
     assert all(isinstance(p, Pool) and p.name for p in pools)
     assert all(isinstance(d, Dataset) and d.id for d in datasets)
     assert all(isinstance(s, Snapshot) for s in snapshots)
+    assert all(s.created_at for s in snapshots)
     # the lab VM has a boot disk and four data disks
     assert len(disks) >= 2 and all(isinstance(d, Disk) and d.name for d in disks)
     assert any((d.size or 0) > 0 for d in disks)

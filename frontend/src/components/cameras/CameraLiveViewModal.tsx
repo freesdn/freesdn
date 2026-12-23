@@ -6,7 +6,7 @@
  * Full-screen camera viewer with PTZ controls and recording playback.
  */
 
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useQuery } from '@tanstack/react-query';
@@ -46,7 +46,11 @@ import {
 import { cn } from '@/lib/utils';
 import { MseLivePlayer } from './MseLivePlayer';
 import { useCameraControlPermissions } from './cameraPermissions';
+import { PtzPresetNotice } from './PtzPresetNotice';
+import { usePtzPad } from './usePtzPad';
 import { DisabledReason } from '@/components/ui/disabled-reason';
+import { vendorLabel } from '@/components/ui/type-badge';
+import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 
@@ -76,20 +80,22 @@ interface CameraLiveViewProps {
 
 // PTZ Control pad component
 function PTZControls({
-  onMove,
-  onZoom,
+  hold,
   onHome,
   onStop,
   disabled = false,
+  stopDisabled = false,
   homeLabel,
   homeUnavailable,
 }: {
-  onMove: (direction: 'up' | 'down' | 'left' | 'right') => void;
-  onZoom: (direction: 'in' | 'out') => void;
+  /** Props that move the camera while a button is held (usePtzPad). */
+  hold: ReturnType<typeof usePtzPad>['hold'];
   /** Goes to preset 1: the backend has no home-position command. */
   onHome: () => void;
   onStop: () => void;
   disabled?: boolean;
+  /** Read-only mode blocks moves but not Stop. */
+  stopDisabled?: boolean;
   /** "Go to preset 1", with the preset's name when the camera has it. */
   homeLabel: string;
   /** Why preset 1 cannot be used (the camera has no preset 1), if so. */
@@ -108,11 +114,9 @@ function PTZControls({
         <Button
           variant="secondary"
           size="icon"
-          className="h-10 w-10"
+          className="h-10 w-10 touch-none select-none"
           disabled={disabled}
-          onMouseDown={() => onMove('up')}
-          onMouseUp={onStop}
-          onMouseLeave={onStop}
+          {...hold('up')}
           aria-label={t('CameraLiveViewModal.ptz.panUp')} title={t('CameraLiveViewModal.ptz.panUp')}
         >
           <ChevronUp className="h-5 w-5" />
@@ -121,11 +125,9 @@ function PTZControls({
         <Button
           variant="secondary"
           size="icon"
-          className="h-10 w-10"
+          className="h-10 w-10 touch-none select-none"
           disabled={disabled}
-          onMouseDown={() => onMove('left')}
-          onMouseUp={onStop}
-          onMouseLeave={onStop}
+          {...hold('left')}
           aria-label={t('CameraLiveViewModal.ptz.panLeft')} title={t('CameraLiveViewModal.ptz.panLeft')}
         >
           <ChevronLeft className="h-5 w-5" />
@@ -146,11 +148,9 @@ function PTZControls({
         <Button
           variant="secondary"
           size="icon"
-          className="h-10 w-10"
+          className="h-10 w-10 touch-none select-none"
           disabled={disabled}
-          onMouseDown={() => onMove('right')}
-          onMouseUp={onStop}
-          onMouseLeave={onStop}
+          {...hold('right')}
           aria-label={t('CameraLiveViewModal.ptz.panRight')} title={t('CameraLiveViewModal.ptz.panRight')}
         >
           <ChevronRight className="h-5 w-5" />
@@ -159,11 +159,9 @@ function PTZControls({
         <Button
           variant="secondary"
           size="icon"
-          className="h-10 w-10"
+          className="h-10 w-10 touch-none select-none"
           disabled={disabled}
-          onMouseDown={() => onMove('down')}
-          onMouseUp={onStop}
-          onMouseLeave={onStop}
+          {...hold('down')}
           aria-label={t('CameraLiveViewModal.ptz.panDown')} title={t('CameraLiveViewModal.ptz.panDown')}
         >
           <ChevronDown className="h-5 w-5" />
@@ -176,11 +174,9 @@ function PTZControls({
         <Button
           variant="secondary"
           size="icon"
-          className="h-8 w-8"
+          className="h-8 w-8 touch-none select-none"
           disabled={disabled}
-          onMouseDown={() => onZoom('out')}
-          onMouseUp={onStop}
-          onMouseLeave={onStop}
+          {...hold('zoom_out')}
           aria-label={t('CameraLiveViewModal.ptz.zoomOut')} title={t('CameraLiveViewModal.ptz.zoomOut')}
         >
           <ZoomOut className="h-4 w-4" />
@@ -189,16 +185,19 @@ function PTZControls({
         <Button
           variant="secondary"
           size="icon"
-          className="h-8 w-8"
+          className="h-8 w-8 touch-none select-none"
           disabled={disabled}
-          onMouseDown={() => onZoom('in')}
-          onMouseUp={onStop}
-          onMouseLeave={onStop}
+          {...hold('zoom_in')}
           aria-label={t('CameraLiveViewModal.ptz.zoomIn')} title={t('CameraLiveViewModal.ptz.zoomIn')}
         >
           <ZoomIn className="h-4 w-4" />
         </Button>
       </div>
+
+      <Button variant="secondary" size="sm" className="gap-1.5" disabled={stopDisabled} onClick={onStop}>
+        <Square className="h-3.5 w-3.5" />
+        {t('PTZToursPanel.actions.stop')}
+      </Button>
     </div>
   );
 }
@@ -208,10 +207,13 @@ function PresetButtons({
   presets,
   onSelectPreset,
   disabled = false,
+  notice,
 }: {
   presets: { id: number; name: string }[];
   onSelectPreset: (id: number) => void;
   disabled?: boolean;
+  /** Shown instead of the buttons when there is no list. */
+  notice: ReactNode;
 }) {
   const { t } = useTranslation('common');
   return (
@@ -219,21 +221,18 @@ function PresetButtons({
       <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
         {t('CameraLiveViewModal.presets.title')}
       </div>
-      {presets.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{t('CameraLiveViewModal.presets.none')}</p>
-      ) : (
+      {presets.length === 0 ? notice : (
         <div className="grid grid-cols-2 gap-1.5">
           {presets.map((preset) => (
             <Button
               key={preset.id}
               variant="outline"
               size="sm"
-              className="h-8 truncate text-xs"
-              title={preset.name}
+              className="h-8 min-w-0 px-2 text-xs"
               disabled={disabled}
               onClick={() => onSelectPreset(preset.id)}
             >
-              {preset.name}
+              <span title={preset.name} className="truncate">{preset.name}</span>
             </Button>
           ))}
         </div>
@@ -244,6 +243,7 @@ function PresetButtons({
 
 export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingChange }: CameraLiveViewProps) {
   const { t } = useTranslation('common');
+  const { toast } = useToast();
   const [isPlaying, setIsPlaying] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
@@ -261,7 +261,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
   const { canPtz, liveBlocked } = useCameraControlPermissions();
   // The camera's own presets. This used to be a fixed list of four invented
   // names ("Entrance", "Parking", ...) shown for every PTZ camera.
-  const { data: presetsRes } = useQuery({
+  const { data: presetsRes, isLoading: presetsLoading, isError: presetsFailed, error: presetsError, refetch: refetchPresets } = useQuery({
     queryKey: ['camera-ptz-presets', camera?.id],
     queryFn: () => camerasApi.getPTZPresets(String(camera?.id)),
     enabled: open && !!camera?.has_ptz && isOnline && canPtz,
@@ -279,9 +279,17 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
   // A refused move (502 "The camera refused the PTZ command") used to be
   // only logged to the console; it is shown under the controls instead.
   const [ptzError, setPtzError] = useState<string | null>(null);
-  const reportPtzFailure = (error: unknown) => {
-    setPtzError(t('CameraLiveViewModal.ptz.failed', { reason: getApiErrorMessage(error) }));
-  };
+  const { hold: holdPtz, stop: stopPtz, goToPreset } = usePtzPad({
+    cameraId: String(camera?.id ?? ''),
+    speed: 50,
+    enabled: open && !!camera && camera.status !== 'offline' && canPtz && !liveBlocked,
+    onMoved: () => setPtzError(null),
+    onFailed: (what, error) => {
+      if (what === 'move') setPtzError(t('CameraLiveViewModal.ptz.failed', { reason: getApiErrorMessage(error) }));
+      // A toast, because the view may be closed by the time the Stop fails.
+      else toast({ title: t('CameraLiveViewModal.ptz.stopFailed'), variant: 'destructive' });
+    },
+  });
   const [streamUrl, setStreamUrl] = useState('');
   // Layered live transports, best → most-compatible:
   //   1. MSE (sub-second, go2rtc WebSocket)  → mseError flips on failure
@@ -413,7 +421,8 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
 
   // Sync fullscreen state when user presses Escape or exits via browser
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
+    // The picture itself; the wall behind this view can be fullscreen too
+    const onFsChange = () => setIsFullscreen(!!videoRef.current && document.fullscreenElement === videoRef.current);
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
@@ -428,52 +437,10 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
   const handleFullscreen = () => {
     // State is driven solely by the `fullscreenchange` listener so it stays
     // truthful even if the request is rejected or the user exits via Escape.
-    if (!document.fullscreenElement) {
+    if (!isFullscreen) {
       videoRef.current?.requestFullscreen().catch(() => {});
     } else {
       document.exitFullscreen().catch(() => {});
-    }
-  };
-
-  const handlePTZMove = async (direction: 'up' | 'down' | 'left' | 'right') => {
-    if (!camera) return;
-    try {
-      await camerasApi.ptzControl(String(camera.id), direction, 50);
-      setPtzError(null);
-    } catch (error) {
-      reportPtzFailure(error);
-    }
-  };
-
-  const handlePTZZoom = async (direction: 'in' | 'out') => {
-    if (!camera) return;
-    try {
-      await camerasApi.ptzControl(String(camera.id), direction === 'in' ? 'zoom_in' : 'zoom_out', 50);
-      setPtzError(null);
-    } catch (error) {
-      reportPtzFailure(error);
-    }
-  };
-
-  // The centre button goes to preset 1. There is no home-position command
-  // in the backend (the PTZ route accepts directions, zoom, stop and
-  // preset), so it is labelled as what it does, not "home".
-  const handlePTZHome = async () => {
-    if (!camera) return;
-    try {
-      await camerasApi.ptzControl(String(camera.id), 'preset', 50, 1);
-      setPtzError(null);
-    } catch (error) {
-      reportPtzFailure(error);
-    }
-  };
-
-  const handlePTZStop = async () => {
-    if (!camera) return;
-    try {
-      await camerasApi.ptzControl(String(camera.id), 'stop', 50);
-    } catch (error) {
-      console.error('PTZ stop failed:', error);
     }
   };
 
@@ -490,10 +457,10 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-    } catch {
-      // ignore
+    } catch (err) {
+      toast({ title: t('CameraLiveViewModal.snapshotFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
     }
-  }, [camera]);
+  }, [camera, t, toast]);
 
   if (!camera) return null;
 
@@ -546,11 +513,15 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
           </div>
         </DialogHeader>
 
-        <div className="flex flex-1 min-h-0 overflow-hidden">
+        {/* On a phone the PTZ panel goes under the picture, not beside it */}
+        <div className="flex flex-1 min-h-0 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
           {/* Video Player Area */}
           <div 
             ref={videoRef}
-            className="relative flex-1 on-dark bg-black flex items-center justify-center"
+            className={cn(
+              'relative on-dark bg-black flex items-center justify-center md:flex-1',
+              camera.has_ptz ? 'aspect-video shrink-0 md:aspect-auto md:shrink' : 'flex-1',
+            )}
             onMouseMove={() => setShowControls(true)}
           >
             {/* Live MJPEG stream */}
@@ -850,19 +821,22 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
 
           {/* Side Panel - PTZ Controls */}
           {camera.has_ptz && (
-            <div className="w-48 border-l p-4 space-y-6 bg-muted/30">
+            <div className="w-full border-t p-4 space-y-6 bg-muted/30 md:w-48 md:overflow-y-auto md:border-l md:border-t-0">
               {!canPtz && (
                 <p className="text-xs text-muted-foreground">{t('CameraPermissions.needsPtz')}</p>
               )}
               {canPtz && liveBlocked && (
                 <p role="status" className="text-xs text-muted-foreground">{t('CameraPermissions.readOnlyLive')}</p>
               )}
+              {/* The centre button goes to preset 1. There is no home-position command
+                  in the backend (the PTZ route accepts directions, zoom, stop and
+                  preset), so it is labelled as what it does, not "home". */}
               <PTZControls
-                onMove={handlePTZMove}
-                onZoom={handlePTZZoom}
-                onHome={handlePTZHome}
-                onStop={handlePTZStop}
+                hold={holdPtz}
+                onHome={() => goToPreset(1)}
+                onStop={stopPtz}
                 disabled={camera.status === 'offline' || !canPtz || liveBlocked}
+                stopDisabled={camera.status === 'offline' || !canPtz}
                 homeLabel={preset1
                   ? t('CameraLiveViewModal.ptz.gotoPreset1Named', { name: preset1.name })
                   : t('CameraLiveViewModal.ptz.gotoPreset1')}
@@ -874,10 +848,18 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
               {canPtz && (
                 <PresetButtons
                   presets={presets}
-                  onSelectPreset={(id) => {
-                    camerasApi.ptzControl(String(camera.id), 'preset', 50, id).then(() => setPtzError(null), reportPtzFailure);
-                  }}
+                  onSelectPreset={goToPreset}
                   disabled={camera.status === 'offline' || liveBlocked}
+                  notice={(
+                    <PtzPresetNotice
+                      isOnline={isOnline}
+                      isLoading={presetsLoading}
+                      isError={presetsFailed}
+                      error={presetsError}
+                      onRetry={() => void refetchPresets()}
+                      className="text-xs text-muted-foreground"
+                    />
+                  )}
                 />
               )}
             </div>
@@ -893,7 +875,7 @@ export function CameraLiveViewModal({ camera, open, onOpenChange, onStreamingCha
             {(camera.vendor || camera.model) && (
               <>
                 {camera.ip_address && <span className="text-muted-foreground/40">|</span>}
-                <span>{[camera.vendor, camera.model].filter(Boolean).join(' ')}</span>
+                <span>{[vendorLabel(camera.vendor), camera.model].filter(Boolean).join(' ')}</span>
               </>
             )}
             {camera.has_ptz && (

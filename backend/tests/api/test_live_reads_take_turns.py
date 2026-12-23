@@ -150,7 +150,7 @@ async def switch_stp(db_session, site, monkeypatch):
     db_session.add(row)
     await db_session.flush()
     device = Device({"get_switch_stp_config": lambda: {"mode": "rstp", "priority": 32768}})
-    monkeypatch.setattr(switches, "get_adapter", lambda **_kw: device)
+    monkeypatch.setattr(switches, "build_adapter_for_controller", lambda *_a: device)
     return switches.router, "/switches", f"/switches/{row.id}/stp", device
 
 

@@ -75,7 +75,8 @@
         "enable": "启用（{{count}}）",
         "disable": "禁用（{{count}}）",
         "cancel": "取消",
-        "select": "批量选择"
+        "select": "批量选择",
+        "selectPort": "选择 {{port}}，{{device}}"
       },
       "table": {
         "port": "端口",
@@ -122,7 +123,7 @@
         "days": "日期：",
         "affects": "影响：",
         "affectsValue": "{{count}} 个端口",
-        "nextRun": "下次运行：{{time}}"
+        "lastRun": "上次运行：{{time}}"
       },
       "dayNames": {
         "mon": "周一",
@@ -140,11 +141,12 @@
       },
       "confirmDelete": {
         "title": "删除 PoE 计划“{{name}}”？",
-        "body": "FreeSDN 将不再按此计划开关这些端口。每个端口保持当前的供电状态，因此被该计划关闭的端口会保持关闭，直到你将其打开。",
+        "body": "FreeSDN 将不再按此计划开关这些端口。被该计划关闭的端口会很快恢复供电。",
         "action": "删除计划"
       }
     },
     "portDialog": {
+      "shownOnly": "FreeSDN 无法更改此项。请在控制器上设置。",
       "title": "配置 {{name}}",
       "description": "调整此端口的 PoE 设置",
       "poeEnabled": "已启用 PoE",
@@ -153,14 +155,8 @@
         "auto": "自动检测"
       },
       "powerLimit": "功率限制",
-      "priority": "优先级",
-      "priorityOptions": {
-        "critical": "关键",
-        "high": "高",
-        "low": "低"
-      },
-      "priorityHelp": "优先级较高的端口在预算受限时保持供电",
-      "save": "保存更改"
+      "save": "保存更改",
+      "notReported": "未报告"
     },
     "scheduleDialog": {
       "title": "创建 PoE 计划",
@@ -193,14 +189,18 @@
         "fri": "五",
         "sat": "六",
         "sun": "日"
-      }
+      },
+      "editTitle": "编辑 PoE 计划",
+      "timezoneNote": "从开始时间到结束时间 PoE 关闭，时区为 {{zone}}。"
     },
     "toast": {
       "updated": "PoE 设置已更新",
       "updateFailed": "更新 PoE 失败",
       "reset": "已开始电源重启",
       "resetFailed": "端口电源重启失败",
-      "bulkUpdateFailed": "批量更新 PoE 端口失败"
+      "bulkUpdateFailed": "批量更新 PoE 端口失败",
+      "bulkPartial": "已更改 {{total}} 个端口中的 {{updated}} 个。{{reasons}}",
+      "bulkUpdated_other": "已更改 {{count}} 个端口"
     }
   }
 }

@@ -135,7 +135,7 @@ api.interceptors.response.use(
 
     // Don't try to refresh auth endpoints themselves (infinite loop)
     const url = originalRequest.url || '';
-    if (url.includes('/auth/login') || url.includes('/auth/refresh') || url.includes('/auth/register')) {
+    if (url.includes('/auth/login') || url.includes('/auth/refresh') || url.includes('/auth/register') || url.includes('/auth/password/reset')) {
       return Promise.reject(error);
     }
 

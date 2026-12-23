@@ -7,6 +7,7 @@ import { ArrowUpToLine, Power, Trash2 } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
 import type { FirewallReviewIntent, FirewallTarget, FirewallRuleSettings } from '@/lib/api/hypervisor';
 import { useUIStore } from '@/stores';
+import { useMayOperate } from '../useMayOperate';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PendingChangesDrawer } from '@/components/gateways/PendingChangesDrawer';
@@ -15,9 +16,10 @@ import { TableScroller } from '@/components/ui/table';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Checkbox } from '@/components/ui/checkbox';
 
-type Props = { controllerId: string; nodes?: { node: string }[]; guest?: { node: string; vm_type: string; vmid: number } };
-export function FirewallPanel({ controllerId, nodes = [], guest }: Props) {
+type Props = { controllerId: string; controllerName?: string; nodes?: { node: string }[]; guest?: { node: string; vm_type: string; vmid: number } };
+export function FirewallPanel({ controllerId, controllerName, nodes = [], guest }: Props) {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   const readOnly = useUIStore((s) => s.readOnlyMode);
   const client = useQueryClient();
   const [scopeNode, setScopeNode] = useState('');
@@ -33,9 +35,9 @@ export function FirewallPanel({ controllerId, nodes = [], guest }: Props) {
       ? hypervisorApi.getGuestFirewallRules(controllerId, target.node!, target.vm_type!, target.vmid!)
       : target.scope === 'node' ? hypervisorApi.getNodeFirewallRules(controllerId, target.node!) : hypervisorApi.getClusterFirewallRules(controllerId),
   });
-  const rules: { pos: number; type: string; action: string; enable: boolean | number; source?: string; dest?: string; dport?: string; comment?: string }[] = query.data?.data ?? [];
+  const rules: { pos: number; type: string; action: string; enable: boolean | number; source?: string; dest?: string; sport?: string; dport?: string; proto?: string; macro?: string; iface?: string; log?: string; comment?: string }[] = query.data?.data ?? [];
   const select = (value: Omit<FirewallReviewIntent, 'target'>) => setIntent({ controllerId, value: { target, ...value } });
-  const blocked = readOnly || invalidGuest || query.isLoading || query.isError;
+  const blocked = readOnly || !mayOperate || invalidGuest || query.isLoading || query.isError;
   return <div className="space-y-4">
     <p className="text-sm text-muted-foreground">{t('FirewallOps.warning')}</p>
     {readOnly && <p role="alert">{t('DeleteGuestDialog.readOnly')}</p>}
@@ -59,9 +61,9 @@ export function FirewallPanel({ controllerId, nodes = [], guest }: Props) {
     {(query.isError || invalidGuest) && <p role="alert" className="text-destructive">{t('HypervisorPage.firewall.loadError')}</p>}
     {!invalidGuest && !query.isLoading && !query.isError && rules.length === 0 && <p>{t('HypervisorPage.firewall.emptyTitle')}</p>}
     {!invalidGuest && !query.isError && <TableScroller><table className="ui-table w-full text-sm [&_td]:px-3 [&_td]:py-2 [&_td]:align-middle [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-medium [&_th]:text-muted-foreground"><thead><tr>
-      <th>#</th><th>{t('HypervisorPage.firewallDialog.direction')}</th><th>{t('HypervisorPage.firewall.action')}</th><th>{t('FirewallOps.fields.source')}</th><th>{t('FirewallOps.fields.dest')}</th><th>{t('FirewallOps.fields.dport')}</th><th>{t('HypervisorPage.backup.enabled')}</th><th>{t('FirewallOps.fields.comment')}</th><th>{t('FirewallOps.actions')}</th>
+      <th>#</th><th>{t('HypervisorPage.firewallDialog.direction')}</th><th>{t('HypervisorPage.firewall.action')}</th><th>{t('FirewallOps.fields.macro')}</th><th>{t('FirewallOps.fields.proto')}</th><th>{t('FirewallOps.fields.source')}</th><th>{t('FirewallOps.fields.sport')}</th><th>{t('FirewallOps.fields.dest')}</th><th>{t('FirewallOps.fields.dport')}</th><th>{t('FirewallOps.fields.iface')}</th><th>{t('FirewallOps.fields.log')}</th><th>{t('HypervisorPage.backup.enabled')}</th><th>{t('FirewallOps.fields.comment')}</th><th>{t('FirewallOps.actions')}</th>
     </tr></thead><tbody>{rules.map((row) => <tr key={row.pos} className="border-t">
-      <td>{row.pos}</td><td>{row.type === 'in' ? t('HypervisorPage.firewallDialog.inbound') : row.type === 'out' ? t('HypervisorPage.firewallDialog.outbound') : row.type}</td><td>{row.action}</td><td>{row.source || '-'}</td><td>{row.dest || '-'}</td><td>{row.dport || '-'}</td><td>{row.enable === true || row.enable === 1 ? t('HypervisorPage.common.yes') : t('HypervisorPage.common.no')}</td><td className="min-w-48">{row.comment || '-'}</td>
+      <td>{row.pos}</td><td>{row.type === 'in' ? t('HypervisorPage.firewallDialog.inbound') : row.type === 'out' ? t('HypervisorPage.firewallDialog.outbound') : row.type}</td><td>{row.action}</td><td>{row.macro || '-'}</td><td>{row.proto || '-'}</td><td>{row.source || '-'}</td><td>{row.sport || '-'}</td><td>{row.dest || '-'}</td><td>{row.dport || '-'}</td><td>{row.iface || '-'}</td><td>{row.log || '-'}</td><td>{row.enable === true || row.enable === 1 ? t('HypervisorPage.common.yes') : t('HypervisorPage.common.no')}</td><td className="min-w-48">{row.comment || '-'}</td>
       <td><div className="flex gap-1">
         {(row.type === 'in' || row.type === 'out') && <Button size="sm" variant="outline" disabled={blocked} onClick={() => select({ action: 'update', pos: row.pos, rule: { action: row.action, type: row.type as 'in' | 'out', enable: !(row.enable === true || row.enable === 1) } })}><Power className="mr-1 h-3 w-3" />{t('FirewallOps.toggle')}</Button>}
         {row.pos > 0 && <Button size="sm" variant="outline" disabled={blocked} onClick={() => select({ action: 'move', pos: row.pos, moveto: 0 })}><ArrowUpToLine className="mr-1 h-3 w-3" />{t('FirewallOps.first')}</Button>}
@@ -70,6 +72,6 @@ export function FirewallPanel({ controllerId, nodes = [], guest }: Props) {
     {intent && <FirewallOperationDialog controllerId={controllerId} originControllerId={intent.controllerId} currentTarget={target} intent={intent.value} onClose={() => setIntent(null)} onTracked={() => {
       setTrackedController(intent.controllerId); setIntent(null); void client.invalidateQueries({ queryKey: ['hypervisor', 'reviewed-firewall'] });
     }} />}
-    {trackedController && <PendingChangesDrawer open onOpenChange={(open) => { if (!open) setTrackedController(null); }} vendor="proxmox" gatewayId={trackedController} gatewayName={trackedController} onApplied={() => void query.refetch()} />}
+    {trackedController && <PendingChangesDrawer open onOpenChange={(open) => { if (!open) setTrackedController(null); }} vendor="proxmox" gatewayId={trackedController} gatewayName={controllerName || t('HypervisorPage.header.title')} onApplied={() => void query.refetch()} />}
   </div>;
 }

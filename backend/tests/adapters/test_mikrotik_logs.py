@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlsplit
 
 from app.adapters.mikrotik.adapter import MikroTikAdapter
 from app.adapters.mikrotik.client import MikroTikClient
@@ -47,9 +48,9 @@ async def test_the_log_comes_newest_first_without_a_query() -> None:
     c, request = _client(LOG)
     rows = await c.get_logs(limit=3)
     assert [row["message"] for row in rows] == ["e", "d", "c"]
-    params = request.await_args.kwargs.get("params") or {}
-    assert ".query" not in params
-    assert params.get(".proplist") == ".id,time,topics,message"
+    asked = urlsplit(request.await_args.args[1])
+    assert asked.path == "/rest/log"
+    assert parse_qs(asked.query) == {".proplist": [".id,time,topics,message"]}
 
 
 async def test_the_firewall_log_is_the_firewall_topic() -> None:

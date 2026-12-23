@@ -16,7 +16,7 @@
  */
 import type { ApiSchemas as S } from '@/lib/api/generated';
 import type { AutomationExecution, AutomationRule } from '@/lib/api/types';
-import type { FabricConnection } from '@/lib/api/fabric';
+import type { FabricConnection, FabricRun } from '@/lib/api/fabric';
 import { demoIds, demoUser } from './identity';
 import { demoAdapterMaturity } from './adapterMaturity';
 
@@ -209,19 +209,97 @@ export function aiCallLogPage(q: Record<string, unknown>) {
 }
 
 export const aiConversations: S['ConversationSummary'][] = [
-  { id: uuid('a4000000', 1), title: 'Why did BR-IDF2-SW-02 drop off last night?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 6_210, message_count: 8, created_at: iso(60 * 3) },
+  { id: uuid('a4000000', 1), title: 'Why does HQ-IDF2-SW-02 keep losing its uplink?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 2_610, message_count: 4, created_at: iso(60 * 3) },
   { id: uuid('a4000000', 2), title: 'Which APs are still on the old firmware?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 2_940, message_count: 4, created_at: iso(60 * 20) },
-  { id: uuid('a4000000', 3), title: 'Summarise this week\'s VPN incidents for the change board', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 11_380, message_count: 12, created_at: iso(60 * 24 * 2) },
-  { id: uuid('a4000000', 4), title: 'Draft a VLAN plan for the new warehouse wing', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 8_105, message_count: 10, created_at: iso(60 * 24 * 4) },
+  { id: uuid('a4000000', 3), title: 'Is the PoE budget on HQ-Core-SW-01 still all right?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 2_380, message_count: 4, created_at: iso(60 * 24 * 2) },
+  { id: uuid('a4000000', 4), title: 'Which VLANs does the HQ site use?', provider: 'ollama', model: 'llama3.1:8b', total_tokens: 3_105, message_count: 4, created_at: iso(60 * 24 * 4) },
   { id: uuid('a4000000', 5), title: null, provider: 'ollama', model: 'llama3.1:8b', total_tokens: 410, message_count: 2, created_at: iso(60 * 24 * 6) },
 ];
 
+/** A question, the tool the assistant called, that tool's answer and the reply; without a tool, question and reply. */
+const aiThreads: Record<string, { ask: string; tool?: string; args?: object; found?: string; reply: string }> = {
+  [aiConversations[0].id]: {
+    ask: 'Why does HQ-IDF2-SW-02 keep losing its uplink?', tool: 'get_alerts', args: { status: 'active' },
+    found: 'Uplink flapping on HQ-IDF2-SW-02: port 25 (uplink to HQ-Core-SW-01) changed link state 7 times in 10 minutes.',
+    reply: 'Port 25, the uplink to HQ-Core-SW-01, changed link state 7 times in 10 minutes. That points at the cable, the transceiver or the port, not at the configuration. Check the cable and the transceivers on both ends first.',
+  },
+  [aiConversations[1].id]: {
+    ask: 'Which APs are still on the old firmware?', tool: 'get_devices', args: { device_type: 'access_point' },
+    found: '6 × EAP670 on firmware 1.0.13; published: 1.0.15.',
+    reply: 'Six EAP670 access points at HQ are still on 1.0.13: HQ-Lobby-AP-01, HQ-Floor1-AP-01, HQ-Floor1-AP-02, HQ-Floor2-AP-01, HQ-Floor2-AP-02 and HQ-Training-AP-01. Version 1.0.15 is published.',
+  },
+  [aiConversations[2].id]: {
+    ask: 'Is the PoE budget on HQ-Core-SW-01 still all right?', tool: 'get_alerts', args: { status: 'active' },
+    found: 'PoE budget exhausted on HQ-Core-SW-01: 372 W of a 384 W budget; port 22 was denied power until load dropped.',
+    reply: 'No. The switch reached 372 W of its 384 W budget and denied port 22 power until the load dropped. Move a powered device to another switch before you add one here.',
+  },
+  [aiConversations[3].id]: {
+    ask: 'Which VLANs does the HQ site use?', tool: 'get_vlans', args: { site: 'HQ Campus' },
+    found: '10 Corporate, 20 Guest, 30 Voice, 40 Cameras, 50 IoT / Building, 99 Management',
+    reply: 'HQ uses six VLANs: 10 Corporate, 20 Guest, 30 Voice, 40 Cameras, 50 IoT / Building and 99 Management.',
+  },
+  [aiConversations[4].id]: {
+    ask: 'What can you do?',
+    reply: 'I can look up devices, alerts, VLANs, site health and the collector\'s logs, and explain what I find.',
+  },
+};
+
+/** GET /ai/conversations/{id}, in the shape the server stores a thread. */
+export function aiConversation(id: string): S['ConversationDetail'] | null {
+  const conversation = aiConversations.find((c) => c.id === id);
+  const thread = aiThreads[id];
+  if (!conversation || !thread) return null;
+  const start = new Date(conversation.created_at).getTime();
+  const row = (n: number, role: string, content: string | null, extra: object = {}) => ({
+    id: `${id}-m${n}`, role, content, tool_calls: null, tool_call_id: null, tool_name: null,
+    created_at: new Date(start + n * 4_000).toISOString(), ...extra,
+  });
+  const messages = thread.tool
+    ? [
+        row(0, 'user', thread.ask),
+        row(1, 'assistant', null, {
+          tool_calls: [{ id: 'call-1', type: 'function', function: { name: thread.tool, arguments: JSON.stringify(thread.args) } }],
+        }),
+        row(2, 'tool', thread.found ?? null, { tool_call_id: 'call-1', tool_name: thread.tool }),
+        row(3, 'assistant', thread.reply),
+      ]
+    : [row(0, 'user', thread.ask), row(1, 'assistant', thread.reply)];
+  return { ...conversation, messages };
+}
+
 // ── Fabric connections (operations and events from the demo Fabric catalogue) ─
 export const fabricConnections: FabricConnection[] = [
-  { id: uuid('f1000000', 1), organization_id: demoIds.org, name: 'Motion at the loading dock: snapshot to the security channel', description: 'After hours only.', enabled: true, source_event: 'camera.motion.detected', conditions: { camera_group: 'Loading dock', after_hours: true }, steps: [{ operation_id: 'cameras.snapshot.capture', params: { camera_id: '{{camera_id}}' } }, { operation_id: 'notifications.send', params: { title: 'Motion at the loading dock' } }], cooldown_seconds: 120, last_run_at: iso(60 * 9), run_count: 63, created_by: demoUser.id, created_at: iso(60 * 24 * 30), updated_at: iso(60 * 24 * 4) },
-  { id: uuid('f1000000', 2), organization_id: demoIds.org, name: 'Pool above 80%: snapshot before cleanup', description: null, enabled: true, source_event: 'storage.alert.capacity', conditions: { usage_percent_gte: 80 }, steps: [{ operation_id: 'storage.backup.snapshot', params: { pool_id: '{{pool_id}}' } }, { operation_id: 'notifications.send', params: { title: 'Storage pool {{pool_id}} is filling up' } }], cooldown_seconds: 3_600, last_run_at: iso(60 * 24 * 2), run_count: 4, created_by: demoUser.id, created_at: iso(60 * 24 * 21), updated_at: iso(60 * 24 * 2) },
-  { id: uuid('f1000000', 3), organization_id: demoIds.org, name: 'Access point offline: reboot its switch port', description: 'Disabled after it rebooted a healthy switch during a power test.', enabled: false, source_event: 'device.offline', conditions: { device_type: 'access_point' }, steps: [{ operation_id: 'network.device.reboot', params: { device_id: '{{uplink_switch_id}}' }, continue_on_error: false }], cooldown_seconds: 1_800, last_run_at: iso(60 * 24 * 12), run_count: 9, created_by: demoUser.id, created_at: iso(60 * 24 * 40), updated_at: iso(60 * 24 * 12) },
+  { id: uuid('f1000000', 1), organization_id: demoIds.org, name: 'Motion at the loading dock: snapshot to the security channel', description: 'Loading dock cameras only.', enabled: true, source_event: 'camera.motion.detected', conditions: { all: [{ field: 'camera_name', op: 'contains', value: 'Loading dock' }] }, steps: [{ operation_id: 'cameras.snapshot.capture', params: { camera_id: '{{trigger.camera_id}}' } }, { operation_id: 'notifications.send', params: { title: 'Motion at the loading dock' } }], cooldown_seconds: 120, last_run_at: iso(60 * 9), run_count: 63, created_by: demoUser.id, created_at: iso(60 * 24 * 30), updated_at: iso(60 * 24 * 4) },
+  { id: uuid('f1000000', 2), organization_id: demoIds.org, name: 'Pool above 80%: snapshot before cleanup', description: null, enabled: true, source_event: 'storage.alert.capacity', conditions: { all: [{ field: 'usage_percent', op: 'gte', value: 80 }] }, steps: [{ operation_id: 'storage.backup.snapshot', params: { pool_id: '{{trigger.pool_id}}' } }, { operation_id: 'notifications.send', params: { title: 'Storage pool {{trigger.pool_id}} is filling up' } }], cooldown_seconds: 3_600, last_run_at: iso(60 * 24 * 2), run_count: 4, created_by: demoUser.id, created_at: iso(60 * 24 * 21), updated_at: iso(60 * 24 * 2) },
+  { id: uuid('f1000000', 3), organization_id: demoIds.org, name: 'Access point offline: reboot its switch port', description: 'Disabled after it rebooted a healthy switch during a power test.', enabled: false, source_event: 'device.offline', conditions: { all: [{ field: 'device_type', op: 'eq', value: 'access_point' }] }, steps: [{ operation_id: 'network.device.reboot', params: { device_id: '{{trigger.uplink_switch_id}}' }, continue_on_error: false }], cooldown_seconds: 1_800, last_run_at: iso(60 * 24 * 12), run_count: 9, created_by: demoUser.id, created_at: iso(60 * 24 * 40), updated_at: iso(60 * 24 * 12) },
 ];
+
+/** A connection's newest runs, as many as its counter says (the server returns 50 at most). */
+export function fabricRuns(connectionId: string, limit: number): { runs: FabricRun[]; total: number } {
+  const c = fabricConnections.find((x) => x.id === connectionId);
+  const last = c?.last_run_at ? new Date(c.last_run_at).getTime() : 0;
+  const runs = Array.from({ length: Math.min(c?.run_count ?? 0, limit) }, (_, i): FabricRun => {
+    const success = i % 7 !== 3;
+    return {
+      id: uuid('f2000000', Number(connectionId.slice(-2)) * 100 + i),
+      connection_id: connectionId,
+      source_event_type: c!.source_event,
+      trigger_payload: {},
+      success,
+      // A failed step stops the chain; a device write leaves a staged change.
+      steps: (success ? c!.steps : c!.steps.slice(0, 1)).map((s, n) => ({
+        operation_id: s.operation_id,
+        success,
+        ...(success ? {} : { error: `operation ${s.operation_id} failed` }),
+        ...(success && s.operation_id === 'network.device.reboot' ? { staged_change_id: uuid('f3000000', i * 10 + n) } : {}),
+      })),
+      error: null,
+      duration_ms: 640 + ((i * 137) % 900),
+      created_at: new Date(last - i * 11 * 3_600_000).toISOString(),
+    };
+  });
+  return { runs, total: runs.length };
+}
 
 // ── Drivers: GET /discovery/drivers as served: DRIVER_REGISTRY verbatim, plus each adapter manifest's
 //    version and maturity.py's read / write grade (generic carries neither). ─────────────────────────

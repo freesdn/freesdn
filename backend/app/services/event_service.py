@@ -340,7 +340,10 @@ class EventService:
         """
         Replay events from history.
 
-        Yields events in chronological order for re-processing.
+        Yields events in chronological order for re-processing. A replayed event is a
+        new event of the same organization: consumers drop one without an owner, an id
+        they already saw and a time hours ago, so a replay under the original's id and
+        time reached nobody (E123). Its metadata names the original and its time.
 
         Args:
             start_time: Start of replay window
@@ -403,16 +406,22 @@ class EventService:
                     logger.warning("Replay hit max_events cap (%s) — truncating", max_events)
                     return
                 event = Event(
-                    id=str(record.id),
                     event_type=record.event_type,
                     payload=record.payload,
                     category=record.category,
                     priority=record.priority,
                     source=record.source,
-                    correlation_id=str(record.correlation_id) if record.correlation_id else None,
+                    correlation_id=str(record.correlation_id or record.id),
                     causation_id=str(record.causation_id) if record.causation_id else None,
-                    metadata={**record.event_meta, "replayed": True},
-                    timestamp=record.timestamp,
+                    metadata={
+                        "occurred_at": record.timestamp.isoformat(),
+                        **(record.event_meta or {}),
+                        "replayed": True,
+                        "replayed_event_id": str(record.id),
+                    },
+                    organization_id=(
+                        str(record.organization_id) if record.organization_id else None
+                    ),
                 )
                 yield event
                 emitted += 1

@@ -140,6 +140,12 @@ class PendingChangeResponse(BaseModel):
     operation: ChangeOperation
     target_id: str | None
     payload: dict[str, Any]
+    requires_confirmation: bool = Field(
+        description=(
+            "The apply is refused (409) without confirmed=true: ask the operator for the "
+            "typed confirmation first."
+        )
+    )
     status: ChangeStatus
     applied_at: datetime | None
     applied_response: dict[str, Any] | None
@@ -148,6 +154,8 @@ class PendingChangeResponse(BaseModel):
     notes: str | None
     created_at: datetime
     created_by: UUID | None
+    # The apply reply only: why the ``auto_reload`` it asked for did not run.
+    auto_reload_note: str | None = None
 
     @classmethod
     def from_model(cls, change: Any) -> PendingChangeResponse:
@@ -160,6 +168,7 @@ class PendingChangeResponse(BaseModel):
         # Particularly load-bearing for ``applied_response`` because
         # RouterOS / OPNsense routinely echo the request body back
         # on write endpoints, persisting plaintext secrets in the DB.
+        from app.services.adapter_preflight_common import change_requires_confirmation
         from app.services.adapter_redaction import redact_secrets
 
         return cls(
@@ -172,6 +181,9 @@ class PendingChangeResponse(BaseModel):
             operation=change.operation,
             target_id=change.target_id,
             payload=redact_secrets(change.payload or {}),
+            requires_confirmation=change_requires_confirmation(
+                change.feature, change.operation, change.payload, change.target_id
+            ),
             status=change.status,
             applied_at=change.applied_at,
             applied_response=(
@@ -194,9 +206,8 @@ class PendingChangeResponse(BaseModel):
 class ApplyPendingChangeRequest(BaseModel):
     """Body for ``POST /pending-changes/{id}/apply``.
 
-    Refused unless ``OMADA_READ_ONLY=false`` AND ``force=true``. Both
-    must be set so accidentally clicking Apply in production cannot
-    write to the live controller.
+    Refused while read-only mode is on, and without ``force=true``, so that
+    clicking Apply by accident cannot write to the live controller.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -204,9 +215,10 @@ class ApplyPendingChangeRequest(BaseModel):
     force: bool = Field(
         default=False,
         description=(
-            "Must be True. Combined with OMADA_READ_ONLY=false in the "
-            "environment, this is the explicit opt-in to push the "
-            "staged change to the live controller."
+            "Must be True: the explicit opt-in to push the staged change to "
+            "the live controller. It does not lift read-only mode, which is "
+            "the switch in Settings (ADAPTER_READ_ONLY=true in the "
+            "environment always wins)."
         ),
     )
     auto_reload: bool = Field(

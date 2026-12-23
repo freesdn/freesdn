@@ -23,7 +23,8 @@ import {
   describeApplyError,
   type PendingChangeResponse,
 } from '@/lib/api';
-import { renderWithProviders } from '@/test-utils';
+import { useAuthStore } from '@/stores/authStore';
+import { makeUser, renderWithProviders } from '@/test-utils';
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
@@ -74,7 +75,8 @@ function makeChange(
     applied_response: null,
     failure_reason: null,
     ...overrides,
-  };
+    // Without requires_confirmation unless a test sets it: the drawer then judges by the feature itself.
+  } as PendingChangeResponse;
 }
 
 function ok<T>(data: T): AxiosResponse<T> {
@@ -246,7 +248,7 @@ describe('PendingChangesDrawer', () => {
     expect(screen.getByText(/recently applied/i)).toBeInTheDocument();
   });
 
-  it('shows the read-only banner on 403 OMADA_READ_ONLY', async () => {
+  it('shows the read-only banner on a refused apply, and where the mode is switched', async () => {
     const user = userEvent.setup();
     mockList.mockResolvedValue([
       makeChange({
@@ -268,7 +270,7 @@ describe('PendingChangesDrawer', () => {
         config: { headers },
         data: {
           detail:
-            'OMADA_READ_ONLY=true; refusing to push staged change to the live device.',
+            'Read-only mode is on: device writes are refused.',
         },
       },
     );
@@ -293,14 +295,14 @@ describe('PendingChangesDrawer', () => {
     // select the read-only banner specifically rather than assuming a
     // single alert.
     const banners = await screen.findAllByRole('alert');
-    const banner = banners.find((b) => /api is read-only/i.test(b.textContent ?? ''));
+    const banner = banners.find((b) => /apply refused/i.test(b.textContent ?? ''));
     expect(banner).toBeTruthy();
-    expect(within(banner!).getByText(/api is read-only/i)).toBeInTheDocument();
-    // OMADA_READ_ONLY appears in both the server detail message and the
-    // banner hint; assert at least one is rendered inside the banner.
-    expect(
-      within(banner!).getAllByText(/OMADA_READ_ONLY/i).length,
-    ).toBeGreaterThan(0);
+    expect(within(banner!).getByText('Read-only mode is on: device writes are refused.')).toBeInTheDocument();
+    // The mode is a switch in Settings, and the environment overrides it. The banner told the operator to set
+    // variables on the API server, one of which no longer does anything.
+    expect(within(banner!).getByRole('link', { name: /settings/i })).toHaveAttribute('href', '/settings/access');
+    expect(banner).toHaveTextContent(/ADAPTER_READ_ONLY=true in the server environment always wins/);
+    expect(banner).not.toHaveTextContent(/OMADA_READ_ONLY/);
   });
 
   it('bulk apply confirmation requires typed APPLY ALL', async () => {
@@ -514,17 +516,17 @@ describe('PendingChangesDrawer', () => {
 
 describe('Proxmox provider observations', () => {
   it.each([
-    ['pending', 'Accepted, awaiting observation'],
+    ['pending', 'Accepted, waiting for the result'],
     ['running', 'Running on Proxmox'],
-    ['failed', 'Provider task failed. Verify the changes.'],
-    ['unknown', 'Outcome unverified'],
+    ['failed', 'Failed on Proxmox. Check what it changed.'],
+    ['unknown', 'Result not known'],
     ['warnings', 'Completed with warnings'],
   ] as const)('keeps %s tasks visible without calling them completed', async (status, label) => {
     mockList.mockResolvedValue([makeChange({ status: 'applied', feature: 'proxmox.vm.start',
       provider_task: { status, id: 'UPID:pve1:fixture', node: 'pve1' } })]);
     renderWithProviders(<PendingChangesDrawer {...baseProps} vendor="proxmox" />);
     expect(await screen.findByText(label)).toBeInTheDocument();
-    expect(screen.getByRole('region', { name: 'Provider tasks' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Proxmox tasks' })).toBeInTheDocument();
     expect(screen.queryByText(/recently applied/i)).not.toBeInTheDocument();
     expect(mockApply).not.toHaveBeenCalled();
   });
@@ -548,7 +550,7 @@ describe('Proxmox provider observations', () => {
     const dialog = await screen.findByRole('alertdialog', { name: /apply all pending changes/i });
     await user.type(within(dialog).getByPlaceholderText('APPLY ALL'), 'APPLY ALL');
     await user.click(within(dialog).getByRole('button', { name: 'Apply 2' }));
-    expect(await within(dialog).findByText(/bulk apply paused/i)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/applying is paused/i)).toBeInTheDocument();
     expect(mockApply).toHaveBeenCalledTimes(1);
     expect(mockApply.mock.calls[0][0]).toBe('first');
   });
@@ -657,4 +659,136 @@ describe('unverified Proxmox migration', () => {
     expect(await screen.findByText('Running on Proxmox')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /mark as resolved/i })).toBeNull();
   });
+});
+
+describe('a change the server asks about', () => {
+  // adapter_mikrotik_reach.py: known only after the router was read, so nothing on the change says so beforehand.
+  const question = 'mikrotik.ip.route (create) could cut FreeSDN off from this router: it takes the way back. Nothing was changed';
+  const asks = () => new AxiosError('Request failed', 'ERR_BAD_REQUEST', { headers: new AxiosHeaders() }, undefined, {
+    status: 409, statusText: 'Conflict', headers: {}, config: { headers: new AxiosHeaders() },
+    data: { error: { code: 409, type: 'confirmation_required', message: `${question}; re-apply the change with confirmed=true to proceed` } },
+  });
+
+  it('keeps the dialog open with the question, and sends it confirmed after the typed word', async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([makeChange({ id: 'route-1', feature: 'mikrotik.ip.route', target_id: null })]);
+    mockApply.mockRejectedValueOnce(asks()).mockResolvedValueOnce(ok(makeChange({ id: 'route-1', status: 'applied' })));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+
+    await user.click(await screen.findByRole('button', { name: /apply mikrotik\.ip\.route/i }));
+    const dialog = await screen.findByRole('alertdialog', { name: /apply change/i });
+    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /^apply$/i }));
+
+    // Its own words, without the end that speaks to API callers.
+    expect(await within(dialog).findByText(question)).toBeInTheDocument();
+    expect(screen.queryByText(/confirmed=true/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Apply failed')).not.toBeInTheDocument();
+    expect(mockApply).toHaveBeenLastCalledWith('route-1', { confirmed: false });
+
+    const confirm = within(dialog).getByRole('button', { name: /^apply$/i });
+    expect(confirm).toBeDisabled();
+    await user.type(within(dialog).getByRole('textbox', { name: /apply it anyway.*APPLY/ }), 'APPLY');
+    await user.click(confirm);
+    await waitFor(() => expect(mockApply).toHaveBeenLastCalledWith('route-1', { confirmed: true }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  it('keeps its dialog until the answer is there: the question could end up on the next change', async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([makeChange({ id: 'route-1', feature: 'mikrotik.ip.route', target_id: null })]);
+    let refuse: (reason: unknown) => void = () => {};
+    mockApply.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    await user.click(await screen.findByRole('button', { name: /apply mikrotik\.ip\.route/i }));
+    const dialog = await screen.findByRole('alertdialog', { name: /apply change/i });
+    await user.click(within(dialog).getByRole('button', { name: /^apply$/i }));
+
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /cancel/i })).toBeDisabled());
+    await user.keyboard('{Escape}');
+    expect(dialog).toBeInTheDocument();
+    refuse(asks());
+    expect(await within(dialog).findByText(question)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /cancel/i })).toBeEnabled();
+  });
+
+  it('asks for the typed word at once for a change the server flags', async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([makeChange({ id: 'route-1', feature: 'mikrotik.ip.route', target_id: null, requires_confirmation: true })]);
+    mockApply.mockResolvedValue(ok(makeChange({ id: 'route-1', status: 'applied' })));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    await user.click(await screen.findByRole('button', { name: /apply mikrotik\.ip\.route/i }));
+    const dialog = await screen.findByRole('alertdialog', { name: /apply change/i });
+    await user.type(within(dialog).getByRole('textbox'), 'APPLY');
+    await user.click(within(dialog).getByRole('button', { name: /^apply$/i }));
+    await waitFor(() => expect(mockApply).toHaveBeenCalledWith('route-1', { confirmed: true }));
+    expect(mockApply).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves it waiting in the list when the operator cancels, with the question on the row', async () => {
+    const user = userEvent.setup();
+    mockList.mockResolvedValue([makeChange({ id: 'route-1', feature: 'mikrotik.ip.route', target_id: null })]);
+    mockApply.mockRejectedValue(asks());
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    await user.click(await screen.findByRole('button', { name: /apply mikrotik\.ip\.route/i }));
+    const dialog = await screen.findByRole('alertdialog', { name: /apply change/i });
+    await user.click(within(dialog).getByRole('button', { name: /^apply$/i }));
+    await within(dialog).findByText(question);
+    await user.click(within(dialog).getByRole('button', { name: /cancel/i }));
+
+    expect(await screen.findByText(`Not applied yet, the server asks: ${question}`)).toBeInTheDocument();
+    expect(mockApply).toHaveBeenCalledTimes(1);
+
+    // Opened again, it asks the server again: the answer to the first question is not given in advance.
+    await user.click(screen.getByRole('button', { name: /apply mikrotik\.ip\.route/i }));
+    const again = await screen.findByRole('alertdialog', { name: /apply change/i });
+    expect(within(again).queryByRole('textbox')).not.toBeInTheDocument();
+    await user.click(within(again).getByRole('button', { name: /^apply$/i }));
+    await within(again).findByText(question);
+    expect(mockApply).toHaveBeenCalledTimes(2);
+    expect(mockApply).toHaveBeenLastCalledWith('route-1', { confirmed: false });
+  });
+
+  it('is passed over by "Apply all" and named at the end, with what waits behind it', async () => {
+    const user = userEvent.setup();
+    const at = (minute: number) => `2026-12-01T10:0${minute}:00Z`;
+    mockList.mockResolvedValue([
+      makeChange({ id: 'last', feature: 'mikrotik.dns.static', target_id: '*3', created_at: at(3) }),
+      makeChange({ id: 'behind', feature: 'mikrotik.ip.route', operation: 'update', target_id: '*2', created_at: at(2) }),
+      makeChange({ id: 'asks', feature: 'mikrotik.ip.route', operation: 'update', target_id: '*2', created_at: at(1) }),
+    ]);
+    mockApply.mockImplementation((id: string) => (id === 'asks' ? Promise.reject(asks()) : Promise.resolve(ok(makeChange({ id, status: 'applied' })))));
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    await user.click(await screen.findByRole('button', { name: /^apply all$/i }));
+    const dialog = await screen.findByRole('alertdialog', { name: /apply all pending changes/i });
+    await user.type(within(dialog).getByPlaceholderText('APPLY ALL'), 'APPLY ALL');
+    await user.click(within(dialog).getByRole('button', { name: 'Apply 3' }));
+
+    expect(await within(dialog).findByText(/^Applied: 1\. 2 changes were not/)).toBeInTheDocument();
+    expect(within(dialog).getByText((_, node) => node?.tagName === 'LI' && node.textContent === `mikrotik.ip.route: ${question}`)).toBeInTheDocument();
+    // The server refuses it while the older change to the same route waits: not tried, not called an error.
+    expect(mockApply.mock.calls.map((call) => call[0])).toEqual(['asks', 'last']);
+    expect(screen.queryByText('All changes applied')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /close/i }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+});
+
+it('lets an account apply and discard only what its permissions cover', async () => {
+  const before = useAuthStore.getState().user;
+  useAuthStore.setState({ user: makeUser({ is_org_admin: false, permissions: ['network:write'] }) });
+  try {
+    mockList.mockResolvedValue([
+      makeChange({ feature: 'mikrotik.vlan' }),
+      makeChange({ id: '22222222-2222-2222-2222-222222222222', feature: 'opnsense.alias' }),
+    ]);
+    renderWithProviders(<PendingChangesDrawer {...baseProps} />);
+    expect(await screen.findByRole('button', { name: /^apply.*mikrotik\.vlan/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^discard.*mikrotik\.vlan/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^apply.*opnsense\.alias/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^discard.*opnsense\.alias/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^apply all/i })).toBeDisabled();
+  } finally {
+    useAuthStore.setState({ user: before });
+  }
 });

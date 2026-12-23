@@ -42,6 +42,7 @@ import inspect
 import re
 import uuid
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -123,10 +124,13 @@ def test_plan_builders_no_longer_read_gateway_id_directly() -> None:
     assert "str(limb.device_id)" in src
 
 
-def test_a_distribution_validates_before_building_a_plan() -> None:
-    """The guard runs before distribute builds its plan."""
-    src = inspect.getsource(DistributionService.distribute_vlan)
-    assert "_reject_unsupported_limbs" in src, "distribute_vlan does not validate limbs"
+async def test_a_distribution_validates_before_building_a_plan() -> None:
+    """The guard runs before distribute builds its plan: nothing is recorded or sent."""
+    db = MagicMock()
+    role_map = SimpleNamespace(assignments=[_limb(controller=True)])
+    with pytest.raises(DistributionError):
+        await DistributionService(db).distribute_vlan(MagicMock(), role_map)
+    assert db.mock_calls == []
 
 
 # ── Reconciliation: the adapter call that always raised ──────────
@@ -166,7 +170,8 @@ def test_the_safe_wrapper_takes_a_row_and_is_not_a_coroutine() -> None:
     from app.services.adapter_factory import build_adapter_for_controller
 
     assert not inspect.iscoroutinefunction(build_adapter_for_controller)
-    assert list(inspect.signature(build_adapter_for_controller).parameters) == ["controller"]
+    params = list(inspect.signature(build_adapter_for_controller).parameters)
+    assert params == ["controller", "device"]
 
 
 def test_wrapper_passes_cloud_credentials_for_a_cloud_controller(monkeypatch) -> None:

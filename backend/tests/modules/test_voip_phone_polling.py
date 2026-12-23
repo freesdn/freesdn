@@ -17,6 +17,7 @@ ran every five minutes and changed nothing. Two defects, each enough on its own:
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -209,7 +210,7 @@ def test_the_health_check_does_not_call_a_failed_read_online(fakes, monkeypatch)
 
     monkeypatch.setattr(_FakeAdapter, "get_device_status", _status)
     monkeypatch.setattr(tasks, "_should_mark_phone_offline", lambda _p: True)
-    monkeypatch.setattr(tasks, "_bump_phone_fail_count", lambda _p: None)
+    monkeypatch.setattr(tasks, "_bump_phone_fail_count", AsyncMock())
     phone = _phone({"web_password": encrypt_credential("pw")})
     fakes.by_state = {"onboarding": [phone]}
 

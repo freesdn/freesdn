@@ -93,8 +93,11 @@ async def stop_fabric_runtime() -> None:
     _chain_loop = None
 
 
-async def fabric_permission_checker(actor_id: UUID | None, permission: str, org_id: UUID) -> bool:
-    """Re-resolve a Connection author's current permissions and check ``permission``.
+async def fabric_permission_checker(
+    actor_id: UUID | None, permission: str | None, org_id: UUID
+) -> bool:
+    """Re-resolve a Connection author's current permissions and check ``permission``; None
+    asks only whether the author may still act for the organization.
 
     Fail-closed: a missing/inactive author, a cross-org author, or any error
     denies. Reuses the platform's role→permission resolver so the Fabric gate
@@ -131,6 +134,8 @@ async def fabric_permission_checker(actor_id: UUID | None, permission: str, org_
 
             if not await organization_admits(db, user):
                 return False
+            if permission is None:
+                return True
             perms = await _load_user_permissions(user)
             return CurrentUser(user, perms).has_permission(permission)
     except Exception:

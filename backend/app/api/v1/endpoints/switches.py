@@ -21,13 +21,18 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field, StrictBool, field_validator
-from sqlalchemy import and_, func, select
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.adapter_result import raise_for_adapter_result
-from app.core.crypto import decrypt_credential, is_encrypted
+from app.adapters.base import OUTCOME_UNKNOWN, UNSETTLED_RESULT_CODES, AdapterResult
+from app.adapters.exceptions import AdapterError, AdapterOutcomeUnknownError
+from app.core.adapter_result import (
+    adapter_read_data,
+    controller_error,
+    raise_for_adapter_result,
+)
 from app.core.dependencies import (
     CurrentUser,
     require_permissions,
@@ -47,8 +52,21 @@ from app.models.devices import (
     PortStatus,
 )
 from app.modules.network.models import LinkAggregationGroup, Network, PortProfile
-from app.services.adapter_factory import get_adapter
-from app.services.device_writes import device_action, within, write_device_config
+from app.services.adapter_factory import build_adapter_for_controller
+from app.services.controller_records import of_live_controller
+from app.services.controller_sync import client_mac_key
+from app.services.device_metadata import firmware_update_known
+from app.services.device_writes import (
+    device_action,
+    limit_page_writes,
+    mark_port_uncertain,
+    refuse_without_port_writes,
+    why_ports_failed,
+    within,
+    write_device_config,
+    write_switch_ports,
+)
+from app.services.poe_metadata import is_poe_port, poe_value, refuse_unwritable_poe
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -123,7 +141,7 @@ class AdapterActionResponse(BaseModel):
 
 
 class VlanConfig(BaseModel):
-    """Per-port VLAN settings sent by the port dialog.
+    """Per-port VLAN settings as the port dialog shows them.
 
     ``voice_vlan`` and ``guest_vlan`` used to live here. Both were collected by
     the dialog, accepted here, echoed back in the response -- and never added
@@ -131,12 +149,28 @@ class VlanConfig(BaseModel):
     ``voiceNetworkEnable`` plus a network reference rather than a bare id, and
     no write mapping for either has been validated against real hardware, so
     they are not offered rather than accepted and dropped. Port PROFILES keep
-    their own voice_vlan field; that is a different path.
+    their own voice_vlan field, which ``apply_profile`` writes as a network.
     """
 
     mode: str = "access"
-    native_vlan: int = Field(default=1, ge=1, le=4094)
+    #: Null when the last sync did not learn it: VLAN 1 is a VLAN like another (E639).
+    native_vlan: int | None = Field(default=None, ge=1, le=4094)
     tagged_vlans: list[int] = Field(default_factory=list)
+    #: "all" for a port that carries every VLAN of the controller tagged, "none", "list"
+    #: for those of ``tagged_vlans``; null when that is not known.
+    tagged_mode: Literal["all", "none", "list"] | None = None
+
+
+#: The tagged VLANs of a write: "all" is every VLAN of the controller.
+_Tagged = list[int] | Literal["all"]
+
+
+class VlanChangeIn(BaseModel):
+    """The VLANs a request gives a port. Only the fields it carries are written."""
+
+    mode: str = "access"
+    native_vlan: int = Field(default=1, ge=1, le=4094)
+    tagged_vlans: _Tagged = Field(default_factory=list)
 
 
 class PoeConfig(BaseModel):
@@ -159,6 +193,16 @@ class StpConfig(BaseModel):
     guard: str | None = None
     bpdu_filter: bool = False
     bpdu_guard: bool = False
+
+
+class StpConfigOut(BaseModel):
+    """A port's spanning tree as it was read; null for what the read did not say (E643)."""
+
+    enabled: bool = True
+    mode: Literal["rstp", "stp", "mstp"] | None = None
+    guard: str | None = None
+    bpdu_filter: bool | None = None
+    bpdu_guard: bool | None = None
 
 
 class SecurityConfig(BaseModel):
@@ -217,14 +261,17 @@ class SwitchPortOut(BaseModel):
     speed: str | None = None
     duplex: str | None = None
     auto_negotiation: bool = True
-    mtu: int = 1500
-    flow_control: bool = False
+    #: These two are null when the switch's read did not say (E639, E643).
+    mtu: int | None = None
+    flow_control: bool | None = None
     vlan_config: VlanConfig | None = None
     poe_config: PoeConfig | None = None
-    stp_config: StpConfig | None = None
+    stp_config: StpConfigOut | None = None
     security_config: SecurityConfig | None = None
     status: PortStatusOut = Field(default_factory=PortStatusOut)
     last_status_change: str | None = None
+    #: A write failed half way, so the switch can differ from this until the next sync.
+    uncertain: bool = False
 
 
 class SwitchPortProfileOut(BaseModel):
@@ -236,6 +283,8 @@ class SwitchPortProfileOut(BaseModel):
     controller_id: str | None = None
     native_vlan: int | None = None
     tagged_vlans: list[int] | None = None
+    #: As on a port: "all" has no list, and null is not known (E640).
+    tagged_mode: Literal["all", "none", "list"] | None = None
     voice_vlan: int | None = None
     poe_enabled: bool | None = None
     stp_enabled: bool | None = None
@@ -325,16 +374,47 @@ class LAGUpdateIn(BaseModel):
     lacp_timeout: str | None = Field(default=None, pattern=r"^(long|short)$")
 
 
+def _named_fields_are_there(names: list[Any] | None, sent: set[str]) -> None:
+    """A field that is named as changed and not sent would be answered as written."""
+    if missing := [name for name in names or () if name not in sent]:
+        raise ValueError(f"changed_fields names {', '.join(missing)}, which was not sent")
+
+
 class VlanPortAssignment(BaseModel):
     port_index: int = Field(..., ge=0, le=127)
     native_vlan: int | None = Field(default=None, ge=1, le=4094)
-    tagged_vlans: list[int] = Field(default_factory=list)
+    tagged_vlans: _Tagged = Field(default_factory=list)
+    #: Which of the two the caller changed: exactly these are written. A row without it is
+    #: of a page from before the upgrade, and refused.
+    changed_fields: list[Literal["native_vlan", "tagged_vlans"]] | None = Field(
+        default=None, max_length=2
+    )
+
+    @model_validator(mode="after")
+    def _names(self) -> VlanPortAssignment:
+        _named_fields_are_there(self.changed_fields, self.model_fields_set)
+        return self
 
 
 class BulkVlanAssignmentIn(BaseModel):
     # (sibling): this list fans out one live controller PATCH per
     # assignment (see bulk_assign_vlans), so bound it like the cli-profile batch.
     assignments: list[VlanPortAssignment] = Field(..., min_length=1, max_length=500)
+
+
+_PortField = Literal[
+    "name",
+    "enabled",
+    "speed",
+    "duplex",
+    "mtu",
+    "flow_control",
+    "vlan_config",
+    "poe_config",
+    "stp_config",
+    "security_config",
+    "loopback_detection",
+]
 
 
 class PortUpdateIn(BaseModel):
@@ -344,10 +424,38 @@ class PortUpdateIn(BaseModel):
     duplex: str | None = None
     mtu: int | None = Field(default=None, ge=576, le=9216)
     flow_control: bool | None = None
-    vlan_config: VlanConfig | None = None
+    vlan_config: VlanChangeIn | None = None
     poe_config: PoeConfig | None = None
     stp_config: StpConfig | None = None
     security_config: SecurityConfig | None = None
+    #: A switch does not take spanning tree beside loopback detection: one goes off in the
+    #: request that puts the other on.
+    loopback_detection: bool | None = None
+    #: The fields of this body that the caller changed: exactly these are written. Without
+    #: it, those the body carries are, unless it is a whole form (``_WHOLE_FORM``).
+    changed_fields: list[_PortField] | None = Field(default=None, max_length=11)
+
+    @field_validator("vlan_config", "poe_config", "stp_config", mode="before")
+    @classmethod
+    def _unknown_is_unchanged(cls, sent: Any) -> Any:
+        """A page can send back the null it was shown for a value that is not known: like
+        a value it does not send, that changes nothing (E639)."""
+        if isinstance(sent, dict):
+            return {name: value for name, value in sent.items() if value is not None}
+        return sent
+
+    @model_validator(mode="after")
+    def _names(self) -> PortUpdateIn:
+        sent = {name for name in self.model_fields_set if getattr(self, name) is not None}
+        _named_fields_are_there(self.changed_fields, sent)
+        return self
+
+
+#: What every port dialog up to 27.01.0-beta.2 sent with each save, touched or not.
+_WHOLE_FORM = frozenset({"enabled", "vlan_config", "poe_config", "stp_config"})
+#: The answer to such a request. Its values are as old as the browser tab: a new name
+#: switched a port on again that was shut on purpose.
+_OLD_PAGE = "This page was loaded before the update. Reload it and try again."
 
 
 class BulkPortUpdateIn(BaseModel):
@@ -358,6 +466,11 @@ class BulkPortUpdateIn(BaseModel):
 class ApplyProfileIn(BaseModel):
     profile_id: str
     port_ids: list[str]
+    #: Needed for a profile that switches PoE or spanning tree off.
+    confirm_switch_off: bool = False
+    #: Written with the profile. Off, it lets a profile with spanning tree on a port that
+    #: has loopback detection: a switch does not take both.
+    loopback_detection: bool | None = None
 
 
 class ToggleIn(BaseModel):
@@ -392,44 +505,78 @@ def _org_site_filter(organization_id: UUID) -> Any:
     )
 
 
+def _tagged_mode(port: DevicePort) -> Literal["all", "none", "list"] | None:
+    """What a port tags in FreeSDN's record: "all" VLANs of the controller, "none", or
+    those on its "list"; None when the last sync did not learn it."""
+    mode = (port.port_metadata or {}).get("tagged_mode")
+    return mode if mode in ("all", "none", "list") else None
+
+
+def _recorded_vlans(port: DevicePort) -> tuple[int | None, list[int], str]:
+    """A port's native VLAN (None: not known), tagged VLANs and mode in FreeSDN's record."""
+    meta = port.port_metadata or {}
+    native = port.vlan_id or meta.get("pvid") or meta.get("native_vlan")
+    tagged = meta.get("tagged_vlans") or meta.get("taggedVlans") or []
+    tagged = tagged if isinstance(tagged, list) else []
+    # What the port tags says it, when it is known: not the name of its profile (a profile
+    # "All" can be on a port that has VLANs of its own).
+    match _tagged_mode(port):
+        case "all":
+            mode = "trunk"
+        case "none":
+            mode = "access"
+        case "list":
+            mode = "trunk" if tagged or meta.get("tagged_network_ids") else "access"
+        case _:
+            mode = meta.get("vlan_mode") or ("trunk" if tagged else "access")
+    return native, tagged, mode
+
+
 def _port_to_out(port: DevicePort) -> SwitchPortOut:
     """Convert a DevicePort ORM record to the SwitchPortOut shape."""
     meta = port.port_metadata or {}
 
-    # Build VLAN config from metadata
+    # No VLAN config when the switch's read said nothing about it (E469).
     vlan_config = None
-    native = port.vlan_id or meta.get("pvid") or meta.get("native_vlan") or 1
-    tagged = meta.get("tagged_vlans") or meta.get("taggedVlans") or []
-    if isinstance(tagged, list):
+    native, tagged, vlan_mode = _recorded_vlans(port)
+    if native or tagged or vlan_mode == "trunk":
         vlan_config = VlanConfig(
-            mode=meta.get("vlan_mode") or ("trunk" if tagged else "access"),
-            native_vlan=native,
+            mode=vlan_mode,
+            native_vlan=native or None,
             tagged_vlans=tagged,
+            tagged_mode=_tagged_mode(port),
             voice_vlan=meta.get("voice_vlan_id") or meta.get("voiceVlan"),
         )
 
     # PoE config
     poe_config = None
-    if port.is_poe_enabled or meta.get("poe_supported") or meta.get("poeSupported"):
+    if is_poe_port(port):
+        mode = poe_value(meta, "mode")
         poe_config = PoeConfig(
             enabled=port.is_poe_enabled,
-            mode=meta.get("poe_mode") or meta.get("poeMode") or "auto",
-            power_limit=meta.get("poe_max_power") or meta.get("poePowerLimit"),
+            # The PoE page stored other words here ("poe+"), and one such port made the
+            # whole list a 500 (E460).
+            mode=mode if mode in ("auto", "manual", "fixed") else "auto",
+            power_limit=poe_value(meta, "power_limit"),
             priority=meta.get("poePriority", 0),
         )
 
     # STP config
     stp_config = None
     if meta.get("stp_enabled") is not None or meta.get("stpEnabled") is not None:
-        stp_config = StpConfig(
+        stp_config = StpConfigOut(
             enabled=meta.get("stp_enabled")
             if meta.get("stp_enabled") is not None
             else meta.get("stpEnabled", True),
-            mode=meta.get("stpMode") or "rstp",
+            mode=meta.get("stpMode"),
             guard=meta.get("stpGuard"),
-            bpdu_filter=meta.get("bpduFilter", False),
-            bpdu_guard=meta.get("bpduGuard", False),
+            bpdu_filter=meta.get("bpduFilter"),
+            bpdu_guard=meta.get("bpduGuard"),
         )
+
+    flow_control = meta.get("flow_control_enabled")
+    if flow_control is None:
+        flow_control = meta.get("flowControl")
 
     return SwitchPortOut(
         id=str(port.id),
@@ -446,8 +593,8 @@ def _port_to_out(port: DevicePort) -> SwitchPortOut:
         else None,
         duplex=str(port.duplex) if port.duplex else None,
         auto_negotiation=meta.get("autoNegotiation", True),
-        mtu=meta.get("mtu", 1500),
-        flow_control=meta.get("flow_control_enabled") or meta.get("flowControl") or False,
+        mtu=meta.get("mtu"),
+        flow_control=flow_control,
         vlan_config=vlan_config,
         poe_config=poe_config,
         stp_config=stp_config,
@@ -480,6 +627,7 @@ def _port_to_out(port: DevicePort) -> SwitchPortOut:
             sfp_rx_power=meta.get("sfp_rx_power") or meta.get("sfpRxPower"),
             sfp_wavelength=meta.get("sfp_wavelength") or meta.get("sfpWavelength"),
         ),
+        uncertain=bool(meta.get("uncertain")),
     )
 
 
@@ -521,16 +669,441 @@ def _validate_passthrough_config(config: Any, _depth: int = 0) -> dict[str, Any]
     return config
 
 
-def _decrypt_if_needed(value: str | None) -> str:
-    """Return plaintext value for encrypted controller secrets."""
-    if not value:
-        return ""
-    if not is_encrypted(value):
-        return value
+def _mac_key(value: Any) -> str:
+    """A MAC address without separators or case, to compare two spellings of one."""
+    return re.sub(r"[^0-9A-F]", "", str(value or "").upper())
+
+
+async def _has_several_sites(session: AsyncSession, device: Device) -> bool:
+    """Whether FreeSDN knows of more than one site on the switch's controller: from what it
+    read of it, or from the controller's site mapping."""
+    known = set(device.controller.site_mappings or {}) if device.controller else set()
+    for model, meta in ((Device, Device.device_metadata), (Network, Network.network_metadata)):
+        site = meta["_omada_site_id"].astext
+        rows = await session.execute(
+            select(site)
+            .where(
+                model.controller_id == device.controller_id,
+                model.deleted_at.is_(None),
+                site.is_not(None),
+            )
+            .distinct()
+        )
+        known |= set(rows.scalars())
+    return len(known) > 1
+
+
+async def _network_ids(session: AsyncSession, device: Device, vlans: set[int]) -> dict[int, str]:
+    """The controller's network id for each VLAN number in ``vlans``.
+
+    A switch port names its networks by that id, not by the VLAN number (E378). A
+    VLAN the controller is not known to have, or has twice, is refused here, before
+    anything is sent.
+
+    Looked up by the controller, as the VLAN matrix is: a site mapping can put the
+    switch in another FreeSDN site than the networks. Of a controller with several
+    sites of its own, a network read from another one is not this switch's, and one without
+    the site it was read from (kept since 27.01) can be another's; of two that are left,
+    the one in the switch's FreeSDN site is.
+    """
+    if not vlans:
+        return {}
+    rows = await session.execute(
+        select(
+            Network.vlan_id, Network.external_id, Network.site_id, Network.network_metadata
+        ).where(
+            Network.controller_id == device.controller_id,
+            Network.vlan_id.in_(vlans),
+            Network.external_id.is_not(None),
+            Network.deleted_at.is_(None),
+        )
+    )
+    vendor_site = (device.device_metadata or {}).get("_omada_site_id")
+    here: dict[int, set[str]] = {}
+    elsewhere: dict[int, set[str]] = {}
+    several: bool | None = None
+    for vlan_id, external_id, site_id, meta in rows.all():
+        read_from = (meta or {}).get("_omada_site_id")
+        if vendor_site and read_from and read_from != vendor_site:
+            continue
+        if not read_from:
+            if several is None:
+                several = await _has_several_sites(session, device)
+            if several:
+                continue
+        side = here if site_id in (None, device.site_id) else elsewhere
+        side.setdefault(vlan_id, set()).add(external_id)
+    found = {**elsewhere, **here}
+    missing = sorted(vlans - found.keys())
+    if missing:
+        raise HTTPException(
+            422,
+            detail=(
+                f"The controller has no network for VLAN {', '.join(map(str, missing))}. "
+                "Create it there or run a sync first. Nothing was sent."
+            ),
+        )
+    twice = sorted(vlan for vlan, ids in found.items() if len(ids) > 1)
+    if twice:
+        raise HTTPException(
+            409,
+            detail=(
+                f"The controller has several networks for VLAN {', '.join(map(str, twice))}, "
+                "so FreeSDN cannot tell which one to use. Nothing was sent."
+            ),
+        )
+    return {vlan: ids.pop() for vlan, ids in found.items()}
+
+
+def _numbers(native_vlan: int | None, tagged_vlans: _Tagged | None) -> set[int]:
+    """The VLANs of a write whose network ids it needs."""
+    tagged = tagged_vlans if isinstance(tagged_vlans, list) else []
+    return {*tagged, *(() if native_vlan is None else (native_vlan,))}
+
+
+def _port_vlans(
+    ids: dict[int, str], native_vlan: int | None, tagged_vlans: _Tagged | None
+) -> dict[str, Any]:
+    """A port's VLANs as ``change_switch_port`` takes them; None leaves a setting alone."""
+    change: dict[str, Any] = {}
+    if native_vlan is not None:
+        change["native_network_id"] = ids[native_vlan]
+    if isinstance(tagged_vlans, list):
+        change["tagged_network_ids"] = [ids[vlan] for vlan in tagged_vlans]
+    elif tagged_vlans is not None:
+        change["tagged_network_ids"] = tagged_vlans
+    return change
+
+
+#: Omada's numbers for a port's 802.1X. "Force authorized" is 802.1X off, a port open to
+#: all. 0, which went out for "off", is a port nobody gets through.
+_DOT1X = {"force_unauth": 0, "force_auth": 1, "disable": 1, "auto": 2}
+#: Omada's numbers for a port's duplex, and for its speed by Mbit/s.
+_DUPLEX = {"auto": 0, "half": 1, "full": 2}
+_LINK_SPEEDS = {
+    10: 1,
+    100: 2,
+    1000: 3,
+    2500: 4,
+    10000: 5,
+    5000: 6,
+    25000: 7,
+    100000: 8,
+    40000: 9,
+}
+
+
+def _link_speed(speed: str) -> int:
+    """Omada's number for a speed written as the pages show it ("1000Mbps") or as "1G"."""
+    text = speed.strip().lower()
+    if text == "auto":
+        return 0
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([mg]?)(?:bps)?", text)
+    mbps = float(match[1]) * (1000 if match[2] == "g" else 1) if match else 0
+    if mbps not in _LINK_SPEEDS:
+        raise HTTPException(
+            422,
+            detail=(
+                "A port's speed can be auto, 10M, 100M, 1G, 2.5G, 5G, 10G, 25G, 40G or 100G. "
+                "Nothing was sent."
+            ),
+        )
+    return _LINK_SPEEDS[mbps]
+
+
+def _refuse_unwritable_settings(port: DevicePort, data: PortUpdateIn) -> None:
+    """501 when a request changes a port setting that no write exists for.
+
+    An Omada port has no such field: the controller dropped them and answered "Success",
+    and they were shown as saved (E571). Some are parts of an object with a setting that
+    can be written, so there what the dialog starts with, or was shown, is not a change.
+    """
+    shown = _port_to_out(port)
+    stp, shown_stp = data.stp_config or StpConfig(), shown.stp_config or StpConfig()
+    security = data.security_config or SecurityConfig()
+    asked = {
+        "MTU": data.mtu is not None,
+        "spanning tree mode": stp.mode not in ("rstp", shown_stp.mode),
+        "spanning tree guard": stp.guard not in (None, shown_stp.guard),
+        "BPDU filter": stp.bpdu_filter not in (False, shown_stp.bpdu_filter),
+        "BPDU guard": stp.bpdu_guard not in (False, shown_stp.bpdu_guard),
+        "MAC limit": security.enabled and security.mac_limit is not None,
+        "violation action": security.enabled and security.violation_action != "restrict",
+    }
+    if names := [name for name, changed in asked.items() if changed]:
+        raise HTTPException(
+            501,
+            detail=(
+                f"FreeSDN cannot write the {' or '.join(names)} of a switch port. "
+                "Nothing was sent. Set it on the controller."
+            ),
+        )
+
+
+def _port_change(port: DevicePort, data: PortUpdateIn) -> dict[str, Any]:
+    """What a request changes of a port, its VLANs aside, as ``change_switch_port`` takes it.
+
+    A setting the request does not carry is never written (E376): the defaults of the
+    models are not what the port has, so each one looks at what was sent.
+    """
+    _refuse_unwritable_settings(port, data)
+    change: dict[str, Any] = {}
+    if data.name is not None:
+        change["name"] = data.name
+    if data.enabled is not None:
+        change["enabled"] = data.enabled
+    if data.speed is not None:
+        change["link_speed"] = _link_speed(data.speed)
+    if data.duplex is not None:
+        if data.duplex not in _DUPLEX:
+            raise HTTPException(
+                422, detail="A port's duplex can be auto, half or full. Nothing was sent."
+            )
+        change["duplex"] = _DUPLEX[data.duplex]
+    if data.flow_control is not None:
+        change["flow_control"] = data.flow_control
+    if data.poe_config is not None:
+        refuse_unwritable_poe(
+            port, mode=data.poe_config.mode, power_limit=data.poe_config.power_limit
+        )
+        # The dialog sends "off" for a port without PoE too, which has no such setting.
+        if "enabled" in data.poe_config.model_fields_set and (
+            data.poe_config.enabled or is_poe_port(port)
+        ):
+            change["poe_enabled"] = data.poe_config.enabled
+    if data.stp_config is not None and "enabled" in data.stp_config.model_fields_set:
+        change["spanning_tree"] = data.stp_config.enabled
+    if data.loopback_detection is not None:
+        change["loopback_detection"] = data.loopback_detection
+    # 802.1X is written only while the dialog's "Port Security" is on, and only when the
+    # caller says something about it: the dialog has no control for it, and with a default
+    # sent along, a new name for a port switched off what someone had set on the switch.
+    security = data.security_config
+    if security is not None and security.enabled and security.dot1x_enabled is not None:
+        change["dot1x"] = _DOT1X[security.dot1x_mode if security.dot1x_enabled else "disable"]
+    return change
+
+
+def _refuse_unconfirmed_off(what: str) -> None:
+    """409 for a request that switches ``what`` off without ``confirm_switch_off``.
+
+    The port dialog sent it after every save up to 27.01.0-beta.2.
+    """
+    raise HTTPException(
+        409,
+        detail=(
+            f"This would switch {what} off on the port, and does not say that this is meant. "
+            "Nothing was sent. Reload the page, or send confirm_switch_off."
+        ),
+    )
+
+
+def _refuse_short_list(port: DevicePort, tagged_vlans: _Tagged | None) -> None:
+    """409 for a list of tagged VLANs on a port that can have others than FreeSDN knows.
+
+    The list replaces what the port has. The pages make it from FreeSDN's record, and that
+    has none of them for a port that allows all, fewer when an id could not be given its
+    VLAN number, and says nothing when the last sync did not learn it: one VLAN more took
+    every other one off a trunk (E378).
+    """
+    if not isinstance(tagged_vlans, list):
+        return
+    meta = port.port_metadata or {}
+    mode, tagged = _tagged_mode(port), _recorded_vlans(port)[1]
+    if mode == "none" or (
+        mode == "list" and len(meta.get("tagged_network_ids") or tagged) == len(tagged)
+    ):
+        return
+    if mode == "all":
+        why = (
+            f"Port {port.port_number} carries all VLANs tagged, and a list would take off every "
+            "VLAN that is not on it. Nothing was sent for it. Give the port its list on the "
+            "controller, then run a sync."
+        )
+    else:
+        why = (
+            f"FreeSDN does not know all tagged VLANs of port {port.port_number}, and this "
+            "change would remove the others. Nothing was sent for it. Run a sync; if that "
+            "does not help, change its tagged VLANs on the controller."
+        )
+    raise HTTPException(409, detail=why)
+
+
+def _dialog_vlans(port: DevicePort, wanted: VlanChangeIn) -> tuple[int | None, _Tagged | None]:
+    """The native and tagged VLANs a port request writes; None for one it does not carry.
+
+    What it carries is sent, also when FreeSDN has it on record: after a write that failed
+    half way the switch can have something else, and putting the old VLAN back was
+    answered as done with nothing sent.
+    """
+    sent = wanted.model_fields_set
+    native = wanted.native_vlan if "native_vlan" in sent else None
+    tagged = wanted.tagged_vlans if "tagged_vlans" in sent else None
+    if "mode" in sent:
+        # The controller has no mode: an access port is one without tagged VLANs.
+        trunk = _recorded_vlans(port)[2] == "trunk"
+        if wanted.mode == "access":
+            if trunk:
+                return native, []  # asked for: all the trunk has is to go
+            tagged = []
+        elif tagged is None and not trunk:
+            raise HTTPException(
+                422,
+                detail=(
+                    f"Port {port.port_number} becomes a trunk by its tagged VLANs: a list of "
+                    'them, or "all". Nothing was sent.'
+                ),
+            )
+    _refuse_short_list(port, tagged)
+    return native, tagged
+
+
+def _matrix_change(
+    port: DevicePort | None, wanted: VlanPortAssignment
+) -> tuple[int | None, _Tagged | None]:
+    """The native and tagged VLANs to write for one row of the matrix; 409 for none.
+
+    A row with nothing to write got an empty change and counted as done (E378).
+    """
+    if port is None:
+        raise HTTPException(
+            409, detail=f"FreeSDN has no port {wanted.port_index} of this switch; run a sync first"
+        )
+    named = wanted.changed_fields or []
+    if "native_vlan" in named and wanted.native_vlan is None:
+        # The matrix sends this when the port's native VLAN is taken off, or made a tagged one.
+        raise HTTPException(
+            409,
+            detail=(
+                f"Port {port.port_number} keeps its native VLAN until it is given another "
+                "one, so choose that instead. Nothing was sent for it."
+            ),
+        )
+    if not named:
+        raise HTTPException(
+            409, detail=f"No VLAN was given for port {port.port_number}, so nothing was sent"
+        )
+    native = wanted.native_vlan if "native_vlan" in named else None
+    tagged = wanted.tagged_vlans if "tagged_vlans" in named else None
+    _refuse_short_list(port, tagged)
+    return native, tagged
+
+
+def _profile_tagged(profile: PortProfile) -> _Tagged | None:
+    """The tagged VLANs a profile gives a port; None when it says nothing about them.
+
+    A profile of the controller that allows all VLANs has no list. Applied with an empty
+    one, or without a word about it, it was answered as applied. One FreeSDN does not know
+    this of is refused; so is one imported before the sync asked.
+    """
+    imported = profile.profile_metadata or {}
+    tagged: list[int] | None = profile.tagged_vlans
+    if profile.external_id is None or (tagged is not None and "tagged_mode" in imported):
+        return tagged
+    if imported.get("tagged_mode") == "all":
+        return "all"
+    raise HTTPException(
+        422,
+        detail=(
+            "FreeSDN does not know which tagged VLANs this profile has on the controller, so it "
+            "cannot write all of it. Nothing was sent. Run a sync first, or apply the profile on "
+            "the controller."
+        ),
+    )
+
+
+def _record_port(
+    port: DevicePort,
+    ids: dict[int, str],
+    native_vlan: int | None = None,
+    tagged_vlans: _Tagged | None = None,
+    **settings: Any,
+) -> None:
+    """Keep what the switch took: VLANs, and ``settings`` as the sync names them; None is
+    no change. Call it only after the write.
+
+    The matrix sends a port's whole state from this record, so with the old VLANs still
+    in it a second edit before the next sync put them back (E378).
+    """
+    # A new dict: a change inside the old one is not saved.
+    meta = {**(port.port_metadata or {}), **{k: v for k, v in settings.items() if v is not None}}
+    if native_vlan is not None:
+        port.vlan_id = native_vlan
+        meta.pop("pvid", None)
+        meta["native_vlan"], meta["native_network_id"] = native_vlan, ids[native_vlan]
+    if tagged_vlans is not None:
+        listed = tagged_vlans if isinstance(tagged_vlans, list) else []
+        meta.pop("taggedVlans", None)
+        meta["tagged_vlans"] = list(listed)
+        meta["tagged_network_ids"] = [ids[vlan] for vlan in listed]
+        meta["tagged_mode"] = "list" if listed else "none" if tagged_vlans == [] else "all"
+        meta["vlan_mode"] = "access" if tagged_vlans == [] else "trunk"
+    port.port_metadata = meta
+
+
+async def _ports_by_number(session: AsyncSession, device: Device) -> dict[int, DevicePort]:
+    ports = await session.execute(select(DevicePort).where(DevicePort.device_id == device.id))
+    return {port.port_number: port for port in ports.scalars()}
+
+
+async def _mark_uncertain(
+    session: AsyncSession, device: Device, port_index: int, failure: Any
+) -> None:
+    """:func:`mark_port_uncertain` for a route that writes one setting without the record."""
+    mark_port_uncertain((await _ports_by_number(session, device)).get(port_index), failure)
+    await session.commit()
+
+
+async def _write_ports(
+    session: AsyncSession,
+    device: Device,
+    adapter: Any,
+    changes: dict[int, dict[str, Any]],
+    *,
+    actor_id: UUID,
+    feature: str,
+    records: dict[int, DevicePort],
+) -> dict[int, AdapterResult]:
+    """:func:`write_switch_ports` for a route that answers with a row per port: an answer
+    for the whole switch is each port's, but for read-only mode's, the whole request's."""
     try:
-        return decrypt_credential(value)
-    except ValueError:
-        raise ValueError("Stored controller credential could not be decrypted") from None
+        return await write_switch_ports(
+            session,
+            device,
+            adapter,
+            changes,
+            actor_id=actor_id,
+            feature=feature,
+            records=records,
+        )
+    except AdapterOutcomeUnknownError as e:
+        failed = AdapterResult.fail(reply_text(e), error_code=OUTCOME_UNKNOWN)
+    except AdapterError as e:
+        failed = AdapterResult.fail(reply_text(e))
+    except HTTPException as e:
+        if e.status_code == 403:
+            raise
+        failed = AdapterResult.fail(reply_text(str(e.detail)))
+    logger.warning("Ports of switch %s were not written: %s", device.id, failed.error)
+    return dict.fromkeys(changes, failed)
+
+
+def _port_row(port: int, result: AdapterResult) -> dict[str, Any]:
+    row: dict[str, Any] = {"port": port, "success": result.success}
+    if not result.success:
+        row["error"] = reply_text(str(result.error or result.message))
+    return row
+
+
+def _refuse_when_nothing_written(done: list[AdapterResult]) -> None:
+    """Raise when no port of a batch was written: a 200 was read as done (E378).
+
+    The answer is that of a port that may have been written after all, if there is one,
+    else of the last one, with its own status (501 for a vendor without the write).
+    """
+    if done and not any(result.success for result in done):
+        unknown = [result for result in done if result.error_code in UNSETTLED_RESULT_CODES]
+        raise_for_adapter_result((unknown or done)[-1])
 
 
 async def _get_adapter_for_device(device: Device) -> Any:
@@ -554,34 +1127,9 @@ async def _get_adapter_for_device(device: Device) -> Any:
 
     await take_device_turn(controller_slot_key(ctrl))
 
-    cloud_kwargs: dict[str, Any] = {}
-    if ctrl.connection_mode == "cloud":
-        cloud_kwargs = {
-            "client_id": ctrl.client_id or "",
-            "client_secret": _decrypt_if_needed(ctrl.client_secret),
-            "omada_id": ctrl.omada_id or "",
-            "cloud_region": ctrl.cloud_region or "us",
-        }
-
-    adapter = get_adapter(
-        controller_type=ctrl.controller_type,
-        host=ctrl.host,
-        username=ctrl.username or "",
-        password=_decrypt_if_needed(ctrl.password),
-        port=ctrl.port,
-        use_ssl=ctrl.use_ssl,
-        verify_ssl=ctrl.verify_ssl,
-        mode=ctrl.connection_mode or "local",
-        **cloud_kwargs,
-    )
-
-    # Set the Omada site context for this device so API calls target the right site
-    meta = device.device_metadata or {}
-    omada_site_id = meta.get("_omada_site_id")
-    if omada_site_id and hasattr(adapter, "set_active_site"):
-        adapter.set_active_site(omada_site_id)
-
-    return adapter
+    # The shared builder: a copy of it here left out the site a UniFi controller is
+    # configured for, and Omada's site of this device.
+    return build_adapter_for_controller(ctrl, device)
 
 
 # =====================================================================
@@ -638,6 +1186,7 @@ async def list_switches(
     # Paginated query with eager loading
     q = (
         base.options(selectinload(Device.site), selectinload(Device.ports))
+        .order_by(Device.name, Device.id)
         .offset((page - 1) * per_page)
         .limit(per_page)
     )
@@ -669,18 +1218,10 @@ async def list_switches(
     out: list[SwitchSummaryOut] = []
     for d in devices:
         ports = d.ports or []
-        poe_ports = [
-            p
-            for p in ports
-            if p.is_poe_enabled
-            or (p.port_metadata or {}).get("poe_supported")
-            or (p.port_metadata or {}).get("poeSupported")
-        ]
+        poe_ports = [p for p in ports if is_poe_port(p)]
         sfp_ports = [p for p in ports if p.port_type in ("sfp", "sfp+", "qsfp")]
         meta = d.device_metadata or {}
-        poe_budget = (
-            meta.get("poeBudget") or meta.get("poeTotalPower") or meta.get("poe_budget") or 0
-        )
+        poe_budget = poe_value(meta, "budget") or 0
         vlans_count = vlans_by_ctrl.get(str(d.controller_id), 0) if d.controller_id else 0
         if not vlans_count:
             vlans_count = len({p.vlan_id for p in ports if p.vlan_id})
@@ -714,7 +1255,7 @@ async def list_switches(
                 poe_used=sum(p.poe_power_watts or 0 for p in poe_ports),
                 firmware_version=d.firmware_version,
                 hardware_version=meta.get("hardware_version"),
-                update_available=bool(meta.get("firmwareUpdateAvailable")),
+                update_available=firmware_update_known(meta),
                 vlans_configured=vlans_count,
                 connected_clients=clients_counts.get(str(d.id), 0)
                 or meta.get("client_count")
@@ -734,6 +1275,17 @@ async def list_switches(
 # ---------- Profiles ----------
 
 
+def _profile_tagged_mode(p: PortProfile) -> Literal["all", "none", "list"] | None:
+    """What an imported profile tags; None when the last sync did not learn it, and for a
+    profile made in FreeSDN. Its list wins: that can be newer than the sync."""
+    mode = (p.profile_metadata or {}).get("tagged_mode")
+    if mode not in ("all", "none", "list"):
+        return None
+    if p.tagged_vlans is not None:
+        return "list" if p.tagged_vlans else "none"
+    return mode
+
+
 def _profile_to_out(p: PortProfile) -> SwitchPortProfileOut:
     """Serialize a PortProfile ORM record to the API shape."""
     return SwitchPortProfileOut(
@@ -745,6 +1297,7 @@ def _profile_to_out(p: PortProfile) -> SwitchPortProfileOut:
         controller_id=str(p.controller_id) if p.controller_id else None,
         native_vlan=p.native_vlan,
         tagged_vlans=list(p.tagged_vlans) if p.tagged_vlans else None,
+        tagged_mode=_profile_tagged_mode(p),
         voice_vlan=p.voice_vlan,
         poe_enabled=p.poe_enabled,
         stp_enabled=p.stp_enabled,
@@ -794,8 +1347,6 @@ def _profile_org_scope(org_id: UUID) -> Any:
     org (so a "minimal body" profile with no ``site_id`` is not orphaned
     from its creator). super_admin scoping is handled by callers.
     """
-    from sqlalchemy import or_
-
     from app.models.core import User
 
     org_user_ids = select(User.id).where(User.organization_id == org_id).scalar_subquery()
@@ -843,6 +1394,7 @@ async def list_profiles(
     org_id = _org_id(_user)
     q = select(PortProfile).where(
         PortProfile.deleted_at.is_(None),
+        of_live_controller(PortProfile.controller_id),
         _profile_org_scope(org_id),
         # Per-user site grant: a site-limited operator only sees
         # profiles attached to a site they are granted. ``site_scope_filter``
@@ -992,13 +1544,7 @@ async def get_switch(
     assert_can_access_site(_user, device.site_id, detail="Switch not found")
 
     ports = device.ports or []
-    poe_ports = [
-        p
-        for p in ports
-        if p.is_poe_enabled
-        or (p.port_metadata or {}).get("poe_supported")
-        or (p.port_metadata or {}).get("poeSupported")
-    ]
+    poe_ports = [p for p in ports if is_poe_port(p)]
     sfp_ports = [p for p in ports if p.port_type in ("sfp", "sfp+", "qsfp")]
     meta = device.device_metadata or {}
 
@@ -1070,15 +1616,11 @@ async def get_switch(
         ports_up=sum(1 for p in ports if p.status == PortStatus.UP),
         ports_down=sum(1 for p in ports if p.status == PortStatus.DOWN),
         ports_disabled=sum(1 for p in ports if p.status == PortStatus.DISABLED),
-        poe_budget=meta.get("poe_budget_watts")
-        or meta.get("poeBudget")
-        or meta.get("poe_total_power")
-        or meta.get("poeTotalPower")
-        or 0,
+        poe_budget=poe_value(meta, "budget") or 0,
         poe_used=sum(p.poe_power_watts or 0 for p in poe_ports),
         firmware_version=device.firmware_version,
         hardware_version=meta.get("hardware_version"),
-        update_available=bool(meta.get("firmwareUpdateAvailable")),
+        update_available=firmware_update_known(meta),
         vlans_configured=vlans_count,
         connected_clients=clients_count,
     )
@@ -1092,7 +1634,8 @@ async def refresh_switch(
 ) -> Any:
     """Refresh switch data by pulling live info from the controller.
 
-    Syncs connected clients (from /clients API and MAC table) into the DB.
+    Syncs connected clients (from /clients API and MAC table) into the DB. When nothing
+    could be read the answer is the failure; it was "success" (E462).
     """
     from datetime import datetime
 
@@ -1102,31 +1645,57 @@ async def refresh_switch(
     raw_clients: list[dict[str, Any]] = []
     mac_table_entries: list[dict[str, Any]] = []
     switch_detail: dict[str, Any] = {}
+    answered = False
+    failure: Exception | None = None
+
+    def _not_read(what: str, e: Exception) -> None:
+        # "Not supported" is the answer only when no read says more.
+        nonlocal failure
+        logger.error("Refresh: %s failed: %s", what, e)
+        if failure is None or getattr(failure, "status_code", None) == 501:
+            failure = e
+
+    def _data(result: Any) -> Any:
+        # Omada's adapter answers a failed read with an empty list or dict, so only an
+        # answer with something in it, or one that says it succeeded, is an answer.
+        nonlocal answered
+        data = adapter_read_data(result)
+        answered = answered or bool(data) or isinstance(result, AdapterResult)
+        return data
 
     try:
         async with adapter:
             # Fetch switch detail, clients, and MAC table in one session
             try:
-                switch_detail = await adapter.get_switch_detail(device.mac_address)
+                switch_detail = _data(await adapter.get_switch_detail(device.mac_address)) or {}
             except Exception as e:
-                logger.error("Refresh: get_switch_detail failed: %s", e)
+                _not_read("get_switch_detail", e)
 
             try:
-                raw_clients = await adapter.get_clients()
+                raw_clients = _data(await adapter.get_clients()) or []
             except Exception as e:
-                logger.error("Refresh: get_clients failed: %s", e)
+                _not_read("get_clients", e)
 
             try:
-                mac_table_entries = await adapter.get_switch_mac_table(
-                    device.mac_address,
+                mac_table_entries = (
+                    _data(await adapter.get_switch_mac_table(device.mac_address)) or []
                 )
             except Exception as e:
-                logger.error("Refresh: get_switch_mac_table failed: %s", e)
+                _not_read("get_switch_mac_table", e)
     except Exception as e:
-        logger.error("Refresh adapter session error: %s", e, exc_info=True)
+        _not_read("the adapter session", e)
 
-    # Update device metadata with fresh detail data
+    if not answered:
+        if isinstance(failure, (AdapterError, HTTPException)):
+            raise failure
+        raise HTTPException(
+            502, detail="The controller could not be read, so nothing was refreshed"
+        )
+
+    # Update device metadata with fresh detail data, as it is stored now: this copy was
+    # read before the controller was contacted, and a sync may have written since (E396).
     if switch_detail:
+        await session.refresh(device, ["device_metadata"], with_for_update={"key_share": True})
         meta = dict(device.device_metadata or {})
         for key in (
             "cpu_usage",
@@ -1162,7 +1731,13 @@ async def refresh_switch(
     existing_result = await session.execute(
         select(DeviceClient).where(DeviceClient.device_id == device.id)
     )
-    mac_map = {c.mac_address.upper(): c for c in existing_result.scalars().all() if c.mac_address}
+    # By MAC in one form: the client list writes it with dashes, the MAC table with colons.
+    # Of two records of one client the one a sync filled in is kept in use.
+    mac_map: dict[str, DeviceClient] = {}
+    for known in existing_result.scalars().all():
+        held = mac_map.get(client_mac_key(known.mac_address))
+        if held is None or not held.client_metadata:
+            mac_map[client_mac_key(known.mac_address)] = known
 
     synced = 0
 
@@ -1185,17 +1760,20 @@ async def refresh_switch(
             if connected_dev != dev_mac:
                 continue
 
-            client_mac = (c.get("mac") or c.get("mac_address") or "").upper()
+            client_mac = client_mac_key(c.get("mac") or c.get("mac_address"))
             if not client_mac:
                 continue
 
             if client_mac in mac_map:
                 dc = mac_map[client_mac]
             else:
-                dc = DeviceClient(device_id=device.id, mac_address=client_mac)
+                dc = DeviceClient(
+                    device_id=device.id, mac_address=client_mac, connected_at=datetime.now(UTC)
+                )
                 session.add(dc)
                 mac_map[client_mac] = dc
 
+            dc.mac_address = client_mac
             dc.device_id = device.id
             dc.hostname = c.get("hostname") or c.get("name")
             dc.ip_address = c.get("ip") or c.get("ip_address")
@@ -1208,19 +1786,20 @@ async def refresh_switch(
     #    including wireless clients behind APs connected to this switch)
     if mac_table_entries:
         for entry in mac_table_entries:
-            client_mac = (
-                (entry.get("mac_address") or entry.get("mac") or "")
-                .upper()
-                .replace("-", ":")
-                .replace(".", ":")
-            )
+            client_mac = client_mac_key(entry.get("mac_address") or entry.get("mac"))
             if not client_mac or client_mac == dev_mac:
                 continue  # Skip the switch's own MAC
 
             if client_mac in mac_map:
-                continue  # Already synced from /clients API
+                # Synced from /clients API above, or on a port now, whatever a sync said
+                # whose client list left it out.
+                mac_map[client_mac].is_online = True
+                mac_map[client_mac].last_seen = datetime.now(UTC)
+                continue
 
-            dc = DeviceClient(device_id=device.id, mac_address=client_mac)
+            dc = DeviceClient(
+                device_id=device.id, mac_address=client_mac, connected_at=datetime.now(UTC)
+            )
             session.add(dc)
             mac_map[client_mac] = dc
             dc.is_online = True
@@ -1298,7 +1877,11 @@ async def get_switch_port(
     return _port_to_out(port)
 
 
-@router.patch("/{switch_id}/ports/{port_index}", response_model=SwitchPortOut)
+@router.patch(
+    "/{switch_id}/ports/{port_index}",
+    response_model=SwitchPortOut,
+    dependencies=[Depends(limit_page_writes)],
+)
 async def update_switch_port(
     switch_id: str,
     port_index: int = Path(..., ge=0, le=127),
@@ -1325,102 +1908,25 @@ async def update_switch_port(
     if not port:
         raise HTTPException(404, detail="Port not found")
 
+    if data.changed_fields is not None:
+        data = PortUpdateIn(**data.model_dump(include={*data.changed_fields}, exclude_unset=True))
+    elif data.model_fields_set >= _WHOLE_FORM:
+        raise HTTPException(409, detail=_OLD_PAGE)
     # Push to controller
     adapter = await _get_adapter_for_device(device)
-    config: dict[str, Any] = {}
-    if data.name is not None:
-        config["name"] = data.name
-        port.name = data.name
-    if data.enabled is not None:
-        config["enabled"] = data.enabled
-        port.is_enabled = data.enabled
-    if data.speed is not None:
-        config["speed"] = data.speed
-    if data.duplex is not None:
-        config["duplex"] = data.duplex
-    if data.mtu is not None:
-        config["mtu"] = data.mtu
-    if data.flow_control is not None:
-        config["flowControl"] = data.flow_control
+    if data.model_fields_set:
+        refuse_without_port_writes(adapter, "the settings of a port")
+    change = _port_change(port, data)
+    native: int | None = None
+    tagged: _Tagged | None = None
     if data.vlan_config:
-        config["pvid"] = data.vlan_config.native_vlan
-        config["taggedVlans"] = data.vlan_config.tagged_vlans
-        port.vlan_id = data.vlan_config.native_vlan
-        # NOTE: voice_vlan / guest_vlan are deliberately NOT pushed. The port
-        # dialog used to collect a voice VLAN and this endpoint dropped it on
-        # the floor -- accepted, echoed back, never sent. Omada exposes voice
-        # VLAN as `voiceNetworkEnable` plus a network reference rather than a
-        # bare VLAN id, and no write mapping for it has been validated against
-        # real hardware, so the honest state is "not offered". The control has
-        # been removed from the dialog rather than left there lying.
-    if data.poe_config is not None:
-        # These were the wrong keys and the wrong count.
-        #
-        # `poeEnabled` (flat) is not what the controller takes -- the PoE page's
-        # own endpoint, which IS validated against the maintainer's Omada fleet,
-        # sends `poe: {enable: ...}`. So the port dialog's PoE toggle was
-        # writing a key the controller ignores.
-        #
-        # And `mode` and `power_limit` were collected by the dialog, accepted by
-        # the schema, and never added to the config dict at all: the operator
-        # set a 15W cap, saved, saw it echoed back, and nothing reached the
-        # switch. Both have proven key names on the PoE endpoint; use those.
-        config["poe"] = {"enable": data.poe_config.enabled}
-        if data.poe_config.mode is not None:
-            config["poeMode"] = data.poe_config.mode
-        if data.poe_config.power_limit is not None:
-            config["poePowerLimit"] = data.poe_config.power_limit
-        port.is_poe_enabled = data.poe_config.enabled
-    if data.stp_config is not None:
-        config["stpEnabled"] = data.stp_config.enabled
-        config["stpMode"] = data.stp_config.mode
-        if data.stp_config.guard is not None:
-            config["stpGuard"] = data.stp_config.guard
-        config["bpduFilter"] = data.stp_config.bpdu_filter
-        config["bpduGuard"] = data.stp_config.bpdu_guard
-    if data.security_config is not None:
-        # ``SecurityConfig.enabled`` -- the master "Port Security" toggle the
-        # dialog shows -- was collected, sent on every save, and READ BY
-        # NOTHING. The block below ran unconditionally, so:
-        #
-        #   * ``dot1x_enabled`` defaulted to False (the dialog has no 802.1X
-        #     control, so it never sent one) and the else-branch pushed
-        #     ``dot1x=0``. Saving a port to change its NAME or MTU silently
-        #     turned off 802.1X on that switch port -- including 802.1X someone
-        #     had configured outside FreeSDN, which FreeSDN cannot see and did
-        #     not warn about.
-        #   * ``macLimit`` went out whenever the field was non-null, even with
-        #     the security toggle switched off. The dialog only lets you EDIT
-        #     mac_limit while the toggle is on, but it sends the value either
-        #     way, so turning security off and saving still applied a limit.
-        #
-        # Now: nothing security-related is pushed unless the operator turned
-        # the toggle on, and 802.1X is only touched when the caller says
-        # something about it. Turning the toggle OFF pushes an explicit disable
-        # only if FreeSDN was the one that turned it on -- recorded in
-        # port_metadata, because the port table stores no security state and
-        # guessing would be how this bug started.
-        security_state = dict(port.port_metadata or {})
-        was_managed = bool(security_state.get("security_managed"))
-
-        if data.security_config.enabled:
-            dot1x_mode_map = {"auto": 1, "force_auth": 2, "force_unauth": 3, "disable": 0}
-            if data.security_config.dot1x_enabled is True:
-                config["dot1x"] = dot1x_mode_map[data.security_config.dot1x_mode]
-            elif data.security_config.dot1x_enabled is False:
-                config["dot1x"] = 0
-            if data.security_config.mac_limit is not None:
-                config["macLimit"] = data.security_config.mac_limit
-            if data.security_config.violation_action != "restrict":
-                config["violationAction"] = data.security_config.violation_action
-            security_state["security_managed"] = True
-            port.port_metadata = security_state
-        elif was_managed:
-            # We turned it on, the operator is turning it off: undo our own
-            # change rather than leaving a MAC limit nobody can see in the UI.
-            config["macLimit"] = 0
-            security_state["security_managed"] = False
-            port.port_metadata = security_state
+        native, tagged = _dialog_vlans(port, data.vlan_config)
+    if not change and native is None and tagged is None:
+        # Nothing for the controller: do not send it an empty change.
+        return _port_to_out(port)
+    ids = await _network_ids(session, device, _numbers(native, tagged))
+    # One write with all of it: the controller replaces the whole port each time (E571).
+    change |= _port_vlans(ids, native, tagged)
 
     try:
         cfg_result = await write_device_config(
@@ -1429,20 +1935,37 @@ async def update_switch_port(
             actor_id=_user.id,
             feature="switch.port.config",
             operation="update",
-            payload={"port_index": port_index, "config": config},
+            payload={"port_index": port_index, "config": change},
             perform=lambda: within(
                 adapter,
-                lambda: adapter.configure_switch_port(device.mac_address, port_index, config),
+                lambda: adapter.change_switch_port(device.mac_address, port_index, change),
             ),
         )
     except HTTPException:
         raise
     except Exception as e:
         logger.error("Failed to push port config to controller: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        mark_port_uncertain(port, e)
+        await session.commit()
+        raise controller_error(e) from e
     # CONV2-001: a non-throwing AdapterResult(success=False) must not be committed
     # as a successful port write.
+    if not cfg_result.success:
+        mark_port_uncertain(port, cfg_result)
+        await session.commit()
     raise_for_adapter_result(cfg_result)
+    port.name = change.get("name", port.name)
+    port.is_enabled = change.get("enabled", port.is_enabled)
+    port.is_poe_enabled = change.get("poe_enabled", port.is_poe_enabled)
+    _record_port(
+        port,
+        ids,
+        native,
+        tagged,
+        stp_enabled=change.get("spanning_tree"),
+        flow_control_enabled=change.get("flow_control"),
+        loopback_detect_enabled=change.get("loopback_detection"),
+    )
 
     await session.commit()
     await session.refresh(port)
@@ -1584,55 +2107,170 @@ async def cycle_port_poe(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        await _mark_uncertain(session, device, port_index, e)
+        raise controller_error(e) from e
+    if not cycle_result.success:
+        await _mark_uncertain(session, device, port_index, cycle_result)
     raise_for_adapter_result(cycle_result)  # CONV2-001
+    message = f"PoE cycled on port {port_index}"
+    if (cycle_result.data or {}).get("own_settings"):
+        message = f"{message}. {cycle_result.message}"
     return AdapterActionResponse(
         success=True,
-        message=f"PoE cycled on port {port_index}",
+        message=message,
         data={"port_index": port_index},
     )
 
 
-@router.post("/{switch_id}/apply-profile")
+@router.post("/{switch_id}/apply-profile", dependencies=[Depends(limit_page_writes)])
 async def apply_profile(
     switch_id: str,
     data: ApplyProfileIn,
     session: AsyncSession = Depends(get_session),
     _user: Any = Depends(require_permissions("network:write")),
 ) -> Any:
-    """Apply a port profile to selected ports."""
+    """Write a port profile's settings to the selected ports of the switch.
+
+    The database alone was changed before, and the page said "applied" (E377). A
+    profile this switch cannot take whole is refused before anything is sent.
+    """
     org_id = _org_id(_user)
     # Verify switch belongs to user's org + per-user site grant (404 otherwise).
-    await _get_switch(session, switch_id, org_id, _user)
-    profile_result = await session.execute(
-        select(PortProfile).where(
-            PortProfile.id == data.profile_id,
-            PortProfile.site_id.in_(_org_site_filter(org_id)),
-        )
-    )
-    profile = profile_result.scalar_one_or_none()
-    if not profile:
-        raise HTTPException(404, detail="Profile not found")
+    device = await _get_switch(session, switch_id, org_id, _user)
     # Per-user site grant: site-limited callers may not apply a sibling-site profile.
-    if profile.site_id:
-        assert_can_access_site(_user, profile.site_id, detail="Profile not found")
+    profile = await _get_profile_for_org(session, data.profile_id, org_id, _user)
 
     ports_result = await session.execute(
-        select(DevicePort).where(
+        select(DevicePort)
+        .where(
             DevicePort.device_id == switch_id,
             DevicePort.id.in_(data.port_ids),
         )
+        .order_by(DevicePort.port_number)
     )
     ports = ports_result.scalars().all()
-    for port in ports:
-        if profile.native_vlan is not None:
-            port.vlan_id = profile.native_vlan
-        if profile.poe_enabled is not None:
-            port.is_poe_enabled = profile.poe_enabled
+    if not ports:
+        raise HTTPException(404, detail="No matching ports found")
 
-    profile.ports_using = len(ports)
+    adapter = await _get_adapter_for_device(device)
+    refuse_without_port_writes(adapter, "a port profile")
+
+    imported = profile.profile_metadata or {}
+    if any(
+        imported.get(network) and vlan is None
+        for network, vlan in (
+            ("native_network_id", profile.native_vlan),
+            ("tagged_network_ids", profile.tagged_vlans),
+            ("voice_network_id", profile.voice_vlan),
+        )
+    ):
+        raise HTTPException(
+            422,
+            detail=(
+                "This profile names a network of the controller whose VLAN FreeSDN does not "
+                "know, so it cannot write all of it. Nothing was sent. Run a sync first, or "
+                "apply the profile on the controller."
+            ),
+        )
+    voice = profile.voice_vlan
+    tagged = _profile_tagged(profile)
+    vlans = _numbers(profile.native_vlan, tagged) | _numbers(voice, None)
+    ids = await _network_ids(session, device, vlans)
+    settings = _port_vlans(ids, profile.native_vlan, tagged)
+    if voice is not None:
+        # A firmware whose ports have none refuses it, with the reason (Omada 5.15).
+        settings["voice_network_id"] = ids[voice]
+    if profile.stp_enabled is not None:
+        settings["spanning_tree"] = profile.stp_enabled
+    if data.loopback_detection is not None:
+        settings["loopback_detection"] = data.loopback_detection
+    if not settings and (
+        profile.poe_enabled is None or not any(is_poe_port(port) for port in ports)
+    ):
+        raise HTTPException(422, detail="This profile has no setting to write to these ports")
+
+    # A stored "off" is often nobody's choice: the profile dialog starts with both off and
+    # always stores them. Every port that would get it is named, one recorded as off too:
+    # the record is as old as the last sync. A profile that says nothing (null) is no "off".
+    off = [
+        f"{what} off on port {', '.join(numbers)}"
+        for what, value, numbers in (
+            ("PoE", profile.poe_enabled, [str(p.port_number) for p in ports if is_poe_port(p)]),
+            ("spanning tree", profile.stp_enabled, [str(p.port_number) for p in ports]),
+        )
+        if value is False and numbers
+    ]
+    if off and not data.confirm_switch_off:
+        raise HTTPException(
+            409,
+            detail=(
+                f"This profile switches {' and '.join(off)}. Nothing was sent. Change the "
+                "profile, or confirm that these are to be switched off (confirm_switch_off)."
+            ),
+        )
+
+    changes: dict[int, dict[str, Any]] = {}
+    for port in ports:
+        change = dict(settings)
+        # A port without PoE has no PoE setting to write.
+        if profile.poe_enabled is not None and is_poe_port(port):
+            change["poe_enabled"] = profile.poe_enabled
+        if change:  # none: a profile of PoE alone
+            changes[port.port_number] = change
+    try:
+        async with adapter:
+            results = await write_switch_ports(
+                session,
+                device,
+                adapter,
+                changes,
+                actor_id=_user.id,
+                feature="switch.port.profile",
+                described={"profile_id": str(profile.id)},
+                records={port.port_number: port for port in ports},
+            )
+    except Exception as e:
+        logger.error("Port profile write failed: %s", e, exc_info=True)
+        await session.commit()
+        if isinstance(e, (AdapterError, HTTPException)):
+            raise
+        raise HTTPException(502, detail="Controller error") from e
+    done: list[int] = []
+    for port in ports:
+        if port.port_number in results and results[port.port_number].success:
+            port.is_poe_enabled = changes[port.port_number].get("poe_enabled", port.is_poe_enabled)
+            _record_port(
+                port,
+                ids,
+                profile.native_vlan,
+                tagged,
+                stp_enabled=profile.stp_enabled,
+                loopback_detect_enabled=data.loopback_detection,
+                voice_vlan_enabled=None if voice is None else True,
+                voice_vlan_id=None if voice is None else ids[voice],
+            )
+            done.append(port.port_number)
+    # What did reach the switch is kept, and the answer says how far it got.
     await session.commit()
-    return {"success": True, "ports_updated": len(ports)}
+    if failed := [result for result in results.values() if not result.success]:
+        # One that may have been made after all says so for the whole answer.
+        failed.sort(key=lambda result: result.error_code not in UNSETTLED_RESULT_CODES)
+        try:
+            raise_for_adapter_result(failed[0])
+        except (AdapterError, HTTPException) as e:
+            if not done:
+                raise
+            raise HTTPException(
+                502,
+                detail=reply_text(
+                    f"The profile was written to port {', '.join(map(str, done))}, "
+                    f"and {why_ports_failed(results)}"
+                ),
+            ) from e
+
+    profile.ports_using = len(done)
+    await session.commit()
+    return {"success": True, "ports_updated": len(done)}
 
 
 # ---------- LAGs ----------
@@ -1889,7 +2527,7 @@ async def get_switch_vlans(
     return vlans_out
 
 
-@router.put("/{switch_id}/vlans/port-assignments")
+@router.put("/{switch_id}/vlans/port-assignments", dependencies=[Depends(limit_page_writes)])
 async def bulk_vlan_port_assignment(
     switch_id: str,
     data: BulkVlanAssignmentIn,
@@ -1898,55 +2536,63 @@ async def bulk_vlan_port_assignment(
 ) -> Any:
     """Bulk assign VLAN memberships to ports.
 
-    Each assignment specifies a port_index, optional native_vlan (untagged),
-    and a list of tagged_vlans. The adapter applies these via per-port config updates.
+    Each assignment specifies a port_index and what changes on it: native_vlan (untagged),
+    tagged_vlans, or both, named in changed_fields. tagged_vlans is the port's whole new
+    list, or "all"; an empty one takes every tagged VLAN off the port.
+    ``success`` is false when any port failed; ``results`` says which and why.
     """
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
+    refuse_without_port_writes(adapter, "the VLANs of a port")
+    if any(a.changed_fields is None for a in data.assignments):
+        raise HTTPException(409, detail=_OLD_PAGE)
 
+    ports = await _ports_by_number(session, device)
     results: list[dict[str, Any]] = []
+    wanted: list[tuple[int, int | None, _Tagged | None]] = []
+    for a in data.assignments:
+        try:
+            wanted.append((a.port_index, *_matrix_change(ports.get(a.port_index), a)))
+        except HTTPException as e:
+            error = reply_text(str(e.detail))
+            results.append({"port": a.port_index, "success": False, "error": error})
+    if not wanted:
+        raise HTTPException(409, detail="; ".join(row["error"] for row in results))
+    ids = await _network_ids(
+        session,
+        device,
+        {vlan for _port, native, tagged in wanted for vlan in _numbers(native, tagged)},
+    )
+
     try:
         async with adapter:
-            for assignment in data.assignments:
-                port_config: dict[str, Any] = {}
-                if assignment.native_vlan is not None:
-                    port_config["nativeNetworkId"] = assignment.native_vlan
-                if assignment.tagged_vlans:
-                    port_config["taggedNetworkIds"] = assignment.tagged_vlans
-                try:
-                    result = await write_device_config(
-                        session,
-                        device,
-                        actor_id=_user.id,
-                        feature="switch.port.vlan.bulk",
-                        operation="update",
-                        payload={"port_index": assignment.port_index, "config": port_config},
-                        perform=lambda adapter=adapter, mac=device.mac_address, port_index=assignment.port_index, cfg=port_config: (
-                            adapter.update_switch_port_overrides(mac, port_index, cfg)
-                        ),
-                    )
-                    results.append(
-                        {
-                            "port": assignment.port_index,
-                            "success": result.success,
-                            **({"error": result.message} if not result.success else {}),
-                        }
-                    )
-                except Exception as e:
-                    results.append(
-                        {
-                            "port": assignment.port_index,
-                            "success": False,
-                            "error": reply_text(str(e)),
-                        }
-                    )
+            changes: dict[int, dict[str, Any]] = {}
+            for number, native, tagged in wanted:
+                changes.setdefault(number, {}).update(_port_vlans(ids, native, tagged))
+            done = await _write_ports(
+                session,
+                device,
+                adapter,
+                changes,
+                actor_id=_user.id,
+                feature="switch.port.vlan.bulk",
+                records=ports,
+            )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Bulk VLAN assignment error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
+    for number, native, tagged in wanted:
+        if done[number].success:
+            _record_port(ports[number], ids, native, tagged)
+        results.append(_port_row(number, done[number]))
+    await session.commit()
+    _refuse_when_nothing_written([*done.values()])
     succeeded = sum(1 for r in results if r["success"])
     return {
-        "success": succeeded > 0,
+        "success": succeeded == len(data.assignments),
         "total_ports": len(data.assignments),
         "succeeded": succeeded,
         "failed": len(data.assignments) - succeeded,
@@ -1972,7 +2618,7 @@ async def get_stp_config(
     except Exception as e:
         logger.error("STP config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return data
+    return adapter_read_data(data)
 
 
 @router.put("/{switch_id}/stp")
@@ -2001,7 +2647,7 @@ async def update_stp_config(
     except Exception as e:
         logger.error("STP config update error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 # ---------- ACL Rules ----------
@@ -2022,7 +2668,7 @@ async def get_acl_rules(
     except Exception as e:
         logger.error("ACL rules fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return rules
+    return adapter_read_data(rules)
 
 
 @router.post("/{switch_id}/acl")
@@ -2053,7 +2699,7 @@ async def create_acl_rule(
     except Exception as e:
         logger.error("ACL rule create error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message, "data": result.data}
+    return {"success": result.success, "message": reply_text(result.message), "data": result.data}
 
 
 @router.put("/{switch_id}/acl/{rule_id}")
@@ -2085,7 +2731,7 @@ async def update_acl_rule(
     except Exception as e:
         logger.error("ACL rule update error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 @router.delete("/{switch_id}/acl/{rule_id}")
@@ -2115,7 +2761,7 @@ async def delete_acl_rule(
     except Exception as e:
         logger.error("ACL rule delete error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 # ---------- IGMP Snooping ----------
@@ -2136,7 +2782,7 @@ async def get_igmp_config(
     except Exception as e:
         logger.error("IGMP config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return data
+    return adapter_read_data(data)
 
 
 @router.put("/{switch_id}/igmp")
@@ -2167,7 +2813,7 @@ async def update_igmp_config(
     except Exception as e:
         logger.error("IGMP config update error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 # ---------- Port Isolation ----------
@@ -2184,6 +2830,7 @@ async def set_port_isolation(
     """Enable/disable port isolation on a switch port."""
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
+    refuse_without_port_writes(adapter, "port isolation", "set_switch_port_isolation")
     try:
         result = await write_device_config(
             session,
@@ -2203,7 +2850,11 @@ async def set_port_isolation(
         raise
     except Exception as e:
         logger.error("Port isolation error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        await _mark_uncertain(session, device, port_index, e)
+        raise controller_error(e) from e
+    if not result.success:
+        await _mark_uncertain(session, device, port_index, result)
+    raise_for_adapter_result(result)
     return {"success": result.success, "enabled": data.enabled}
 
 
@@ -2225,7 +2876,7 @@ async def get_mirror_config(
     except Exception as e:
         logger.error("Mirror config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return data
+    return adapter_read_data(data)
 
 
 @router.put("/{switch_id}/mirror")
@@ -2256,7 +2907,7 @@ async def update_mirror_config(
     except Exception as e:
         logger.error("Mirror config update error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 # ---------- Static Routes ----------
@@ -2277,7 +2928,7 @@ async def get_static_routes(
     except Exception as e:
         logger.error("Static routes fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return routes
+    return adapter_read_data(routes)
 
 
 # ---------- DHCP ----------
@@ -2298,7 +2949,7 @@ async def get_dhcp_config(
     except Exception as e:
         logger.error("DHCP config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return data
+    return adapter_read_data(data)
 
 
 @router.get("/{switch_id}/dhcp/snooping")
@@ -2318,7 +2969,7 @@ async def get_dhcp_snooping_config(
     except Exception as e:
         logger.error("DHCP snooping config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return data
+    return adapter_read_data(data)
 
 
 @router.put("/{switch_id}/dhcp/snooping")
@@ -2347,7 +2998,7 @@ async def update_dhcp_snooping_config(
     except Exception as e:
         logger.error("DHCP snooping update error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 # ---------- QoS ----------
@@ -2370,7 +3021,7 @@ async def get_qos_config(
     except Exception as e:
         logger.error("QoS config fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return data
+    return adapter_read_data(data)
 
 
 @router.put("/{switch_id}/qos")
@@ -2399,7 +3050,7 @@ async def update_qos_config(
     except Exception as e:
         logger.error("QoS config update error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 # ---------- MAC Address Table ----------
@@ -2420,8 +3071,9 @@ async def get_mac_table(
     except Exception as e:
         logger.error("MAC table fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    logger.info("MAC table for %s returned %d entries", device.name, len(entries) if entries else 0)
-    return entries or []
+    entries = adapter_read_data(entries) or []
+    logger.info("MAC table for %s returned %d entries", device.name, len(entries))
+    return entries
 
 
 # ---------- LLDP Neighbors ----------
@@ -2474,6 +3126,7 @@ async def set_port_lldp(
     """Enable/disable LLDP-MED on a switch port."""
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
+    refuse_without_port_writes(adapter, "LLDP-MED", "set_switch_port_lldp")
     try:
         result = await write_device_config(
             session,
@@ -2491,24 +3144,36 @@ async def set_port_lldp(
         raise
     except Exception as e:
         logger.error("Port LLDP toggle error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        await _mark_uncertain(session, device, port_index, e)
+        raise controller_error(e) from e
+    if not result.success:
+        await _mark_uncertain(session, device, port_index, result)
+    raise_for_adapter_result(result)
     return {"success": result.success, "enabled": data.enabled}
 
 
 # ---------- Port Flow Control ----------
 
 
+class FlowControlIn(ToggleIn):
+    #: Without it, switching flow control off is refused (409).
+    confirm_switch_off: bool = False
+
+
 @router.post("/{switch_id}/ports/{port_index}/flow-control")
 async def set_port_flow_control(
     switch_id: str,
     port_index: int,
-    data: ToggleIn,
+    data: FlowControlIn,
     session: AsyncSession = Depends(get_session),
     _user: Any = Depends(require_permissions("network:write")),
 ) -> Any:
     """Enable/disable 802.3x flow control on a switch port."""
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
+    refuse_without_port_writes(adapter, "flow control", "set_switch_port_flow_control")
+    if not data.enabled and not data.confirm_switch_off:
+        _refuse_unconfirmed_off("flow control")
     try:
         result = await write_device_config(
             session,
@@ -2528,7 +3193,11 @@ async def set_port_flow_control(
         raise
     except Exception as e:
         logger.error("Port flow control error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        await _mark_uncertain(session, device, port_index, e)
+        raise controller_error(e) from e
+    if not result.success:
+        await _mark_uncertain(session, device, port_index, result)
+    raise_for_adapter_result(result)
     return {"success": result.success, "enabled": data.enabled}
 
 
@@ -2551,6 +3220,7 @@ async def set_port_speed_duplex(
     """Set link speed/duplex on a switch port."""
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
+    refuse_without_port_writes(adapter, "a port's speed", "set_switch_port_speed_duplex")
     try:
         result = await write_device_config(
             session,
@@ -2570,7 +3240,11 @@ async def set_port_speed_duplex(
         raise
     except Exception as e:
         logger.error("Port speed/duplex error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        await _mark_uncertain(session, device, port_index, e)
+        raise controller_error(e) from e
+    if not result.success:
+        await _mark_uncertain(session, device, port_index, result)
+    raise_for_adapter_result(result)
     return {"success": result.success, "speed": data.speed, "duplex": data.duplex}
 
 
@@ -2588,6 +3262,7 @@ async def set_port_loopback_detect(
     """Enable/disable loopback detection on a switch port."""
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
+    refuse_without_port_writes(adapter, "loopback detection", "set_switch_port_loopback_detect")
     try:
         result = await write_device_config(
             session,
@@ -2607,7 +3282,11 @@ async def set_port_loopback_detect(
         raise
     except Exception as e:
         logger.error("Port loopback detect error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        await _mark_uncertain(session, device, port_index, e)
+        raise controller_error(e) from e
+    if not result.success:
+        await _mark_uncertain(session, device, port_index, result)
+    raise_for_adapter_result(result)
     return {"success": result.success, "enabled": data.enabled}
 
 
@@ -2632,6 +3311,7 @@ async def get_device_events(
     except Exception as e:
         logger.error("Events fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
+    all_events = adapter_read_data(all_events) or []
     # Filter events to this device by MAC
     mac = device.mac_address
     device_events = [
@@ -2662,6 +3342,7 @@ async def get_device_alerts(
     except Exception as e:
         logger.error("Alerts fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
+    alerts = adapter_read_data(alerts) or []
     mac = device.mac_address
     device_alerts = [
         a
@@ -2695,7 +3376,7 @@ async def get_switch_clients(
     try:
         adapter = await _get_adapter_for_device(device)
         async with adapter:
-            switch_clients = await adapter.get_switch_clients(raw_mac)
+            switch_clients = adapter_read_data(await adapter.get_switch_clients(raw_mac))
             if switch_clients:
                 return switch_clients
     except Exception as e:
@@ -2731,12 +3412,17 @@ async def get_switch_clients(
 # =====================================================================
 
 
+#: The answer to a request that carries no setting: nothing goes to the switch.
+_NOTHING_SENT = "No setting was given, so nothing was sent to the switch"
+
+
 class BandwidthControlIn(BaseModel):
     """Per-port bandwidth/rate limiting."""
 
     bandwidth_ctrl_type: int = Field(0, description="0=off, 1=rate_limit")
     ingress_rate: int | None = Field(None, description="Ingress rate limit in kbps")
     egress_rate: int | None = Field(None, description="Egress rate limit in kbps")
+    confirm_switch_off: bool = Field(False, description="Needed with type 0, else 409")
 
 
 @router.post("/{switch_id}/ports/{port_index}/bandwidth")
@@ -2750,15 +3436,21 @@ async def set_port_bandwidth(
     """Set bandwidth control (rate limiting) on a switch port."""
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
-    config: dict[str, Any] = {
-        "bandWidthCtrlType": data.bandwidth_ctrl_type,
-    }
+    refuse_without_port_writes(adapter, "a rate limit", "set_switch_port_bandwidth")
+    # The type's default is "off": sent only when the caller gave it (E376).
+    config: dict[str, Any] = {}
+    if "bandwidth_ctrl_type" in data.model_fields_set:
+        config["bandWidthCtrlType"] = data.bandwidth_ctrl_type
     if data.ingress_rate is not None or data.egress_rate is not None:
         config["bandCtrl"] = {}
         if data.ingress_rate is not None:
             config["bandCtrl"]["ingressRate"] = data.ingress_rate
         if data.egress_rate is not None:
             config["bandCtrl"]["egressRate"] = data.egress_rate
+    if not config:
+        return {"success": True, "message": _NOTHING_SENT}
+    if config.get("bandWidthCtrlType") == 0 and not data.confirm_switch_off:
+        _refuse_unconfirmed_off("the rate limit")
     try:
         result = await write_device_config(
             session,
@@ -2776,8 +3468,12 @@ async def set_port_bandwidth(
         raise
     except Exception as e:
         logger.error("Bandwidth control error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+        await _mark_uncertain(session, device, port_index, e)
+        raise controller_error(e) from e
+    if not result.success:
+        await _mark_uncertain(session, device, port_index, result)
+    raise_for_adapter_result(result)
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 class StormControlIn(BaseModel):
@@ -2791,6 +3487,7 @@ class StormControlIn(BaseModel):
     unknown_unicast_rate: int | None = Field(
         None, description="Unknown unicast rate threshold (pps)"
     )
+    confirm_switch_off: bool = Field(False, description="Needed with all three off, else 409")
 
 
 @router.post("/{switch_id}/ports/{port_index}/storm-control")
@@ -2804,17 +3501,26 @@ async def set_port_storm_control(
     """Set storm control thresholds on a switch port."""
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
-    config: dict[str, Any] = {
-        "broadcastEnable": data.broadcast_enabled,
-        "multicastEnable": data.multicast_enabled,
-        "unknownUnicastEnable": data.unknown_unicast_enabled,
-    }
+    refuse_without_port_writes(adapter, "storm control", "set_switch_port_storm_control")
+    # The switches default to "off": sent only when the caller gave them (E376).
+    config: dict[str, Any] = {}
+    if "broadcast_enabled" in data.model_fields_set:
+        config["broadcastEnable"] = data.broadcast_enabled
+    if "multicast_enabled" in data.model_fields_set:
+        config["multicastEnable"] = data.multicast_enabled
+    if "unknown_unicast_enabled" in data.model_fields_set:
+        config["unknownUnicastEnable"] = data.unknown_unicast_enabled
     if data.broadcast_rate is not None:
         config["broadcastRate"] = data.broadcast_rate
     if data.multicast_rate is not None:
         config["multicastRate"] = data.multicast_rate
     if data.unknown_unicast_rate is not None:
         config["unknownUnicastRate"] = data.unknown_unicast_rate
+    if not config:
+        return {"success": True, "message": _NOTHING_SENT}
+    switches = ("broadcastEnable", "multicastEnable", "unknownUnicastEnable")
+    if not any(config.get(key, True) for key in switches) and not data.confirm_switch_off:
+        _refuse_unconfirmed_off("storm control")
     try:
         result = await write_device_config(
             session,
@@ -2834,8 +3540,12 @@ async def set_port_storm_control(
         raise
     except Exception as e:
         logger.error("Storm control error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+        await _mark_uncertain(session, device, port_index, e)
+        raise controller_error(e) from e
+    if not result.success:
+        await _mark_uncertain(session, device, port_index, result)
+    raise_for_adapter_result(result)
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 # ---------- PoE Schedules (via adapter) ----------
@@ -2856,7 +3566,7 @@ async def get_switch_poe_schedules(
     except Exception as e:
         logger.error("PoE schedules fetch error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return schedules
+    return adapter_read_data(schedules)
 
 
 @router.post("/{switch_id}/poe-schedules")
@@ -2885,7 +3595,7 @@ async def create_switch_poe_schedule(
     except Exception as e:
         logger.error("PoE schedule create error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message, "data": result.data}
+    return {"success": result.success, "message": reply_text(result.message), "data": result.data}
 
 
 @router.put("/{switch_id}/poe-schedules/{schedule_id}")
@@ -2916,7 +3626,7 @@ async def update_switch_poe_schedule(
     except Exception as e:
         logger.error("PoE schedule update error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 @router.delete("/{switch_id}/poe-schedules/{schedule_id}")
@@ -2944,7 +3654,7 @@ async def delete_switch_poe_schedule(
     except Exception as e:
         logger.error("PoE schedule delete error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
-    return {"success": result.success, "message": result.message}
+    return {"success": result.success, "message": reply_text(result.message)}
 
 
 # =====================================================================
@@ -2974,7 +3684,7 @@ async def run_cable_test(
         raise HTTPException(502, detail="Controller error")
     return {
         "success": result.success,
-        "message": result.message,
+        "message": reply_text(result.message),
         "data": result.data,
     }
 
@@ -3038,7 +3748,7 @@ async def run_ping_test(
         raise HTTPException(502, detail="Controller error")
     return {
         "success": result.success,
-        "message": result.message,
+        "message": reply_text(result.message),
         "data": result.data,
     }
 
@@ -3071,7 +3781,7 @@ async def run_traceroute_test(
         raise HTTPException(502, detail="Controller error")
     return {
         "success": result.success,
-        "message": result.message,
+        "message": reply_text(result.message),
         "data": result.data,
     }
 
@@ -3110,7 +3820,7 @@ class OUIVlanApplyIn(BaseModel):
     dry_run: bool = Field(False, description="Preview changes without applying")
 
 
-@router.post("/{switch_id}/oui-vlan/apply")
+@router.post("/{switch_id}/oui-vlan/apply", dependencies=[Depends(limit_page_writes)])
 async def apply_oui_vlan_assignment(
     switch_id: str,
     data: OUIVlanApplyIn,
@@ -3124,6 +3834,8 @@ async def apply_oui_vlan_assignment(
     """
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
+    if not data.dry_run:
+        refuse_without_port_writes(adapter, "the VLAN of a port")
 
     # Normalize OUI prefixes
     normalized_mappings: list[dict[str, Any]] = []
@@ -3134,10 +3846,12 @@ async def apply_oui_vlan_assignment(
     try:
         async with adapter:
             # Get connected clients
-            all_clients = await adapter.get_clients()
-            mac = device.mac_address
+            all_clients = adapter_read_data(await adapter.get_clients()) or []
+            mac = _mac_key(device.mac_address)
             switch_clients = [
-                c for c in all_clients if (isinstance(c, dict) and c.get("switch_mac") == mac)
+                c
+                for c in all_clients
+                if mac and isinstance(c, dict) and _mac_key(c.get("switch_mac")) == mac
             ]
 
             # Match clients to OUI mappings
@@ -3166,43 +3880,66 @@ async def apply_oui_vlan_assignment(
                             )
                         break
 
+            # One write for a port, however many clients behind it match. Two that belong in
+            # different VLANs: neither is right for the other, and the last one won.
+            wanted: dict[int, int] = {c["port"]: c["vlan_id"] for c in changes}
+            refused: list[AdapterResult] = []
+            results: list[dict[str, Any]] = []
+            for number in list(wanted):
+                there = [c for c in changes if c["port"] == number]
+                if len({c["vlan_id"] for c in there}) == 1:
+                    continue
+                names = ", ".join(
+                    f"{c['name'] or c['mac']} ({c['mac']}, VLAN {c['vlan_id']})" for c in there
+                )
+                error = reply_text(
+                    f"The clients on port {number} belong in different VLANs: {names}. "
+                    "Nothing was sent for it."
+                )
+                refused.append(AdapterResult.fail(error, error_code="CONFLICT"))
+                results.append({"port": number, "success": False, "error": error})
+                del wanted[number]
+
             if data.dry_run:
-                return {"success": True, "dry_run": True, "changes": changes}
+                return {
+                    "success": True,
+                    "dry_run": True,
+                    "changes": [c for c in changes if c["port"] in wanted],
+                    "results": results,
+                }
 
             # Apply VLAN changes via adapter method (no direct _client access)
-            applied = 0
-            for change in changes:
-                try:
-                    result = await write_device_config(
-                        session,
-                        device,
-                        actor_id=_user.id,
-                        feature="switch.port.vlan.mapping",
-                        operation="update",
-                        payload={"port_index": change["port"], "vlan_id": change["vlan_id"]},
-                        perform=lambda adapter=adapter, mac=device.mac_address, port_index=change["port"], cfg={"nativeNetworkId": str(change["vlan_id"])}: (
-                            adapter.update_switch_port_overrides(mac, port_index, cfg)
-                        ),
-                    )
-                    if result.success:
-                        applied += 1
-                    else:
-                        logger.warning(
-                            "Failed to set VLAN %d on port %d: %s",
-                            change["vlan_id"],
-                            change["port"],
-                            result.message,
-                        )
-                except Exception:
-                    logger.warning(
-                        "Failed to set VLAN %d on port %d", change["vlan_id"], change["port"]
-                    )
+            ids = await _network_ids(session, device, set(wanted.values()))
+            ports = await _ports_by_number(session, device)
+            done = await _write_ports(
+                session,
+                device,
+                adapter,
+                {number: _port_vlans(ids, vlan, None) for number, vlan in wanted.items()},
+                actor_id=_user.id,
+                feature="switch.port.vlan.mapping",
+                records=ports,
+            )
+            for number, vlan in wanted.items():
+                if done[number].success and (port := ports.get(number)):
+                    _record_port(port, ids, vlan)
+                results.append(_port_row(number, done[number]))
+            await session.commit()
 
+    except (AdapterError, HTTPException):
+        raise
     except Exception as e:
         logger.error("OUI VLAN assignment error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
-    return {"success": True, "changes": changes, "applied": applied}
+    _refuse_when_nothing_written([*refused, *done.values()])
+    applied = {r["port"] for r in results if r["success"]}
+    return {
+        "success": len(applied) == len(results),
+        "changes": [c for c in changes if c["port"] in applied],
+        "applied": len(applied),
+        "results": results,
+    }
 
 
 # =====================================================================
@@ -3222,15 +3959,14 @@ async def get_running_config(
     try:
         async with adapter:
             result = await adapter.get_running_config(device.mac_address)
-        if not getattr(result, "success", True):
-            raise HTTPException(502, detail=getattr(result, "message", "Adapter error"))
+        result = adapter_read_data(result)
         # FSDN-M1: redact secret-bearing sections (dot1x/RADIUS, hotspot/captive-
         # portal, raw detail) before returning to a network:read caller — matching
         # the gateway get_controller_config _scrub path.
         from app.core.redaction import redact_secrets
 
-        return redact_secrets(getattr(result, "value", result) or {})
-    except HTTPException:
+        return redact_secrets(result or {})
+    except (AdapterError, HTTPException):
         raise
     except Exception as e:
         logger.error("get_running_config error for %s: %s", switch_id, e, exc_info=True)
@@ -3254,10 +3990,8 @@ async def get_port_profiles(
     try:
         async with adapter:
             result = await adapter.get_port_profiles()
-        if not getattr(result, "success", True):
-            raise HTTPException(502, detail=getattr(result, "message", "Adapter error"))
-        return getattr(result, "value", result) or []
-    except HTTPException:
+        return adapter_read_data(result) or []
+    except (AdapterError, HTTPException):
         raise
     except Exception as e:
         logger.error("get_port_profiles error: %s", e, exc_info=True)
@@ -3286,7 +4020,7 @@ async def create_port_profile(
             perform=lambda: within(adapter, lambda: adapter.create_port_profile(config)),
         )
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=getattr(result, "message", "Adapter error"))
+            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
         return getattr(result, "value", result) or {"success": True}
     except HTTPException:
         raise
@@ -3320,7 +4054,7 @@ async def update_port_profile(
             ),
         )
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=getattr(result, "message", "Adapter error"))
+            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
         return getattr(result, "value", result) or {"success": True}
     except HTTPException:
         raise
@@ -3350,7 +4084,7 @@ async def delete_port_profile(
             perform=lambda: within(adapter, lambda: adapter.delete_port_profile(profile_id)),
         )
         if not getattr(result, "success", True):
-            raise HTTPException(502, detail=getattr(result, "message", "Adapter error"))
+            raise HTTPException(502, detail=reply_text(getattr(result, "message", "Adapter error")))
         return {"success": True}
     except HTTPException:
         raise
@@ -3386,7 +4120,37 @@ class CLIProfileIn(BaseModel):
         return list(dict.fromkeys(v))
 
 
-@router.post("/{switch_id}/cli-profile/apply")
+#: The settings a CLI profile can hold, as its page names them, and the names of
+#: ``change_switch_port``. All are on or off.
+_CLI_SETTINGS = {
+    "spanningTreeEnable": "spanning_tree",
+    "lldpMedEnable": "lldp_med",
+    "portIsolationEnable": "port_isolation",
+    "loopbackDetectEnable": "loopback_detection",
+    "flowControlEnable": "flow_control",
+}
+
+
+def _cli_change(config: dict[str, Any]) -> dict[str, bool]:
+    """A CLI profile as ``change_switch_port`` takes it; 422 for what it cannot hold.
+
+    The controller drops a name it does not know and answers "Success" (E571).
+    """
+    wrong = [
+        key for key, on in config.items() if key not in _CLI_SETTINGS or not isinstance(on, bool)
+    ]
+    if wrong or not config:
+        raise HTTPException(
+            422,
+            detail=(
+                f"A profile can set {', '.join(_CLI_SETTINGS)}, each to true or false. Nothing "
+                f"was sent. Not usable: {', '.join(wrong) or 'an empty profile'}."
+            ),
+        )
+    return {_CLI_SETTINGS[key]: on for key, on in config.items()}
+
+
+@router.post("/{switch_id}/cli-profile/apply", dependencies=[Depends(limit_page_writes)])
 async def apply_cli_profile(
     switch_id: str,
     data: CLIProfileIn,
@@ -3395,51 +4159,41 @@ async def apply_cli_profile(
 ) -> Any:
     """Apply a batch CLI configuration profile to multiple switch ports.
 
-    Applies the given configuration dict to all specified ports using
-    the adapter's port profile override mechanism.
+    ``success`` is false when any port failed; ``results`` says which and why.
     """
     # bound the free-form CLI config payload (key-count + nesting depth)
     # before relaying it to the switch — parity with the other passthrough sinks
     # (raises 422 if oversized). Operator-gated + staged downstream, so this is a
     # self-DoS-bound parity fix, not an injection gate.
     _validate_passthrough_config(data.config)
+    change = _cli_change(data.config)
     device = await _get_switch(session, switch_id, _org_id(_user), _user)
     adapter = await _get_adapter_for_device(device)
+    refuse_without_port_writes(adapter, "the settings of a port")
 
-    results: list[dict[str, Any]] = []
     try:
         async with adapter:
-            for port_idx in data.port_indices:
-                try:
-                    result = await write_device_config(
-                        session,
-                        device,
-                        actor_id=_user.id,
-                        feature="switch.port.profile.cli",
-                        operation="update",
-                        payload={"port_index": port_idx, "config": data.config},
-                        perform=lambda adapter=adapter, mac=device.mac_address, port_index=port_idx, cfg=data.config: (
-                            adapter.update_switch_port_overrides(mac, port_index, cfg)
-                        ),
-                    )
-                    results.append(
-                        {
-                            "port": port_idx,
-                            "success": result.success,
-                            **({"error": result.message} if not result.success else {}),
-                        }
-                    )
-                except Exception as e:
-                    results.append(
-                        {"port": port_idx, "success": False, "error": reply_text(str(e))}
-                    )
+            done = await _write_ports(
+                session,
+                device,
+                adapter,
+                dict.fromkeys(data.port_indices, change),
+                actor_id=_user.id,
+                feature="switch.port.profile.cli",
+                records=await _ports_by_number(session, device),
+            )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("CLI profile apply error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
+    await session.commit()
+    results = [_port_row(number, result) for number, result in done.items()]
+    _refuse_when_nothing_written([*done.values()])
     succeeded = sum(1 for r in results if r["success"])
     return {
-        "success": succeeded > 0,
+        "success": succeeded == len(data.port_indices),
         "profile_name": data.name,
         "total_ports": len(data.port_indices),
         "succeeded": succeeded,

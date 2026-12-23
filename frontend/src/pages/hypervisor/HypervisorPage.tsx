@@ -67,9 +67,10 @@ import {
 import { PendingChangesBadge } from '@/components/gateways/PendingChangesBadge';
 import { FirewallPanel } from './components/FirewallPanel';
 import { PendingChangesDrawer } from '@/components/gateways/PendingChangesDrawer';
+import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageTabs } from '@/components/layout';
 import { MetricBar } from '@/components/ui/metric-bar';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, FailedRead } from '@/components/ui/empty-state';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -114,12 +115,13 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useToast } from '@/hooks/use-toast';
 import { useSiteStore } from '@/stores/siteStore';
 import { useUIStore } from '@/stores';
-import { controllersApi, hypervisorApi } from '@/lib/api';
+import { hypervisorApi } from '@/lib/api';
 // Tab components are lazy-loaded so the 182KB Hypervisor monolith
 // doesn't pull all 14 tabs into the initial bundle. Each tab fetches
 // its own chunk when ``activeTab`` switches to it; un-clicked tabs
@@ -179,9 +181,9 @@ import { BulkActionBar } from './components/dialogs/BulkActionBar';
 import { TaskStopDialog } from './components/dialogs/TaskStopDialog';
 import { BackupJobDialog } from './components/dialogs/BackupJobDialog';
 import { StorageOperationDialog } from './components/dialogs/StorageOperationDialog';
-import { UploadDialog } from './components/dialogs/UploadDialog';
+import { UploadDialog, type UploadTarget } from './components/dialogs/UploadDialog';
 import { AddHypervisorDialog } from './components/dialogs/AddHypervisorDialog';
-import { formatBytes, formatUptime, formatTimestamp, guestIdOk, guestNameOk, pveSubscriptionLevel, snapshotNameOk } from './components/helpers';
+import { diskHealth, formatBytes, formatUptime, formatTimestamp, guestIdOk, guestKind, guestNameOk, pveSubscriptionLevel, resizableDisks, smartVerdict, snapshotNameOk } from './components/helpers';
 import { statusBadge } from './components/StatusBadge';
 import { vmKey, listedBulkTargets } from './components/types';
 import type { BulkTarget } from './components/types';
@@ -198,15 +200,20 @@ import type {
   HypervisorResourcePool,
   FleetDashboard,
 } from '@/lib/api';
-import { formatDecimal, formatPercent } from '@/lib/number';
+import { formatDecimal, formatMeasure, formatPercent } from '@/lib/number';
 import { pressable, PRESSABLE_ROW_FOCUS, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { cn, isBlank } from '@/lib/utils';
 import { useRememberedState } from '@/hooks/useRememberedState';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { everyController } from '@/lib/api/everyRow';
+import { useMayOperate } from './useMayOperate';
 // ============================================================================
 // EXTRACTED TAB COMPONENTS
 // ============================================================================
+
+const HEALTH_VARIANT = { passed: 'default', failed: 'destructive', unknown: 'secondary' } as const;
+const SMART_VARIANT = { passed: 'default', failingNow: 'destructive', failedPast: 'secondary', unknown: 'secondary' } as const;
 
 interface NodesTabProps {
   nodesLoading: boolean;
@@ -251,6 +258,7 @@ const NodesTab = ({
   controllerId,
 }: NodesTabProps) => {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   const [expandedDisk, setExpandedDisk] = useState<string | null>(null);
   const nodeQueryClient = useQueryClient();
   const retryNodeRead = (tab: 'services' | 'disks' | 'network' | 'vms' | 'containers' | 'sensors') => {
@@ -334,13 +342,13 @@ const NodesTab = ({
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem
                         onClick={() => nodeRebootMutation.mutate(node.node)}
-                        disabled={node.status !== 'online'}
+                        disabled={!mayOperate || node.status !== 'online'}
                       >
                         <RotateCcw className="mr-2 h-3.5 w-3.5 text-info" /> {t('HypervisorPage.nodes.reboot')}
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         onClick={() => nodeShutdownMutation.mutate(node.node)}
-                        disabled={node.status !== 'online'}
+                        disabled={!mayOperate || node.status !== 'online'}
                         className="text-destructive"
                       >
                         <PowerOff className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.nodes.shutdown')}
@@ -514,7 +522,7 @@ const NodesTab = ({
                                       {g.name || '-'}
                                     </TableCell>
                                     <TableCell>
-                                      <Badge variant="outline" className="text-[10px]">{g.vm_type === 'lxc' ? 'CT' : 'VM'}</Badge>
+                                      <Badge variant="outline" className="text-[10px]">{guestKind(g.vm_type)}</Badge>
                                     </TableCell>
                                     <TableCell>{statusBadge(g.status)}</TableCell>
                                     <TableCell className="text-xs">{g.cpu_cores} vCPU</TableCell>
@@ -601,8 +609,8 @@ const NodesTab = ({
                                   <TableCell className="text-xs text-muted-foreground">{disk.model || '-'}</TableCell>
                                   <TableCell className="font-mono text-xs text-muted-foreground">{disk.serial || '-'}</TableCell>
                                   <TableCell>
-                                    <Badge variant={disk.health === 'PASSED' ? 'default' : disk.health === 'UNKNOWN' ? 'secondary' : 'destructive'} className="text-xs">
-                                      {disk.health || t('common:Value.notAvailable')}
+                                    <Badge variant={HEALTH_VARIANT[diskHealth(disk.health)]} className="text-xs" title={disk.health || undefined}>
+                                      {t(`HypervisorPage.nodeDetail.diskHealth.${diskHealth(disk.health)}`)}
                                     </Badge>
                                   </TableCell>
                                 </TableRow>
@@ -636,9 +644,7 @@ const NodesTab = ({
                                                 const worst = attr.worst ?? '-';
                                                 const thresh = attr.threshold ?? '-';
                                                 const raw = attr.raw ?? attr.raw_value ?? '-';
-                                                const status = typeof thresh === 'number' && typeof val === 'number'
-                                                  ? (val <= thresh ? 'FAIL' : val <= thresh + 10 ? 'WARN' : 'PASS')
-                                                  : attr.status || 'PASS';
+                                                const verdict = smartVerdict(attr);
                                                 return (
                                                   <TableRow key={attr.id ?? idx}>
                                                     <TableCell className="font-mono text-[10px]">{attr.id ?? idx}</TableCell>
@@ -648,11 +654,8 @@ const NodesTab = ({
                                                     <TableCell className="font-mono text-[10px]">{thresh}</TableCell>
                                                     <TableCell className="font-mono text-[10px]">{raw}</TableCell>
                                                     <TableCell>
-                                                      <Badge
-                                                        variant={status === 'PASS' ? 'default' : status === 'WARN' ? 'secondary' : 'destructive'}
-                                                        className="text-[10px]"
-                                                      >
-                                                        {status}
+                                                      <Badge variant={SMART_VARIANT[verdict]} className="text-[10px]">
+                                                        {t(`HypervisorPage.nodeDetail.smartVerdict.${verdict}`)}
                                                       </Badge>
                                                     </TableCell>
                                                   </TableRow>
@@ -700,7 +703,7 @@ const NodesTab = ({
                               </TableCell>
                               <TableCell className="font-mono text-xs">{iface.gateway || '-'}</TableCell>
                               <TableCell className="text-xs text-muted-foreground">
-                                {iface.bridge_ports || iface.slaves || '-'}
+                                {iface.bridge_ports || iface.bond_slaves || '-'}
                               </TableCell>
                               <TableCell>
                                 <Badge variant={iface.active ? 'default' : 'secondary'} className="text-xs">
@@ -744,12 +747,12 @@ const NodesTab = ({
                               <TableCell className="font-mono text-xs">{vm.vmid}</TableCell>
                               <TableCell className="font-medium text-sm">{vm.name || '-'}</TableCell>
                               <TableCell>{statusBadge(vm.status)}</TableCell>
-                              <TableCell className="text-xs">{vm.cpus || vm.maxcpu || '-'} vCPU</TableCell>
+                              <TableCell className="text-xs">{vm.cpu_cores ? `${vm.cpu_cores} vCPU` : '-'}</TableCell>
                               <TableCell className="text-xs">
-                                {vm.maxmem ? formatBytes(vm.maxmem) : '-'}
+                                {vm.memory_mb ? formatBytes(vm.memory_mb * 1024 ** 2) : '-'}
                               </TableCell>
                               <TableCell className="text-xs">
-                                {vm.maxdisk ? formatBytes(vm.maxdisk) : '-'}
+                                {vm.disk_gb ? formatBytes(vm.disk_gb * 1024 ** 3) : '-'}
                               </TableCell>
                               <TableCell className="text-xs">
                                 {vm.uptime ? formatUptime(vm.uptime) : '-'}
@@ -838,6 +841,7 @@ const VMTable = ({
   onRowClick, requestConfirm,
 }: VMTableProps) => {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   if (loading) return <Skeleton className="h-64" />;
   if (error) return <ErrorState message={t('HypervisorPage.vmTable.loadError', { label })} onRetry={refetch} />;
   if (items.length === 0) return <EmptyState icon={Monitor} title={t('HypervisorPage.vmTable.emptyTitle', { label })} />;
@@ -848,7 +852,7 @@ const VMTable = ({
       <TableHeader>
         <TableRow>
           <TableHead className="w-[40px]">
-            <Checkbox aria-label={t('common:DataTable.selectAllRows')}
+            <Checkbox disabled={!mayOperate} aria-label={t('common:DataTable.selectAllRows')}
               checked={items.length > 0 && items.every((vm) => selectedVMs.has(vmKey(vm)))}
               onCheckedChange={() => {
                 const allSelected = items.every((vm) => selectedVMs.has(vmKey(vm)));
@@ -890,7 +894,7 @@ const VMTable = ({
             {...pressable(onRowClick && (() => onRowClick(vm)), { role: null })}
           >
             <TableCell>
-              <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: vm.name })}
+              <Checkbox disabled={!mayOperate} aria-label={t('common:DataTable.selectRowNamed', { name: vm.name })}
                 checked={selectedVMs.has(vmKey(vm))}
                 onCheckedChange={() => toggleVMSelect(vmKey(vm))}
               />
@@ -937,42 +941,42 @@ const VMTable = ({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {vm.status === 'stopped' && (
-                    <DropdownMenuItem onClick={() => onVMAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'start' })}>
+                    <DropdownMenuItem disabled={!mayOperate} onClick={() => onVMAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'start' })}>
                       <Play className="mr-2 h-3.5 w-3.5 text-success" /> {t('HypervisorPage.vmActions.start')}
                     </DropdownMenuItem>
                   )}
                   {vm.status === 'running' && (
                     <>
-                      <DropdownMenuItem onClick={() => requestConfirm({
-                        title: t('HypervisorPage.vmConfirm.shutdown.title', { vmid: vm.vmid }),
-                        description: t('HypervisorPage.vmConfirm.shutdown.description', { name: vm.name, kind: vm.vm_type === 'lxc' ? 'CT' : 'VM', vmid: vm.vmid, node: vm.node }),
+                      <DropdownMenuItem disabled={!mayOperate} onClick={() => requestConfirm({
+                        title: t('HypervisorPage.vmConfirm.shutdown.title', { kind: guestKind(vm.vm_type), vmid: vm.vmid }),
+                        description: t('HypervisorPage.vmConfirm.shutdown.description', { name: vm.name, kind: guestKind(vm.vm_type), vmid: vm.vmid, node: vm.node }),
                         confirmationText: vm.name,
                         confirmLabel: t('HypervisorPage.vmActions.shutdown'),
                         onConfirm: () => onVMAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'shutdown' }),
                       })}>
                         <Power className="mr-2 h-3.5 w-3.5 text-warning" /> {t('HypervisorPage.vmActions.shutdown')}
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => requestConfirm({
-                        title: t('HypervisorPage.vmConfirm.reboot.title', { vmid: vm.vmid }),
-                        description: t('HypervisorPage.vmConfirm.reboot.description', { name: vm.name, kind: vm.vm_type === 'lxc' ? 'CT' : 'VM', vmid: vm.vmid, node: vm.node }),
+                      <DropdownMenuItem disabled={!mayOperate} onClick={() => requestConfirm({
+                        title: t('HypervisorPage.vmConfirm.reboot.title', { kind: guestKind(vm.vm_type), vmid: vm.vmid }),
+                        description: t('HypervisorPage.vmConfirm.reboot.description', { name: vm.name, kind: guestKind(vm.vm_type), vmid: vm.vmid, node: vm.node }),
                         confirmationText: vm.name,
                         confirmLabel: t('HypervisorPage.vmActions.reboot'),
                         onConfirm: () => onVMAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'reboot' }),
                       })}>
                         <RotateCcw className="mr-2 h-3.5 w-3.5 text-info" /> {t('HypervisorPage.vmActions.reboot')}
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => requestConfirm({
-                        title: t('HypervisorPage.vmConfirm.suspend.title', { vmid: vm.vmid }),
-                        description: t('HypervisorPage.vmConfirm.suspend.description', { name: vm.name, kind: vm.vm_type === 'lxc' ? 'CT' : 'VM', vmid: vm.vmid, node: vm.node }),
+                      <DropdownMenuItem disabled={!mayOperate} onClick={() => requestConfirm({
+                        title: t('HypervisorPage.vmConfirm.suspend.title', { kind: guestKind(vm.vm_type), vmid: vm.vmid }),
+                        description: t('HypervisorPage.vmConfirm.suspend.description', { name: vm.name, kind: guestKind(vm.vm_type), vmid: vm.vmid, node: vm.node }),
                         confirmationText: vm.name,
                         confirmLabel: t('HypervisorPage.vmActions.suspend'),
                         onConfirm: () => onVMAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'suspend' }),
                       })}>
                         <Pause className="mr-2 h-3.5 w-3.5 text-warning" /> {t('HypervisorPage.vmActions.suspend')}
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => requestConfirm({
-                        title: t('HypervisorPage.vmConfirm.forceStop.title', { vmid: vm.vmid }),
-                        description: t('HypervisorPage.vmConfirm.forceStop.description', { name: vm.name, kind: vm.vm_type === 'lxc' ? 'CT' : 'VM', vmid: vm.vmid, node: vm.node }),
+                      <DropdownMenuItem disabled={!mayOperate} onClick={() => requestConfirm({
+                        title: t('HypervisorPage.vmConfirm.forceStop.title', { kind: guestKind(vm.vm_type), vmid: vm.vmid }),
+                        description: t('HypervisorPage.vmConfirm.forceStop.description', { name: vm.name, kind: guestKind(vm.vm_type), vmid: vm.vmid, node: vm.node }),
                         confirmationText: vm.name,
                         confirmLabel: t('HypervisorPage.vmActions.forceStop'),
                         onConfirm: () => onVMAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'stop' }),
@@ -982,14 +986,14 @@ const VMTable = ({
                     </>
                   )}
                   {vm.status === 'paused' && (
-                    <DropdownMenuItem onClick={() => onVMAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'resume' })}>
+                    <DropdownMenuItem disabled={!mayOperate} onClick={() => onVMAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'resume' })}>
                       <Play className="mr-2 h-3.5 w-3.5 text-success" /> {t('HypervisorPage.vmActions.resume')}
                     </DropdownMenuItem>
                   )}
 
                   <DropdownMenuSeparator />
 
-                  <DropdownMenuItem onClick={() => onSnapshot(vm)}>
+                  <DropdownMenuItem disabled={!mayOperate} onClick={() => onSnapshot(vm)}>
                     <Camera className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.vmActions.createSnapshot')}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => onSnapList(vm)}>
@@ -998,27 +1002,27 @@ const VMTable = ({
 
                   <DropdownMenuSeparator />
 
-                  <DropdownMenuItem onClick={() => onClone(vm)}>
+                  <DropdownMenuItem disabled={!mayOperate} onClick={() => onClone(vm)}>
                     <Copy className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.vmActions.clone')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => onMigrate(vm)}>
+                  <DropdownMenuItem disabled={!mayOperate} onClick={() => onMigrate(vm)}>
                     <ArrowRightLeft className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.vmActions.migrate')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => onResize(vm)}>
+                  <DropdownMenuItem disabled={!mayOperate} onClick={() => onResize(vm)}>
                     <Expand className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.vmActions.resizeDisk')}
                   </DropdownMenuItem>
 
                   <DropdownMenuSeparator />
 
-                  <DropdownMenuItem onClick={() => onBackup(vm)}>
+                  <DropdownMenuItem disabled={!mayOperate} onClick={() => onBackup(vm)}>
                     <Archive className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.vmActions.backupNow')}
                   </DropdownMenuItem>
 
-                  <DropdownMenuItem onClick={() => onEditConfig(vm)}>
+                  <DropdownMenuItem disabled={!mayOperate} onClick={() => onEditConfig(vm)}>
                     <Cpu className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.vmActions.editConfig')}
                   </DropdownMenuItem>
 
-                  <DropdownMenuItem onClick={() => onConsole(vm)}>
+                  <DropdownMenuItem disabled={!mayOperate} onClick={() => onConsole(vm)}>
                     <Terminal className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.vmActions.console')}
                   </DropdownMenuItem>
 
@@ -1026,7 +1030,7 @@ const VMTable = ({
 
                   <DropdownMenuItem
                     className="text-destructive"
-                    disabled={vm.status === 'running'}
+                    disabled={!mayOperate || vm.status === 'running'}
                     onClick={() => onDeleteVM({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid })}
                   >
                     <Trash2 className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.vmActions.delete')}
@@ -1051,7 +1055,7 @@ interface StorageTabProps {
   storageError: boolean;
   storagePools: HypervisorStorage[];
   refetchStorage: () => void;
-  setUploadDialog: (value: { node: string; storage: string } | null) => void;
+  setUploadDialog: (value: UploadTarget | null) => void;
   controllerId: string;
   setRestoreDialog: (value: { archive: string; node: string; vmType: string; storage: string } | null) => void;
 }
@@ -1071,6 +1075,7 @@ const StorageTab = ({
   controllerId, setRestoreDialog, onTracked,
 }: StorageTabProps) => {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   const [deletion, setDeletion] = useState<{ node: string; storage: string; volume: string } | null>(null);
   const readOnly = useUIStore((s) => s.readOnlyMode);
   const CONTENT_TYPES = useMemo(() => buildContentTypes(t), [t]);
@@ -1093,6 +1098,12 @@ const StorageTab = ({
     enabled: !!controllerId && !!activeStorageNode && !!expandedStorage,
   });
   const storageContent: any[] = contentResp?.data || [];
+  // Proxmox takes a file only in a store whose content list has its kind; the first store of the list may have neither.
+  const uploadTargets: UploadTarget[] = storagePools.filter((pool) => pool.active).flatMap((pool) => {
+    const holds = String(pool.content ?? '').split(',').map((kind) => kind.trim());
+    const contents = (['iso', 'vztmpl'] as const).filter((kind) => holds.includes(kind));
+    return contents.length ? [{ node: activeStorageNode, storage: pool.storage, contents }] : [];
+  });
 
   return (
     <div className="space-y-4">
@@ -1117,15 +1128,23 @@ const StorageTab = ({
           )}
         </div>
         {activeStorageNode && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setUploadDialog({ node: activeStorageNode, storage: storagePools[0]?.storage || 'local' })}
-          >
-            <Upload className="h-3.5 w-3.5 mr-1" /> {t('HypervisorPage.storage.uploadIso')}
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" disabled={uploadTargets.length === 0}>
+                <Upload className="h-3.5 w-3.5 mr-1" /> {t('HypervisorPage.storage.uploadIso')}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {uploadTargets.map((target) => (
+                <DropdownMenuItem disabled={!mayOperate} key={target.storage} onClick={() => setUploadDialog(target)}>{target.storage}</DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
       </div>
+      {!storageLoading && !storageError && storagePools.length > 0 && uploadTargets.length === 0 && (
+        <p className="text-xs text-muted-foreground">{t('HypervisorPage.storage.noUploadTarget', { node: activeStorageNode })}</p>
+      )}
 
       {storageLoading ? <Skeleton className="h-64" /> :
        storageError ? <ErrorState message={t('HypervisorPage.storage.loadError')} onRetry={() => refetchStorage()} /> :
@@ -1242,12 +1261,15 @@ const StorageTab = ({
                                   <TableCell>
                                     <Badge variant="outline" className="text-[10px]">{item.content || '-'}</Badge>
                                   </TableCell>
-                                  <TableCell>
+                                  <TableCell className="whitespace-nowrap">
                                     {(item.content === 'backup' || (item.volid && String(item.volid).includes('vzdump'))) && (
                                       <Button
+                                        disabled={!mayOperate}
                                         variant="ghost"
                                         size="sm"
-                                        className="h-6 px-2 text-[10px]"
+                                        className="h-7 w-7 p-0"
+                                        aria-label={t('HypervisorPage.storage.restoreNamed', { name: item.volid || item.name })}
+                                        title={t('HypervisorPage.storage.restore')}
                                         onClick={() => setRestoreDialog({
                                           archive: item.volid || item.name,
                                           node: activeStorageNode,
@@ -1255,10 +1277,22 @@ const StorageTab = ({
                                           storage: pool.storage,
                                         })}
                                       >
-                                        <Undo2 className="h-3 w-3 mr-0.5" /> {t('HypervisorPage.storage.restore')}
+                                        <Undo2 className="h-3.5 w-3.5" />
                                       </Button>
                                     )}
-                                    {typeof item.volid === 'string' && /:(iso|vztmpl|backup)\//.test(item.volid) && <Button variant="destructive" size="sm" disabled={readOnly} title={readOnly ? t('DeleteGuestDialog.readOnly') : undefined} onClick={() => setDeletion({ node: pool.node, storage: pool.storage, volume: item.volid })}>{t('StorageOperationDialog.delete')}</Button>}
+                                    {typeof item.volid === 'string' && /:(iso|vztmpl|backup)\//.test(item.volid) && (
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-7 w-7 p-0 text-destructive"
+                                        disabled={!mayOperate || readOnly}
+                                        aria-label={t('common:deleteNamed', { name: item.volid })}
+                                        title={readOnly ? t('DeleteGuestDialog.readOnly') : t('common:deleteNamed', { name: item.volid })}
+                                        onClick={() => setDeletion({ node: pool.node, storage: pool.storage, volume: item.volid })}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </Button>
+                                    )}
                                   </TableCell>
                                 </TableRow>
                               ))}
@@ -1297,6 +1331,7 @@ const TasksTab = ({
   setTaskLogDialog, onStopTask,
 }: TasksTabProps) => {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   return (
     <div className="space-y-4">
       {nodes.length > 1 && (
@@ -1366,7 +1401,7 @@ const TasksTab = ({
                       <FileText className="h-3.5 w-3.5" />
                     </Button>
                     {task.is_running && (
-                      <Button aria-label={t('common:stop')} title={t('common:stop')}
+                      <Button disabled={!mayOperate} aria-label={t('common:stop')} title={t('common:stop')}
                         variant="ghost"
                         size="sm"
                         className="h-7 px-2 text-destructive"
@@ -1402,11 +1437,12 @@ const BackupTab = ({
   setEditBackupJob, setBackupJobDialog, setDeleteBackupJob,
 }: BackupTabProps) => {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium">{t('HypervisorPage.backup.heading')}</h2>
-        <Button size="sm" onClick={() => { setEditBackupJob(null); setBackupJobDialog(true); }}>
+        <Button disabled={!mayOperate} size="sm" onClick={() => { setEditBackupJob(null); setBackupJobDialog(true); }}>
           <Plus className="h-3.5 w-3.5 mr-1" /> {t('HypervisorPage.backup.createJob')}
         </Button>
       </div>
@@ -1449,6 +1485,7 @@ const BackupTab = ({
                 <TableCell>
                   <div className="flex gap-1">
                     <Button
+                      disabled={!mayOperate}
                       variant="ghost" size="sm" className="h-7 px-2"
                       aria-label={t('HypervisorPage.actions.edit')} title={t('HypervisorPage.actions.edit')}
                       onClick={() => { setEditBackupJob(job); setBackupJobDialog(true); }}
@@ -1456,6 +1493,7 @@ const BackupTab = ({
                       <FileText className="h-3.5 w-3.5" />
                     </Button>
                     <Button
+                      disabled={!mayOperate}
                       variant="ghost" size="sm" className="h-7 px-2 text-destructive"
                       aria-label={t('HypervisorPage.actions.delete')} title={t('HypervisorPage.actions.delete')}
                       onClick={() => setDeleteBackupJob(job)}
@@ -1511,6 +1549,7 @@ const HATab = ({
   deleteHAResourceMutation, deleteHAGroupMutation, onEditRule, onDeleteRule,
 }: HATabProps) => {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   if (haResLoading) return <Skeleton className="h-64" />;
   if (haResError) return <ErrorState message={t('HypervisorPage.ha.loadError')} onRetry={() => refetchHARes()} />;
 
@@ -1519,7 +1558,7 @@ const HATab = ({
       <div>
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-sm font-medium">{t('HypervisorPage.ha.resourcesHeading')}</h2>
-          <Button size="sm" variant="outline" onClick={() => { setHaResDialog(true); setHaResSid(''); setHaResGroup(''); }}>
+          <Button disabled={!mayOperate} size="sm" variant="outline" onClick={() => { setHaResDialog(true); setHaResSid(''); setHaResGroup(''); }}>
             <Plus className="h-3.5 w-3.5 mr-1" /> {t('HypervisorPage.ha.addResource')}
           </Button>
         </div>
@@ -1537,7 +1576,7 @@ const HATab = ({
                 <TableHead>{t('HypervisorPage.ha.request')}</TableHead>
                 <TableHead>{t('HypervisorPage.ha.maxRelocate')}</TableHead>
                 <TableHead>{t('HypervisorPage.ha.maxRestart')}</TableHead>
-                <TableHead>{t('HypervisorPage.tableHeaders.status')}</TableHead>
+                <TableHead>{t('HypervisorPage.ha.managerStatus')}</TableHead>
                 <TableHead className="w-[60px]" />
               </TableRow>
             </TableHeader>
@@ -1560,7 +1599,7 @@ const HATab = ({
                       size="sm"
                       className="h-7 w-7 p-0 text-destructive"
                       onClick={() => deleteHAResourceMutation.mutate(res.sid)}
-                      disabled={deleteHAResourceMutation.isPending}
+                      disabled={!mayOperate || deleteHAResourceMutation.isPending}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -1580,7 +1619,7 @@ const HATab = ({
               <h2 className="text-sm font-medium">{t('HypervisorPage.ha.rulesHeading')}</h2>
               <p className="text-xs text-muted-foreground mt-1">{t('HypervisorPage.ha.rulesIntro')}</p>
             </div>
-            <Button size="sm" variant="outline" className="shrink-0" onClick={() => onEditRule()}>
+            <Button disabled={!mayOperate} size="sm" variant="outline" className="shrink-0" onClick={() => onEditRule()}>
               <Plus className="h-3.5 w-3.5 mr-1" /> {t('HypervisorPage.ha.addRule')}
             </Button>
           </div>
@@ -1629,11 +1668,11 @@ const HATab = ({
                     <TableCell className="text-xs text-muted-foreground">{rule.comment || '-'}</TableCell>
                     <TableCell>
                       <div className="flex gap-1">
-                        <Button aria-label={t('common:editNamed', { name: rule.rule })} title={t('common:editNamed', { name: rule.rule })}
+                        <Button disabled={!mayOperate} aria-label={t('common:editNamed', { name: rule.rule })} title={t('common:editNamed', { name: rule.rule })}
                           variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => onEditRule(rule)}>
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
-                        <Button aria-label={t('common:deleteNamed', { name: rule.rule })} title={t('common:deleteNamed', { name: rule.rule })}
+                        <Button disabled={!mayOperate} aria-label={t('common:deleteNamed', { name: rule.rule })} title={t('common:deleteNamed', { name: rule.rule })}
                           variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive" onClick={() => onDeleteRule(rule)}>
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
@@ -1661,7 +1700,7 @@ const HATab = ({
       <div>
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-sm font-medium">{t('HypervisorPage.ha.groupsHeading')}</h2>
-          <Button size="sm" variant="outline" onClick={() => { setHaGrpDialog(true); setHaGrpName(''); setHaGrpNodes(''); setHaGrpComment(''); setHaGrpNofailback(false); setHaGrpRestricted(false); }}>
+          <Button disabled={!mayOperate} size="sm" variant="outline" onClick={() => { setHaGrpDialog(true); setHaGrpName(''); setHaGrpNodes(''); setHaGrpComment(''); setHaGrpNofailback(false); setHaGrpRestricted(false); }}>
             <Plus className="h-3.5 w-3.5 mr-1" /> {t('HypervisorPage.ha.addGroup')}
           </Button>
         </div>
@@ -1694,7 +1733,7 @@ const HATab = ({
                       size="sm"
                       className="h-7 w-7 p-0 text-destructive"
                       onClick={() => deleteHAGroupMutation.mutate(grp.group)}
-                      disabled={deleteHAGroupMutation.isPending}
+                      disabled={!mayOperate || deleteHAGroupMutation.isPending}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -1752,6 +1791,9 @@ const PoolsTab = ({ poolsLoading, poolsError, pools, refetchPools }: PoolsTabPro
 
 export function HypervisorPage() {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
+  // Adding one asks for the permission to add a controller (controllers.py).
+  const mayAdd = useMayWrite('controller:create');
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -1792,7 +1834,7 @@ export function HypervisorPage() {
   // ── Controller selection ──────────────────────────────────────────────
   const { data: controllersResp, isLoading: controllersLoading, isError: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers', 'proxmox', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId || undefined),
+    queryFn: async () => ({ data: await everyController<any>(selectedSiteId || undefined) }),
   });
 
   const proxmoxControllers = useMemo(() => {
@@ -1806,6 +1848,8 @@ export function HypervisorPage() {
   const [selectedCtrlId, setSelectedCtrlId] = useState<string>('');
   const [showAddDialog, setShowAddDialog] = useState(false);
   const controllerId = selectedCtrlId || proxmoxControllers[0]?.id || '';
+  usePageSite(proxmoxControllers.find((c: any) => c.id === controllerId)?.site_id);
+  const controllerName: string = proxmoxControllers.find((c: any) => c.id === controllerId)?.name || t('HypervisorPage.header.title');
   // Restore and prune are staged rather than applied directly (the direct
   // path refuses both as catastrophic), so this page needs the same review
   // and apply surface the gateway pages have.
@@ -1873,7 +1917,9 @@ export function HypervisorPage() {
 
   // ── Storage (per-node selector) ────────────────────────────────────────
   const [storageNode, setStorageNode] = useRememberedState<string>('storageNode', '');
-  const activeStorageNode = storageNode || nodes[0]?.node || '';
+  // The node picked is remembered; after a switch to another cluster it may not exist there.
+  const listedNode = (picked: string) => (nodes.some((n) => n.node === picked) ? picked : nodes[0]?.node || '');
+  const activeStorageNode = listedNode(storageNode);
   const {
     data: storageResp,
     isLoading: storageLoading,
@@ -1888,7 +1934,7 @@ export function HypervisorPage() {
 
   // ── Tasks (first node) ────────────────────────────────────────────────
   const [tasksNode, setTasksNode] = useRememberedState<string>('tasksNode', '');
-  const activeTasksNode = tasksNode || nodes[0]?.node || '';
+  const activeTasksNode = listedNode(tasksNode);
   const {
     data: tasksResp,
     isLoading: tasksLoading,
@@ -2009,7 +2055,7 @@ export function HypervisorPage() {
     onSuccess: (response, params) => {
       const accepted = response.data.status === 'applied';
       toast({
-        title: accepted ? t('HypervisorPage.toast.actionSent', { action: params.action }) : t('HypervisorPage.toast.actionNeedsReview'),
+        title: accepted ? t(`HypervisorPage.toast.powerSent.${params.action}`, { kind: guestKind(params.vmType), vmid: params.vmid }) : t('HypervisorPage.toast.actionNeedsReview'),
         description: t('HypervisorPage.toast.powerTracked', { id: response.data.change_id }),
         variant: accepted ? undefined : 'destructive',
       });
@@ -2097,12 +2143,13 @@ export function HypervisorPage() {
   });
 
   // ── Resize mutation ───────────────────────────────────────────────────
-  const [resizeDialog, setResizeDialog] = useState<{ controllerId: string; node: string; vmType: string; vmid: number; requestId: string; config?: Record<string, unknown> } | null>(null);
-  const [resizeDisk, setResizeDisk] = useState('scsi0');
+  const [resizeDialog, setResizeDialog] = useState<{ controllerId: string; node: string; vmType: string; vmid: number; requestId: string; config?: Record<string, unknown>; failed?: unknown } | null>(null);
+  const [resizeDisk, setResizeDisk] = useState('');
   const [resizeAmount, setResizeAmount] = useState('+10G');
 
   const resizeConfig = resizeDialog?.config ?? {};
   const resizeDigest = reviewedGuestDigest(resizeConfig);
+  const resizeDisks = resizableDisks(resizeConfig);
   const resizeCurrentBytes = reviewedDiskBytes(resizeConfig, resizeDisk);
   const resizeMutation = useMutation({
     retry: false,
@@ -2296,7 +2343,7 @@ export function HypervisorPage() {
   const [deleteBackupJob, setDeleteBackupJob] = useState<HypervisorBackupJob | null>(null);
 
   // ── Upload dialog state ──────────────────────────────────────────────
-  const [uploadDialog, setUploadDialog] = useState<{ node: string; storage: string } | null>(null);
+  const [uploadDialog, setUploadDialog] = useState<UploadTarget | null>(null);
 
   // ── Restore from Backup dialog ──────────────────────────────────────
   const [restoreDialog, setRestoreDialog] = useState<{ archive: string; node: string; vmType: string; storage: string; requestId: string } | null>(null);
@@ -2306,13 +2353,36 @@ export function HypervisorPage() {
   const [restoreStartAfter, setRestoreStartAfter] = useState(false);
   const [restoreUniqueMac, setRestoreUniqueMac] = useState(true);
 
+  // A target chosen for one archive must not carry over to the next one.
+  const closeRestore = () => {
+    setRestoreDialog(null);
+    setRestoreVmid('');
+    setRestoreTargetNode('');
+    setRestoreTargetStorage('');
+  };
+  // The stores of the node the guest goes to that can hold its disks. Proxmox puts a VM's disks where the archive
+  // says when no store is sent, but a container's in "local", so a container needs one.
+  const restoreNode = restoreTargetNode || restoreDialog?.node || '';
+  const restoreIsContainer = restoreDialog?.vmType === 'lxc';
+  const restoreStorageQuery = useQuery({
+    queryKey: ['hypervisor', 'storage', controllerId, restoreNode],
+    queryFn: () => hypervisorApi.getStorage(controllerId, restoreNode),
+    enabled: !!controllerId && !!restoreNode && !!restoreDialog,
+  });
+  const restoreStorageResp = restoreStorageQuery.data;
+  const restorePools: HypervisorStorage[] = (restoreStorageResp?.data || []).filter((pool) => {
+    const holds = String(pool.content ?? '').split(',').map((kind) => kind.trim());
+    return holds.includes(restoreIsContainer ? 'rootdir' : 'images');
+  });
+  const restoreReady = guestIdOk(restoreVmid) && (!restoreIsContainer || !!restoreTargetStorage);
+
   // Restore is STAGED, not applied here. The direct hypervisor endpoint
-  // refuses it outright (`_refuse_direct_catastrophic`) because a restore
-  // overwrites a live guest and the direct path runs no pre-flight and no
-  // archive-volid allowlist -- so this button returned HTTP 400 on every
-  // click. Staging queues the change; the operator reviews and applies it
-  // from the Pending Changes drawer, which supplies the `confirmed: true`
-  // second factor after an explicit acknowledgement.
+  // refuses it outright (`_refuse_direct_catastrophic`): the direct path runs
+  // no pre-flight and no archive-volid allowlist, so this button returned
+  // HTTP 400 on every click. Staging queues the change; the operator reviews
+  // and applies it from the Pending Changes drawer, which supplies the
+  // `confirmed: true` second factor after an explicit acknowledgement.
+  // FreeSDN does not send Proxmox's overwrite flag: a VMID in use is refused.
   const restoreBackupMutation = useMutation({
     retry: false,
     mutationFn: () => {
@@ -2332,8 +2402,7 @@ export function HypervisorPage() {
         title: t(response.data.status === 'pending' ? 'HypervisorPage.toast.restoreStaged.title' : 'HypervisorPage.toast.actionNeedsReview'),
         description: response.data.status === 'pending' ? t('HypervisorPage.toast.restoreStaged.description') : t('HypervisorPage.toast.operationTracked', { id: response.data.id }),
       });
-      setRestoreDialog(null);
-      setRestoreVmid('');
+      closeRestore();
       setPendingChangesOpen(true);
       queryClient.invalidateQueries({ queryKey: ['pending-changes'] });
     },
@@ -2361,7 +2430,8 @@ export function HypervisorPage() {
   const taskStats = taskStatsError ? undefined : taskStatsResp?.data?.aggregate;
 
   // ── Node detail state (must be before any early return · Rules of Hooks) ──
-  const [expandedNode, setExpandedNode] = useState<string | null>(null);
+  const [openNode, setExpandedNode] = useState<string | null>(null);
+  const expandedNode = nodes.some((n) => n.node === openNode) ? openNode : null;
   const [nodeDetailTab, setNodeDetailTab] = useState<'overview' | 'services' | 'disks' | 'network' | 'vms' | 'containers' | 'sensors'>('overview');
 
   // Lazy-loaded node detail queries (only fetch when expanded AND tab is active)
@@ -2392,14 +2462,14 @@ export function HypervisorPage() {
     queryFn: () => hypervisorApi.getNodeVMs(controllerId, expandedNode!),
     enabled: !!controllerId && !!expandedNode && nodeGuestTabActive,
   });
-  const nodeVMs = nodeVMsResp?.data || [];
+  const nodeVMs = (nodeVMsResp?.data || []).filter((v) => !v.template);
 
   const { data: nodeCTsResp, isLoading: nodeCTsLoading, error: nodeCTsError } = useQuery({
     queryKey: ['hypervisor', 'node-containers', controllerId, expandedNode],
     queryFn: () => hypervisorApi.getNodeContainers(controllerId, expandedNode!),
     enabled: !!controllerId && !!expandedNode && nodeGuestTabActive,
   });
-  const nodeContainers = nodeCTsResp?.data || [];
+  const nodeContainers = (nodeCTsResp?.data || []).filter((v) => !v.template);
 
   const { data: nodeSensorsResp, isLoading: nodeSensorsLoading, error: nodeSensorsError } = useQuery({
     queryKey: ['hypervisor', 'node-sensors', controllerId, expandedNode],
@@ -2479,19 +2549,24 @@ export function HypervisorPage() {
     setMigrateRestart(false);
   }, []);
 
-  const handleResize = useCallback(async (vm: HypervisorVM) => {
-    const requestId = newHypervisorRequestId();
-    resizeMutation.reset();
-    setResizeDialog({ controllerId, node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, requestId });
-    setResizeDisk(vm.vm_type === 'lxc' ? 'rootfs' : 'scsi0');
-    setResizeAmount('+10G');
+  const readResizeConfig = useCallback(async ({ controllerId: cluster, node, vmType, vmid, requestId }: { controllerId: string; node: string; vmType: string; vmid: number; requestId: string }) => {
+    const target = { controllerId: cluster, node, vmType, vmid, requestId };
+    setResizeDialog(target);
     try {
-      const response = await hypervisorApi.getVMConfig(controllerId, vm.node, vm.vm_type, vm.vmid);
-      setResizeDialog((current) => current?.requestId === requestId ? { ...current, config: response.data } : current);
-    } catch {
-      toast({ title: t('HypervisorPage.toast.reviewUnavailable'), variant: 'destructive' });
+      const response = await hypervisorApi.getVMConfig(target.controllerId, target.node, target.vmType, target.vmid);
+      setResizeDialog((current) => current?.requestId === target.requestId ? { ...target, config: response.data } : current);
+      setResizeDisk(resizableDisks(response.data)[0] ?? '');
+    } catch (failed) {
+      setResizeDialog((current) => current?.requestId === target.requestId ? { ...target, failed } : current);
     }
-  }, [controllerId, resizeMutation, t, toast]);
+  }, []);
+
+  const handleResize = useCallback((vm: HypervisorVM) => {
+    resizeMutation.reset();
+    setResizeDisk('');
+    setResizeAmount('+10G');
+    void readResizeConfig({ controllerId, node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, requestId: newHypervisorRequestId() });
+  }, [controllerId, readResizeConfig, resizeMutation]);
 
   const handleBackup = useCallback((vm: HypervisorVM) => {
     setBackupDialog({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, requestId: newHypervisorRequestId() });
@@ -2544,7 +2619,7 @@ export function HypervisorPage() {
           icon={Server}
           title={t('HypervisorPage.noController.title')}
           description={t('HypervisorPage.noController.description')}
-          action={{ label: t('HypervisorPage.actions.addHypervisor'), onClick: () => setShowAddDialog(true), icon: Plus }}
+          action={mayAdd ? { label: t('HypervisorPage.actions.addHypervisor'), onClick: () => setShowAddDialog(true), icon: Plus } : undefined}
         />
         <AddHypervisorDialog open={showAddDialog} onOpenChange={setShowAddDialog} />
       </div>
@@ -2608,10 +2683,10 @@ export function HypervisorPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => { setCreateDialog('vm'); }}>
+                  <DropdownMenuItem disabled={!mayOperate} onClick={() => { setCreateDialog('vm'); }}>
                     <Monitor className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.actions.newVm')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => { setCreateDialog('ct'); }}>
+                  <DropdownMenuItem disabled={!mayOperate} onClick={() => { setCreateDialog('ct'); }}>
                     <Box className="mr-2 h-3.5 w-3.5" /> {t('HypervisorPage.actions.newContainer')}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -2629,6 +2704,7 @@ export function HypervisorPage() {
               </Button>
             )}
             <Button
+              disabled={!mayAdd}
               variant="outline"
               size="sm"
               onClick={() => setShowAddDialog(true)}
@@ -2656,6 +2732,8 @@ export function HypervisorPage() {
         }
       />
 
+      <ViewOnlyNote show={!mayOperate && !mayAdd} />
+
       <AddHypervisorDialog open={showAddDialog} onOpenChange={setShowAddDialog} />
 
       {controllerId && (
@@ -2664,10 +2742,7 @@ export function HypervisorPage() {
           onOpenChange={setPendingChangesOpen}
           vendor="proxmox"
           gatewayId={controllerId}
-          gatewayName={
-            proxmoxControllers.find((c: any) => c.id === controllerId)?.name ||
-            t('HypervisorPage.header.title')
-          }
+          gatewayName={controllerName}
           onApplied={() => {
             refetchBackup();
             refetchStorage();
@@ -2705,9 +2780,10 @@ export function HypervisorPage() {
             {
               value: 'nodes',
               label: t('HypervisorPage.tabs.nodes'),
-              count: nodes.length,
+              count: nodesLoading || nodesError ? undefined : nodes.length,
               content: (
                 <NodesTab
+                  key={controllerId}
                   nodesLoading={nodesLoading} nodesError={nodesError} nodes={nodes} refetchNodes={refetchNodes}
                   expandedNode={expandedNode} setExpandedNode={setExpandedNode}
                   nodeDetailTab={nodeDetailTab} setNodeDetailTab={setNodeDetailTab}
@@ -2728,7 +2804,7 @@ export function HypervisorPage() {
             {
               value: 'vms',
               label: t('HypervisorPage.tabs.vms'),
-              count: vms.length,
+              count: vmsLoading || vmsError ? undefined : vms.length,
               content: (
                 <VMTable
                   items={vms}
@@ -2757,7 +2833,7 @@ export function HypervisorPage() {
             {
               value: 'containers',
               label: t('HypervisorPage.tabs.containers'),
-              count: containers.length,
+              count: ctsLoading || ctsError ? undefined : containers.length,
               content: (
                 <VMTable
                   items={containers}
@@ -2786,9 +2862,11 @@ export function HypervisorPage() {
             {
               value: 'storage',
               label: t('HypervisorPage.tabs.storage'),
-              count: storagePools.length,
+              // Read only when its tab is open: until then there is nothing to count.
+              count: storageResp && !storageError ? storagePools.length : undefined,
               content: (
                 <StorageTab
+                  key={controllerId}
                   nodes={nodes} activeStorageNode={activeStorageNode} setStorageNode={setStorageNode}
                   storageLoading={storageLoading} storageError={storageError} storagePools={storagePools}
                   refetchStorage={refetchStorage} setUploadDialog={setUploadDialog}
@@ -2814,7 +2892,7 @@ export function HypervisorPage() {
             {
               value: 'backup',
               label: t('HypervisorPage.tabs.backup'),
-              count: backupJobs.length,
+              count: backupResp && !backupError ? backupJobs.length : undefined,
               content: (
                 <BackupTab
                   backupLoading={backupLoading} backupError={backupError} backupJobs={backupJobs}
@@ -2827,7 +2905,7 @@ export function HypervisorPage() {
               value: 'firewall',
               label: t('HypervisorPage.tabs.firewall'),
               content: (
-                <FirewallPanel controllerId={controllerId} nodes={nodes} />
+                <FirewallPanel key={controllerId} controllerId={controllerId} controllerName={controllerName} nodes={nodes} />
               ),
             },
             {
@@ -2860,6 +2938,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.templates'),
               content: activeTab === 'templates' ? (
                 <TemplatesTab
+                  key={controllerId}
                   controllerId={controllerId}
                   nodes={nodes}
                   queryClient={queryClient}
@@ -2871,6 +2950,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.monitoring'),
               content: activeTab === 'monitoring' ? nodeGated(
                 <MonitoringTab
+                  key={controllerId}
                   controllerId={controllerId}
                   nodes={nodes}
                   queryClient={queryClient}
@@ -2882,6 +2962,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.updates'),
               content: activeTab === 'updates' ? nodeGated(
                 <UpdatesTab
+                  key={controllerId}
                   controllerId={controllerId}
                   nodes={nodes}
                 />
@@ -2892,6 +2973,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.certificates'),
               content: activeTab === 'certificates' ? nodeGated(
                 <CertificatesTab
+                  key={controllerId}
                   controllerId={controllerId}
                   nodes={nodes}
                   onTracked={() => setPendingChangesOpen(true)}
@@ -2903,6 +2985,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.subscriptions'),
               content: activeTab === 'subscriptions' ? nodeGated(
                 <SubscriptionsTab
+                  key={controllerId}
                   controllerId={controllerId}
                   nodes={nodes}
                 />
@@ -2913,6 +2996,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.sdn'),
               content: activeTab === 'sdn' ? (
                 <SdnTab
+                  key={controllerId}
                   controllerId={controllerId}
                 />
               ) : null,
@@ -2922,6 +3006,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.replication'),
               content: activeTab === 'replication' ? (
                 <ReplicationTab
+                  key={controllerId}
                   controllerId={controllerId}
                 />
               ) : null,
@@ -2931,6 +3016,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.clusterLog'),
               content: activeTab === 'cluster-log' ? (
                 <ClusterLogTab
+                  key={controllerId}
                   controllerId={controllerId}
                 />
               ) : null,
@@ -2940,6 +3026,7 @@ export function HypervisorPage() {
               label: t('HypervisorPage.tabs.ceph'),
               content: activeTab === 'ceph' ? nodeGated(
                 <CephTab
+                  key={controllerId}
                   controllerId={controllerId}
                   nodes={nodes}
                 />
@@ -2949,14 +3036,14 @@ export function HypervisorPage() {
               value: 'backup-age',
               label: t('HypervisorPage.tabs.backupAge'),
               content: activeTab === 'backup-age' ? (
-                <BackupAgeTab controllerId={controllerId} nodes={nodes} />
+                <BackupAgeTab key={controllerId} controllerId={controllerId} nodes={nodes} />
               ) : null,
             },
             {
               value: 'pbs',
               label: t('HypervisorPage.tabs.pbs'),
               content: activeTab === 'pbs' ? (
-                <PBSTab controllerId={controllerId} nodes={nodes} />
+                <PBSTab key={controllerId} controllerId={controllerId} nodes={nodes} />
               ) : null,
             },
           ]}
@@ -2970,7 +3057,7 @@ export function HypervisorPage() {
           <DialogHeader>
             <DialogTitle>{t('HypervisorPage.snapshotDialog.title')}</DialogTitle>
             <DialogDescription>
-              {t('HypervisorPage.snapshotDialog.description', { vmid: snapDialog?.vmid, node: snapDialog?.node })}
+              {t('HypervisorPage.snapshotDialog.description', { kind: guestKind(snapDialog?.vmType), vmid: snapDialog?.vmid, node: snapDialog?.node })}
             </DialogDescription>
           </DialogHeader>
           <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createSnapshotMutation.mutate(); }}>
@@ -3018,9 +3105,9 @@ export function HypervisorPage() {
       <Dialog open={!!snapListDialog} onOpenChange={(open) => { if (!open) setSnapListDialog(null); }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>{t('HypervisorPage.snapshotListDialog.title', { vmid: snapListDialog?.vmid })}</DialogTitle>
+            <DialogTitle>{t('HypervisorPage.snapshotListDialog.title', { kind: guestKind(snapListDialog?.vmType), vmid: snapListDialog?.vmid })}</DialogTitle>
             <DialogDescription>
-              {t('HypervisorPage.snapshotListDialog.description', { vmid: snapListDialog?.vmid, node: snapListDialog?.node })}
+              {t('HypervisorPage.snapshotListDialog.description', { kind: guestKind(snapListDialog?.vmType), vmid: snapListDialog?.vmid, node: snapListDialog?.node })}
             </DialogDescription>
           </DialogHeader>
           {snapListLoading ? <Skeleton className="h-32" /> :
@@ -3048,7 +3135,7 @@ export function HypervisorPage() {
                     <TableCell className="text-xs">{snap.vmstate ? t('HypervisorPage.common.yes') : t('HypervisorPage.common.no')}</TableCell>
                     <TableCell>
                       <div className="flex gap-1">
-                        <Button disabled={rollbackSnapshotMutation.isPending || deleteSnapshotMutation.isPending}
+                        <Button disabled={!mayOperate || rollbackSnapshotMutation.isPending || deleteSnapshotMutation.isPending}
                           variant="ghost"
                           size="sm"
                           className="h-7 px-2"
@@ -3059,7 +3146,7 @@ export function HypervisorPage() {
                             const requestId = snapRequestIds.idFor(`rollback:${sd.node}:${sd.vmType}:${sd.vmid}:${snap.name}`);
                             requestConfirm({
                               title: t('HypervisorPage.snapshotListDialog.rollbackConfirm.title', { name: snap.name }),
-                              description: t('HypervisorPage.snapshotListDialog.rollbackConfirm.description', { kind: sd.vmType === 'lxc' ? 'CT' : 'VM', vmid: sd.vmid, node: sd.node, name: snap.name }),
+                              description: t('HypervisorPage.snapshotListDialog.rollbackConfirm.description', { kind: guestKind(sd.vmType), vmid: sd.vmid, node: sd.node, name: snap.name }),
                               confirmationText: snap.name,
                               confirmLabel: t('HypervisorPage.vmActions.rollback'),
                               onConfirm: () => rollbackSnapshotMutation.mutate({
@@ -3071,7 +3158,7 @@ export function HypervisorPage() {
                         >
                           <Undo2 className="h-3.5 w-3.5 text-info" />
                         </Button>
-                        <Button disabled={rollbackSnapshotMutation.isPending || deleteSnapshotMutation.isPending}
+                        <Button disabled={!mayOperate || rollbackSnapshotMutation.isPending || deleteSnapshotMutation.isPending}
                           variant="ghost"
                           size="sm"
                           className="h-7 px-2"
@@ -3082,7 +3169,7 @@ export function HypervisorPage() {
                             const requestId = snapRequestIds.idFor(`delete:${sd.node}:${sd.vmType}:${sd.vmid}:${snap.name}`);
                             requestConfirm({
                               title: t('HypervisorPage.snapshotListDialog.deleteConfirm.title', { name: snap.name }),
-                              description: t('HypervisorPage.snapshotListDialog.deleteConfirm.description', { name: snap.name, kind: sd.vmType === 'lxc' ? 'CT' : 'VM', vmid: sd.vmid, node: sd.node }),
+                              description: t('HypervisorPage.snapshotListDialog.deleteConfirm.description', { name: snap.name, kind: guestKind(sd.vmType), vmid: sd.vmid, node: sd.node }),
                               confirmationText: snap.name,
                               confirmLabel: t('HypervisorPage.snapshotListDialog.deleteConfirm.confirmLabel'),
                               onConfirm: () => deleteSnapshotMutation.mutate({
@@ -3109,7 +3196,7 @@ export function HypervisorPage() {
       <Dialog open={!!cloneDialog} onOpenChange={(open) => { if (!open) setCloneDialog(null); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{t('HypervisorPage.cloneDialog.title', { vmid: cloneDialog?.vmid })}</DialogTitle>
+            <DialogTitle>{t('HypervisorPage.cloneDialog.title', { kind: guestKind(cloneDialog?.vmType), vmid: cloneDialog?.vmid })}</DialogTitle>
             <DialogDescription>
               {t('HypervisorPage.cloneDialog.description', { name: cloneDialog?.name, node: cloneDialog?.node })}
             </DialogDescription>
@@ -3157,7 +3244,7 @@ export function HypervisorPage() {
       <Dialog open={!!migrateDialog} onOpenChange={(open) => { if (!open) setMigrateDialog(null); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{t('HypervisorPage.migrateDialog.title', { vmid: migrateDialog?.vmid })}</DialogTitle>
+            <DialogTitle>{t('HypervisorPage.migrateDialog.title', { kind: guestKind(migrateDialog?.vmType), vmid: migrateDialog?.vmid })}</DialogTitle>
             <DialogDescription>
               {t('HypervisorPage.migrateDialog.description', { node: migrateDialog?.node })}
             </DialogDescription>
@@ -3204,7 +3291,7 @@ export function HypervisorPage() {
       <Dialog open={!!resizeDialog && resizeDialog.controllerId === controllerId} onOpenChange={(open) => { if (!open) setResizeDialog(null); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{t('HypervisorPage.resizeDialog.title', { vmid: resizeDialog?.vmid })}</DialogTitle>
+            <DialogTitle>{t('HypervisorPage.resizeDialog.title', { kind: guestKind(resizeDialog?.vmType), vmid: resizeDialog?.vmid })}</DialogTitle>
             <DialogDescription>
               {t('HypervisorPage.resizeDialog.description', { node: resizeDialog?.node })}
             </DialogDescription>
@@ -3212,13 +3299,25 @@ export function HypervisorPage() {
           <div className="space-y-4">
             <div>
               <Label>{t('HypervisorPage.tableHeaders.disk')}</Label>
-              <Input verbatim aria-label={t('HypervisorPage.tableHeaders.disk')} disabled={resizeMutation.isPending || resizeMutation.isError} value={resizeDisk} onChange={(e) => setResizeDisk(e.target.value)} placeholder="scsi0" />
+              {resizeDialog?.failed ? (
+                <ErrorState variant="compact" error={resizeDialog.failed} onRetry={() => void readResizeConfig(resizeDialog)} />
+              ) : !resizeDialog?.config ? (
+                <p role="status" className="text-sm text-muted-foreground">{t('HypervisorPage.resizeDialog.readingDisks')}</p>
+              ) : resizeDisks.length === 0 ? (
+                <p role="status" className="text-sm text-muted-foreground">{t('HypervisorPage.resizeDialog.noDisks')}</p>
+              ) : (
+                <NativeSelect aria-label={t('HypervisorPage.tableHeaders.disk')} disabled={resizeMutation.isPending || resizeMutation.isError} value={resizeDisk} onChange={(e) => setResizeDisk(e.target.value)}>
+                  {resizeDisks.map((disk) => (
+                    <option key={disk} value={disk}>{`${disk} · ${formatMeasure((reviewedDiskBytes(resizeConfig, disk) ?? 0) / 1024 ** 3, 'GiB', 2)}`}</option>
+                  ))}
+                </NativeSelect>
+              )}
             </div>
             <div>
               <Label>{t('HypervisorPage.tableHeaders.size')}</Label>
               <Input aria-label={t('HypervisorPage.tableHeaders.size')} disabled={resizeMutation.isPending || resizeMutation.isError} value={resizeAmount} onChange={(e) => setResizeAmount(e.target.value)} placeholder="+10G" />
               <p className="text-xs text-muted-foreground mt-1">{t('HypervisorPage.resizeDialog.sizeHint')}</p>
-              <p className="text-xs text-muted-foreground mt-1">{resizeDigest && resizeCurrentBytes ? t('HypervisorPage.resizeDialog.reviewedSize', { size: resizeCurrentBytes / (1024 ** 3) }) : t('HypervisorPage.toast.reviewUnavailable')}</p>
+              {resizeCurrentBytes && <p className="text-xs text-muted-foreground mt-1">{resizeDigest ? t('HypervisorPage.resizeDialog.reviewedSize', { size: formatMeasure(resizeCurrentBytes / 1024 ** 3, 'GiB', 2) }) : t('HypervisorPage.toast.reviewUnavailable')}</p>}
             </div>
           </div>
           <DialogFooter>
@@ -3237,7 +3336,7 @@ export function HypervisorPage() {
       <Dialog open={!!backupDialog} onOpenChange={(open) => { if (!open) setBackupDialog(null); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{t('HypervisorPage.backupDialog.title', { vmid: backupDialog?.vmid })}</DialogTitle>
+            <DialogTitle>{t('HypervisorPage.backupDialog.title', { kind: guestKind(backupDialog?.vmType), vmid: backupDialog?.vmid })}</DialogTitle>
             <DialogDescription>
               {t('HypervisorPage.backupDialog.description', { node: backupDialog?.node })}
             </DialogDescription>
@@ -3483,11 +3582,12 @@ export function HypervisorPage() {
         onClose={() => setUploadDialog(null)}
         controllerId={controllerId}
         storage={uploadDialog?.storage || ''}
+        contents={uploadDialog?.contents ?? []}
         node={uploadDialog?.node || ''}
       />
 
       {/* ── Restore from Backup Dialog ─────────────────────────────────── */}
-      <Dialog open={!!restoreDialog} onOpenChange={(open) => { if (!open) setRestoreDialog(null); }}>
+      <Dialog open={!!restoreDialog} onOpenChange={(open) => { if (!open) closeRestore(); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('HypervisorPage.restoreDialog.title')}</DialogTitle>
@@ -3509,11 +3609,13 @@ export function HypervisorPage() {
                   onChange={(e) => setRestoreVmid(e.target.value.replace(/\D/g, ''))}
                   placeholder="100"
                   className="h-8"
+                  aria-describedby="restore-vmid-rule"
                 />
+                <p id="restore-vmid-rule" className="mt-1 text-xs text-muted-foreground">{t('HypervisorPage.restoreDialog.noOverwrite')}</p>
               </div>
               <div>
                 <Label className="text-xs">{t('HypervisorPage.migrateDialog.targetNode')}</Label>
-                <Select value={restoreTargetNode || restoreDialog.node} onValueChange={setRestoreTargetNode}>
+                <Select value={restoreNode} onValueChange={(value) => { setRestoreTargetNode(value); setRestoreTargetStorage(''); }}>
                   <SelectTrigger aria-label={t('HypervisorPage.migrateDialog.targetNode')} className="h-8">
                     <SelectValue />
                   </SelectTrigger>
@@ -3526,16 +3628,21 @@ export function HypervisorPage() {
               </div>
               <div>
                 <Label className="text-xs">{t('HypervisorPage.restoreDialog.targetStorage')}</Label>
-                <Select value={restoreTargetStorage || restoreDialog.storage} onValueChange={setRestoreTargetStorage}>
+                <Select
+                  value={restoreTargetStorage || (restoreIsContainer ? '' : 'as-in-backup')}
+                  onValueChange={(value) => setRestoreTargetStorage(value === 'as-in-backup' ? '' : value)}
+                >
                   <SelectTrigger aria-label={t('HypervisorPage.restoreDialog.targetStorage')} className="h-8">
-                    <SelectValue />
+                    <SelectValue placeholder={t('HypervisorPage.restoreDialog.chooseStorage')} />
                   </SelectTrigger>
                   <SelectContent>
-                    {storagePools.map((s) => (
+                    {!restoreIsContainer && <SelectItem value="as-in-backup">{t('HypervisorPage.restoreDialog.asInBackup')}</SelectItem>}
+                    {restorePools.map((s) => (
                       <SelectItem key={s.storage} value={s.storage}>{s.storage}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                <FailedRead read={restoreStorageQuery} className="mt-2" />
               </div>
               <div className="flex items-center gap-4">
                 <label className="flex items-center gap-2 text-sm">
@@ -3556,12 +3663,12 @@ export function HypervisorPage() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRestoreDialog(null)}>
+            <Button variant="outline" onClick={closeRestore}>
               {t('HypervisorPage.actions.cancel')}
             </Button>
             <Button
               onClick={() => restoreBackupMutation.mutate()}
-              disabled={!guestIdOk(restoreVmid) || restoreBackupMutation.isPending}
+              disabled={!restoreReady || restoreBackupMutation.isPending}
             >
               {restoreBackupMutation.isPending && <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />}
               {t('HypervisorPage.storage.restore')}
@@ -3575,6 +3682,7 @@ export function HypervisorPage() {
         <GuestDetailDrawer
           vm={detailVM}
           controllerId={controllerId}
+          controllerName={controllerName}
           isOpen={!!detailVM}
           onClose={() => setDetailVM(null)}
           onAction={(params) => {

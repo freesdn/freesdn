@@ -29,7 +29,7 @@ describe('OpenWrt route dialog', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Gateway' }), { target: { value: '10.10.0.254' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(api.createStaticRoute).toHaveBeenCalledTimes(1));
-    expect(api.createStaticRoute).toHaveBeenCalledWith(GW, { network: '10.40.0.0/16', gateway: '10.10.0.254', description: '', enabled: true, interface: 'lan' });
+    expect(api.createStaticRoute).toHaveBeenCalledWith(GW, { network: '10.40.0.0/16', gateway: '10.10.0.254', description: '', enabled: true, interface: 'lan' }, false);
   });
 
   it("opens an edit on the route's own interface", () => {

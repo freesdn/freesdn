@@ -39,6 +39,7 @@ class Router:
             {".id": "*1", "name": "lan", "interface": "ether2", "disabled": "false"},
             {".id": "*2", "name": "off", "interface": "ether1", "disabled": "true"},
             {".id": "*3", "name": "bypassed", "interface": "mgmt", "disabled": "false"},
+            {".id": "*A", "name": "idle", "interface": "mgmt", "disabled": "true"},
         ]
         self.writes: list[tuple[str, Any]] = []
 
@@ -94,6 +95,9 @@ async def _apply(
         ("create", {"name": "hs", "interface": "mgmt", "disabled": False}, None),
         ("update", {"name": "lan", "interface": "mgmt"}, "*1"),
         ("update", {"disabled": "no"}, "*2"),
+        # The row as RouterOS finds it, not only by the id as listed (E258).
+        ("update", {"disabled": "no"}, "*a"),
+        ("update", {"disabled": "no"}, "idle"),
         ("update", {"name": "off", "interface": "ether1", "disabled": "false"}, "*2"),
     ],
     ids=[
@@ -102,6 +106,8 @@ async def _apply(
         "create-switched-on-bool",
         "move-a-running-one-there",
         "switch-on-one-sitting-there",
+        "switch-on-by-the-id-in-lower-case",
+        "switch-on-by-its-name",
         "edit-form-switching-it-on",
     ],
 )

@@ -40,6 +40,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useAuthStore } from '@/stores/authStore';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { Button } from '@/components/ui/button';
@@ -92,11 +94,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { firmwareDeviceOutcome } from './jobStatus';
+import { firmwareDeviceOutcome, firmwareRollout } from './jobStatus';
 import { firmwareApi, FirmwareSummary, type FirmwareSchedule } from '@/lib/api';
 import { useSiteStore } from '@/stores/siteStore';
 import { BatchProgressDialog, BatchDeviceStatus } from '@/components/ui/batch-progress-dialog';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { readAllPages } from '@/lib/api/readAllPages';
 import { formatDateTime } from '@/lib/formatLocale';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
@@ -108,6 +111,8 @@ import { useViewPreference } from '@/hooks/useViewPreference';
 import { formatPercent } from '@/lib/number';
 
 const DEVICES_PAGE_SIZE = 50;
+/** The most files or jobs the server sends in one page (firmware.py). */
+const MAX_PAGE = 100;
 
 // Helper functions
 const formatBytes = (bytes: number) => {
@@ -168,6 +173,11 @@ function DeviceTypeIcon({ type, className }: { type: string | null | undefined; 
 
 export default function FirmwarePage() {
   const { t } = useTranslation('firmware');
+  // The server's own rule for every change here (firmware.py, require_admin): a role, not a permission. Checking for
+  // updates only needs firmware:read.
+  const mayWrite = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin);
+  // A check saves each device's status, so an account limited to some sites needs "write" there.
+  const mayCheck = useMayWrite('firmware:read', undefined, 'write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -239,13 +249,14 @@ export default function FirmwarePage() {
 
   const { data: firmwares, isLoading: firmwaresLoading, isError: firmwaresError, refetch: refetchFirmwares } = useQuery({
     queryKey: ['firmware', 'repository'],
-    queryFn: () => firmwareApi.listFirmwares().then(r => r.data?.items ?? []),
+    // Every file: an upgrade can use only one that is listed here.
+    queryFn: () => readAllPages<FirmwareSummary>(MAX_PAGE, (page) => firmwareApi.listFirmwares({ page, page_size: MAX_PAGE })),
     staleTime: 60000,
   });
 
-  const { data: jobs, isLoading: jobsLoading, isError: jobsError } = useQuery({
+  const { data: jobsPage, isLoading: jobsLoading, isError: jobsError } = useQuery({
     queryKey: ['firmware', 'jobs'],
-    queryFn: () => firmwareApi.listJobs().then(r => r.data?.items ?? []),
+    queryFn: () => firmwareApi.listJobs({ page_size: MAX_PAGE }).then(r => r.data),
     staleTime: 10000,
     // There is no WS push for firmware job progress, so poll while any job is
     // non-terminal (mirrors the CamerasPage events conditional-refetch pattern).
@@ -253,11 +264,13 @@ export default function FirmwarePage() {
     // partially_failed; pending + running are the only in-flight states, so we
     // poll while one exists and stop once every job is terminal (no idle poll).
     refetchInterval: (query) => {
-      const data = (query.state.data ?? []) as Array<{ status: string }>;
+      const data = (query.state.data?.items ?? []) as Array<{ status: string }>;
       const active = data.some((j) => ['pending', 'running'].includes(j.status));
       return active ? 5000 : false;
     },
   });
+  const jobs = jobsPage?.items;
+  const jobsTotal = jobsPage?.total ?? 0;
   const runningJob = jobs?.find((j) => j.status === 'running');
 
   const { data: schedules, isLoading: schedulesLoading, isError: schedulesError, refetch: refetchSchedules } = useQuery({
@@ -595,9 +608,12 @@ export default function FirmwarePage() {
               label: t('FirmwarePage.actions.uploadFirmware'),
               icon: Upload,
               onClick: () => setUploadDialogOpen(true),
+              disabled: !mayWrite,
             }
           ]}
         />
+
+        <ViewOnlyNote show={!mayWrite} />
 
         <div role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm">
           {t('FirmwarePage.catalogExecutionUnavailable')}
@@ -810,7 +826,7 @@ export default function FirmwarePage() {
                   size="sm"
                   variant="outline"
                   onClick={handleCheckSelected}
-                  disabled={checkUpdatesMut.isPending}
+                  disabled={!mayCheck || checkUpdatesMut.isPending}
                 >
                   {checkUpdatesMut.isPending ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -822,7 +838,7 @@ export default function FirmwarePage() {
                 <Button
                   size="sm"
                   onClick={() => handleUpgrade(updatableSelected)}
-                  disabled={updatableSelected.length === 0}
+                  disabled={!mayWrite || updatableSelected.length === 0}
                 >
                   <ArrowUpCircle className="mr-2 h-4 w-4" />
                   {updatableSelected.length > 0
@@ -928,10 +944,15 @@ export default function FirmwarePage() {
                           <Shield className="mr-1 h-3 w-3" />
                           {t('FirmwarePage.status.critical')}
                         </Badge>
-                      ) : (
+                      ) : device.update_available ? (
                         <Badge variant="secondary">
                           <ArrowUpCircle className="mr-1 h-3 w-3" />
                           {t('FirmwarePage.status.updateAvailable')}
+                        </Badge>
+                      ) : (
+                        /* Neither flag: the installed or the newest version is not known. */
+                        <Badge variant="outline" className="text-muted-foreground">
+                          {t('FirmwarePage.status.unknown')}
                         </Badge>
                       )}
                     </TableCell>
@@ -952,14 +973,14 @@ export default function FirmwarePage() {
                         <DropdownMenuContent align="end">
                           {device.update_available && (
                             <>
-                              <DropdownMenuItem onClick={() => handleUpgrade([device.device_id])}>
+                              <DropdownMenuItem disabled={!mayWrite} onClick={() => handleUpgrade([device.device_id])}>
                                 <ArrowUpCircle className="mr-2 h-4 w-4" />
                                 {t('FirmwarePage.actions.upgradeNow')}
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                             </>
                           )}
-                          <DropdownMenuItem disabled={checkUpdatesMut.isPending}
+                          <DropdownMenuItem disabled={!mayCheck || checkUpdatesMut.isPending}
                             onClick={() => checkUpdatesMut.mutate([device.device_id])}
                           >
                             <RefreshCw className="mr-2 h-4 w-4" />
@@ -978,6 +999,19 @@ export default function FirmwarePage() {
           {/* Grouped by Version View */}
           {viewMode === 'grouped' && (
           <div className="space-y-4">
+            {filteredDevices.length === 0 && (
+              <Card>
+                <CardContent
+                  className="py-8 text-center text-muted-foreground"
+                  role={devicesError ? 'alert' : undefined}
+                  aria-busy={devicesLoading || undefined}
+                >
+                  {devicesLoading
+                    ? <Skeleton className="h-8 w-full" />
+                    : devicesError ? t('FirmwarePage.errors.partialLoad') : t('common:noResults')}
+                </CardContent>
+              </Card>
+            )}
             {(() => {
               // Group devices by current firmware version
               const versionGroups = new Map<string, typeof filteredDevices>();
@@ -1011,6 +1045,8 @@ export default function FirmwarePage() {
                               <ArrowUpCircle className="mr-1 h-3 w-3" />
                               {t('FirmwarePage.grouped.updateTo', { version: latestVer || t('FirmwarePage.grouped.latest') })}
                             </Badge>
+                          ) : !devices.every(d => d.is_up_to_date) ? (
+                            <Badge variant="outline" className="text-muted-foreground">{t('FirmwarePage.status.unknown')}</Badge>
                           ) : (
                             <Badge variant="outline" className="bg-success/10 text-success border-success/20">
                               <CheckCircle className="mr-1 h-3 w-3" />{t('FirmwarePage.status.upToDate')}
@@ -1021,6 +1057,7 @@ export default function FirmwarePage() {
                           <Button
                             size="sm"
                             variant="outline"
+                            disabled={!mayWrite}
                             onClick={() => handleUpgrade(devices.filter(d => d.update_available).map(d => d.device_id))}
                           >
                             <ArrowUpCircle className="mr-2 h-4 w-4" />
@@ -1120,7 +1157,9 @@ export default function FirmwarePage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="flex flex-wrap gap-2">
-                    <Badge variant="outline">{firmware.release_type}</Badge>
+                    <Badge variant="outline">
+                      {t(`FirmwarePage.uploadDialog.releaseTypes.${firmware.release_type}`, { defaultValue: firmware.release_type })}
+                    </Badge>
                     {firmware.is_latest && (
                       <Badge variant="outline" className="bg-success/10 text-success border-success/20">{t('FirmwarePage.repository.latest')}</Badge>
                     )}
@@ -1139,7 +1178,7 @@ export default function FirmwarePage() {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">{t('FirmwarePage.repository.size')}</span>
-                      <span>{formatBytes(firmware.file_size_bytes || 0)}</span>
+                      <span>{firmware.file_size_bytes == null ? '-' : formatBytes(firmware.file_size_bytes)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">{t('FirmwarePage.repository.installed')}</span>
@@ -1163,7 +1202,7 @@ export default function FirmwarePage() {
                       <Button aria-label={t('common:download')}
                         variant="outline"
                         size="sm"
-                        disabled={cacheFirmwareMut.isPending && cacheFirmwareMut.variables === firmware.id}
+                        disabled={!mayWrite || (cacheFirmwareMut.isPending && cacheFirmwareMut.variables === firmware.id)}
                         onClick={() => cacheFirmwareMut.mutate(firmware.id)}
                       >
                         {cacheFirmwareMut.isPending && cacheFirmwareMut.variables === firmware.id ? (
@@ -1197,7 +1236,9 @@ export default function FirmwarePage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {jobs?.map((job) => (
+                {jobs?.map((job) => {
+                  const rollout = firmwareRollout(job);
+                  return (
                   <React.Fragment key={job.id}>
                     <TableRow
                       className={cn('cursor-pointer hover:bg-muted/50', PRESSABLE_ROW_FOCUS)}
@@ -1241,7 +1282,7 @@ export default function FirmwarePage() {
                               {expandedJob === job.id ? t('FirmwarePage.actions.hideDetails') : t('FirmwarePage.actions.viewDetails')}
                             </DropdownMenuItem>
                             {job.status === 'running' && (
-                              <DropdownMenuItem disabled={cancelJobMut.isPending}
+                              <DropdownMenuItem disabled={!mayWrite || cancelJobMut.isPending}
                                 className="text-destructive"
                                 onClick={() => cancelJobMut.mutate(job.id)}
                               >
@@ -1250,7 +1291,7 @@ export default function FirmwarePage() {
                               </DropdownMenuItem>
                             )}
                             {job.status === 'failed' && (
-                              <DropdownMenuItem disabled={retryJobMut.isPending} onClick={() => retryJobMut.mutate(job.id)}>
+                              <DropdownMenuItem disabled={!mayWrite || retryJobMut.isPending} onClick={() => retryJobMut.mutate(job.id)}>
                                 <RefreshCw className="mr-2 h-4 w-4" />
                                 {t('FirmwarePage.actions.retryFailed')}
                               </DropdownMenuItem>
@@ -1268,9 +1309,10 @@ export default function FirmwarePage() {
                               <span className="font-medium">{t('FirmwarePage.rollout.title')}</span>
                               <div className="flex items-center gap-3 text-xs text-muted-foreground">
                                 <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-success" />{t('FirmwarePage.rollout.completed', { count: job.successful })}</span>
-                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-info animate-pulse" />{t('FirmwarePage.rollout.inProgress', { count: Math.max(0, job.total_devices - job.successful - job.failed - (job.skipped || 0)) })}</span>
+                                <span className="flex items-center gap-1"><span className={cn('h-2 w-2 rounded-full bg-info', rollout.running > 0 && 'animate-pulse')} />{t('FirmwarePage.rollout.inProgress', { count: rollout.running })}</span>
                                 <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-destructive" />{t('FirmwarePage.rollout.failed', { count: job.failed })}</span>
-                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-muted-foreground" />{t('FirmwarePage.rollout.pending')}</span>
+                                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-muted-foreground" />{t('FirmwarePage.rollout.pending', { count: rollout.pending })}</span>
+                                {rollout.notRun > 0 && <span>{t('FirmwarePage.rollout.notRun', { count: rollout.notRun })}</span>}
                               </div>
                             </div>
                             {/* Per-device progress bar */}
@@ -1278,8 +1320,8 @@ export default function FirmwarePage() {
                               {job.successful > 0 && (
                                 <div className="bg-success transition-all" style={{ width: `${(job.successful / job.total_devices) * 100}%` }} />
                               )}
-                              {(job.total_devices - job.successful - job.failed - (job.skipped || 0)) > 0 && (
-                                <div className="bg-info animate-pulse transition-all" style={{ width: `${((job.total_devices - job.successful - job.failed - (job.skipped || 0)) / job.total_devices) * 100}%` }} />
+                              {rollout.running > 0 && (
+                                <div className="bg-info animate-pulse transition-all" style={{ width: `${(rollout.running / job.total_devices) * 100}%` }} />
                               )}
                               {job.failed > 0 && (
                                 <div className="bg-destructive transition-all" style={{ width: `${(job.failed / job.total_devices) * 100}%` }} />
@@ -1323,7 +1365,8 @@ export default function FirmwarePage() {
                       </TableRow>
                     )}
                   </React.Fragment>
-                ))}
+                  );
+                })}
                 {(!jobs || jobs.length === 0) && jobsLoading && (
                   <TableRow>
                     <TableCell colSpan={7} aria-busy="true">
@@ -1342,6 +1385,11 @@ export default function FirmwarePage() {
               </TableBody>
             </Table>
           </Card>
+          {jobs && jobsTotal > jobs.length && (
+            <p className="text-sm text-muted-foreground">
+              {t('FirmwarePage.jobs.newestOnly', { shown: jobs.length, total: jobsTotal })}
+            </p>
+          )}
         </TabsContent>
 
         {/* Schedules Tab */}
@@ -1390,7 +1438,7 @@ export default function FirmwarePage() {
                     <div className="flex items-center gap-3">
                       <Switch aria-label={t('common:enableNamed', { name: schedule.name })}
                         checked={schedule.is_enabled}
-                        disabled={toggleScheduleMut.isPending || !schedule.is_enabled}
+                        disabled={!mayWrite || toggleScheduleMut.isPending || !schedule.is_enabled}
                         onCheckedChange={() => toggleScheduleMut.mutate(schedule.id)}
                       />
                       <div>
@@ -1405,7 +1453,7 @@ export default function FirmwarePage() {
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        <DropdownMenuItem onClick={() => handleEditSchedule(schedule)}>
+                        <DropdownMenuItem disabled={!mayWrite} onClick={() => handleEditSchedule(schedule)}>
                           <Edit className="mr-2 h-4 w-4" />
                           {t('FirmwarePage.actions.edit')}
                         </DropdownMenuItem>
@@ -1416,6 +1464,7 @@ export default function FirmwarePage() {
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                           className="text-destructive"
+                          disabled={!mayWrite}
                           onClick={async () => {
                             const ok = await confirm({
                               title: t('FirmwarePage.confirm.deleteSchedule.title', { name: schedule.name }),

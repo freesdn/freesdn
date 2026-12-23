@@ -13,8 +13,10 @@ import {
   Voicemail, Download, Trash2, CheckCircle, Mail,
   MailOpen, Clock, AlertTriangle, Info,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -34,6 +36,8 @@ export default function VoicemailPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -43,9 +47,9 @@ export default function VoicemailPage() {
 
   // ── Queries ──
 
-  const { data: vmRes, isLoading, isError: vmError, refetch } = useQuery({
+  const { data: vmRes, isLoading, isError: vmError, error: vmLoadError, refetch } = useQuery({
     queryKey: ['voip-voicemails', { siteId: selectedSiteId }],
-    queryFn: () => voipApi.getVoicemails({ limit: 200, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
+    queryFn: () => voipApi.getVoicemails({ limit: 500, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) }),
     refetchInterval: pollUntilFinal(30_000),
   });
 
@@ -160,7 +164,7 @@ export default function VoicemailPage() {
       cell: (row) => (
         <div className="flex items-center gap-1">
           {!row.is_read && (
-            <Button disabled={markReadMutation.isPending} variant="ghost" size="icon" className="h-7 w-7" aria-label={t('VoicemailPage.actions.markRead')} title={t('VoicemailPage.actions.markRead')}
+            <Button disabled={!mayWrite || markReadMutation.isPending} variant="ghost" size="icon" className="h-7 w-7" aria-label={t('VoicemailPage.actions.markRead')} title={t('VoicemailPage.actions.markRead')}
               onClick={() => markReadMutation.mutate(row.id)}>
               <CheckCircle className="h-3.5 w-3.5" />
             </Button>
@@ -173,7 +177,7 @@ export default function VoicemailPage() {
             aria-label={t('VoicemailPage.actions.downloadUnavailable')} title={t('VoicemailPage.actions.downloadUnavailable')}>
             <Download className="h-3.5 w-3.5" />
           </Button>
-          <Button disabled={deleteMutation.isPending} variant="ghost" size="icon" className="h-7 w-7 text-destructive" aria-label={t('VoicemailPage.actions.delete')} title={t('VoicemailPage.actions.delete')}
+          <Button disabled={!mayWrite || deleteMutation.isPending} variant="ghost" size="icon" className="h-7 w-7 text-destructive" aria-label={t('VoicemailPage.actions.delete')} title={t('VoicemailPage.actions.delete')}
             onClick={async () => {
               const ts = row.message_date || row.created_at;
               const label = [
@@ -208,6 +212,8 @@ export default function VoicemailPage() {
         refreshing={isLoading}
       />
 
+      <ViewOnlyNote show={!mayWrite} />
+
       {/* Nothing in the backend writes VoicemailMessage rows (no import task,
           no sync, no webhook), so this inbox is empty on every real install.
           Point at what does work instead of implying "no voicemail". */}
@@ -238,11 +244,14 @@ export default function VoicemailPage() {
         ]}
       />
 
-      {/* Table */}
+      {/* Table: the newest messages; the server sends at most 500 at once. */}
+      <ListCapNote shown={voicemails.length} total={vmRes?.data?.total} />
       <DataTable
         data={voicemails}
         columns={columns}
         isLoading={isLoading}
+        error={vmError ? vmLoadError : undefined}
+        onRetry={() => void refetch()}
         searchable
         itemName={t('VoicemailPage.itemName')}
         paginated

@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import re
+import shlex
 from typing import Any, BinaryIO, ClassVar
 from uuid import UUID
 
@@ -59,6 +60,8 @@ from app.adapters.proxmox.models import (
 )
 from app.adapters.proxmox.permissions import permissions_at_path
 from app.adapters.proxmox.sdn import native_flag
+from app.core.tls_errors import failure_name
+from app.core.url_secrets import exception_text
 from app.modules.hypervisor.sdn_schemas import (
     SdnAttachmentInspection,
     SdnDependencyInspection,
@@ -83,6 +86,13 @@ CHANGED_SINCE_READ = (
     "read it. Read it again and review the change again."
 )
 MISSING_PRIVILEGE = "Proxmox refused this: the user or API token FreeSDN uses lacks "
+CEPH_NOT_INSTALLED = "Ceph is not installed on node "
+CEPH_NOT_SET_UP = "Ceph is installed but not set up on node "
+# What a node reports about a replication job's runs, next to its configuration.
+REPLICATION_STATE = ("last_sync", "last_try", "next_sync", "duration", "fail_count", "error")
+# For the whole replication read. Its waits come one after another (the jobs, the guests,
+# the nodes), each up to 30 s, and it holds one of the cluster's two read slots meanwhile.
+REPLICATION_READ_SECONDS = 20.0
 
 
 def _ha_rule(raw: dict[str, Any]) -> ProxmoxHARule:
@@ -158,7 +168,7 @@ def _api_failure(exc: BaseException) -> AdapterResult:
         return AdapterResult.fail(
             f"{MISSING_PRIVILEGE}{names}{where}. Grant it in Proxmox under Datacenter, Permissions."
         )
-    return AdapterResult.fail(type(exc).__name__)
+    return AdapterResult.fail(failure_name(exc))
 
 
 def cloudinit_values(rows: Any) -> dict[str, Any]:
@@ -236,12 +246,31 @@ def _ceph_failure(exc: ProxmoxApiError, node: str) -> AdapterResult:
     """A Ceph read that Proxmox refused.
 
     A node without Ceph answers every Ceph read with HTTP 500 "binary not installed:
-    /usr/bin/ceph-mon"; say that instead of the exception's class name.
+    /usr/bin/ceph-mon", one with the packages alone "pveceph configuration not
+    initialized"; say that instead of the exception's class name.
     """
     text = str(exc)
     if "binary not installed" in text and "ceph" in text:
-        return AdapterResult.fail(f"Ceph is not installed on node {node}")
+        return AdapterResult.fail(f"{CEPH_NOT_INSTALLED}{node}")
+    if "pveceph configuration not initialized" in text:
+        return AdapterResult.fail(f"{CEPH_NOT_SET_UP}{node}")
     return _api_failure(exc)
+
+
+def _guest_nodes(resources: Any) -> dict[str, str]:
+    """The node each guest is on, by VMID, from the cluster's resource list.
+
+    A guest on a node the cluster calls offline is left out: asking that node only waits.
+    """
+    rows = [r for r in resources if isinstance(r, dict)] if isinstance(resources, list) else []
+    offline = {
+        r.get("node") for r in rows if r.get("type") == "node" and r.get("status") == "offline"
+    }
+    return {
+        str(r["vmid"]): str(r["node"])
+        for r in rows
+        if r.get("vmid") and r.get("node") and r["node"] not in offline
+    }
 
 
 def _open_binary_for_read(file_path: str) -> BinaryIO:
@@ -451,9 +480,9 @@ class ProxmoxAdapter(BaseAdapter):
                     return AdapterResult.ok({"status": "connected", "cluster": data})
                 return AdapterResult.fail("No data returned from cluster status")
         except ProxmoxApiError as e:
-            return AdapterResult.fail(type(e).__name__, error_code="CONNECTION_ERROR")
+            return AdapterResult.fail(failure_name(e), error_code="CONNECTION_ERROR")
         except Exception as e:
-            return AdapterResult.fail(type(e).__name__, error_code="UNEXPECTED_ERROR")
+            return AdapterResult.fail(failure_name(e), error_code="UNEXPECTED_ERROR")
 
     async def discover_devices(self) -> list[DiscoveredDevice]:
         """Discover PVE nodes as devices."""
@@ -1074,6 +1103,9 @@ class ProxmoxAdapter(BaseAdapter):
         full: bool = True,
         storage: str = "",
         description: str = "",
+        pool: str = "",
+        snapname: str = "",
+        format: str = "",
         force: bool = False,
     ) -> AdapterResult:
         """Clone a VM."""
@@ -1090,6 +1122,12 @@ class ProxmoxAdapter(BaseAdapter):
                 payload["storage"] = storage
             if description:
                 payload["description"] = description
+            if pool:
+                payload["pool"] = pool
+            if snapname:
+                payload["snapname"] = snapname
+            if format:
+                payload["format"] = format
             data = await self._client.post(  # type: ignore[union-attr]
                 C.QEMU_CLONE.format(node=node, vmid=vmid), data=payload, force=force
             )
@@ -1203,8 +1241,11 @@ class ProxmoxAdapter(BaseAdapter):
                     node=node, vmid=vmid
                 )
 
+            # Only the VNC proxies take ``websocket``; Proxmox refuses a parameter a
+            # call does not have, so no terminal ever opened.
+            vnc = console_type not in ("spice", "term")
             data = await self._client.post(  # type: ignore[union-attr]
-                path, data={"websocket": 1} if console_type != "spice" else None
+                path, data={"websocket": 1} if vnc else None
             )
             return AdapterResult.ok(data)
         except ProxmoxApiError as e:
@@ -1717,6 +1758,8 @@ class ProxmoxAdapter(BaseAdapter):
         full: bool = True,
         storage: str = "",
         description: str = "",
+        pool: str = "",
+        snapname: str = "",
         force: bool = False,
     ) -> AdapterResult:
         """Clone a container."""
@@ -1733,6 +1776,10 @@ class ProxmoxAdapter(BaseAdapter):
                 payload["storage"] = storage
             if description:
                 payload["description"] = description
+            if pool:
+                payload["pool"] = pool
+            if snapname:
+                payload["snapname"] = snapname
             data = await self._client.post(  # type: ignore[union-attr]
                 C.LXC_CLONE.format(node=node, vmid=vmid),
                 data=payload,
@@ -3140,13 +3187,8 @@ class ProxmoxAdapter(BaseAdapter):
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_replication_jobs(self) -> AdapterResult:
-        """Get storage replication jobs."""
-        self._ensure_connected()
-        try:
-            data = await self._client.get(C.CLUSTER_REPLICATION)  # type: ignore[union-attr]
-            return AdapterResult.ok(data if isinstance(data, list) else [])
-        except ProxmoxApiError as e:
-            return _api_failure(e)
+        """Get storage replication jobs, each with the state of its last run."""
+        return await self.get_cluster_replication()
 
     # ═══════════════════════════════════════════════════════════════════════
     # APT / UPDATES
@@ -3381,13 +3423,13 @@ class ProxmoxAdapter(BaseAdapter):
         target_endpoint: str,
         target_storage: str,
         target_bridge: str | None = None,
-        online: bool = True,
         delete_source: bool = True,
         restart: bool = False,
         *,
         force: bool = False,
     ) -> AdapterResult:
-        """Initiate cross-cluster container migration."""
+        """Move a container to another cluster. Proxmox cannot move a running one live and
+        refuses that: ``restart`` stops it, moves it and starts it there."""
         self._ensure_connected()
         try:
             payload: dict[str, Any] = {
@@ -3396,8 +3438,6 @@ class ProxmoxAdapter(BaseAdapter):
             }
             if target_bridge:
                 payload["target-bridge"] = target_bridge
-            if online:
-                payload["online"] = 1
             if delete_source:
                 payload["delete"] = 1
             if restart:
@@ -3495,7 +3535,7 @@ class ProxmoxAdapter(BaseAdapter):
             )
         self._ensure_connected()
         try:
-            payload: dict[str, Any] = {"command": command}
+            payload: dict[str, Any] = {"command": split_guest_command(command)}
             if input_data is not None:
                 payload["input-data"] = input_data
             data = await self._client.post(  # type: ignore[union-attr]
@@ -3629,20 +3669,89 @@ class ProxmoxAdapter(BaseAdapter):
             return _api_failure(e)
 
     async def get_cluster_replication(self) -> AdapterResult:
-        """Get storage replication status."""
+        """Get storage replication jobs, each with the state of its last run.
+
+        The cluster's list is only the configuration. How the runs went is known by the
+        node the guest is on, so that node is asked; the job's own ``source`` can be the
+        node the guest was on before a migration and is used only when the guest list
+        cannot be read. A job whose node gave no state, or not within
+        ``REPLICATION_READ_SECONDS``, has None in every state field: unknown, never fine.
+        """
         self._ensure_connected()
+        deadline = asyncio.get_running_loop().time() + REPLICATION_READ_SECONDS
         try:
-            data = await self._client.get(C.CLUSTER_REPLICATION)  # type: ignore[union-attr]
-            return AdapterResult.ok(data if isinstance(data, list) else [])
+            async with asyncio.timeout_at(deadline):
+                data = await self._client.get(C.CLUSTER_REPLICATION)  # type: ignore[union-attr]
+        except TimeoutError:
+            return AdapterResult.fail("Proxmox did not list its replication jobs in time")
         except ProxmoxApiError as e:
             return _api_failure(e)
+        jobs = [j for j in data if isinstance(j, dict)] if isinstance(data, list) else []
+        if not jobs:
+            return AdapterResult.ok([])
+        state: dict[Any, dict[str, Any]] = {}
+        try:
+            async with asyncio.timeout_at(deadline):
+                await self._read_replication_state(jobs, state)
+        except TimeoutError:
+            logger.warning("Proxmox replication state was not read in full in time")
+        return AdapterResult.ok(
+            [
+                {
+                    **job,
+                    **{k: state.get(job.get("id"), {}).get(k) for k in REPLICATION_STATE},
+                }
+                for job in jobs
+            ]
+        )
 
-    async def get_replication_log(self, replication_id: str) -> AdapterResult:
-        """Get log for a specific replication job."""
-        self._ensure_connected()
+    async def _read_replication_state(
+        self, jobs: list[dict[str, Any]], state: dict[Any, dict[str, Any]]
+    ) -> None:
+        """Put each job's state into ``state``, by job ID, as its node answers."""
+        resources = await self.get_cluster_resources()
+        if resources.success:
+            on = _guest_nodes(resources.data)
+        else:
+            on = {str(j.get("guest")): str(j["source"]) for j in jobs if j.get("source")}
+
+        async def read(node: str) -> None:
+            state.update({row.get("id"): row for row in await self._node_replication(node)})
+
+        nodes = {on[g] for j in jobs if (g := str(j.get("guest"))) in on}
+        await asyncio.gather(*(read(node) for node in sorted(nodes)))
+
+    async def _node_replication(self, node: str) -> list[dict[str, Any]]:
+        """The replication jobs one node runs, with their state; none when it fails."""
         try:
             data = await self._client.get(  # type: ignore[union-attr]
-                C.CLUSTER_REPLICATION_LOG.format(id=replication_id)
+                C.NODE_REPLICATION.format(node=node)
+            )
+        except ProxmoxApiError:
+            logger.warning("Proxmox replication state of node %s could not be read", node)
+            return []
+        return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
+    async def get_replication_log(self, replication_id: str) -> AdapterResult:
+        """Get log for a specific replication job ("101-0": job 0 of guest 101).
+
+        The node the guest is on keeps it. The limit is sent because Proxmox's own is
+        short, and why a run failed is at the end.
+        """
+        self._ensure_connected()
+        resources = await self.get_cluster_resources()
+        if not resources.success:
+            return resources
+        guest = replication_id.rpartition("-")[0]
+        node = _guest_nodes(resources.data).get(guest)
+        if node is None:
+            return AdapterResult.fail(
+                f"No online node was found with guest {guest} of replication job {replication_id}"
+            )
+        try:
+            data = await self._client.get(  # type: ignore[union-attr]
+                C.NODE_REPLICATION_LOG.format(node=node, id=replication_id),
+                params={"limit": 500},
             )
             return AdapterResult.ok(data if isinstance(data, list) else [])
         except ProxmoxApiError as e:
@@ -3719,7 +3828,7 @@ class ProxmoxAdapter(BaseAdapter):
         try:
             option = prune_backups_option(**keeps)
         except ValueError as exc:
-            return AdapterResult.fail(str(exc))
+            return AdapterResult.fail(exception_text(exc))
         try:
             path = C.STORAGE_PRUNE_BACKUPS.format(node=node, storage=storage)
             params: dict[str, Any] = {}
@@ -3764,7 +3873,7 @@ class ProxmoxAdapter(BaseAdapter):
                 keep_yearly=keep_yearly,
             )
         except ValueError as exc:
-            return AdapterResult.fail(str(exc))
+            return AdapterResult.fail(exception_text(exc))
         try:
             path = C.STORAGE_PRUNE_BACKUPS.format(node=node, storage=storage)
             params: dict[str, Any] = {}
@@ -3891,8 +4000,9 @@ class ProxmoxAdapter(BaseAdapter):
                     time=int(p.get("time", 0)),
                     cpu=_float_or_none(p.get("cpu")),
                     maxcpu=_float_or_none(p.get("maxcpu")),
-                    mem=_float_or_none(p.get("mem")),
-                    maxmem=_float_or_none(p.get("maxmem")),
+                    # A guest's points say mem and maxmem, a node's memused and memtotal.
+                    mem=_float_or_none(p.get("mem", p.get("memused"))),
+                    maxmem=_float_or_none(p.get("maxmem", p.get("memtotal"))),
                     netin=_float_or_none(p.get("netin")),
                     netout=_float_or_none(p.get("netout")),
                     diskread=_float_or_none(p.get("diskread")),
@@ -3901,6 +4011,21 @@ class ProxmoxAdapter(BaseAdapter):
                 )
             )
         return AdapterResult.ok(points)
+
+
+def split_guest_command(command: str) -> list[str]:
+    """The program and its arguments, as the guest agent takes a command.
+
+    Sent as one text, "ls /" was a program of that name and never ran. Quotes keep an
+    argument with spaces whole. A backslash is a plain character, so a Windows path stays
+    as typed. No shell reads the command: a pipe needs one named, ``sh -c "..."``.
+    Raises ValueError when a quote is left open.
+    """
+    words = shlex.shlex(command, posix=True)
+    words.whitespace_split = True
+    words.commenters = ""
+    words.escape = ""
+    return list(words)
 
 
 def _float_or_none(val: Any) -> float | None:

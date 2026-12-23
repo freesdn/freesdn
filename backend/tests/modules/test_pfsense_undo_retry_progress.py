@@ -55,6 +55,9 @@ class _Box:
         self.calls.append(f"delete_interface {iface}")
         self.assigned = {k: v for k, v in self.assigned.items() if v != iface}
 
+    async def pending_interfaces(self) -> list[str]:
+        return []
+
     async def apply_interface_changes(self, **_kw: Any) -> None:
         self.calls.append("apply")
 

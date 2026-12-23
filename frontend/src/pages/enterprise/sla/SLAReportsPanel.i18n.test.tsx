@@ -31,8 +31,7 @@ const mock = vi.hoisted(() => ({
   },
   providers: vi.fn(),
 }));
-vi.mock('@/lib/api/slaReports', () => ({ slaReportsApi: mock.api }));
-vi.mock('@/lib/api', () => ({ notificationApi: { getProviders: mock.providers } }));
+vi.mock('@/lib/api/slaReports', () => ({ slaReportsApi: { ...mock.api, emailProviders: mock.providers } }));
 vi.mock('@/stores/authStore', () => ({
   useAuthStore: (selector: (state: unknown) => unknown) =>
     selector({ user: { id: 'reader', organization_id: 'org' }, hasPermission: () => true }),

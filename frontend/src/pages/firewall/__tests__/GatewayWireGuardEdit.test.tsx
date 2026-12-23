@@ -65,7 +65,7 @@ describe('edit dialogs', () => {
     fireEvent.click(screen.getByRole('switch'));
     fireEvent.click(screen.getByRole('button', { name: 'Update' }));
     await waitFor(() => expect(api.updateWireGuardServer).toHaveBeenCalledTimes(1));
-    expect(api.updateWireGuardServer).toHaveBeenCalledWith(GW, 'opn-wg-srv-0001', { name: 'wg-hq', enabled: false });
+    expect(api.updateWireGuardServer).toHaveBeenCalledWith(GW, 'opn-wg-srv-0001', { name: 'wg-hq', enabled: false }, false);
   });
 
   it('moves an OPNsense peer to a new endpoint', async () => {
@@ -74,7 +74,7 @@ describe('edit dialogs', () => {
     fireEvent.change(endpoint, { target: { value: '198.51.100.21:51820' } });
     fireEvent.click(screen.getByRole('button', { name: 'Update' }));
     await waitFor(() => expect(api.updateWireGuardPeer).toHaveBeenCalledTimes(1));
-    expect(api.updateWireGuardPeer).toHaveBeenCalledWith(GW, 'opn-wg-peer-0001', { name: 'branch-02', endpoint_address: '198.51.100.21', endpoint_port: 51820 });
+    expect(api.updateWireGuardPeer).toHaveBeenCalledWith(GW, 'opn-wg-peer-0001', { name: 'branch-02', endpoint_address: '198.51.100.21', endpoint_port: 51820 }, false);
     expect(api.createWireGuardPeer).not.toHaveBeenCalled();
   });
 });

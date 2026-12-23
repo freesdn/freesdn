@@ -50,6 +50,29 @@ CATALOG_SCHEDULE_UNAVAILABLE = (
 )
 
 
+def _version_key(version: str) -> tuple[tuple[int, ...], int, tuple[int, ...]] | None:
+    """A vendor's version text in an order that compares, or None without a number.
+
+    "7.16.1 (stable)" and "7.16.1" are one release, "7.17rc1" is older than "7.17", and
+    a hotfix or a build ("6.5.28-hf2", "1.0.2 Build 20240101") is newer than the bare one.
+    """
+    release = re.search(r"\d+(?:\.\d+)*", version)
+    if release is None:
+        return None
+    numbers = [int(part) for part in release.group().split(".")]
+    while numbers and numbers[-1] == 0:
+        numbers.pop()
+    rest = version[release.end() :].lower()
+    early = re.match(r"[-._ ]?(alpha|beta|rc)", rest)
+    stage = ("alpha", "beta", "rc").index(early.group(1)) if early else 3
+    return tuple(numbers), stage, tuple(int(part) for part in re.findall(r"\d+", rest))
+
+
+def _model_key(vendor: str | None, model: str | None) -> tuple[str, str]:
+    """Vendor and model as ``check_compatibility`` compares them: "MikroTik" is "mikrotik"."""
+    return (vendor or "").strip().lower(), (model or "").strip().lower()
+
+
 def _live_device_clause(status_model: Any) -> Any:
     """Firmware status rows whose device still exists (not soft-deleted)."""
     from app.models.devices import Device
@@ -457,36 +480,26 @@ class PersistentFirmwareService:
         devices = (await session.execute(q)).scalars().all()
         checked = 0
 
-        # Batch-fetch latest firmware image per (vendor, model) to avoid N+1
-        fw_sub = (
-            select(
-                FirmwareImage.vendor,
-                FirmwareImage.model,
-                func.max(FirmwareImage.created_at).label("max_created"),
+        # Fetch the images once, not per device. The latest of a model is the one marked
+        # latest, else the highest version. It was the newest upload, so an older image
+        # added later was offered as an update (E337).
+        images = (
+            await session.scalars(
+                select(FirmwareImage)
+                .where(FirmwareImage.is_deprecated.is_(False))
+                .order_by(FirmwareImage.created_at)
             )
-            .where(FirmwareImage.is_deprecated.is_(False))
-            .group_by(FirmwareImage.vendor, FirmwareImage.model)
-            .subquery()
-        )
-        fw_latest_q = (
-            select(FirmwareImage)
-            .join(
-                fw_sub,
-                (FirmwareImage.vendor == fw_sub.c.vendor)
-                & (FirmwareImage.model == fw_sub.c.model)
-                & (FirmwareImage.created_at == fw_sub.c.max_created),
-            )
-            .where(FirmwareImage.is_deprecated.is_(False))
-        )
-        all_latest_fw = (await session.execute(fw_latest_q)).scalars().all()
+        ).all()
         # Map (vendor, model) → FirmwareImage
         fw_map: dict[tuple[str, str], Any] = {}
-        for fw in all_latest_fw:
-            fw_map[(fw.vendor, fw.model)] = fw
+        for fw in sorted(
+            images, key=lambda fw: (fw.is_latest, _version_key(fw.version) or ((), 0, ()))
+        ):
+            fw_map[_model_key(fw.vendor, fw.model)] = fw
 
         for device in devices:
             # Look up latest firmware from pre-fetched map
-            latest_fw = fw_map.get((device.manufacturer or "", device.model or ""))
+            latest_fw = fw_map.get(_model_key(device.manufacturer, device.model))
 
             # Get or create device firmware status
             existing = await PersistentFirmwareService.get_device_status(session, device.id)
@@ -499,13 +512,22 @@ class PersistentFirmwareService:
             # (the lab's ten, with "-" as the latest); unknown is now neither up to
             # date nor an update (latest_version null says why).
             known = bool(current_version) and bool(latest_version)
-            is_up_to_date = known and current_version == latest_version
+            current_key = _version_key(current_version)
+            latest_key = _version_key(latest_version or "")
+            if current_key is None or latest_key is None:
+                is_up_to_date = known and current_version == latest_version
+            else:
+                # A device newer than the library has no update waiting (E337).
+                is_up_to_date = known and current_key >= latest_key
             update_available = known and not is_up_to_date
             # Vendor ids are lowercase, as the page's vendor filter expects: the
             # gateway row said "mikrotik" and discovery "MikroTik" (two entries).
             vendor = (device.manufacturer or "").strip().lower() or None
 
             if existing:
+                # Discovery moves a device to another site; the row stayed at the old
+                # one and was listed and counted there (E341).
+                existing.site_id = device.site_id
                 existing.current_version = current_version
                 existing.latest_version = latest_version
                 existing.recommended_version = (

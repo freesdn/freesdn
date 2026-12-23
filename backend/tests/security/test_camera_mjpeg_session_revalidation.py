@@ -67,8 +67,9 @@ def feed(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 async def _open(state: SimpleNamespace) -> Any:
     request = SimpleNamespace(cookies={}, headers={}, is_disconnected=AsyncMock(return_value=False))
     service = SimpleNamespace(get_camera=AsyncMock(return_value=state.camera))
+    session = SimpleNamespace(close=AsyncMock())
     response = await cameras_api.stream_mjpeg(
-        state.camera.id, request, service, None, quality="sub", max_fps=0, token=None
+        state.camera.id, request, service, session, quality="sub", max_fps=0, token=None
     )
     return response.body_iterator
 

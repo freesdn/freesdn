@@ -16,6 +16,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { RefreshCw, Loader2, AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { formatTimeAgo } from '../components';
 import { RoutingConfigSection } from './config/RoutingConfigSection';
@@ -41,6 +42,14 @@ function sectionErrors(fullConfig: any): Record<string, string> {
   );
 }
 
+/** How many the last sync read. A list that no sync has read is not empty, it is unknown. */
+function sectionCount(fullConfig: any, key: string): number | string {
+  const rows = fullConfig?.[key];
+  if (!Array.isArray(rows)) return '-';
+  if (rows.length > 0) return rows.length;
+  return fullConfig.synced_at && !sectionErrors(fullConfig)[key] ? 0 : '-';
+}
+
 export function PBXConfigTab({
   fullConfig,
   configLoading,
@@ -50,6 +59,8 @@ export function PBXConfigTab({
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -62,7 +73,7 @@ export function PBXConfigTab({
             )}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={onSync} disabled={isSyncing}>
+        <Button variant="outline" size="sm" onClick={onSync} disabled={!mayWrite || isSyncing}>
           {isSyncing ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
           {t('PBXConfigTab.actions.reSync')}
         </Button>
@@ -105,23 +116,23 @@ export function PBXConfigTab({
           {/* Summary row */}
           <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
             {[
-              { label: t('PBXConfigTab.summary.extensions'), count: fullConfig.extensions?.length },
-              { label: t('PBXConfigTab.summary.trunks'), count: fullConfig.trunks?.length },
-              { label: t('PBXConfigTab.summary.ringGroups'), count: fullConfig.ring_groups?.length },
-              { label: t('PBXConfigTab.summary.dids'), count: fullConfig.dids?.length },
-              { label: t('PBXConfigTab.summary.timeConditions'), count: fullConfig.time_conditions?.length },
-              { label: t('PBXConfigTab.summary.contacts'), count: fullConfig.contacts?.length },
-              { label: t('PBXConfigTab.summary.recordings'), count: fullConfig.system_recordings?.length },
-              { label: t('PBXConfigTab.summary.featureCodes'), count: fullConfig.feature_codes?.length },
-              { label: t('PBXConfigTab.summary.modules'), count: fullConfig.installed_modules?.length },
-              { label: t('PBXConfigTab.summary.outboundRoutes'), count: fullConfig.outbound_routes?.length },
-              { label: t('PBXConfigTab.summary.announcements'), count: fullConfig.announcements?.length },
-              { label: t('PBXConfigTab.summary.certificates'), count: fullConfig.certificates?.length },
-              { label: t('PBXConfigTab.summary.backupJobs'), count: fullConfig.backup_jobs?.length },
-              { label: t('PBXConfigTab.summary.amiManagers'), count: fullConfig.ami_managers?.length },
-            ].map(({ label, count }) => (
+              { label: t('PBXConfigTab.summary.extensions'), key: 'extensions' },
+              { label: t('PBXConfigTab.summary.trunks'), key: 'trunks' },
+              { label: t('PBXConfigTab.summary.ringGroups'), key: 'ring_groups' },
+              { label: t('PBXConfigTab.summary.dids'), key: 'dids' },
+              { label: t('PBXConfigTab.summary.timeConditions'), key: 'time_conditions' },
+              { label: t('PBXConfigTab.summary.contacts'), key: 'contacts' },
+              { label: t('PBXConfigTab.summary.recordings'), key: 'system_recordings' },
+              { label: t('PBXConfigTab.summary.featureCodes'), key: 'feature_codes' },
+              { label: t('PBXConfigTab.summary.modules'), key: 'installed_modules' },
+              { label: t('PBXConfigTab.summary.outboundRoutes'), key: 'outbound_routes' },
+              { label: t('PBXConfigTab.summary.announcements'), key: 'announcements' },
+              { label: t('PBXConfigTab.summary.certificates'), key: 'certificates' },
+              { label: t('PBXConfigTab.summary.backupJobs'), key: 'backup_jobs' },
+              { label: t('PBXConfigTab.summary.amiManagers'), key: 'ami_managers' },
+            ].map(({ label, key }) => (
               <div key={label} className="bg-card rounded-lg border border-border p-3 text-center">
-                <p className="text-2xl font-bold">{count ?? 0}</p>
+                <p className="text-2xl font-bold">{sectionCount(fullConfig, key)}</p>
                 <p className="text-xs text-muted-foreground">{label}</p>
               </div>
             ))}

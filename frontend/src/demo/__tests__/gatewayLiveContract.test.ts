@@ -27,7 +27,7 @@ describe('demo gateway live reads satisfy the gateway page contract', () => {
 
   it('firmware', async () => {
     const res = validatedSystemRead(await read('firmware'), GW, 'firmware');
-    expect(res.data.firmware.current_version).toBe('24.7.8_1');
+    expect(res.data.firmware.current_version).toBe('26.7.10');
   });
 
   it('WAN health', async () => {

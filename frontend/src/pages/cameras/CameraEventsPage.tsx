@@ -12,6 +12,7 @@ import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { BellRing, BellOff, Bell, Check, CheckCheck, ShieldAlert, Activity, Loader2, PlayCircle } from 'lucide-react';
 import { camerasApi } from '@/lib/api';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { SearchBar } from '@/components/ui/search-bar';
 import { enablePush, disablePush, getPushStatus, type PushStatus } from '@/lib/push';
 import { useSiteStore } from '@/stores/siteStore';
@@ -28,7 +29,8 @@ import { cn } from '@/lib/utils';
 import { formatDateTime } from '@/lib/formatLocale';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { useRememberedState } from '@/hooks/useRememberedState';
-import { readAllCameras } from './readAllCameras';
+import { useAllCameras } from './useAllCameras';
+import { cameraEventKind, cameraEventLabel } from '@/components/cameras/cameraEventTypes';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
 interface CameraEvent {
@@ -46,41 +48,22 @@ interface CameraEvent {
 // the NVR's object classification (metadata_json.target_type) when it sends one,
 // they stay empty on NVRs that don't classify, rather than being faked.
 const CATEGORIES = [
-  'all', 'person', 'vehicle', 'motion', 'line', 'intrusion', 'face', 'tamper', 'audio',
+  'all', 'person', 'vehicle', 'motion', 'line', 'intrusion', 'face', 'tamper',
 ] as const;
 type EventCategory = (typeof CATEGORIES)[number];
 
-function eventCategory(ev: CameraEvent): Exclude<EventCategory, 'all'> | 'other' | 'lpr' {
+function eventCategory(ev: CameraEvent): Exclude<EventCategory, 'all'> | 'other' {
   const target = String((ev.metadata_json?.target_type as string) ?? '').toLowerCase();
   if (/human|person|pedestrian/.test(target)) return 'person';
   if (/vehicle|car|truck|motor|bike/.test(target)) return 'vehicle';
-  const et = (ev.event_type || '').toLowerCase();
-  if (et.includes('line')) return 'line';
-  if (et.includes('field') || et.includes('intrusion')) return 'intrusion';
-  if (et.includes('face')) return 'face';
-  if (et.includes('tamper') || et.includes('shelter')) return 'tamper';
-  if (et.includes('audio')) return 'audio';
-  if (et.includes('motion') || et === 'vmd') return 'motion';
-  if (et.includes('plate') || et.includes('anpr')) return 'lpr';
-  return 'other';
+  return KIND_CATEGORY[cameraEventKind(ev.event_type)] ?? 'other';
 }
 
-const EVENT_TYPE_KEYS: Record<string, string> = {
-  motion: 'motion',
-  line_cross: 'lineCross',
-  linecrossing: 'lineCross',
-  linedetection: 'lineCross',
-  intrusion: 'intrusion',
-  fielddetection: 'intrusion',
-  face: 'face',
-  facedetection: 'face',
-  tamper: 'tamper',
-  shelteralarm: 'tamper',
-  video_loss: 'videoLoss',
-  videoloss: 'videoLoss',
+const KIND_CATEGORY: Record<string, Exclude<EventCategory, 'all' | 'person' | 'vehicle'>> = {
+  motion: 'motion', line_cross: 'line', intrusion: 'intrusion', face: 'face', tamper: 'tamper',
 };
 
-const ALERT_TYPES = new Set(['line_cross', 'linecrossing', 'linedetection', 'intrusion', 'fielddetection', 'face', 'facedetection', 'tamper', 'shelteralarm']);
+const ALERT_TYPES = new Set(['line_cross', 'intrusion', 'face', 'tamper']);
 
 function rangeStart(hours: number): string {
   return new Date(Date.now() - hours * 3600_000).toISOString();
@@ -94,31 +77,28 @@ const MAX_EVENT_LIMIT = 500;
 
 export default function CameraEventsPage() {
   const { t } = useTranslation('cameras');
+  // The server's own rule for a change here (modules/cameras/api.py).
+  const mayManage = useMayWrite('cameras.manage');
   const { toast } = useToast();
   const qc = useQueryClient();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   const [cameraId, setCameraId] = useRememberedState<string>('cameraId', 'all');
-  const [category, setCategory] = useRememberedState<EventCategory>('category', 'all');
+  const [savedCategory, setCategory] = useRememberedState<EventCategory>('category', 'all');
+  // A tab remembered from an older version may be gone.
+  const category = CATEGORIES.includes(savedCategory) ? savedCategory : 'all';
   const [search, setSearch] = useState<string>('');
   const [ackFilter, setAckFilter] = useRememberedState<'all' | 'unack' | 'ack'>('ackFilter', 'unack');
   const [hours, setHours] = useRememberedState<number>('hours', 24);
   const [limit, setLimit] = useState<number>(100);
 
-  const { data: camerasRes } = useQuery({
-    // Backend caps one /cameras page at 100 (500 → 422 → empty dropdown + "Unknown Camera" rows), so every page is
-    // read in turn: a site with more cameras used to lose the rest from the filter and the names.
-    queryKey: ['cameras', 'all-for-events', selectedSiteId],
-    queryFn: () => readAllCameras({ site_id: selectedSiteId || undefined }),
-  });
-  const cameras = useMemo(() => camerasRes?.items ?? [], [camerasRes]);
-  const cameraName = useMemo(() => {
-    const m = new Map<string, string>();
-    // Normalize keys to lowercase so a casing/whitespace difference between the
-    // camera list and an event's camera_id can't fall through to "Unknown Camera".
-    for (const c of cameras as Array<{ id: string; name: string }>) m.set(String(c.id).trim().toLowerCase(), c.name);
-    return m;
-  }, [cameras]);
+  const all = useAllCameras();
+  const cameras = useMemo(
+    () => (selectedSiteId ? all.cameras.filter((c) => c.site_id === selectedSiteId) : all.cameras),
+    [all.cameras, selectedSiteId],
+  );
+  const findCamera = all.find;
+  const cameraName = (id: string) => findCamera(id)?.name ?? (all.isLoading ? '…' : t('CameraEventsPage.unknownCamera'));
 
   // Category + free-text are applied client-side over the fetched page (so the
   // tabs/search react instantly); camera/ack/time/limit stay server-side.
@@ -139,8 +119,14 @@ export default function CameraEventsPage() {
         .then((r) => r.data),
     refetchInterval: pollUntilFinal(30_000),
   });
-  const events: CameraEvent[] = useMemo(() => data?.items ?? [], [data]);
-  const total: number = data?.total ?? events.length;
+  const read: CameraEvent[] = useMemo(() => data?.items ?? [], [data]);
+  const total: number = data?.total ?? read.length;
+  // The events route knows no site, so with a site chosen its events are picked here. An event whose camera is not in
+  // the list stays: it may be of this site.
+  const events = useMemo(
+    () => (selectedSiteId ? read.filter((ev) => (findCamera(ev.camera_id)?.site_id ?? selectedSiteId) === selectedSiteId) : read),
+    [read, findCamera, selectedSiteId],
+  );
 
   const { data: unackData } = useQuery({
     queryKey: ['camera-events-unack-count'],
@@ -175,13 +161,13 @@ export default function CameraEventsPage() {
     return events.filter((ev) => {
       if (category !== 'all' && eventCategory(ev) !== category) return false;
       if (q) {
-        const name = cameraName.get(String(ev.camera_id).trim().toLowerCase()) ?? '';
-        const hay = `${ev.event_type} ${ev.description ?? ''} ${name}`.toLowerCase();
+        const name = findCamera(ev.camera_id)?.name ?? '';
+        const hay = `${cameraEventLabel(t, ev.event_type)} ${ev.event_type} ${ev.description ?? ''} ${name}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [events, category, search, cameraName]);
+  }, [events, category, search, findCamera, t]);
 
   const categoryCounts = useMemo(() => {
     const m: Record<string, number> = { all: events.length };
@@ -225,6 +211,23 @@ export default function CameraEventsPage() {
     }
   };
 
+  // The tabs, the search and the site look only through the events read so far: say how many that are, above all when
+  // none of them fits, and offer the next ones.
+  const more = total > read.length && (
+    <div className="flex flex-col items-center gap-2 pt-2 text-center text-xs text-muted-foreground">
+      <p>
+        {limit >= MAX_EVENT_LIMIT
+          ? t('CameraEventsPage.maxEventsReached', { max: MAX_EVENT_LIMIT })
+          : t('CameraEventsPage.newestOnly', { count: total, n: read.length, total })}
+      </p>
+      {limit < MAX_EVENT_LIMIT && (
+        <Button variant="outline" size="sm" disabled={isFetching} onClick={() => setLimit((l) => Math.min(l + 100, MAX_EVENT_LIMIT))}>
+          {t('CameraEventsPage.loadMore')}
+        </Button>
+      )}
+    </div>
+  );
+
   // Only offer the toggle when push is actually usable (SW present + browser
   // support). 'unsupported'/'unconfigured' → hide; 'denied' → show disabled.
   const showPushToggle = pushStatus !== 'unsupported' && pushStatus !== 'unconfigured';
@@ -234,12 +237,13 @@ export default function CameraEventsPage() {
       <PageHeader
         title={t('CameraEventsPage.title')}
         description={t('CameraEventsPage.description')}
+        icon={BellRing}
         actions={
           <div className="flex items-center gap-2">
             {(unackData?.count ?? 0) > 0 && (
               <Badge variant="destructive" className="gap-1">
                 <BellRing className="h-3 w-3" />
-                {t('CameraEventsPage.unreviewed', { count: unackData?.count ?? 0 })}
+                {t(selectedSiteId ? 'CameraEventsPage.unreviewedAllSites' : 'CameraEventsPage.unreviewed', { count: unackData?.count ?? 0 })}
               </Badge>
             )}
             {showPushToggle && (
@@ -265,7 +269,7 @@ export default function CameraEventsPage() {
             <Button
               variant="outline"
               size="sm"
-              disabled={unackIds.length === 0 || bulkAckMut.isPending}
+              disabled={!mayManage || unackIds.length === 0 || bulkAckMut.isPending}
               onClick={() => bulkAckMut.mutate(unackIds)}
             >
               {bulkAckMut.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <CheckCheck className="h-4 w-4 mr-1" />}
@@ -274,6 +278,8 @@ export default function CameraEventsPage() {
           </div>
         }
       />
+
+      <ViewOnlyNote show={!mayManage} />
 
       {/* Free-text search + camera / status / range filters */}
       <div className="flex flex-wrap items-center gap-2">
@@ -288,7 +294,7 @@ export default function CameraEventsPage() {
           <SelectTrigger aria-label={t('common:filterLabels.camera')} className="w-48 h-9"><SelectValue placeholder={t('CameraEventsPage.filters.camera')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('CameraEventsPage.filters.allCameras')}</SelectItem>
-            {(cameras as Array<{ id: string; name: string }>).map((c) => (
+            {cameras.map((c) => (
               <SelectItem key={String(c.id)} value={String(c.id)}>{c.name}</SelectItem>
             ))}
           </SelectContent>
@@ -336,14 +342,17 @@ export default function CameraEventsPage() {
         })}
       </div>
 
+      {all.isError && <ErrorState variant="compact" message={t('CameraEventsPage.namesFailed')} onRetry={() => all.refetch()} />}
+
       {/* Content */}
       {isError ? (
         <ErrorState message={t('CameraEventsPage.error')} onRetry={() => refetch()} />
-      ) : isLoading ? (
+      ) : isLoading || (selectedSiteId && all.isLoading) ? (
         <div className="flex items-center justify-center py-16 text-muted-foreground">
           <Loader2 className="h-5 w-5 animate-spin mr-2" /> {t('CameraEventsPage.loading')}
         </div>
       ) : filteredEvents.length === 0 ? (
+        <div className="space-y-2">
         <Card>
           {search.trim() ? (
             <SearchEmptyState query={search} onClear={() => setSearch('')} />
@@ -360,30 +369,30 @@ export default function CameraEventsPage() {
             />
           )}
         </Card>
+        {more}
+        </div>
       ) : (
         <div className="space-y-2">
           {filteredEvents.map((ev) => {
-            const et = (ev.event_type || '').toLowerCase();
-            const isAlert = ALERT_TYPES.has(et);
-            const typeKey = EVENT_TYPE_KEYS[et];
-            const typeLabel = typeKey ? t(`CameraEventsPage.types.${typeKey}`) : ev.event_type;
+            const isAlert = ALERT_TYPES.has(cameraEventKind(ev.event_type));
+            const typeLabel = cameraEventLabel(t, ev.event_type);
+            const name = cameraName(ev.camera_id);
             return (
               <Card key={ev.id} className={cn(!ev.is_acknowledged && 'border-l-2 border-l-primary')}>
-                <CardContent className="flex items-center gap-3 py-3">
+                <CardContent noOffset className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
                   <div className={cn(
                     'flex h-10 w-10 shrink-0 items-center justify-center rounded-md',
                     isAlert ? 'bg-destructive/10 text-destructive' : 'bg-primary/10 text-primary',
                   )}>
                     {isAlert ? <ShieldAlert className="h-5 w-5" /> : <Activity className="h-5 w-5" />}
                   </div>
-                  <div className="min-w-0 flex-1">
+                  {/* On a phone the buttons go under the text: beside it they left no room for the camera's name. */}
+                  <div className="min-w-0 flex-1 basis-52">
                     <div className="flex items-center gap-2">
-                      <Badge variant={isAlert ? 'destructive' : 'secondary'} className="text-xs">{typeLabel}</Badge>
-                      <span title={cameraName.get(String(ev.camera_id).trim().toLowerCase()) ?? t('CameraEventsPage.unknownCamera')} className="text-sm font-medium truncate">
-                        {cameraName.get(String(ev.camera_id).trim().toLowerCase()) ?? t('CameraEventsPage.unknownCamera')}
-                      </span>
+                      <Badge variant={isAlert ? 'destructive' : 'secondary'} className="shrink-0 text-xs">{typeLabel}</Badge>
+                      <span title={name} className="text-sm font-medium truncate">{name}</span>
                       {!ev.is_acknowledged && (
-                        <Badge variant="outline" className="text-[10px] h-5 px-1.5">{t('CameraEventsPage.new')}</Badge>
+                        <Badge variant="outline" className="shrink-0 text-[10px] h-5 px-1.5">{t('CameraEventsPage.new')}</Badge>
                       )}
                     </div>
                     <p className="text-xs text-muted-foreground truncate" title={[formatDateTime(new Date(ev.timestamp)), ev.description].filter(Boolean).join(' · ')}>
@@ -391,7 +400,7 @@ export default function CameraEventsPage() {
                       {ev.description ? ` · ${ev.description}` : ''}
                     </p>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="ml-auto flex items-center gap-1 shrink-0">
                     {/* Jump to the recorded playback at this event's instant. */}
                     <Button asChild
                       size="sm"
@@ -406,7 +415,7 @@ export default function CameraEventsPage() {
                         <Check className="h-3.5 w-3.5" /> {t('CameraEventsPage.reviewed')}
                       </span>
                     ) : (
-                      <Button size="sm" variant="ghost" disabled={ackMut.isPending} onClick={() => ackMut.mutate(ev.id)}>
+                      <Button size="sm" variant="ghost" disabled={!mayManage || ackMut.isPending} onClick={() => ackMut.mutate(ev.id)}>
                         {ackMut.isPending && ackMut.variables === ev.id ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Check className="h-4 w-4 mr-1" />} {t('CameraEventsPage.review')}
                       </Button>
                     )}
@@ -415,22 +424,7 @@ export default function CameraEventsPage() {
               </Card>
             );
           })}
-          {events.length >= limit && total > events.length && limit < MAX_EVENT_LIMIT && (
-            <div className="flex justify-center pt-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setLimit((l) => Math.min(l + 100, MAX_EVENT_LIMIT))}
-              >
-                {t('CameraEventsPage.loadMore')}
-              </Button>
-            </div>
-          )}
-          {total > events.length && limit >= MAX_EVENT_LIMIT && (
-            <p className="text-center text-xs text-muted-foreground pt-2">
-              {t('CameraEventsPage.maxEventsReached', { max: MAX_EVENT_LIMIT })}
-            </p>
-          )}
+          {more}
         </div>
       )}
     </div>

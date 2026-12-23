@@ -115,8 +115,10 @@ async def test_a_device_with_a_controller_keeps_the_controller(monkeypatch, buil
     monkeypatch.setattr(bulk, "_adapter_for_device", lambda _d: adapter)
     db = _DB(None)
     device = _gateway_row(uuid4(), controller=SimpleNamespace(id=uuid4()))
+    device.mac_address = "AA:BB:CC:00:00:07"
     await bulk._reboot_device(db, device)
-    assert adapter.calls == [("reboot_device", device.external_id)]
+    # By the id the controller knows, not the one FreeSDN stamped on it (E626).
+    assert adapter.calls == [("reboot_device", "AA:BB:CC:00:00:07")]
     assert (db.asked, "adapter" in built) == (0, False)
 
 

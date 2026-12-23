@@ -64,6 +64,25 @@ export const demoUsers = [
 ];
 
 // ── Roles ───────────────────────────────────────────────────────────────────
+// Who is limited to which sites; anyone without a row reaches every site.
+const siteGrant = (n: number, who: number, site_id: string, access_level: string | null): S['UserSiteAccessResponse'] => ({
+  id: `11000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+  user_id: demoUsers[who - 1].id,
+  site_id,
+  site_deleted: false,
+  access_level,
+  created_at: iso(20_160),
+  updated_at: iso(20_160),
+});
+const siteGrants = [
+  siteGrant(1, 6, demoIds.hq, null),
+  siteGrant(2, 6, demoIds.branch, 'read'),
+  siteGrant(3, 8, demoIds.branch, null),
+  siteGrant(4, 11, demoIds.dc, 'read'),
+];
+/** GET /organizations/{id}/site-access. */
+export const siteAccess = (userId?: unknown) => siteGrants.filter((g) => !userId || g.user_id === userId);
+
 const countRole = (slug: string) => demoUsers.filter((u) => u.role === slug).length;
 
 const customRoles: S['RoleResponse'][] = [
@@ -180,7 +199,7 @@ export function webhookDeliveries(webhookId: string, q: Record<string, unknown>)
       webhook_id: webhookId,
       event_id: `evt-${String(9_000 - i)}`,
       event_type: events[i % events.length],
-      status: retrying ? 'retrying' : failed ? 'failed' : 'success',
+      status: retrying ? 'retrying' : failed ? 'failed' : 'delivered',
       attempt_number: failed ? 3 : 1,
       response_code: retrying || failed ? (failing ? 502 : 504) : 200,
       response_time_ms: failed ? 10_000 : 80 + ((i * 37) % 220),
@@ -240,10 +259,7 @@ export const eventCategories: EventCategory[] = [
 
 export const integrationTemplates: IntegrationTemplate[] = [
   { id: 'n8n-device-monitor', name: 'n8n Device Monitor', integration_type: 'n8n', description: 'Send device status changes to an n8n workflow', default_events: ['device.status.changed'] },
-  { id: 'slack-critical-alerts', name: 'Slack Critical Alerts', integration_type: 'slack', description: 'Post critical and escalated alerts to a Slack channel', default_events: ['alert.fired'] },
-  { id: 'pagerduty-incidents', name: 'PagerDuty Incident Bridge', integration_type: 'pagerduty', description: 'Create and auto-resolve PagerDuty incidents from FreeSDN alerts', default_events: ['alert.fired', 'alert.resolved'] },
-  { id: 'security-event-stream', name: 'Security Event Stream', integration_type: 'webhook', description: 'Stream all security events to a SIEM or log aggregator', default_events: [] },
-  { id: 'backup-status', name: 'Backup Status Notifications', integration_type: 'slack', description: 'Get notified on backup success and failure', default_events: [] },
+  { id: 'security-event-stream', name: 'All events', integration_type: 'webhook', description: 'For a SIEM, a log aggregator or any other HTTPS endpoint.', default_events: [] },
 ];
 
 export const demoIntegrations: Integration[] = [
@@ -260,9 +276,9 @@ export const demoIntegrations: Integration[] = [
  */
 export const demoApiKeys: S['APIKeyResponse'][] = [
   { id: 'a8000000-0000-4000-8000-000000000001', name: 'Grafana dashboards', description: 'Read-only metrics for the NOC wall.', key_prefix: 'fsd_3f9a1c07', scopes: ['device:read', 'network:read'], is_active: true, created_at: iso(60 * 24 * 120), last_used: iso(3), expires_at: null },
-  { id: 'a8000000-0000-4000-8000-000000000002', name: 'Backup exporter (nightly)', description: 'Pulls config backups to the offsite store.', key_prefix: 'fsd_b27e45d1', scopes: ['backup:read'], is_active: true, created_at: iso(60 * 24 * 64), last_used: iso(60 * 7), expires_at: iso(-60 * 24 * 300) },
-  { id: 'a8000000-0000-4000-8000-000000000003', name: 'Change automation (Ansible AWX)', description: 'Runs approved playbooks against switch ports and VLANs.', key_prefix: 'fsd_6c0d92ae', scopes: ['device:read', 'device:write', 'network:read', 'network:write', 'automation:read'], is_active: true, created_at: iso(60 * 24 * 30), last_used: iso(60 * 26), expires_at: iso(-60 * 24 * 60) },
-  { id: 'a8000000-0000-4000-8000-000000000004', name: 'Camera snapshot kiosk', description: null, key_prefix: 'fsd_e81475bf', scopes: ['cameras:read'], is_active: true, created_at: iso(60 * 24 * 200), last_used: null, expires_at: iso(-60 * 24 * 12) },
+  { id: 'a8000000-0000-4000-8000-000000000002', name: 'Backup exporter (nightly)', description: 'Pulls config backups to the offsite store.', key_prefix: 'fsd_b27e45d1', scopes: [], is_active: true, created_at: iso(60 * 24 * 64), last_used: iso(60 * 7), expires_at: iso(-60 * 24 * 300) },
+  { id: 'a8000000-0000-4000-8000-000000000003', name: 'Change automation (Ansible AWX)', description: 'Runs approved playbooks against switch ports and VLANs.', key_prefix: 'fsd_6c0d92ae', scopes: ['device:read', 'device:write', 'network:read', 'network:write'], is_active: true, created_at: iso(60 * 24 * 30), last_used: iso(60 * 26), expires_at: iso(-60 * 24 * 60) },
+  { id: 'a8000000-0000-4000-8000-000000000004', name: 'Camera snapshot kiosk', description: null, key_prefix: 'fsd_e81475bf', scopes: ['cameras.view'], is_active: true, created_at: iso(60 * 24 * 200), last_used: null, expires_at: iso(-60 * 24 * 12) },
   { id: 'a8000000-0000-4000-8000-000000000005', name: 'Old monitoring probe', description: 'Replaced by the Grafana key; kept for the audit trail.', key_prefix: 'fsd_09ab33c4', scopes: ['device:read'], is_active: false, created_at: iso(60 * 24 * 410), last_used: iso(60 * 24 * 95), expires_at: iso(60 * 24 * 30) },
 ];
 

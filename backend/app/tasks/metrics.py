@@ -55,7 +55,7 @@ async def _collect_device_metrics(device_id: str) -> dict[str, Any]:
             controller = device.controller
             # build_adapter_for_controller carries the Proxmox API token and
             # the TrueNAS key that this hand-built copy dropped.
-            adapter = build_adapter_for_controller(controller)
+            adapter = build_adapter_for_controller(controller, device)
 
             ident = adapter_device_id(device, controller.controller_type)
             if ident is None:
@@ -90,7 +90,7 @@ async def _collect_device_metrics(device_id: str) -> dict[str, Any]:
             return {
                 "success": False,
                 "device_id": str(device.id),
-                "error": reply_text(str(e)),
+                "error": reply_text(e),
             }
 
 
@@ -133,7 +133,7 @@ async def _collect_controller_metrics(controller_id: str) -> dict[str, Any]:
             return {
                 "success": False,
                 "controller_id": str(controller.id),
-                "error": reply_text(str(e)),
+                "error": reply_text(e),
             }
 
 
@@ -171,6 +171,7 @@ def collect_all_device_metrics(self: Any) -> dict[str, Any]:
 
         async def _run() -> dict[str, Any]:
             from app.db.models import Controller, ControllerStatus, Device, DeviceStatus
+            from app.modules.poll_gate import site_not_deleted
 
             async with AsyncSessionLocal() as session:
                 # Get all online devices whose controller is currently
@@ -190,6 +191,7 @@ def collect_all_device_metrics(self: Any) -> dict[str, Any]:
                             Controller.deleted_at.is_(None)
                             & Controller.is_active.is_(True)
                             & Controller.sync_enabled.is_(True)
+                            & site_not_deleted(Controller.site_id)
                             & Controller.status.notin_(
                                 [ControllerStatus.UNREACHABLE, ControllerStatus.ERROR]
                             )

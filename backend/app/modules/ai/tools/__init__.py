@@ -11,6 +11,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import Select, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 # Tool registry — populated by tool modules at import time
 TOOL_REGISTRY: dict[str, "AITool"] = {}
 
@@ -24,6 +27,17 @@ class AITool:
     parameters: dict[str, Any]  # JSON Schema
     handler: Callable[..., Any]  # async (user, db, **kwargs) -> dict
     permission: str | None = None  # FreeSDN permission required to execute
+    module: str | None = None  # The module it reads; refused while that one is disabled
+
+
+async def total_rows(db: AsyncSession, query: Select[Any], shown: int, limit: int) -> int:
+    """How many rows ``query`` (without its limit) matches. A tool's ``total`` was the
+    number of rows it returned, so the model reported 10 alerts where there were 300
+    (E428). Counted only when the page is full."""
+    if shown < limit:
+        return shown
+    rows = query.order_by(None).subquery()
+    return int((await db.execute(select(func.count()).select_from(rows))).scalar_one())
 
 
 def register_tool(tool: AITool) -> None:

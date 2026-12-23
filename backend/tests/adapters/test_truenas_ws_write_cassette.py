@@ -13,6 +13,7 @@ Writes go only to the lab VM, never to a real TrueNAS. Absent cassettes skip.
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -90,9 +91,18 @@ async def test_a_mirror_pool_and_its_dataset_snapshot_and_scrub() -> None:
                     snapshot_id=f"{DATASET}@{SNAPSHOT}", force=True
                 )
                 snaps_after_delete = await adapter.get_snapshots()
+                # The start looks at its job for a refusal, and an empty pool scrubs in
+                # a second: the job's end is in that look.
+                looks: list[dict[str, Any]] = []
+                look = adapter._api.job_wait
+
+                async def job_wait(job_id: int, **_wait: Any) -> dict[str, Any]:
+                    looks.append(await look(job_id))  # to its end, not for a moment
+                    return looks[-1]
+
+                adapter._api.job_wait = job_wait
                 scrub = await adapter.start_scrub(pool_name=POOL, force=True)
-                # an empty pool scrubs in a second; a read, not part of the write
-                scrub_job = await adapter._api.job_wait(scrub["job_id"])
+                [scrub_job] = looks
                 pools_after = await adapter.get_pools()
         finally:
             await adapter.disconnect()

@@ -55,7 +55,7 @@ def test_the_loader_reason_reaches_the_response():
         line for line in match.group(1).splitlines() if not line.strip().startswith("#")
     )
 
-    assert "{exc}" in arm, "the install failure no longer names the reason"
+    assert "{exception_text(exc)}" in arm, "the install failure no longer names the reason"
     assert "Marketplace plugin installation failed" not in arm, "the opaque message is back"
     assert "logger.error" in arm, "the failure must still be logged in full"
 
@@ -97,10 +97,12 @@ def test_representative_reasons_survive_formatting(message):
     quotes must not mangle it. Guards against a future switch to ``%`` or
     ``.format`` that would break on the loader's own text.
     """
+    from app.core.url_secrets import exception_text
     from app.plugins.loader import PluginLoadError
 
     exc = PluginLoadError(message)
-    assert f"Plugin installation failed: {exc}" == f"Plugin installation failed: {message}"
+    detail = f"Plugin installation failed: {exception_text(exc)}"
+    assert detail == f"Plugin installation failed: {message}"
 
 
 def test_every_install_path_names_the_reason():
@@ -133,7 +135,7 @@ def test_every_install_path_names_the_reason():
             # there, and "Plugin not found" is the honest answer -- appending a
             # loader diagnostic would describe a load that was never attempted.
             continue
-        if "{exc}" not in body:
+        if "{exception_text(exc)}" not in body:
             # Name the arm by its detail= line, not its last line: ruff reflows
             # a long raise across several lines and the last one is just ")".
             detail = next(

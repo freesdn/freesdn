@@ -8,6 +8,7 @@ Notification management, delivery, and provider configuration endpoints.
 """
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -251,6 +252,10 @@ class ProviderResponse(BaseModel):
     channel: str
     is_enabled: bool
     is_default: bool
+    #: The place in the order a message of its channel tries the providers in: 1 sends,
+    #: 2 and on only when those before it failed or are at their own limit, None: switched
+    #: off (E547).
+    send_order: int | None = None
     is_verified: bool
     last_verified_at: str | None = None
     last_error: str | None = None
@@ -364,7 +369,17 @@ async def _assert_may_change_stored_provider(
         await _assert_may_route_reset_mail(session, user)
 
 
-def _provider_to_response(p: Any, service: NotificationService) -> ProviderResponse:
+async def _provider_replies(
+    records: Sequence[Any], service: NotificationService
+) -> list[ProviderResponse]:
+    """The replies for ``records``, each with its place in the sending order."""
+    orders = await service.send_orders(records)
+    return [_provider_to_response(p, service, orders.get(p.id)) for p in records]
+
+
+def _provider_to_response(
+    p: Any, service: NotificationService, send_order: int | None
+) -> ProviderResponse:
     """Convert a NotificationProviderRecord to ProviderResponse (DRY helper)."""
     return ProviderResponse(
         id=str(p.id),
@@ -373,9 +388,10 @@ def _provider_to_response(p: Any, service: NotificationService) -> ProviderRespo
         channel=p.channel,
         is_enabled=p.is_enabled,
         is_default=p.is_default,
+        send_order=send_order,
         is_verified=p.is_verified,
         last_verified_at=p.last_verified_at.isoformat() if p.last_verified_at else None,
-        last_error=p.last_error,
+        last_error=reply_text(p.last_error),
         rate_limit_per_hour=p.rate_limit_per_hour,
         rate_limit_per_day=p.rate_limit_per_day,
         config_summary=service._safe_config_summary(p.config),
@@ -409,7 +425,7 @@ async def list_providers(
         channel=channel,
         enabled_only=enabled_only,
     )
-    return [_provider_to_response(p, service) for p in records]
+    return await _provider_replies(records, service)
 
 
 @router.get("/providers/types", response_model=list[ProviderTypeResponse])
@@ -450,7 +466,7 @@ async def create_provider(
         logger.error("Invalid notification provider configuration: %s", exc, exc_info=True)
         raise HTTPException(status_code=422, detail="Invalid notification provider configuration")
     await session.commit()
-    return _provider_to_response(record, service)
+    return (await _provider_replies([record], service))[0]
 
 
 @router.get("/providers/{provider_id}", response_model=ProviderResponse)
@@ -459,14 +475,15 @@ async def get_provider(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
 ) -> Any:
-    """Get a single notification provider by ID (org-scoped)."""
+    """Get a single notification provider by ID (org-scoped). Requires admin."""
+    _require_admin(current_user)
     service = NotificationService(db=session)
     record = await service.get_provider(
         provider_id, organization_id=org_scope_or_platform(current_user)
     )
     if not record:
         raise HTTPException(status_code=404, detail="Provider not found")
-    return _provider_to_response(record, service)
+    return (await _provider_replies([record], service))[0]
 
 
 @router.put("/providers/{provider_id}", response_model=ProviderResponse)
@@ -492,11 +509,11 @@ async def update_provider(
     except CredentialNotSealed:
         raise HTTPException(status_code=503, detail=_NOT_SEALED) from None
     except ProviderSecretWouldMove as moved:
-        raise HTTPException(status_code=409, detail=reply_text(str(moved))) from None
+        raise HTTPException(status_code=409, detail=reply_text(moved)) from None
     if not record:
         raise HTTPException(status_code=404, detail="Provider not found")
     await session.commit()
-    return _provider_to_response(record, service)
+    return (await _provider_replies([record], service))[0]
 
 
 @router.delete("/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -560,7 +577,7 @@ async def confirm_provider_owner(
         )
         await session.commit()
         await session.refresh(record)
-    return _provider_to_response(record, service)
+    return (await _provider_replies([record], service))[0]
 
 
 @router.post("/providers/{provider_id}/verify", response_model=TestProviderResponse)
@@ -661,7 +678,7 @@ async def send_notification(
         channel=result.channel.value,
         status=result.status.value,
         message_id=result.message_id,
-        error=reply_text(result.error),
+        error=result.final_error,
     )
 
 
@@ -694,7 +711,7 @@ async def send_template_notification(
         channel=result.channel.value,
         status=result.status.value,
         message_id=result.message_id,
-        error=reply_text(result.error),
+        error=result.final_error,
     )
 
 
@@ -887,9 +904,14 @@ async def update_notification_preferences(
     """Update notification preferences."""
     service = NotificationService(db=session)
 
-    quiet_hours = None
-    if preferences.quiet_hours_start is not None and preferences.quiet_hours_end is not None:
-        quiet_hours = (preferences.quiet_hours_start, preferences.quiet_hours_end)
+    # Only what was sent: the page turns quiet hours off with an explicit null, and a
+    # save that leaves them out keeps them.
+    sent = preferences.model_fields_set
+    quiet_hours = {
+        part: getattr(preferences, f"quiet_hours_{part}")
+        for part in ("start", "end")
+        if f"quiet_hours_{part}" in sent
+    }
 
     await service.update_preferences(
         user_id=current_user.id,
@@ -897,6 +919,8 @@ async def update_notification_preferences(
         category_settings=preferences.category_settings,
         quiet_hours=quiet_hours,
     )
+    # Before the answer: "updated" is said of what is saved.
+    await session.commit()
 
     return {"status": "updated"}
 
@@ -921,7 +945,7 @@ async def mute_notification_categories(
             expires_at=payload.expires_at,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=reply_text(str(exc)))
+        raise HTTPException(status_code=400, detail=reply_text(exc))
     await session.commit()
     return MuteCategoriesResponse(**out)
 
@@ -970,5 +994,5 @@ async def test_notification_provider(
         channel=result.channel.value,
         status=result.status.value,
         message_id=result.message_id,
-        error=reply_text(result.error),
+        error=result.final_error,
     )

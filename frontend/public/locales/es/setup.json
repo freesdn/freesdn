@@ -11,7 +11,9 @@
       "mobileTitle": "Configuración de FreeSDN",
       "mobileStep": "Paso {{current}}/{{total}} · {{step}}",
       "wizard": "Asistente de configuración",
-      "stepOf": "Paso {{current}} de {{total}}"
+      "stepOf": "Paso {{current}} de {{total}}",
+      "openSteps": "Mostrar los pasos de configuración",
+      "closeSteps": "Ocultar los pasos de configuración"
     },
     "environment": {
       "production": "Producción",
@@ -61,13 +63,13 @@
     },
     "banner": {
       "emailLabel": "Tu dirección de correo electrónico",
-      "text": "se usa para iniciar sesión en FreeSDN. El nombre de usuario es un nombre visible que se muestra en la interfaz."
+      "text": "o tu nombre de usuario sirven para iniciar sesión en FreeSDN. El nombre de usuario es también el que se muestra en la interfaz."
     },
     "fields": {
       "email": {
         "label": "Dirección de correo electrónico *",
         "placeholder": "admin@example.com",
-        "helper": "Usarás este correo electrónico para iniciar sesión"
+        "helper": "Puedes iniciar sesión con esta dirección o con tu nombre de usuario"
       },
       "firstName": {
         "label": "Nombre"
@@ -77,7 +79,7 @@
       },
       "username": {
         "label": "Nombre de usuario *",
-        "helper": "Nombre visible que se muestra en la interfaz (no se usa para iniciar sesión)"
+        "helper": "Se muestra en la interfaz; también sirve para iniciar sesión"
       },
       "password": {
         "label": "Contraseña *",
@@ -114,6 +116,10 @@
       "passwordRequirements": "La contraseña no cumple todos los requisitos",
       "passwordMismatch": "Las contraseñas no coinciden",
       "createFailed": "No se pudo crear el usuario administrador"
+    },
+    "formatsNotSaved": {
+      "title": "No se guardaron los formatos de hora y fecha",
+      "description": "Se crearon la cuenta y la organización. Configura los formatos en la página del sitio «Main site» al terminar."
     }
   },
   "AccessModeStep": {
@@ -133,7 +139,19 @@
     },
     "actions": {
       "previous": "Anterior",
-      "continue": "Continuar"
+      "continue": "Continuar",
+      "applying": "Activando solo monitoreo…",
+      "retry": "Reintentar"
+    },
+    "errors": {
+      "notApplied": "No se activó el modo solo monitoreo: {{error}}. Esta instalación todavía puede cambiar dispositivos. Vuelve a intentarlo antes de agregar controladores.",
+      "notInForce": "El servidor respondió, pero no activó el modo solo monitoreo. Esta instalación todavía puede cambiar dispositivos. Vuelve a intentarlo antes de agregar controladores.",
+      "noAnswer": "el servidor no respondió",
+      "checkFailed": "No se pudo comprobar si el modo de solo lectura está activado. Si lo está, FreeSDN no cambiará dispositivos, aunque elijas Gestionar."
+    },
+    "alreadyOn": {
+      "environment": "ADAPTER_READ_ONLY=true en el servidor mantiene esta instalación en solo lectura, por lo que Gestionar no está disponible aquí. Para que FreeSDN pueda cambiar dispositivos, define ADAPTER_READ_ONLY=false en el archivo .env del servidor y reinicia FreeSDN.",
+      "setting": "El modo solo monitoreo ya está activado. El asistente no lo desactiva. Para que FreeSDN pueda cambiar dispositivos, desactiva el modo de solo lectura después, en Configuración, sección «Acceso de solo lectura / escritura»."
     }
   },
   "CompleteStep": {
@@ -141,17 +159,14 @@
       "finalizing": "Finalizando la configuración…",
       "installingSampleData": "Instalando datos de muestra (esto puede tardar un momento)…",
       "installingAndDiscovery": "Instalando datos de muestra e iniciando el descubrimiento…",
-      "startingDiscovery": "Iniciando el descubrimiento de dispositivos…",
-      "enablingMonitorOnly": "Habilitando el modo solo monitoreo (solo lectura)…"
+      "startingDiscovery": "Iniciando el descubrimiento de dispositivos…"
     },
     "errors": {
-      "failed": "No se pudo completar la configuración",
-      "monitorOnlyFailed": "No se pudo habilitar el modo solo monitoreo"
+      "failed": "No se pudo completar la configuración"
     },
     "done": {
       "heading": "¡Configuración completada!",
-      "subtitle": "FreeSDN está listo para usar",
-      "monitorOnlyWarning": "La configuración finalizó, pero no se pudo habilitar el modo solo monitoreo (solo lectura): {{error}}. Puedes habilitarlo en Configuración."
+      "subtitle": "FreeSDN está listo para usar"
     },
     "summary": {
       "title": "Resumen de la configuración",
@@ -190,7 +205,7 @@
   },
   "ControllersStep": {
     "title": "Agregar controladores",
-    "subtitle": "Conéctese a los controladores de dispositivos para empezar a gestionar su red (opcional)",
+    "subtitle": "Conéctate a los controladores de dispositivos para empezar a gestionar tu red (opcional)",
     "addedControllers": "Controladores agregados",
     "devicesCount": "{{count}} dispositivos",
     "devicesCount_one": "{{count}} dispositivo",
@@ -200,27 +215,27 @@
     "regionCloud": "nube {{region}}",
     "errors": {
       "loadTypes": "No se pudieron cargar los tipos de controlador",
-      "requiredCloudFields": "Complete todos los campos de nube requeridos",
-      "requiredFields": "Complete todos los campos requeridos",
+      "requiredCloudFields": "Completa todos los campos de nube requeridos",
+      "requiredFields": "Completa todos los campos requeridos",
       "connectionTestFailed": "La prueba de conexión falló",
-      "testFirst": "Pruebe la conexión primero",
-      "probeFailed": "No se pudieron detectar los sitios remotos. Revise la consola del navegador y los registros del backend para obtener más detalles.",
+      "testFirst": "Prueba la conexión primero",
+      "probeFailed": "No se pudieron detectar los sitios remotos. Revisa la consola del navegador y los registros del backend para obtener más detalles.",
       "addFailed": "No se pudo agregar el controlador"
     },
     "form": {
       "newController": "Nuevo controlador",
       "bindSites": "Vincular sitios",
-      "connectionDescription": "Conéctese a un controlador de red o plataforma de gestión",
-      "bindSitesDescription": "Asigne cada sitio de Omada a un sitio de FreeSDN. Puede usar sitios existentes u omitir."
+      "connectionDescription": "Conéctate a un controlador de red o a una plataforma de gestión",
+      "bindSitesDescription": "Asigna cada sitio de Omada a un sitio de FreeSDN. Puedes usar sitios existentes u omitirlos."
     },
     "fields": {
       "controllerType": "Tipo de controlador *",
-      "controllerTypePlaceholder": "Seleccione el tipo de controlador",
+      "controllerTypePlaceholder": "Selecciona el tipo de controlador",
       "connectionMode": "Modo de conexión",
       "modeLocal": "Local",
       "modeCloud": "Nube",
-      "modeCloudHint": "Conéctese mediante TP-Link Cloud OpenAPI (OAuth2). Obtenga las credenciales en Omada → Configuración → Integración de plataforma → OpenAPI.",
-      "modeLocalHint": "Conéctese directamente a un controlador Omada local.",
+      "modeCloudHint": "Conéctate mediante TP-Link Cloud OpenAPI (OAuth2). Obtén las credenciales en Omada → Configuración → Integración de plataforma → OpenAPI.",
+      "modeLocalHint": "Conéctate directamente a un controlador Omada local.",
       "displayName": "Nombre para mostrar *",
       "displayNamePlaceholder": "Controlador de la oficina principal",
       "host": "Host/URL *",
@@ -228,7 +243,7 @@
       "usernamePlaceholder": "admin",
       "password": "Contraseña *",
       "cloudRegion": "Región de nube *",
-      "cloudRegionPlaceholder": "Seleccione la región de nube",
+      "cloudRegionPlaceholder": "Selecciona la región de nube",
       "regionUsEast": "Este de EE. UU. (use1)",
       "regionEuWest": "Oeste de Europa (euw1)",
       "regionAsiaPacific": "Asia-Pacífico (aps1)",
@@ -237,10 +252,8 @@
       "clientSecret": "Secreto de cliente *",
       "omadaId": "ID del controlador Omada (omadacId) *",
       "omadaIdPlaceholder": "p. ej., 7f1346dcd01b17a65ad23024e55effe5",
-      "omadaIdHintBefore": "Encuéntrelo en la URL de Omada Cloud como el parámetro ",
+      "omadaIdHintBefore": "Encuéntralo en la URL de Omada Cloud como el parámetro ",
       "omadaIdHintAfter": "",
-      "siteId": "ID del sitio (opcional)",
-      "siteIdPlaceholder": "Dejar vacío para usar el predeterminado",
       "verifySsl": "Verificar certificado SSL"
     },
     "actions": {
@@ -256,12 +269,12 @@
     },
     "binding": {
       "intro": {
-        "before": "Su controlador Omada tiene ",
-        "after": " sitio(s). Asigne cada uno a un sitio existente de FreeSDN o déjelo sin asignar."
+        "before": "Tu controlador Omada tiene ",
+        "after": " sitio(s). Asigna cada uno a un sitio existente de FreeSDN o déjalo sin asignar."
       },
-      "selectSitePlaceholder": "Seleccione un sitio de FreeSDN",
+      "selectSitePlaceholder": "Selecciona un sitio de FreeSDN",
       "skipOption": "- Omitir (no importar dispositivos) -",
-      "noSites": "No se encontraron sitios en el controlador. Aún puede agregar el controlador."
+      "noSites": "No se encontraron sitios en el controlador. Aún puedes agregar el controlador."
     },
     "empty": {
       "addAnother": "¿Agregar otro controlador?",
@@ -269,15 +282,15 @@
     },
     "note": {
       "label": "Nota:",
-      "text": "Puede omitir este paso y agregar controladores más tarde desde el panel."
+      "text": "Puedes omitir este paso y agregar controladores más tarde desde el panel."
     }
   },
   "DatabaseStep": {
     "title": "Configuración de la base de datos",
-    "subtitle": "Verifique la conexión a la base de datos y ejecute las migraciones",
+    "subtitle": "Verifica la conexión a la base de datos y ejecuta las migraciones",
     "errors": {
       "checkFailed": "No se pudo verificar la base de datos",
-      "migrationsFailed": "No se pudieron ejecutar las migraciones. Revise los registros del backend para más detalles."
+      "migrationsFailed": "No se pudieron ejecutar las migraciones. Revisa los registros del backend para más detalles."
     },
     "status": {
       "heading": "Estado de la base de datos",
@@ -329,7 +342,7 @@
   },
   "ModulesStep": {
     "title": "Habilitar módulos",
-    "subtitle": "Seleccione las funciones que desea habilitar",
+    "subtitle": "Selecciona las funciones que quieres habilitar",
     "badges": {
       "recommended": "Recomendado",
       "required": "Requerido"
@@ -339,7 +352,7 @@
       "label": "Seleccionados:",
       "count": "{{count}} módulos",
       "count_one": "{{count}} módulo",
-      "hint": "Puede habilitar o deshabilitar módulos más adelante en Configuración"
+      "hint": "Puedes habilitar o deshabilitar módulos más adelante en Configuración"
     },
     "actions": {
       "previous": "Anterior",
@@ -428,6 +441,9 @@
       "continue": "Continuar"
     },
     "restore": {
+      "doneTitle": "La instancia está restaurada",
+      "doneNotes": "Lee estas notas antes de continuar y anota lo que necesites: esta lista no se vuelve a mostrar.",
+      "toSignIn": "Ir al inicio de sesión",
       "toggle": "Restaurar desde una copia de seguridad",
       "help": "¿Ya tienes una copia completa (.fsdnvault) de otra instancia? Restáurala aquí para reconstruir esta: vuelven tus sitios, dispositivos, cuentas y credenciales, e inicias sesión con tu contraseña actual. (Una instantánea de configuración .fsdn no sirve aquí: no tiene cuentas.)",
       "fileLabel": "Archivo de copia (.fsdnvault)",
@@ -435,7 +451,7 @@
       "passPlaceholder": "La frase de contraseña con la que se creó la copia",
       "submit": "Restaurar esta instancia",
       "failed": "La restauración falló. Revisa el archivo y la frase de contraseña.",
-      "unconfirmed": "La recuperación no se ha confirmado. Revise el estado del servidor antes de volver a intentarlo."
+      "unconfirmed": "La recuperación no se ha confirmado. Revisa el estado del servidor antes de volver a intentarlo."
     },
     "hero": {
       "title": "Bienvenido a {{appName}}",
@@ -458,7 +474,7 @@
     },
     "setupCode": {
       "label": "Código de configuración",
-      "help": "El instalador mostró este código al terminar. Para verlo de nuevo, ejecute: docker compose --env-file .env.<tier> exec api python -m app.setup.setup_code."
+      "help": "El instalador mostró este código al terminar. Para verlo de nuevo, ejecuta: docker compose --env-file .env.<tier> exec api python -m app.setup.setup_code."
     }
   }
 }

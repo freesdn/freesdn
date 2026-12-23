@@ -391,7 +391,7 @@ async def install_sample_data(
     except Exception as exc:
         logger.exception("Sample data installation failed")
         await db.rollback()
-        return SampleDataResponse(success=False, error=reply_text(str(exc)))
+        return SampleDataResponse(success=False, error=reply_text(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -1221,16 +1221,16 @@ async def _create_alert_rules_and_alerts(
             {"metric": "poe.budget_percent", "operator": ">", "threshold": 90},
         ),
         (
-            "Camera Stream Lost",
+            "Camera Tampering",
             "critical",
             "pattern",
-            {"metric": "camera.stream", "operator": "==", "value": "lost"},
+            {"event_type": "camera.alert.tamper", "min_count": 1, "time_window_seconds": 300},
         ),
         (
-            "Firmware Update Available",
+            "Device Status Flapping",
             "info",
             "pattern",
-            {"metric": "firmware.update_available", "operator": "==", "value": True},
+            {"event_type": "device.status.changed", "min_count": 6, "time_window_seconds": 900},
         ),
         (
             "WAN Latency High",
@@ -1271,8 +1271,8 @@ async def _create_alert_rules_and_alerts(
         "Port Errors Spike": "Port errors exceeded threshold on {device}",
         "WiFi Client Capacity": "WiFi client count at {pct} on {device}",
         "PoE Budget Exceeded": "PoE budget at {pct}% on {device}",
-        "Camera Stream Lost": "Stream lost on {device}",
-        "Firmware Update Available": "Firmware update available for {device}",
+        "Camera Tampering": "Tampering reported by {device}",
+        "Device Status Flapping": "{device} keeps changing its status",
         "WAN Latency High": "WAN latency at {pct}ms on {device}",
     }
 

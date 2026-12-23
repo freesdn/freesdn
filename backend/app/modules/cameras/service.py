@@ -11,18 +11,22 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import os
+import random
 import re
 import shutil
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.apply_context import (
@@ -38,12 +42,45 @@ from app.adapters.exceptions import (
 )
 from app.adapters.recorder_clock import RecorderClock, read_recorder_clock
 from app.core.crypto import decrypt_credential
-from app.core.device_slot import host_slot_key
+from app.core.device_slot import host_slot_key, normalize_host
 from app.core.events import Event, EventCategory, EventPriority, get_event_bus
 from app.core.owned_child import owned_child_command
 from app.core.url_host import url_host
+from app.services.site_contents import hold_live_site
 
 logger = logging.getLogger(__name__)
+
+#: The RTSP default, what a camera's ``port`` holds when none was entered.
+_RTSP_PORT = 554
+
+#: The length of the columns a camera's stream and snapshot addresses are stored in.
+_ADDRESS_LENGTH = 500
+
+#: What a camera is stored with of the addresses its device reports.
+_ADDRESS_FIELDS = ("rtsp_main_stream", "rtsp_sub_stream", "snapshot_url")
+#: How long a recorder is asked for those of its cameras, and until when after the request
+#: began: the web server in front waits 60 s for the whole answer.
+_ADDRESSES_SECONDS = 30.0
+_ASKED_UNTIL_SECONDS = 45.0
+
+#: Serial numbers a maker left as they were, beside those of one character ("0000").
+_FILLER_SERIALS = frozenset(
+    {
+        "none",
+        "null",
+        "n/a",
+        "unknown",
+        "not specified",
+        "default string",
+        "serial number",
+        "serialnumber",
+        "123456",
+        "12345678",
+        "123456789",
+        "1234567890",
+        "0123456789",
+    }
+)
 
 
 # =============================================================================
@@ -119,6 +156,10 @@ class CameraError(Exception):
     """Base camera error."""
 
     pass
+
+
+class NVRLoginWouldMove(CameraError):
+    """An NVR's address changed without its password: the stored one is not sent there."""
 
 
 class StreamError(CameraError):
@@ -397,6 +438,7 @@ class CameraService:
         """Create a new camera."""
         from app.modules.cameras.models import Camera
 
+        await hold_live_site(self.db, data.get("site_id"))
         camera = Camera(**data)
         _default_device_type(camera)
         self.db.add(camera)
@@ -532,6 +574,162 @@ def _default_device_type(camera: Any) -> None:
     vendor = (getattr(camera, "vendor", None) or "").lower()
     if not getattr(camera, "device_type", None) and "hikvision" in vendor:
         camera.device_type = "hikvision"
+
+
+def _url_at_new_host(
+    url: str | None, old_host: str, new_host: str, web_ports: tuple[int, int] | None = None
+) -> str | None:
+    """``url`` with ``new_host`` where it named ``old_host``; any other URL as it was.
+
+    ``web_ports`` is the device's old and new web port, for a URL of its web API. A URL
+    with a login typed into it stays: that login was given for the old address.
+    """
+    if not url:
+        return url
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return url
+    if "@" in parts.netloc or normalize_host(parts.hostname) != normalize_host(old_host):
+        return url
+    if web_ports is not None and port == web_ports[0]:
+        port = web_ports[1]
+    host = url_host(new_host)
+    return urlunsplit(parts._replace(netloc=f"{host}:{port}" if port else host))
+
+
+def _without_url_login(url: str) -> str:
+    """``url`` without a login in it: the stored login is added when it is opened."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
+def _hikvision_addresses(host: str, web_port: int, channel: int) -> dict[str, str | None]:
+    """The fixed stream and snapshot addresses of a Hikvision channel. Without a login:
+    the stored one is added when a stream is opened."""
+    rtsp = f"rtsp://{url_host(host)}:554/Streaming/Channels"
+    web = f"http://{url_host(host)}:{web_port}/ISAPI/Streaming/channels"
+    return {
+        "rtsp_main_stream": f"{rtsp}/{channel * 100 + 1}",
+        "rtsp_sub_stream": f"{rtsp}/{channel * 100 + 2}",
+        "snapshot_url": f"{web}/{channel * 100 + 1}/picture",
+    }
+
+
+def _own_serial(serial: str | None) -> str:
+    """``serial`` where it tells one device from another, "" where the maker left a filler:
+    the second camera reporting "0000" counted as imported already."""
+    text = (serial or "").strip()
+    characters = {c for c in text.lower() if c.isalnum()}
+    return "" if len(characters) < 2 or text.lower() in _FILLER_SERIALS else text
+
+
+def _own_mac(info: dict[str, Any]) -> str:
+    """The device's MAC address, its 12 digits; "" for none, or 00:00:00:00:00:00."""
+    mac = "".join(c for c in str(info.get("mac_address") or "").lower() if c in "0123456789abcdef")
+    return mac if len(mac) == 12 and len(set(mac)) > 1 else ""
+
+
+def _stored_mac(model: Any) -> Any:
+    """The digits of a stored MAC address, however it was typed in."""
+    return func.lower(
+        func.regexp_replace(func.coalesce(model.mac_address, ""), "[^0-9A-Fa-f]", "", "g")
+    )
+
+
+def _stored_as(
+    model: Any, site_id: UUID, info: dict[str, Any], host: str, port: int
+) -> tuple[Any, tuple[Any, ...]]:
+    """What tells the stored row of a device without a serial number of its own: its MAC
+    address, or the address and port it is reached at, at this site (E621). And the order
+    that puts the best one first: by the MAC address, then the same port (of several devices
+    on a computer that moved, the one asked for), then the same address.
+
+    One computer can be several devices, each on a port of its own (recorder software, an
+    ONVIF bridge, an encoder): the same MAC address at the same host on another port is
+    another one. And two MAC addresses are two devices, also at one address."""
+    # A camera's own web port; from before 27.01 it is in ``port``.
+    reached = (
+        func.coalesce(model.web_port, model.port) if hasattr(model, "web_port") else model.port
+    )
+    here = and_(model.site_id == site_id, model.ip_address == host, reached == port)
+    mac, stored = _own_mac(info), _stored_mac(model)
+    if not mac:
+        return here, (here.desc(),)
+    # The RTSP port says nothing of the web port: a camera added by hand has only that one.
+    elsewhere = or_(model.ip_address.is_distinct_from(host), reached == _RTSP_PORT)
+    same = and_(stored == mac, or_(elsewhere, reached == port))
+    unknown = or_(func.length(stored) != 12, stored.regexp_match(r"^(.)\1*$"))
+    first = (same, reached == port, model.ip_address == host)
+    # Unknown sorts before true.
+    return or_(same, and_(here, unknown)), tuple(func.coalesce(b, False).desc() for b in first)
+
+
+def _storable(url: str | None) -> str | None:
+    """``url``, None for one longer than its column: storing that failed the whole import."""
+    return url if url and len(url) <= _ADDRESS_LENGTH else None
+
+
+async def _add_reported_addresses(
+    adapter: Any, channels: list[dict[str, Any]], missing: Mapping[int, list[str]], began: float
+) -> None:
+    """Put into ``channels`` the addresses an ONVIF recorder reports for them, while there is
+    time in a request that ``began`` then. ``missing`` names those a stored camera lacks: one
+    that lacks none is not asked for, and one that is not in it is new and lacks all.
+
+    One after another: the calls of one ONVIF client share the object that signs them, which
+    keeps the time of the call it is signing. Two at once took each other's.
+    """
+    if not hasattr(adapter, "reported_addresses"):
+        return
+    clock = asyncio.get_running_loop().time
+    end = min(clock() + _ADDRESSES_SECONDS, began + _ASKED_UNTIL_SECONDS)
+    lacks = {n: missing.get(n, _ADDRESS_FIELDS) for n in (ch["channel_id"] for ch in channels)}
+    # Those that lack the most first, and equals in another order each time: in the same one,
+    # a channel that never answers took the time of those behind it at every sync.
+    order = random.sample(list(lacks), len(lacks))
+    order.sort(key=lambda channel: len(lacks[channel]), reverse=True)
+    found: dict[int, dict[str, str | None]] = {}
+    for channel in order:
+        if not lacks[channel] or clock() >= end:
+            break
+        with contextlib.suppress(Exception):  # it costs only this camera its addresses
+            found[channel] = await adapter.reported_addresses(channel, lacks[channel], until=end)
+    for ch in channels:
+        # Empty, never left out: without the key they would be Hikvision's.
+        ch["addresses"] = found.get(ch["channel_id"], {})
+
+
+def _missing_addresses(camera: Any, host: str, web_port: int) -> list[str]:
+    """Which of the camera's addresses are missing, or Hikvision's from an import before
+    E525: what a sync asks an ONVIF recorder for."""
+    return [
+        field
+        for field, guess in _hikvision_addresses(host, web_port, camera.channel_id).items()
+        if getattr(camera, field, None) in (None, "", guess)
+    ]
+
+
+def _channel_addresses(
+    ch: dict[str, Any], host: str, web_port: int, reached_at: str | None = None
+) -> dict[str, str | None]:
+    """The addresses stored with a camera of a recorder.
+
+    An ONVIF recorder's channel has the ones it reported, None for one it did not: it got
+    Hikvision's, and its live video failed (E525). ``reached_at`` is the checked address
+    the recorder was asked at; what is stored names its ``host``.
+    """
+    own = ch.get("addresses")
+    if own is None:
+        return _hikvision_addresses(host, web_port, ch["channel_id"])
+    return {
+        field: _storable(_url_at_new_host(url, reached_at or host, host))
+        for field, url in own.items()
+    }
 
 
 def camera_web_port(camera: Any, nvr: Any | None, vendor: str | None = None) -> int:
@@ -903,6 +1101,7 @@ class RecordingService:
         organization_id: UUID | None = None,
         accessible_site_ids: set[UUID] | list[UUID] | None = None,
         site_id: UUID | None = None,
+        without_camera_ids: set[UUID] | None = None,
     ) -> list[Any]:
         """Search for recordings scoped to organization.
 
@@ -917,6 +1116,9 @@ class RecordingService:
         permission ceiling -- this one only narrows further, and is applied
         through the same parent-Camera join, so it can never widen what a
         site-limited caller may reach.
+
+        ``without_camera_ids``: cameras whose playback the caller's own grant refuses
+        (E593). Left out here, so that the total and the limit count what is shown.
         """
         from app.modules.cameras.models import Camera, Recording
 
@@ -938,6 +1140,8 @@ class RecordingService:
             if site_id is not None:
                 query = query.where(Camera.site_id == site_id)
 
+        if without_camera_ids:
+            query = query.where(Recording.camera_id.notin_(without_camera_ids))
         if camera_id:
             query = query.where(Recording.camera_id == camera_id)
         if start_time:
@@ -1089,8 +1293,9 @@ class RecordingService:
             vendor=vendor,
         )
 
-        grab = getattr(adapter, "get_playback_frame", None)
-        if not callable(grab):
+        from app.services.device_writes import adapter_has
+
+        if not adapter_has(adapter, "get_playback_frame"):
             # Honest signal: only the Hikvision adapter implements a
             # time-positioned recording-frame grab today. ONVIF / UniFi
             # Protect have no equivalent ISAPI playback track.
@@ -1103,7 +1308,7 @@ class RecordingService:
 
         try:
             await adapter.connect()
-            frame = await grab(channel=channel, playback_time=iso)
+            frame = await adapter.get_playback_frame(channel=channel, playback_time=iso)
             return frame, await read_recorder_clock(adapter)
         except (RecordingError, FootageNotYetRecordedError):
             raise
@@ -1228,6 +1433,7 @@ class NVRService:
         """Create a new NVR."""
         from app.modules.cameras.models import NVR
 
+        await hold_live_site(self.db, data.get("site_id"))
         nvr = NVR(**data)
         self.db.add(nvr)
         await self.db.commit()
@@ -1250,6 +1456,19 @@ class NVRService:
         into reaching cloud metadata. Re-run the same validator here.
         """
         nvr = await self.get_nvr(nvr_id, organization_id=organization_id)
+
+        # The stored login goes only to the address it was given for, as a controller's
+        # and a PBX's does: a site admin who cannot read it could point the NVR at a
+        # host of their own, and the next live view or poll sent it there (E168).
+        old_host, old_port = nvr.ip_address, int(nvr.port or 80)
+        new_host = data.get("ip_address") or old_host
+        new_port = int(data.get("port") or old_port)
+        moved = new_port != old_port or normalize_host(new_host) != normalize_host(old_host)
+        if moved and nvr.password_encrypted and not data.get("password_encrypted"):
+            raise NVRLoginWouldMove(
+                "Changing this NVR's address or port needs its password again in the same "
+                "request; a stored password is never sent to a new address."
+            )
 
         # Allowlist of fields that may be updated
         _ALLOWED = {
@@ -1291,11 +1510,40 @@ class NVRService:
                     except ValueError as exc:
                         raise CameraError(str(exc)) from exc
                 setattr(nvr, key, value)
+        if moved:
+            await self._move_camera_addresses(nvr, old_host, old_port)
 
         await self.db.commit()
         await self.db.refresh(nvr)
 
         return nvr
+
+    async def _move_camera_addresses(self, nvr: Any, old_host: str, old_port: int) -> None:
+        """Point the addresses stored on the NVR's cameras at its new address.
+
+        A camera's stream address names the NVR. Left at the old host, it read as a
+        source of its own, which is opened without the NVR's login, and a sync keeps it:
+        live video failed until each camera was edited (E168). Only what named the old
+        host changes; a camera's own source IP and a stream elsewhere stay.
+        """
+        from app.modules.cameras.models import Camera
+
+        cameras = await self.db.execute(
+            select(Camera).where(
+                Camera.nvr_id == nvr.id,
+                Camera.deleted_at.is_(None),
+            )
+        )
+        new_host = nvr.ip_address
+        web_ports = (old_port, int(nvr.port or 80))
+        for camera in cameras.scalars().all():
+            if normalize_host(camera.ip_address) == normalize_host(old_host):
+                camera.ip_address = new_host
+            camera.rtsp_main_stream = _url_at_new_host(camera.rtsp_main_stream, old_host, new_host)
+            camera.rtsp_sub_stream = _url_at_new_host(camera.rtsp_sub_stream, old_host, new_host)
+            camera.snapshot_url = _url_at_new_host(
+                camera.snapshot_url, old_host, new_host, web_ports
+            )
 
     async def delete_nvr(self, nvr_id: UUID, *, organization_id: UUID | None = None) -> bool:
         """Soft-delete an NVR **and** all cameras attached to it.
@@ -1430,6 +1678,79 @@ async def _checked_camera_address(stored_host: Any) -> str:
         raise CameraError(str(exc)) from exc
 
 
+@dataclass(frozen=True)
+class _PTZTarget:
+    """A connected adapter and the channel on it that is this camera."""
+
+    adapter: Any
+    channel: int | None
+    slot_key: str
+
+    def arguments(self, method: Any, base: dict[str, Any]) -> dict[str, Any]:
+        """``base`` with ``force`` and the camera's channel, where ``method`` takes them.
+
+        ``force=True`` is the explicit intent the adapters' gates ask for in read-write
+        mode (it never lifts read-only mode); the base adapter takes no such argument.
+        """
+        try:
+            params = inspect.signature(method).parameters
+        except (TypeError, ValueError):
+            return base
+        extra: dict[str, Any] = {}
+        if "force" in params:
+            extra["force"] = True
+        if self.channel is not None and "channel" in params:
+            extra["channel"] = self.channel
+        return {**base, **extra}
+
+
+async def _connect_ptz_target(db: AsyncSession, camera: Any) -> _PTZTarget:
+    """Connect to the device that moves ``camera``: for a PTZ command and for saving a
+    preset alike, so that a position is saved on the camera that is recalled (E162).
+
+    An NVR channel's camera is reached through its NVR, on its channel, with the NVR's
+    login, as its snapshot is. Reached at its stored address without the channel, the
+    adapter took channel 1: a stop meant for channel 3 stopped another camera and
+    answered done while channel 3 moved on (12-18 review), and a preset was saved on
+    channel 1's camera.
+    """
+    nvr = await _camera_nvr_row(db, camera)
+    adapter_type = camera.device_type or "onvif"
+    channel: int | None = None
+    # On the device's web port: an NVR on 8080 was called on 80 and never got the stop
+    # (12-18 recheck), and so was a standalone camera (E163).
+    port: int | None = camera_web_port(camera, nvr, adapter_type)
+    if nvr is not None:
+        # A camera attached to an NVR with no channel recorded is refused, not sent to
+        # channel 1, another camera's.
+        channel = camera.channel_id
+        if not isinstance(channel, int) or isinstance(channel, bool) or channel < 1:
+            raise CameraError(
+                f"Camera {camera.id} is attached to an NVR without a recorded channel: "
+                "PTZ cannot tell which camera to move"
+            )
+    elif port == _RTSP_PORT and getattr(camera, "web_port", None) is None:
+        # No web port on record, only the RTSP default: the adapter's own default.
+        port = None
+
+    from app.adapters import get_adapter
+
+    device = nvr if nvr is not None else camera
+    adapter = await get_adapter(
+        adapter_type=adapter_type,
+        host=await _checked_camera_address(device.ip_address),
+        username=device.username,
+        password=decrypt_credential(device.password_encrypted) if device.password_encrypted else "",
+        **({"port": port} if port is not None else {}),
+    )
+    return _PTZTarget(
+        adapter=adapter,
+        channel=channel,
+        # The device's own turn: neither has a controller row.
+        slot_key=host_slot_key(device.ip_address, fallback=f"camera:{camera.id}"),
+    )
+
+
 class PTZService:
     """Service for PTZ camera control."""
 
@@ -1498,71 +1819,24 @@ class PTZService:
         if not camera.has_ptz:
             raise CameraError(f"Camera does not support PTZ: {camera_id}")
 
-        # An NVR channel's camera is reached through its NVR, on its channel, as its
-        # snapshot is. Reached at its stored address without the channel, the adapter
-        # took channel 1: a stop meant for channel 3 stopped another camera and
-        # answered done while channel 3 moved on (12-18 review).
-        nvr = await _camera_nvr_row(self.db, camera)
-        channel: int | None = None
-        reach: dict[str, Any] = {}
-        if nvr is not None:
-            # On its channel and at the NVR's web port: an NVR on 8080 was called on 80
-            # and never got the stop (12-18 recheck). A camera attached to an NVR with no
-            # channel recorded is refused, not sent to channel 1, another camera's.
-            channel = camera.channel_id
-            if not isinstance(channel, int) or isinstance(channel, bool) or channel < 1:
-                raise CameraError(
-                    f"Camera {camera_id} is attached to an NVR without a recorded channel: "
-                    "PTZ cannot tell which camera to move"
-                )
-            reach["port"] = camera_web_port(camera, nvr)
-        password_enc = nvr.password_encrypted if nvr is not None else camera.password_encrypted
-
-        # Get adapter for camera type and execute PTZ command
-        # In real implementation, this would use the adapter factory
-        from app.adapters import get_adapter
-
-        adapter = await get_adapter(
-            adapter_type=camera.device_type or "onvif",
-            host=await _checked_camera_address(
-                nvr.ip_address if nvr is not None else camera.ip_address
-            ),
-            username=nvr.username if nvr is not None else camera.username,
-            password=decrypt_credential(password_enc) if password_enc else "",
-            **reach,
-        )
+        target = await _connect_ptz_target(self.db, camera)
+        adapter = target.adapter
 
         # WP-18: PTZ move / preset-goto are OPERATIONAL direct-actions — they
         # intentionally do NOT ride the staging pipeline and are not config
         # writes. Read-only mode refused them above, and the adapters' gates refuse
-        # them too (force never lifts it). force=True is the explicit-intent flag
-        # those gates take in read-write mode; pass it ONLY to adapters whose
-        # signature accepts it (the base adapter takes no force kwarg).
-        import inspect as _inspect
-
-        def _with_force(method: Any, base_kwargs: dict[str, Any]) -> dict[str, Any]:
-            try:
-                params = _inspect.signature(method).parameters
-            except (TypeError, ValueError):
-                return base_kwargs
-            extra: dict[str, Any] = {}
-            if "force" in params:
-                extra["force"] = True
-            if channel is not None and "channel" in params:
-                extra["channel"] = channel
-            return {**base_kwargs, **extra}
-
+        # them too (force never lifts it).
         try:
             if action == "preset" and preset is not None:
                 ptz_result = await adapter.goto_preset(
-                    **_with_force(
+                    **target.arguments(
                         adapter.goto_preset,
                         {"device_id": str(camera.id), "preset": preset},
                     )
                 )
             else:
                 ptz_result = await adapter.ptz_control(
-                    **_with_force(
+                    **target.arguments(
                         adapter.ptz_control,
                         {"device_id": str(camera.id), "action": action, "speed": speed},
                     )
@@ -1669,33 +1943,14 @@ class PTZService:
         # HikvisionAdapter.set_preset PUTs the ISAPI preset, ONVIFAdapter
         # .set_preset issues SetPreset -- and each stores the CURRENT position
         # under that number, which is exactly the semantic the UI promises.
-        from app.adapters import get_adapter
-
-        adapter = await get_adapter(
-            adapter_type=camera.device_type or "onvif",
-            host=await _checked_camera_address(camera.ip_address),
-            username=camera.username,
-            password=decrypt_credential(camera.password_encrypted)
-            if camera.password_encrypted
-            else "",
-        )
+        # On the same device and channel control_ptz recalls it from (E162).
+        target = await _connect_ptz_target(self.db, camera)
+        adapter = target.adapter
         try:
-            # Same force treatment as control_ptz: saving a preset is an
-            # operational PTZ action, and Hikvision gates it behind
-            # ADAPTER_READ_ONLY (which defaults True), so a default deploy
-            # would otherwise refuse every save. ONVIF takes no force kwarg.
-            import inspect as _inspect
-
-            kwargs: dict[str, Any] = {
-                "device_id": str(camera.id),
-                "preset": preset,
-                "name": name,
-            }
-            try:
-                if "force" in _inspect.signature(adapter.set_preset).parameters:
-                    kwargs["force"] = True
-            except (TypeError, ValueError):
-                pass
+            kwargs = target.arguments(
+                adapter.set_preset,
+                {"device_id": str(camera.id), "preset": preset, "name": name},
+            )
             from app.services.device_writes import request_actor_id, write_through_staging
 
             ptz_result = await write_through_staging(
@@ -1703,8 +1958,7 @@ class PTZService:
                 organization_id=camera.organization_id,
                 controller_id=None,
                 site_id=camera.site_id,
-                # No controller row: the camera's own turn.
-                slot_key=host_slot_key(camera.ip_address, fallback=f"camera:{camera.id}"),
+                slot_key=target.slot_key,
                 feature="camera.ptz_preset",
                 operation="update",
                 target_id=str(camera.id),
@@ -1734,6 +1988,9 @@ class PTZService:
         # Only now record the friendly name locally. The camera owns the
         # POSITION; FreeSDN owns the label the operator typed, because neither
         # ISAPI nor ONVIF guarantees the name survives a round trip.
+        # The settings as they are stored now: this copy was read before the camera was
+        # contacted, and they are written back whole (E396).
+        await self.db.refresh(camera, ["settings"], with_for_update={"key_share": True})
         presets = camera.settings.get("ptz_presets", [])
         preset_data = {"id": preset, "name": name}
 
@@ -1777,6 +2034,7 @@ class CameraEventService:
         offset: int = 0,
         organization_id: UUID | None = None,
         accessible_site_ids: set[UUID] | list[UUID] | None = None,
+        without_camera_ids: set[UUID] | None = None,
     ) -> list[Any]:
         """List camera events scoped to organization.
 
@@ -1784,6 +2042,10 @@ class CameraEventService:
         events whose parent Camera's site_id is in the granted set; an empty set
         is fail-closed (no rows) so a site-limited user never sees sibling-site
         camera events (R5 cameras site-grant).
+
+        ``without_camera_ids``: cameras the caller's own grant does not let them view.
+        Their events are left out here and in the count, and are not found by the
+        methods for one event.
         """
         from app.modules.cameras.models import Camera, CameraEvent
 
@@ -1800,6 +2062,8 @@ class CameraEventService:
             if accessible_site_ids is not None:
                 query = query.where(Camera.site_id.in_(list(accessible_site_ids)))
 
+        if without_camera_ids:
+            query = query.where(CameraEvent.camera_id.notin_(without_camera_ids))
         if camera_id:
             query = query.where(CameraEvent.camera_id == camera_id)
         if event_type:
@@ -1825,6 +2089,7 @@ class CameraEventService:
         acknowledged: bool | None = None,
         organization_id: UUID | None = None,
         accessible_site_ids: set[UUID] | list[UUID] | None = None,
+        without_camera_ids: set[UUID] | None = None,
     ) -> int:
         """Return total event count for pagination, scoped to organization.
 
@@ -1843,6 +2108,8 @@ class CameraEventService:
                 q = q.where(Camera.organization_id == organization_id)
             if accessible_site_ids is not None:
                 q = q.where(Camera.site_id.in_(list(accessible_site_ids)))
+        if without_camera_ids:
+            q = q.where(CameraEvent.camera_id.notin_(without_camera_ids))
         if camera_id:
             q = q.where(CameraEvent.camera_id == camera_id)
         if event_type:
@@ -1861,6 +2128,7 @@ class CameraEventService:
         event_id: UUID,
         organization_id: UUID | None = None,
         accessible_site_ids: set[UUID] | list[UUID] | None = None,
+        without_camera_ids: set[UUID] | None = None,
     ) -> Any:
         """Get an event by ID, scoped to organization.
 
@@ -1872,6 +2140,8 @@ class CameraEventService:
         from app.modules.cameras.models import Camera, CameraEvent
 
         q = select(CameraEvent).where(CameraEvent.id == event_id)
+        if without_camera_ids:
+            q = q.where(CameraEvent.camera_id.notin_(without_camera_ids))
         if organization_id or accessible_site_ids is not None:
             q = q.join(Camera, CameraEvent.camera_id == Camera.id).where(
                 Camera.deleted_at.is_(None),
@@ -1894,12 +2164,14 @@ class CameraEventService:
         user_id: UUID,
         organization_id: UUID | None = None,
         accessible_site_ids: set[UUID] | list[UUID] | None = None,
+        without_camera_ids: set[UUID] | None = None,
     ) -> Any:
         """Acknowledge an event, scoped to organization (and per-user site grant)."""
         event = await self.get_event(
             event_id,
             organization_id=organization_id,
             accessible_site_ids=accessible_site_ids,
+            without_camera_ids=without_camera_ids,
         )
 
         event.is_acknowledged = True
@@ -1917,6 +2189,7 @@ class CameraEventService:
         user_id: UUID,
         organization_id: UUID | None = None,
         accessible_site_ids: set[UUID] | list[UUID] | None = None,
+        without_camera_ids: set[UUID] | None = None,
     ) -> int:
         """Bulk acknowledge events scoped to organization.
 
@@ -1947,6 +2220,8 @@ class CameraEventService:
                 valid_q = valid_q.where(Camera.organization_id == organization_id)
             if accessible_site_ids is not None:
                 valid_q = valid_q.where(Camera.site_id.in_(list(accessible_site_ids)))
+            if without_camera_ids:
+                valid_q = valid_q.where(CameraEvent.camera_id.notin_(without_camera_ids))
             valid_result = await self.db.execute(valid_q)
             event_ids = [row[0] for row in valid_result.all()]
             if not event_ids:
@@ -1989,6 +2264,26 @@ def _synced_camera_status(previous: str | None, online: bool) -> str:
     if previous is None or previous in ("offline", "error", "unknown"):
         return "online"
     return previous
+
+
+def _apply_recorder_name(camera: Any, name: str | None) -> None:
+    """Give a synced camera the name its recorder has for the channel, unless the operator
+    renamed it here (E175), by the rule ``apply_source_name`` (app/services/device_sync.py)
+    has for devices.
+
+    ``settings.source_name`` keeps the name the recorder last gave; a shown name that
+    differs from it was set here and stays. A camera with none recorded yet (from before
+    27.01) keeps a name that differs from the recorder's, and records the recorder's.
+    """
+    if not name:
+        return
+    settings = dict(getattr(camera, "settings", None) or {})
+    recorded = settings.get("source_name")
+    if recorded is not None and camera.name == recorded:
+        camera.name = name
+    if recorded != name:
+        # A new dict: the JSONB column sees the change.
+        camera.settings = {**settings, "source_name": name}
 
 
 class NVRDiscoveryService:
@@ -2067,8 +2362,13 @@ class NVRDiscoveryService:
         username: str,
         password: str,
         vendor: str | None = None,
+        *,
+        ask_addresses: bool = True,
     ) -> Any:
         """Return a CONNECTED NVR/camera adapter.
+
+        Without ``ask_addresses`` an ONVIF device is not asked for channel 1's stream
+        addresses as it connects: that is up to 5 s of a caller that does not use them.
 
         The pre-add discover/test flow has no saved vendor, and the old code
         hardcoded ONVIF — so a Hikvision NVR with ONVIF disabled or returning a
@@ -2104,6 +2404,8 @@ class NVRDiscoveryService:
         last_exc: Exception | None = None
         for vend in order:
             adapter = self._create_adapter(host, port, username, password, vendor=vend)
+            if not ask_addresses:
+                adapter.asks_addresses = False
             try:
                 if await adapter.connect():
                     return adapter
@@ -2145,17 +2447,28 @@ class NVRDiscoveryService:
         """
         adapter: Any = None
         try:
-            adapter = await self._connect_autodetect(host, port, username, password, vendor)
+            adapter = await self._connect_autodetect(
+                host, port, username, password, vendor, ask_addresses=False
+            )
             info = adapter.device_info
+            # Who answered, for the import: a Hikvision camera was saved as an unknown
+            # ONVIF one, which its health poll and its settings tabs skip (E161).
+            vendor_name, adapter_type = self._detect_vendor(adapter, info)
+            mac = info.get("macAddress", "")
+            if not mac and hasattr(adapter, "mac_address"):
+                # ONVIF: a question of its own, for a device without a serial number (E621).
+                mac = await adapter.mac_address()
             return {
                 "success": True,
+                "vendor": vendor_name,
+                "adapter_type": adapter_type,
                 "device_id": info.get("deviceID", info.get("serial", "")),
                 "device_name": info.get("deviceName", ""),
                 "device_type": info.get("deviceType", ""),
                 "model": info.get("model", ""),
                 "firmware_version": info.get("firmware", ""),
                 "serial_number": info.get("serial", ""),
-                "mac_address": info.get("macAddress", ""),
+                "mac_address": mac,
             }
         except AdapterAuthenticationError:
             return {"success": False, "error": "Authentication failed — check username/password"}
@@ -2178,9 +2491,18 @@ class NVRDiscoveryService:
         username: str,
         password: str,
         vendor: str | None = None,
+        *,
+        ask_addresses: bool = True,
+        missing_addresses: Mapping[int, list[str]] | None = None,
+        began: float | None = None,
     ) -> dict[str, Any]:
         """
         Discover all camera channels + storage on the NVR.
+
+        With ``missing_addresses`` an ONVIF device is asked for the addresses that the
+        stored cameras lack, by channel, and for all of a new one's
+        (``_add_reported_addresses``), in a request that ``began`` then. Without
+        ``ask_addresses`` it is asked for none: "rtsp_main" and "rtsp_sub" are guesses.
 
         Returns::
 
@@ -2202,7 +2524,9 @@ class NVRDiscoveryService:
                 "storage": { total_gb, used_gb, free_gb, ... },
             }
         """
-        adapter = await self._connect_autodetect(host, port, username, password, vendor)
+        adapter = await self._connect_autodetect(
+            host, port, username, password, vendor, ask_addresses=ask_addresses
+        )
         try:
             # Discover NVR + all camera channels (adapter already connected)
             devices = await adapter.discover_devices()
@@ -2238,6 +2562,10 @@ class NVRDiscoveryService:
                         "name": cam.name,
                         "enabled": cam.raw_data.get("enabled", True),
                         "online": cam.raw_data.get("online", False),
+                        # For the sync; not part of the Discover reply.
+                        "online_reported": cam.raw_data.get(
+                            "online_reported", "online" in cam.raw_data
+                        ),
                         "source_ip": cam.raw_data.get("source_ip", ""),
                         "has_ptz": cam.device_type == "camera_ptz",
                         "has_audio": any(
@@ -2247,9 +2575,19 @@ class NVRDiscoveryService:
                         "rtsp_sub": rtsp_sub_safe,
                     }
                 )
+            if missing_addresses is not None:
+                await _add_reported_addresses(
+                    adapter,
+                    channels,
+                    missing_addresses,
+                    asyncio.get_running_loop().time() if began is None else began,
+                )
 
-            # Storage info
+            # Storage info. An adapter without a storage read (ONVIF) answers with a
+            # refusal object, not a dict: no storage, not a failed import (E160).
             storage = await adapter.get_storage_info()
+            if not isinstance(storage, dict):
+                storage = {}
 
             # Determine device type: if no NVR device found and we have
             # camera devices, the target is a standalone camera, not an NVR.
@@ -2298,6 +2636,8 @@ class NVRDiscoveryService:
                     "device_type": detected_type,
                     "nvr": device_info,
                     "channels": channels,
+                    # For the sync; not part of the Discover reply.
+                    "channels_read": getattr(adapter, "channel_list_read", True) is not False,
                     "storage": storage,
                 }
             )
@@ -2316,6 +2656,8 @@ class NVRDiscoveryService:
         password: str,
         nvr_name: str | None = None,
         selected_channels: list[int] | None = None,
+        *,
+        before_sync: Callable[[Any], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """
         Import an NVR and its cameras into the database.
@@ -2326,6 +2668,8 @@ class NVRDiscoveryService:
             host, port, username, password: Connection details.
             nvr_name: Override auto-detected name.
             selected_channels: Channel IDs to import (``None`` = all enabled).
+            before_sync: Called with a recorder that was imported before, which is
+                synced instead; it raises when the caller may not do that.
 
         Returns::
 
@@ -2334,58 +2678,79 @@ class NVRDiscoveryService:
         from app.core.crypto import encrypt_credential
         from app.modules.cameras.models import NVR, Camera
 
-        # 1. Discover
-        discovery = await self.discover_channels(host, port, username, password)
+        # 1. Discover. Not the addresses: a recorder that is here already is synced
+        # below, which asks for those it needs.
+        began = asyncio.get_running_loop().time()
+        discovery = await self.discover_channels(
+            host, port, username, password, ask_addresses=False
+        )
         nvr_info = discovery["nvr"]
         channels = discovery["channels"]
         storage = discovery.get("storage", {})
+
+        # 2. Check for duplicate (scoped to org for tenant isolation)
+        serial = _own_serial(nvr_info.get("serial_number"))
+        ext_id = _own_serial(nvr_info.get("device_id")) or serial
+        known, first = _stored_as(NVR, site_id, nvr_info, host, port)
+        if ext_id:
+            known = NVR.external_device_id == ext_id
+        ours = (NVR.organization_id == organization_id, NVR.deleted_at.is_(None))
+        existing = await self.db.execute(select(NVR).where(known, *ours).order_by(*first).limit(1))
+        existing_nvr = existing.scalar_one_or_none()
+        if existing_nvr is not None:
+            # Idempotent re-import: the NVR already exists → re-sync its
+            # channels instead of dead-ending the wizard with an error.
+            # "Discover → Import" on a known NVR now smoothly refreshes it
+            # (adds new channels, updates existing). sync_nvr commits.
+            if before_sync is not None:
+                await before_sync(existing_nvr)
+            sync_counts = await self.sync_nvr(
+                existing_nvr.id, organization_id=organization_id, automatic=True, began=began
+            )
+            cam_rows = await self.db.execute(
+                select(Camera).where(
+                    Camera.nvr_id == existing_nvr.id,
+                    Camera.deleted_at.is_(None),
+                )
+            )
+            cams = list(cam_rows.scalars().all())
+            return {
+                "nvr_id": existing_nvr.id,
+                "nvr_name": existing_nvr.name,
+                "cameras_imported": int(sync_counts.get("added", 0)),
+                "cameras_skipped": 0,
+                "cameras": [{"id": c.id, "name": c.name, "channel_id": c.channel_id} for c in cams],
+                "synced": True,
+                # For the audit entry; not part of the import's reply.
+                "grants_taken_over": sync_counts.get("grants_taken_over", 0),
+                "groups_taken_over": sync_counts.get("groups_taken_over", 0),
+            }
+
+        # One without a serial number, at the address of another that has its MAC address:
+        # recorder software on another port of one computer, or the same on a new port. It
+        # is added; the reply names the other one.
+        same_device: list[Any] = []
+        if not ext_id and (mac := _own_mac(nvr_info)):
+            others = await self.db.execute(
+                select(NVR.name, NVR.port, NVR.site_id)
+                .where(_stored_mac(NVR) == mac, NVR.ip_address == host, *ours)
+                .order_by(NVR.port)
+            )
+            same_device = [tuple(other) for other in others.all()]
 
         # Detect vendor/device_type from the adapter that actually connects
         # (autodetect: Hikvision ISAPI first, then ONVIF). A fresh
         # _create_adapter() defaults to ONVIF and would mis-tag a Hikvision NVR
         # as 'onvif', breaking streaming for the saved record.
-        probe = await self._connect_autodetect(host, port, username, password)
+        probe = await self._connect_autodetect(host, port, username, password, ask_addresses=False)
         try:
             detected_vendor, detected_device_type = self._detect_vendor(probe, nvr_info)
+            await _add_reported_addresses(probe, channels, {}, began)
         finally:
             with contextlib.suppress(Exception):
                 await probe.disconnect()
 
-        # 2. Check for duplicate (scoped to org for tenant isolation)
-        ext_id = nvr_info.get("device_id") or nvr_info.get("serial_number", "")
         if ext_id:
-            existing = await self.db.execute(
-                select(NVR).where(
-                    NVR.external_device_id == ext_id,
-                    NVR.organization_id == organization_id,
-                    NVR.deleted_at.is_(None),
-                )
-            )
-            existing_nvr = existing.scalar_one_or_none()
-            if existing_nvr is not None:
-                # Idempotent re-import: the NVR already exists → re-sync its
-                # channels instead of dead-ending the wizard with an error.
-                # "Discover → Import" on a known NVR now smoothly refreshes it
-                # (adds new channels, updates existing). sync_nvr commits.
-                sync_counts = await self.sync_nvr(existing_nvr.id, organization_id=organization_id)
-                cam_rows = await self.db.execute(
-                    select(Camera).where(
-                        Camera.nvr_id == existing_nvr.id,
-                        Camera.deleted_at.is_(None),
-                    )
-                )
-                cams = list(cam_rows.scalars().all())
-                return {
-                    "nvr_id": existing_nvr.id,
-                    "nvr_name": existing_nvr.name,
-                    "cameras_imported": int(sync_counts.get("added", 0)),
-                    "cameras_skipped": 0,
-                    "cameras": [
-                        {"id": c.id, "name": c.name, "channel_id": c.channel_id} for c in cams
-                    ],
-                    "synced": True,
-                }
-
             # Defence-in-depth: clear external_device_id on any
             # soft-deleted NVR in this org so the unique constraint
             # doesn't block the new INSERT.
@@ -2402,6 +2767,7 @@ class NVRDiscoveryService:
             )
 
         # 3. Create NVR record
+        await hold_live_site(self.db, site_id)
         nvr = NVR(
             organization_id=organization_id,
             site_id=site_id,
@@ -2416,7 +2782,7 @@ class NVRDiscoveryService:
             vendor=detected_vendor,
             model=nvr_info.get("model", ""),
             firmware_version=nvr_info.get("firmware", ""),
-            serial_number=nvr_info.get("serial_number", ""),
+            serial_number=serial,
             channel_count=len(channels),
             storage_total_gb=storage.get("total_gb"),
             storage_used_gb=storage.get("used_gb"),
@@ -2455,21 +2821,14 @@ class NVRDiscoveryService:
                 device_type=detected_device_type,
                 username=username,
                 password_encrypted=encrypt_credential(password),
-                # Store RTSP URLs without embedded credentials (reconstructed at runtime)
-                rtsp_main_stream=(
-                    f"rtsp://{url_host(host)}:554/Streaming/Channels/{ch_id * 100 + 1}"
-                ),
-                rtsp_sub_stream=(
-                    f"rtsp://{url_host(host)}:554/Streaming/Channels/{ch_id * 100 + 2}"
-                ),
-                snapshot_url=(
-                    f"http://{url_host(host)}:{port}/ISAPI/Streaming/channels/{ch_id * 100 + 1}/picture"
-                ),
+                **_channel_addresses(ch, host, port),
                 has_ptz=ch.get("has_ptz", False),
                 has_audio=ch.get("has_audio", False),
                 camera_type="ptz_camera" if ch.get("has_ptz") else "ip_camera",
                 status="online",
                 last_seen=datetime.now(UTC),
+                # The recorder's name, so that a sync can tell a rename made here (E175).
+                settings={"source_name": ch["name"]} if ch.get("name") else {},
             )
             self.db.add(camera)
             imported.append(camera)
@@ -2499,6 +2858,8 @@ class NVRDiscoveryService:
                 }
                 for cam in imported
             ],
+            # Name, port and site of each: the route says them to who may know them.
+            "same_device": same_device,
         }
 
     # ── 3b. Import standalone camera ────────────────────────────────────
@@ -2532,22 +2893,27 @@ class NVRDiscoveryService:
             raise CameraError(result.get("error", "Cannot connect to camera"))
 
         device_type_raw = (result.get("device_type") or "").lower()
-        device_id = result.get("device_id") or result.get("serial_number") or ""
+        serial = _own_serial(result.get("serial_number"))
 
-        # 2. Check for duplicate (scoped to org for tenant isolation)
-        if device_id:
-            existing = await self.db.execute(
-                select(Camera).where(
-                    Camera.serial_number == device_id,
-                    Camera.organization_id == organization_id,
-                    Camera.deleted_at.is_(None),
-                )
+        # 2. Check for duplicate (scoped to org for tenant isolation). By the serial
+        # number, which is what is stored: a Hikvision camera's device id is another
+        # number, so it was never recognised (E534). There may be two of it by now.
+        known, _first = _stored_as(Camera, site_id, result, host, port)
+        if serial:
+            known = Camera.serial_number == serial
+        existing = await self.db.execute(
+            select(Camera.id)
+            .where(
+                known,
+                Camera.organization_id == organization_id,
+                Camera.deleted_at.is_(None),
             )
-            if existing.scalar_one_or_none():
-                raise CameraError(
-                    "This camera is already imported. "
-                    "Edit the existing camera to update its settings."
-                )
+            .limit(1)
+        )
+        if existing.scalar_one_or_none():
+            raise CameraError(
+                "This camera is already imported. Edit the existing camera to update its settings."
+            )
 
         # 3. Determine camera type
         is_ptz = "ptz" in device_type_raw
@@ -2555,13 +2921,32 @@ class NVRDiscoveryService:
 
         # 4. Build RTSP URLs (autodetect adapter: Hikvision ISAPI first, then ONVIF)
         adapter = None
+        # Only a Hikvision camera has Hikvision's addresses (E525).
+        fixed: dict[str, Any] = (
+            _hikvision_addresses(host, port, 1) if result.get("adapter_type") == "hikvision" else {}
+        )
+        snapshot_url = fixed.get("snapshot_url")
+        rtsp_main: str | None
+        rtsp_sub: str | None
         try:
             adapter = await self._connect_autodetect(host, port, username, password)
-            rtsp_main = adapter.get_rtsp_url(device_id="", channel=1, stream="main")
-            rtsp_sub = adapter.get_rtsp_url(device_id="", channel=1, stream="sub")
+            # Without the adapter's masked login: "***:***" was stored, and live video
+            # sent it as the login (E161).
+            rtsp_main = _without_url_login(
+                adapter.get_rtsp_url(device_id="", channel=1, stream="main")
+            )
+            rtsp_sub = _without_url_login(
+                adapter.get_rtsp_url(device_id="", channel=1, stream="sub")
+            )
+            if hasattr(adapter, "reported_addresses"):
+                # Without it the stream addresses above still stand.
+                with contextlib.suppress(Exception):
+                    snapshot_url = (await adapter.reported_addresses(1, ["snapshot_url"]))[
+                        "snapshot_url"
+                    ]
         except Exception:
-            rtsp_main = f"rtsp://{url_host(host)}:554/Streaming/Channels/101"
-            rtsp_sub = f"rtsp://{url_host(host)}:554/Streaming/Channels/102"
+            rtsp_main = fixed.get("rtsp_main_stream")
+            rtsp_sub = fixed.get("rtsp_sub_stream")
         finally:
             if adapter is not None:
                 with contextlib.suppress(Exception):
@@ -2571,11 +2956,12 @@ class NVRDiscoveryService:
         # a standalone camera's ``port`` is its RTSP port, the one in the stream URL
         # (554 when the URL names none).
         try:
-            rtsp_port = urlsplit(rtsp_main).port or 554
+            rtsp_port = urlsplit(rtsp_main or "").port or 554
         except ValueError:
             rtsp_port = 554
 
         # 5. Create Camera record (no nvr_id)
+        await hold_live_site(self.db, site_id)
         camera = Camera(
             organization_id=organization_id,
             site_id=site_id,
@@ -2586,31 +2972,19 @@ class NVRDiscoveryService:
             port=rtsp_port,
             web_port=port,
             mac_address=result.get("mac_address"),
-            # Default device_type for unknown ONVIF:
-            # the prior implementation defaulted ``vendor`` to "Hikvision"
-            # AND then evaluated ``"hikvision" in "hikvision".lower()``,
-            # mis-classifying every unknown ONVIF camera as Hikvision.
-            # Reads then hit ISAPI endpoints that don't exist on the
-            # actual device. Fix:
-            #   * keep vendor unchanged when the discovery payload
-            #     surfaces no vendor (don't fabricate "Hikvision")
-            #   * only set device_type="hikvision" when the
-            #     discovery payload explicitly identifies the
-            #     device as Hikvision.
-            vendor=(result.get("vendor") or result.get("manufacturer") or "unknown"),
+            # Both by the adapter that connected, never assumed: every unknown ONVIF
+            # camera was once saved as Hikvision, and its reads hit ISAPI endpoints
+            # the device does not have.
+            vendor=result.get("vendor") or "unknown",
             model=result.get("model", ""),
             firmware_version=result.get("firmware_version", ""),
-            serial_number=result.get("serial_number", ""),
-            device_type=(
-                "hikvision"
-                if "hikvision" in (result.get("vendor") or result.get("manufacturer") or "").lower()
-                else "onvif"
-            ),
+            serial_number=serial,
+            device_type=result.get("adapter_type") or "onvif",
             username=username,
             password_encrypted=encrypt_credential(password),
-            rtsp_main_stream=rtsp_main,
-            rtsp_sub_stream=rtsp_sub,
-            snapshot_url=f"http://{url_host(host)}:{port}/ISAPI/Streaming/channels/101/picture",
+            rtsp_main_stream=_storable(rtsp_main),
+            rtsp_sub_stream=_storable(rtsp_sub),
+            snapshot_url=_storable(snapshot_url),
             has_ptz=is_ptz,
             has_audio=False,
             camera_type=cam_type,
@@ -2636,11 +3010,21 @@ class NVRDiscoveryService:
     # ── 4. Sync NVR ─────────────────────────────────────────────────────
 
     async def sync_nvr(
-        self, nvr_id: UUID, *, organization_id: UUID | None = None
+        self,
+        nvr_id: UUID,
+        *,
+        organization_id: UUID | None = None,
+        automatic: bool = False,
+        began: float | None = None,
     ) -> dict[str, Any]:
         """
         Re-sync an imported NVR: discover current channels, add new ones,
         mark missing offline, update storage stats.
+
+        ``automatic``: nobody asked for it by hand. An ONVIF recorder is then not asked
+        again for a channel that has its main stream address: many have no sub stream or
+        snapshot to report, and were asked every time. ``began``: when the request did, for
+        the time it may take.
 
         Returns::
 
@@ -2670,14 +3054,52 @@ class NVRDiscoveryService:
             raise CameraError(str(exc)) from exc
         password = decrypt_credential(nvr.password_encrypted)
 
+        # A recorder stored as Hikvision is read as one. The autodetection went on to
+        # ONVIF when it missed one ISAPI sign-in, and what that reported replaced its
+        # cameras' addresses (E525).
+        hikvision = (nvr.vendor or "").lower().strip() == "hikvision" and (
+            nvr.device_type != "onvif"
+        )
+        stored = (
+            []
+            if hikvision
+            else (
+                await self.db.execute(
+                    select(Camera).where(Camera.nvr_id == nvr_id, Camera.deleted_at.is_(None))
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        missing = {
+            cam.channel_id: _missing_addresses(cam, nvr.ip_address, nvr.port or 80)
+            for cam in stored
+            if cam.channel_id
+        }
+        if automatic:
+            missing = {
+                n: lacks if "rtsp_main_stream" in lacks else [] for n, lacks in missing.items()
+            }
+
         # 2. Discover current state, at the checked address (not the stored name)
         discovery = await self.discover_channels(
             address,
             nvr.port or 80,
             nvr.username or "",
             password,
+            "hikvision" if hikvision else None,
+            ask_addresses=False,
+            missing_addresses=missing,
+            began=began,
         )
         live_channels = {ch["channel_id"]: ch for ch in discovery["channels"]}
+        if not discovery.get("channels_read", True):
+            # No list, not an empty one: every camera was marked offline and the NVR
+            # stored with 0 channels (E164).
+            raise CameraError(
+                f"NVR {nvr.name} did not give its channel list; its cameras were not changed"
+            )
 
         # Read again, locked, for the short write: the recorder answered over seconds,
         # and an operator's change made meanwhile (maintenance, for one) is read, not
@@ -2726,26 +3148,40 @@ class NVRDiscoveryService:
                     device_type=nvr.device_type or "hikvision",
                     username=nvr.username,
                     password_encrypted=nvr.password_encrypted,
-                    # Store RTSP URLs without embedded credentials (reconstructed at runtime)
-                    rtsp_main_stream=(
-                        f"rtsp://{url_host(nvr.ip_address)}:554/Streaming/Channels/{ch_id * 100 + 1}"
-                    ),
-                    rtsp_sub_stream=(
-                        f"rtsp://{url_host(nvr.ip_address)}:554/Streaming/Channels/{ch_id * 100 + 2}"
-                    ),
+                    **_channel_addresses(ch, nvr.ip_address, nvr.port or 80, reached_at=address),
                     has_ptz=ch.get("has_ptz", False),
                     has_audio=ch.get("has_audio", False),
                     camera_type="ptz_camera" if ch.get("has_ptz") else "ip_camera",
-                    status="online" if ch.get("online") else "offline",
+                    status=(
+                        ("online" if ch.get("online") else "offline")
+                        if ch.get("online_reported", True)
+                        else "unknown"
+                    ),
+                    settings={"source_name": ch["name"]} if ch.get("name") else {},
                 )
                 self.db.add(camera)
                 added.append(camera)
             else:
-                # Update existing — keep RTSP URLs from DB (already have real creds)
+                # Update existing: keep RTSP URLs from DB (already have real creds). An
+                # ONVIF recorder's own address goes where there is none, or Hikvision's
+                # from an import before E525.
                 cam = existing[ch_id]
-                cam.name = ch.get("name", cam.name)
-                cam.status = _synced_camera_status(cam.status, bool(ch.get("online")))
+                if ch.get("addresses"):
+                    guessed = _hikvision_addresses(nvr.ip_address, nvr.port or 80, ch_id)
+                    for field, url in _channel_addresses(
+                        ch, nvr.ip_address, nvr.port or 80, reached_at=address
+                    ).items():
+                        if url and getattr(cam, field) in (None, "", guessed[field]):
+                            setattr(cam, field, url)
+                _apply_recorder_name(cam, ch.get("name"))
+                # The channel list carries no online state of its own. When the status
+                # read failed or left this channel out, the camera keeps its status, as
+                # in the health poll: one failed read marked every camera offline (E164).
+                if ch.get("online_reported", True):
+                    cam.status = _synced_camera_status(cam.status, bool(ch.get("online")))
                 updated.append(cam)
+
+        grants, groups = await self._take_over_access(nvr.id, added) if added else (0, 0)
 
         # 5. Missing channels → mark offline (one in maintenance keeps it, R12)
         for ch_id, cam in existing.items():
@@ -2779,12 +3215,90 @@ class NVRDiscoveryService:
             "added": len(added),
             "removed": len(removed),
             "updated": len(updated),
+            "grants_taken_over": grants,
+            "groups_taken_over": groups,
         }
+
+    async def _take_over_access(self, nvr_id: UUID, added: list[Any]) -> tuple[int, int]:
+        """Give cameras new on their channel the grants and the groups of the last camera
+        deleted there: whoever a grant limits could delete the camera, and the next sync
+        made it again without the limit (E594). Copied, not moved: the recordings of the
+        deleted camera still ask its own. How many of each, for whoever did not expect it."""
+        from app.modules.cameras.models import Camera, CameraAccessGrant, CameraGroupMember
+
+        await self.db.flush()  # the new cameras' ids
+        deleted = await self.db.execute(
+            select(Camera.channel_id, Camera.id)
+            .where(
+                Camera.nvr_id == nvr_id,
+                Camera.channel_id.in_([camera.channel_id for camera in added]),
+                Camera.deleted_at.is_not(None),
+            )
+            .order_by(Camera.deleted_at)
+        )
+        last: dict[int | None, UUID] = dict(deleted.tuples().all())  # the latest one stays
+        if not last:
+            return 0, 0
+        now_on = {last[c.channel_id]: c.id for c in added if c.channel_id in last}
+
+        async def copy(model: Any) -> int:
+            rows = (await self.db.scalars(select(model).where(model.camera_id.in_(now_on)))).all()
+            kept = [
+                column.key
+                for column in model.__table__.columns
+                if column.key not in ("id", "camera_id", "created_at", "updated_at")
+            ]
+            for row in rows:
+                copied = {name: getattr(row, name) for name in kept}
+                self.db.add(model(camera_id=now_on[row.camera_id], **copied))
+            return len(rows)
+
+        return await copy(CameraAccessGrant), await copy(CameraGroupMember)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Camera Access Control Service (Per-Camera RBAC)
 # ═══════════════════════════════════════════════════════════════════════════════
+
+
+async def recorder_cameras(session: AsyncSession, nvr_id: UUID) -> dict[int, set[UUID]]:
+    """Whose grants decide what a caller sees of each channel of a recorder: its camera's,
+    or those of the last one deleted while the channel has none (E594)."""
+    from app.modules.cameras.models import Camera
+
+    rows = await session.execute(
+        select(func.coalesce(Camera.channel_id, 1), Camera.id, Camera.deleted_at)
+        .where(Camera.nvr_id == nvr_id)
+        .order_by(Camera.deleted_at.desc().nulls_first())
+    )
+    found: dict[int, set[UUID]] = {}
+    for channel, camera_id, deleted_at in rows.tuples().all():
+        if deleted_at is None or channel not in found:
+            found.setdefault(channel, set()).add(camera_id)
+    return found
+
+
+async def group_cameras(session: AsyncSession, group_id: UUID) -> dict[UUID, UUID]:
+    """The cameras a group's grants are about, and the site of each. A deleted camera stays a
+    member and is none of them, unless it was the last on a channel that has no other: the
+    next sync makes that one again in this group, at the recorder's site, and a grant given
+    meanwhile would show it (E594)."""
+    from app.modules.cameras.models import NVR, Camera, CameraGroupMember
+
+    rows = await session.execute(
+        select(Camera.id, Camera.site_id, Camera.deleted_at, NVR.id, NVR.site_id)
+        .join(CameraGroupMember, CameraGroupMember.camera_id == Camera.id)
+        .outerjoin(NVR, and_(NVR.id == Camera.nvr_id, NVR.deleted_at.is_(None)))
+        .where(CameraGroupMember.group_id == group_id)
+    )
+    members = rows.tuples().all()
+    covered = {camera_id: site for camera_id, site, deleted_at, *_ in members if not deleted_at}
+    for camera_id, _, deleted_at, nvr_id, nvr_site in members:
+        if deleted_at and nvr_id:
+            on_channels = (await recorder_cameras(session, nvr_id)).values()
+            if any(camera_id in cameras for cameras in on_channels):
+                covered[camera_id] = nvr_site
+    return covered
 
 
 class CameraAccessService:
@@ -2884,15 +3398,23 @@ class CameraAccessService:
         return grant
 
     async def group_within_sites(
-        self, group_id: UUID | None, accessible_site_ids: set[UUID] | list[UUID] | None
+        self,
+        group_id: UUID | None,
+        accessible_site_ids: set[UUID] | list[UUID] | None,
+        *,
+        to_revoke: bool = False,
     ) -> bool:
         """Whether every camera in a group is in the caller's sites.
 
         A group grant reaches each camera in the group, so a site-limited
-        caller may create, change or revoke one only when the group has
-        cameras and all of them are in their sites (found in review of
-        26.11.3: group grants were allowed outright). ``None`` means a caller
-        who is not site-limited.
+        caller may create or change one only when the group has cameras
+        (``group_cameras``) and all of them are in their sites (found in
+        review of 26.11.3: group grants were allowed outright). ``None``
+        means a caller who is not site-limited.
+
+        ``to_revoke``: a grant is taken away by who has the sites of the
+        cameras in the group now, or of its last ones when all are deleted.
+        A camera that may come back at another site does not keep it.
         """
         if accessible_site_ids is None:
             return True
@@ -2900,24 +3422,25 @@ class CameraAccessService:
             return False
         from app.modules.cameras.models import Camera, CameraGroupMember
 
-        members = await self.db.scalar(
-            select(func.count())
-            .select_from(CameraGroupMember)
-            .where(CameraGroupMember.group_id == group_id)
-        )
-        outside = await self.db.scalar(
-            select(func.count())
-            .select_from(CameraGroupMember)
-            .join(Camera, Camera.id == CameraGroupMember.camera_id)
-            .where(
-                CameraGroupMember.group_id == group_id,
-                Camera.site_id.notin_(list(accessible_site_ids)),
+        if to_revoke:
+            rows = await self.db.execute(
+                select(Camera.site_id, Camera.deleted_at)
+                .join(CameraGroupMember, CameraGroupMember.camera_id == Camera.id)
+                .where(CameraGroupMember.group_id == group_id)
             )
-        )
-        return bool(members) and not outside
+            members = rows.tuples().all()
+            now = {site for site, deleted_at in members if deleted_at is None}
+            sites = now or {site for site, _ in members}
+        else:
+            sites = set((await group_cameras(self.db, group_id)).values())
+        return bool(sites) and sites <= set(accessible_site_ids)
 
     async def _grant_in_accessible_sites(
-        self, grant: Any, accessible_site_ids: set[UUID] | list[UUID] | None
+        self,
+        grant: Any,
+        accessible_site_ids: set[UUID] | list[UUID] | None,
+        *,
+        to_revoke: bool = False,
     ) -> bool:
         """Whether a site-limited caller may touch this grant.
 
@@ -2931,7 +3454,9 @@ class CameraAccessService:
         if accessible_site_ids is None:
             return True
         if grant.camera_id is None:
-            return await self.group_within_sites(grant.group_id, accessible_site_ids)
+            return await self.group_within_sites(
+                grant.group_id, accessible_site_ids, to_revoke=to_revoke
+            )
         from app.modules.cameras.models import Camera
 
         result = await self.db.execute(
@@ -3015,12 +3540,48 @@ class CameraAccessService:
         if not grant:
             return False
 
-        if not await self._grant_in_accessible_sites(grant, accessible_site_ids):
+        if not await self._grant_in_accessible_sites(grant, accessible_site_ids, to_revoke=True):
             return False
 
         await self.db.delete(grant)
         await self.db.commit()
         return True
+
+    async def cameras_refused(self, user_id: UUID, flag: str) -> set[UUID]:
+        """The cameras a grant of this user covers without ``flag`` ("can_playback"), for
+        a list to leave out. ``check_access`` for many cameras at once, in its order: a
+        running grant on the camera decides, else those on its groups together."""
+        from sqlalchemy import or_
+
+        from app.modules.cameras.models import (
+            CameraAccessGrant,
+            CameraGroup,
+            CameraGroupMember,
+        )
+
+        allowed = getattr(CameraAccessGrant, flag)
+        running = (
+            CameraAccessGrant.user_id == user_id,
+            or_(
+                CameraAccessGrant.expires_at.is_(None),
+                CameraAccessGrant.expires_at > datetime.now(UTC),
+            ),
+        )
+        by_group = await self.db.execute(
+            select(CameraGroupMember.camera_id, func.bool_or(allowed))
+            .join(CameraGroup, CameraGroup.id == CameraGroupMember.group_id)
+            .join(CameraAccessGrant, CameraAccessGrant.group_id == CameraGroup.id)
+            .where(*running, CameraGroup.deleted_at.is_(None))
+            .group_by(CameraGroupMember.camera_id)
+        )
+        direct = await self.db.execute(
+            select(CameraAccessGrant.camera_id, allowed).where(
+                *running, CameraAccessGrant.camera_id.is_not(None)
+            )
+        )
+        decided: dict[UUID | None, bool] = dict(by_group.tuples().all())
+        decided.update(direct.tuples().all())
+        return {camera_id for camera_id, may in decided.items() if camera_id and not may}
 
     async def check_access(
         self,
@@ -3144,6 +3705,11 @@ class CameraAccessService:
                 }
 
         # 4. No grant — fall back to org-wide role permissions
+        return self.role_access(user_role)
+
+    @staticmethod
+    def role_access(user_role: str | None) -> dict[str, Any]:
+        """What a user has on a camera that no grant of theirs covers."""
         # (site_admin/operator/viewer still have cameras.view via role)
         if user_role and user_role in {"site_admin", "operator", "viewer"}:
             return {
@@ -4212,6 +4778,9 @@ class ThermalService:
             "max_temp": max_temp,
             "updated_at": datetime.now(UTC).isoformat(),
         }
+        # The settings as they are stored now: this copy was read before the camera was
+        # contacted, and they are written back whole (E396).
+        await self.db.refresh(camera, ["settings"], with_for_update={"key_share": True})
         if camera.settings is None:
             camera.settings = {}
         camera.settings["thermal_threshold"] = threshold_config
@@ -4324,6 +4893,7 @@ class LPRService:
         # Store as camera event
         event = CameraEvent(
             camera_id=camera_id,
+            organization_id=camera.organization_id,
             event_type="license_plate",
             timestamp=datetime.now(UTC),
             metadata_json={
@@ -4447,10 +5017,42 @@ class SceneLabelingService:
     Uses a configured AI vision endpoint to analyze camera snapshots and
     generate descriptive tags (e.g. ``parking-lot``, ``indoor``,
     ``low-light``).
+
+    A picture leaves for an AI model, so it goes through the gate of the chat and of the
+    AI steps of rules: the server's switch, the organization's policy and its token budget,
+    with a record of the call (E517).
     """
+
+    #: Reserved from the month's budget before a picture is taken. What the endpoint
+    #: reports counts in the end. One that reports nothing (some models on one's own
+    #: network) counts as this again, an estimate for a picture and its question: counted
+    #: as 0, any number of pictures fitted the budget.
+    TOKENS_PER_PICTURE = 1500
 
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    @staticmethod
+    def vision_url(camera: Any) -> str | None:
+        """Where this camera's picture would be sent: its own setting, else the
+        application's. None when neither is set; the camera is then not asked for one."""
+        return (camera.settings or {}).get("ai_vision_url") or os.environ.get("AI_VISION_URL")
+
+    @staticmethod
+    async def _on_own_network(url: str) -> bool:
+        """Whether every address the URL's host has is private or this host's own, judged
+        as the AI providers judge theirs. One that has none now is an error of this call:
+        a name server that is away for a moment is no answer of the policy."""
+        from app.core.security_utils import _resolve_hostname, is_private_ip
+
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            host = None
+        addresses = await asyncio.to_thread(_resolve_hostname, host) if host else []
+        if not addresses:
+            raise CameraError("The host of the AI vision address could not be resolved")
+        return all(is_private_ip(ip) for ip in addresses)
 
     async def analyze_scene(
         self,
@@ -4465,11 +5067,16 @@ class SceneLabelingService:
 
         Returns:
             Dict with ``labels`` (list of strings) and ``analyzed_at``.
+
+        Raises:
+            One of ``governance.LLM_REFUSALS`` when the AI gate says no. No picture has
+            been taken then.
         """
-        import base64
-
-        from sqlalchemy.orm.attributes import flag_modified
-
+        from app.modules.ai.governance import (
+            LLMOrgPolicy,
+            LLMProviderNotAllowedError,
+            governance,
+        )
         from app.modules.cameras.models import Camera
 
         q = select(Camera).where(
@@ -4482,18 +5089,80 @@ class SceneLabelingService:
         if camera is None:
             raise CameraNotFoundError(camera_id)
 
+        governance.check_global_kill_switch()
+        policy = await governance.get_org_policy(self.db, organization_id)
+        governance.check_org_policy(policy)
+
+        # Resolve AI vision endpoint
+        camera_settings: dict[str, Any] = camera.settings or {}
+        ai_url_from_settings = camera_settings.get("ai_vision_url")
+        ai_url = self.vision_url(camera)
+        if not ai_url:
+            raise CameraError("AI vision endpoint is not configured")
+        if policy == LLMOrgPolicy.LOCAL_ONLY and not await self._on_own_network(ai_url):
+            raise LLMProviderNotAllowedError(
+                "The AI policy of this organization allows only a model on your own network, "
+                "and this camera's vision address is not on it. Use AI_VISION_URL for one that is."
+            )
+
+        await governance.check_token_budget(self.db, organization_id, self.TOKENS_PER_PICTURE)
+        booked: list[int] = []
+        try:
+            return await self._ask_about_scene(
+                camera, organization_id, ai_url, booked, from_camera=bool(ai_url_from_settings)
+            )
+        finally:
+            # What is booked stays counted, also when the labels cannot be stored after it.
+            await governance._redis_budget_rollback(
+                organization_id, self.TOKENS_PER_PICTURE - sum(booked)
+            )
+
+    @staticmethod
+    def _scene_answer(result: Any) -> tuple[str, tuple[int, int]]:
+        """The text of a model's answer and the tokens it reports. A model that says nothing
+        useful (``content: null``, no choice, another form) gave an empty answer: its
+        camera has no labels, and is not asked about again until its week is over."""
+
+        def part(value: Any, key: Any) -> Any:
+            try:
+                return value[key]
+            except (TypeError, KeyError, IndexError):
+                return None
+
+        def count(key: str) -> int:
+            value = part(part(result, "usage"), key)
+            return value if isinstance(value, int) and value > 0 else 0
+
+        text = part(part(part(part(result, "choices"), 0), "message"), "content")
+        tokens = (count("prompt_tokens"), count("completion_tokens"))
+        return (text if isinstance(text, str) else ""), tokens
+
+    async def _ask_about_scene(
+        self,
+        camera: Any,
+        organization_id: UUID,
+        ai_url: str,
+        booked: list[int],
+        *,
+        from_camera: bool,
+    ) -> dict[str, Any]:
+        """Take the picture, send it, and store the labels. ``booked`` gets the tokens of
+        the call once they are committed."""
+        import base64
+        import time
+
+        from sqlalchemy.orm.attributes import flag_modified
+
+        from app.modules.ai.governance import governance
+
+        camera_id = camera.id
+        camera_settings: dict[str, Any] = camera.settings or {}
+
         # Take snapshot
         stream_svc = StreamService(self.db)
         snapshot = await stream_svc.get_snapshot(camera_id, organization_id=organization_id)
         if snapshot is None:
             raise CameraError("Failed to capture snapshot for scene analysis")
-
-        # Resolve AI vision endpoint
-        camera_settings: dict[str, Any] = camera.settings or {}
-        ai_url_from_settings = camera_settings.get("ai_vision_url")
-        ai_url = ai_url_from_settings or os.environ.get("AI_VISION_URL")
-        if not ai_url:
-            raise CameraError("AI vision endpoint is not configured")
 
         # SSRF: safe_http_request (below) resolves + IP-pins the hostname for
         # both URL sources, closing the DNS-rebind hole. The admin-configured
@@ -4537,6 +5206,23 @@ class SceneLabelingService:
             ai_api_key = decrypt_credential(encrypted_key)
             headers["Authorization"] = f"Bearer {ai_api_key}"
 
+        started = time.monotonic()
+
+        async def record(tokens: tuple[int, int], error: str | None) -> None:
+            await governance.log_call(
+                self.db,
+                organization_id=organization_id,
+                provider="vision",
+                model=str(payload["model"])[:100],
+                operation="scene_label",
+                input_fields_sent=["snapshot"],
+                prompt_tokens=tokens[0],
+                completion_tokens=tokens[1],
+                success=error is None,
+                error=error,
+                latency_ms=(time.monotonic() - started) * 1000,
+            )
+
         try:
             from urllib.parse import urlparse
 
@@ -4546,9 +5232,7 @@ class SceneLabelingService:
             # when the URL did NOT come from per-camera settings; user-supplied
             # URLs are never host-trusted. The IP-pin/metadata block apply either way.
             _ai_host = urlparse(ai_url).hostname or ""
-            _allow_hosts = (
-                frozenset({_ai_host}) if (not ai_url_from_settings and _ai_host) else frozenset()
-            )
+            _allow_hosts = frozenset({_ai_host}) if (not from_camera and _ai_host) else frozenset()
             response = await safe_http_request(
                 "POST",
                 ai_url,
@@ -4559,19 +5243,26 @@ class SceneLabelingService:
             )
             response.raise_for_status()
             ai_result = response.json()
-        except ValueError as e:
-            logger.error("AI vision URL blocked (SSRF) for camera %s: %s", camera_id, e)
-            raise CameraError(f"AI vision URL is not allowed: {e}")
         except Exception as e:
+            # An answer that is not JSON is a ValueError too, but the picture has been sent.
+            if isinstance(e, ValueError) and not isinstance(e, json.JSONDecodeError):
+                logger.error("AI vision URL blocked (SSRF) for camera %s: %s", camera_id, e)
+                raise CameraError(f"AI vision URL is not allowed: {e}")
             logger.error("AI vision API request failed for camera %s: %s", camera_id, e)
+            # Committed here: the caller's session ends without a commit when this raises.
+            await record((0, 0), f"The request failed ({type(e).__name__})")
+            await self.db.commit()
             raise CameraError("AI vision API request failed")
 
-        # Parse tags from response
-        raw_text = ""
-        choices = ai_result.get("choices", [])
-        if choices:
-            message = choices[0].get("message", {})
-            raw_text = message.get("content", "")
+        raw_text, tokens = self._scene_answer(ai_result)
+        if not sum(tokens):
+            tokens = (self.TOKENS_PER_PICTURE, 0)
+        await record(tokens, None)
+        await governance.record_token_usage(self.db, organization_id, sum(tokens))
+        # Committed before anything else can fail: the picture is paid for. It also lets go
+        # of the organization's budget row, which every AI call of it updates.
+        await self.db.commit()
+        booked.extend(tokens)
 
         labels = [
             tag.strip().lower()[:50]
@@ -4581,6 +5272,9 @@ class SceneLabelingService:
 
         # Store in camera settings
         analyzed_at = datetime.now(UTC)
+        # The settings as they are stored now: this copy was read before the camera was
+        # contacted, and they are written back whole (E396).
+        await self.db.refresh(camera, ["settings"], with_for_update={"key_share": True})
         if camera.settings is None:
             camera.settings = {}
         camera.settings["scene_labels"] = {

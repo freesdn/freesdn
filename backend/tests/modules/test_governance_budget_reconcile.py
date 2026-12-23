@@ -108,7 +108,7 @@ async def test_failure_releases_full_reservation(monkeypatch) -> None:
     org_id = uuid4()
     with pytest.raises(RuntimeError):
         await svc.execute_structured(
-            MagicMock(),
+            MagicMock(commit=AsyncMock()),  # the failed call's record is committed (E565)
             org_id=org_id,
             operation=LLMOperation.CLASSIFY,
             input_data={"text": "one two three"},  # estimated = 6
@@ -163,7 +163,7 @@ async def test_provider_closed_when_chat_raises(monkeypatch) -> None:
 
     with pytest.raises(RuntimeError):
         await svc.execute_structured(
-            MagicMock(),
+            MagicMock(commit=AsyncMock()),
             org_id=uuid4(),
             operation=LLMOperation.CLASSIFY,
             input_data={"text": "one two three"},

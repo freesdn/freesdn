@@ -25,6 +25,8 @@ import { PageHeader } from '@/components/layout';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { ErrorState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatPercent } from '@/lib/number';
@@ -99,6 +101,9 @@ export function CrossSiteComparisonPage() {
         return acc;
       }, null as SiteRow | null)
     : null;
+  // The worst of the sites is an outlier only below these limits.
+  const lowOnline = (worstOnlinePct?.devices.online_pct ?? 100) < 95;
+  const lowCompliance = (worstFwCompliance?.firmware.compliance_pct ?? 100) < 80;
 
   return (
     <div className="space-y-6">
@@ -110,7 +115,19 @@ export function CrossSiteComparisonPage() {
         refreshing={isLoading}
       />
 
-      {isError && (
+      {isError && !data && (
+        <ErrorState message={t('CrossSiteComparisonPage.errors.loadFailed')} onRetry={() => refetch()} />
+      )}
+
+      {isLoading && (
+        <div className="space-y-6" aria-busy="true">
+          <Skeleton className="h-24 w-full rounded-xl" />
+          <Skeleton className="h-96 w-full rounded-xl" />
+        </div>
+      )}
+
+      {/* A later refresh failed: the numbers below are the last ones read. */}
+      {isError && data && (
         <Card className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
             <AlertTriangle className="h-5 w-5 text-destructive" />
@@ -171,7 +188,7 @@ export function CrossSiteComparisonPage() {
 
       {/* Outlier callouts, one row per metric where one site is
           materially worse than the others. */}
-      {(worstAlerts || (worstOnlinePct && (worstOnlinePct.devices.online_pct ?? 100) < 95) || worstFwCompliance) && (
+      {(worstAlerts || lowOnline || lowCompliance) && (
         <Card className="border-warning/40">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm flex items-center gap-2">
@@ -193,7 +210,7 @@ export function CrossSiteComparisonPage() {
                 </span>
               </div>
             )}
-            {worstOnlinePct && (worstOnlinePct.devices.online_pct ?? 100) < 95 && (
+            {worstOnlinePct && lowOnline && (
               <div className="flex items-center gap-2">
                 <span className="text-muted-foreground">{t('CrossSiteComparisonPage.outliers.lowestOnlinePct')}</span>
                 <Badge variant="warning" className="font-mono">{formatPercent(worstOnlinePct.devices.online_pct)}</Badge>
@@ -207,7 +224,7 @@ export function CrossSiteComparisonPage() {
                 </span>
               </div>
             )}
-            {worstFwCompliance && (worstFwCompliance.firmware.compliance_pct ?? 100) < 80 && (
+            {worstFwCompliance && lowCompliance && (
               <div className="flex items-center gap-2">
                 <span className="text-muted-foreground">{t('CrossSiteComparisonPage.outliers.firmwareCompliance')}</span>
                 <Badge variant="warning" className="font-mono">{formatPercent(worstFwCompliance.firmware.compliance_pct)}</Badge>
@@ -226,6 +243,7 @@ export function CrossSiteComparisonPage() {
           is a column header. This is the inverse of the usual
           "one row per site" listing, better for comparing the same
           metric across many sites at a glance. */}
+      {sites.length > 0 && (
       <Card>
         <CardHeader>
           <CardTitle className="text-base">{t('CrossSiteComparisonPage.table.title')}</CardTitle>
@@ -413,6 +431,7 @@ export function CrossSiteComparisonPage() {
           </div>
         </CardContent>
       </Card>
+      )}
 
       {summary?.generated_at && (
         <div className="text-xs text-muted-foreground text-right">
@@ -420,7 +439,7 @@ export function CrossSiteComparisonPage() {
         </div>
       )}
 
-      {!isLoading && sites.length === 0 && (
+      {data && sites.length === 0 && (
         <Card>
           <CardContent noOffset className="p-8 text-center text-sm text-muted-foreground">
             {t('CrossSiteComparisonPage.empty.before')} <Button asChild variant="link"><Link to="/sites">{t('CrossSiteComparisonPage.empty.createOne')}</Link></Button> {t('CrossSiteComparisonPage.empty.after')}

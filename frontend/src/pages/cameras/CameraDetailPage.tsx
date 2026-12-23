@@ -48,7 +48,9 @@ import {
   ZoomIn,
   ZoomOut,
   Shield,
+  Wrench,
 } from 'lucide-react';
+import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -72,12 +74,15 @@ import { cn } from '@/lib/utils';
 import { camerasApi, evidenceApi, getApiErrorMessage, type EvidenceArchive } from '@/lib/api';
 import { PageHeader } from '@/components/layout';
 import { EventFeedPanel } from '@/components/cameras/CameraEventAlerts';
+import { TIMELINE_LIMIT } from '@/lib/recordingSegments';
 import { VendorCapabilityNote } from '@/components/cameras/VendorCapabilityNote';
 import DetectionConfigPanel from '@/components/cameras/DetectionConfigPanel';
 import RecordingSchedulePanel from '@/components/cameras/RecordingSchedulePanel';
 import HolidaySchedulePanel from '@/components/cameras/HolidaySchedulePanel';
 import PTZToursPanel from '@/components/cameras/PTZToursPanel';
 import { useCameraControlPermissions } from '@/components/cameras/cameraPermissions';
+import { PtzPresetNotice } from '@/components/cameras/PtzPresetNotice';
+import { usePtzPad } from '@/components/cameras/usePtzPad';
 import CameraHealthPanel from '@/components/cameras/CameraHealthPanel';
 import { CameraClockCard } from '@/components/cameras/CameraClockCard';
 import { CameraAccessPanel } from '@/components/cameras/CameraAccessPanel';
@@ -158,6 +163,9 @@ const reportedBadId = new Set<string>();
 
 export default function CameraDetailPage() {
   const { t } = useTranslation('cameras');
+  // The server's own rules (modules/cameras/api.py): settings, and moving the camera.
+  const mayManage = useMayWrite('cameras.manage');
+  const mayMove = useMayWrite('cameras.ptz');
   const { id, tab } = useParams<{ id: string; tab?: string }>();
   const navigate = useNavigate();
   // Granting and revoking camera permissions is cameras.access (site admins
@@ -193,6 +201,7 @@ export default function CameraDetailPage() {
   });
 
   const camera: CameraDetail | undefined = cameraRes?.data;
+  usePageSite(camera?.site_id);
 
   // ── Tab change via URL ──────────────────────────────────
   const handleTabChange = useCallback(
@@ -307,6 +316,7 @@ export default function CameraDetailPage() {
           </div>
         }
       />
+      <ViewOnlyNote show={!mayManage && !mayMove && !canManageAccess} />
       <StaleReadBanner show={isError} updatedAt={cameraUpdatedAt} onRetry={() => void refetch()} />
 
       {/* Tabs */}
@@ -433,6 +443,7 @@ function StatusBadge({ status }: { status: string }) {
     offline: { icon: WifiOff, label: t('CameraDetailPage.status.offline'), cls: 'bg-destructive/10 text-destructive border-destructive/20' },
     recording: { icon: Circle, label: t('CameraDetailPage.status.recording'), cls: 'bg-info/10 text-info border-info/20 animate-pulse' },
     error: { icon: WifiOff, label: t('CameraDetailPage.status.error'), cls: 'bg-warning/10 text-warning border-warning/20' },
+    maintenance: { icon: Wrench, label: t('common:statusValues.maintenance'), cls: 'bg-warning/10 text-warning border-warning/20' },
     unknown: { icon: WifiOff, label: t('CameraDetailPage.status.unknown'), cls: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
   };
   const c = cfg[status] || cfg.unknown;
@@ -449,6 +460,8 @@ function StatusBadge({ status }: { status: string }) {
 
 function OverviewTab({ camera }: { camera: CameraDetail }) {
   const { t } = useTranslation('cameras');
+  // The server's own rule for a change here (modules/cameras/api.py).
+  const mayManage = useMayWrite('cameras.manage');
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   // stream_encryption_key on the camera is a boolean 'configured' flag, never the key
@@ -490,7 +503,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       {/* Camera info card */}
-      <Card className="lg:col-span-2">
+      <Card className="lg:col-span-2 lg:self-start">
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             <Info className="h-4 w-4" />
@@ -627,7 +640,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
               <div className="flex items-center gap-2">
                 <Button
                   size="sm"
-                  disabled={!keyChanged || encKeyMut.isPending}
+                  disabled={!mayManage || !keyChanged || encKeyMut.isPending}
                   onClick={() => encKeyMut.mutate(encryptionKey)}
                 >
                   {encKeyMut.isPending ? (
@@ -638,7 +651,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                   {t('CameraDetailPage.overview.encryption.saveKey')}
                 </Button>
                 {keyConfigured && (
-                  <Button disabled={encKeyMut.isPending}
+                  <Button disabled={!mayManage || encKeyMut.isPending}
                     variant="outline"
                     size="sm"
                     onClick={async () => {
@@ -685,7 +698,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                 className="space-y-2"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (webPortChanged) webPortMut.mutate(webPort);
+                  if (mayManage && webPortChanged) webPortMut.mutate(webPort);
                 }}
               >
                 <Label htmlFor="camera-web-port" className="text-xs">{t('CameraDetailPage.overview.webPort.label')}</Label>
@@ -700,7 +713,7 @@ function OverviewTab({ camera }: { camera: CameraDetail }) {
                     placeholder={t('CameraDetailPage.overview.webPort.placeholder')}
                     className="font-mono text-xs"
                   />
-                  <Button type="submit" size="sm" className="shrink-0" disabled={!webPortChanged || webPortMut.isPending}>
+                  <Button type="submit" size="sm" className="shrink-0" disabled={!mayManage || !webPortChanged || webPortMut.isPending}>
                     {webPortMut.isPending ? (
                       <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                     ) : (
@@ -752,8 +765,19 @@ function CapabilityRow({ label, enabled }: { label: string; enabled: boolean }) 
 
 // ─── Live View Tab ──────────────────────────────────────────────────────────
 
+/** Its own component, so that only this line is drawn again every second and not the picture. */
+function RunningClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1_000);
+    return () => clearInterval(timer);
+  }, []);
+  return <>{formatDateTime(now)}</>;
+}
+
 function StreamTab({ camera }: { camera: CameraDetail }) {
   const { t } = useTranslation('cameras');
+  const { toast } = useToast();
   const [quality, setQuality] = useState<'main' | 'sub'>('sub');
   const [streamError, setStreamError] = useState(false);
   const [streamLoading, setStreamLoading] = useState(true);
@@ -822,16 +846,16 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-    } catch {
-      // ignore
+    } catch (err) {
+      toast({ title: t('CameraLiveViewModal.snapshotFailed', { ns: 'common' }), description: getApiErrorMessage(err), variant: 'destructive' });
     } finally {
       setIsSnapshotSaving(false);
     }
-  }, [camera.id, camera.name]);
+  }, [camera.id, camera.name, t, toast]);
 
   return (
     <Card>
-      <CardContent className="p-0">
+      <CardContent className="p-0 sm:p-0">
         <div className="relative aspect-video on-dark bg-black rounded-lg overflow-hidden flex items-center justify-center">
           {isOnline ? (
             <>
@@ -893,7 +917,7 @@ function StreamTab({ camera }: { camera: CameraDetail }) {
 
           {/* Timestamp overlay */}
           <div className="absolute top-3 left-3 bg-black/60 px-2 py-1 rounded text-xs text-white font-mono">
-            {camera.name} &middot; {formatDateTime(new Date())}
+            {camera.name} &middot; <RunningClock />
           </div>
 
           {/* Recording indicator */}
@@ -982,34 +1006,25 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
   const canStop = isOnline && canPtz;
 
   // Fetch presets
-  const { data: presetsRes } = useQuery({
+  const { data: presetsRes, isLoading: presetsLoading, isError: presetsFailed, error: presetsError, refetch: refetchPresets } = useQuery({
     queryKey: ['camera-ptz-presets', camera.id],
     queryFn: () => camerasApi.getPTZPresets(camera.id),
-    enabled: isOnline && camera.has_ptz,
+    // The read needs cameras.ptz too: a viewer would only get a refusal.
+    enabled: isOnline && camera.has_ptz && canPtz,
   });
 
   const presets: PTZPreset[] = presetsRes?.data?.items || [];
 
-  // PTZ mutations
-  const ptzMutation = useMutation({
-    mutationFn: ({ action, pSpeed, preset }: { action: string; pSpeed?: number; preset?: number }) =>
-      camerasApi.ptzControl(camera.id, action, pSpeed ?? speed, preset),
-    onError: (err) => {
-      toast({ title: t('CameraDetailPage.ptz.commandFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any });
-    },
+  const { hold, stop, goToPreset } = usePtzPad({
+    cameraId: camera.id,
+    speed,
+    enabled: canMove,
+    onFailed: (what, err) => toast({
+      title: t('CameraDetailPage.ptz.commandFailed'),
+      description: what === 'stop' ? t('CameraLiveViewModal.ptz.stopFailed', { ns: 'common' }) : getApiErrorMessage(err),
+      variant: 'destructive' as any,
+    }),
   });
-
-  const handleMove = (direction: string) => {
-    ptzMutation.mutate({ action: direction, pSpeed: speed });
-  };
-
-  const handleStop = () => {
-    ptzMutation.mutate({ action: 'stop' });
-  };
-
-  const handleGotoPreset = (presetId: number) => {
-    ptzMutation.mutate({ action: 'preset', preset: presetId });
-  };
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -1041,12 +1056,10 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                 <Button
                   variant="secondary"
                   size="icon"
-                  className="h-12 w-12"
+                  className="h-12 w-12 touch-none select-none"
                   disabled={!canMove}
                   aria-label={t('CameraLiveViewModal.ptz.panUp', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.panUp', { ns: 'common' })}
-                  onMouseDown={() => handleMove('up')}
-                  onMouseUp={handleStop}
-                  onMouseLeave={handleStop}
+                  {...hold('up')}
                 >
                   <ChevronUp className="h-6 w-6" />
                 </Button>
@@ -1054,12 +1067,10 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                 <Button
                   variant="secondary"
                   size="icon"
-                  className="h-12 w-12"
+                  className="h-12 w-12 touch-none select-none"
                   disabled={!canMove}
                   aria-label={t('CameraLiveViewModal.ptz.panLeft', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.panLeft', { ns: 'common' })}
-                  onMouseDown={() => handleMove('left')}
-                  onMouseUp={handleStop}
-                  onMouseLeave={handleStop}
+                  {...hold('left')}
                 >
                   <ChevronLeft className="h-6 w-6" />
                 </Button>
@@ -1069,19 +1080,17 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                   className="h-12 w-12"
                   disabled={!canStop}
                   aria-label={t('PTZToursPanel.actions.stop', { ns: 'common' })} title={t('PTZToursPanel.actions.stop', { ns: 'common' })}
-                  onClick={handleStop}
+                  onClick={stop}
                 >
                   <Square className="h-4 w-4" />
                 </Button>
                 <Button
                   variant="secondary"
                   size="icon"
-                  className="h-12 w-12"
+                  className="h-12 w-12 touch-none select-none"
                   disabled={!canMove}
                   aria-label={t('CameraLiveViewModal.ptz.panRight', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.panRight', { ns: 'common' })}
-                  onMouseDown={() => handleMove('right')}
-                  onMouseUp={handleStop}
-                  onMouseLeave={handleStop}
+                  {...hold('right')}
                 >
                   <ChevronRight className="h-6 w-6" />
                 </Button>
@@ -1089,12 +1098,10 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                 <Button
                   variant="secondary"
                   size="icon"
-                  className="h-12 w-12"
+                  className="h-12 w-12 touch-none select-none"
                   disabled={!canMove}
                   aria-label={t('CameraLiveViewModal.ptz.panDown', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.panDown', { ns: 'common' })}
-                  onMouseDown={() => handleMove('down')}
-                  onMouseUp={handleStop}
-                  onMouseLeave={handleStop}
+                  {...hold('down')}
                 >
                   <ChevronDown className="h-6 w-6" />
                 </Button>
@@ -1107,12 +1114,10 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
               <Button
                 variant="outline"
                 size="icon"
-                className="h-10 w-10"
+                className="h-10 w-10 touch-none select-none"
                 disabled={!canMove}
                 aria-label={t('CameraLiveViewModal.ptz.zoomOut', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.zoomOut', { ns: 'common' })}
-                onMouseDown={() => handleMove('zoom_out')}
-                onMouseUp={handleStop}
-                onMouseLeave={handleStop}
+                {...hold('zoom_out')}
               >
                 <ZoomOut className="h-5 w-5" />
               </Button>
@@ -1120,12 +1125,10 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
               <Button
                 variant="outline"
                 size="icon"
-                className="h-10 w-10"
+                className="h-10 w-10 touch-none select-none"
                 disabled={!canMove}
                 aria-label={t('CameraLiveViewModal.ptz.zoomIn', { ns: 'common' })} title={t('CameraLiveViewModal.ptz.zoomIn', { ns: 'common' })}
-                onMouseDown={() => handleMove('zoom_in')}
-                onMouseUp={handleStop}
-                onMouseLeave={handleStop}
+                {...hold('zoom_in')}
               >
                 <ZoomIn className="h-5 w-5" />
               </Button>
@@ -1151,8 +1154,8 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
           </CardContent>
         </Card>
 
-        {/* Presets */}
-        <Card>
+        {/* Presets: read and used with cameras.ptz only */}
+        {canPtz && <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
               <Home className="h-4 w-4" />
@@ -1169,7 +1172,7 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                     size="sm"
                     className="text-xs h-9 justify-start"
                     disabled={!canMove}
-                    onClick={() => handleGotoPreset(p.id)}
+                    onClick={() => goToPreset(p.id)}
                   >
                     <span className="font-mono text-muted-foreground mr-1.5">{p.id}.</span>
                     {p.name || t('CameraDetailPage.ptz.presetName', { id: p.id })}
@@ -1177,12 +1180,17 @@ function PTZTab({ camera }: { camera: CameraDetail }) {
                 ))}
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground text-center py-4">
-                {t('CameraDetailPage.ptz.noPresets')}
-              </p>
+              <PtzPresetNotice
+                isOnline={isOnline}
+                isLoading={presetsLoading}
+                isError={presetsFailed}
+                error={presetsError}
+                onRetry={() => void refetchPresets()}
+                className="text-sm text-muted-foreground text-center py-4"
+              />
             )}
           </CardContent>
-        </Card>
+        </Card>}
 
         {/* PTZ Tours */}
         <PTZToursPanel cameraId={camera.id} isOnline={isOnline} />
@@ -1200,6 +1208,8 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
   const { toast } = useToast();
   const [localSettings, setLocalSettings] = useState<ImageSettings | null>(null);
   const [isDirty, setIsDirty] = useState(false);
+  // Counts the changes, so a change made while a save runs stays unsaved instead of being dropped.
+  const edits = useRef(0);
 
   const {
     data: imgRes,
@@ -1224,9 +1234,15 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
 
   const saveMutation = useMutation({
     mutationFn: (data: Record<string, any>) => camerasApi.setImageSettings(camera.id, data),
-    onSuccess: () => {
-      setIsDirty(false);
-      queryClient.invalidateQueries({ queryKey: ['camera-image-settings', camera.id] });
+    onMutate: () => ({ edits: edits.current }),
+    // The camera is read again before the form follows it: letting go first put the old values back until the answer.
+    onSuccess: async (_reply, sent, { edits: before }) => {
+      const read = await refetch();
+      // No answer to that read: what was sent is the best known.
+      if (read.isError) {
+        queryClient.setQueryData<typeof imgRes>(['camera-image-settings', camera.id], (old) => old && { ...old, data: { ...old.data, ...sent } });
+      }
+      if (edits.current === before) setIsDirty(false);
     },
     onError: (err) => toast({ title: t('CameraDetailPage.image.saveFailedToast'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
@@ -1234,6 +1250,7 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
   const handleChange = (key: ImageLevel, value: number) => {
     if (!localSettings) return;
     setLocalSettings({ ...localSettings, [key]: value });
+    edits.current += 1;
     setIsDirty(true);
   };
 
@@ -1346,6 +1363,7 @@ function ImageSettingsTab({ camera }: { camera: CameraDetail }) {
                     onClick={() => {
                       if (localSettings.wdr_mode === mode) return;
                       setLocalSettings({ ...localSettings, wdr_mode: mode });
+                      edits.current += 1;
                       setIsDirty(true);
                     }}
                   >
@@ -1475,6 +1493,8 @@ function ImageSlider({
 
 function RecordingsTab({ camera }: { camera: CameraDetail }) {
   const { t } = useTranslation('cameras');
+  // The server also asks the role for a clip or an evidence hold: site admin or above (modules/cameras/api.py).
+  const mayExport = useAuthStore((s) => !s.user || ((s.user.is_superuser || s.user.is_org_admin || s.user.role === 'site_admin') && s.hasPermission('cameras.manage')));
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
 
@@ -1663,7 +1683,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
             </div>
             <Button
               size="sm"
-              disabled={!exportStart || !exportEnd || exporting}
+              disabled={!mayExport || !exportStart || !exportEnd || exporting}
               onClick={handleExport}
               className="gap-1.5"
             >
@@ -1682,7 +1702,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
             <Button
               size="sm"
               variant="outline"
-              disabled={!exportStart || !exportEnd || holdMut.isPending}
+              disabled={!mayExport || !exportStart || !exportEnd || holdMut.isPending}
               onClick={() => holdMut.mutate()}
               className="gap-1.5"
               title={t('CameraDetailPage.recordings.evidence.holdHint')}
@@ -1760,6 +1780,8 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
           ) : timelineError ? (
             <ErrorState variant="compact" error={timelineError} onRetry={() => void refetchTimeline()} />
           ) : recordings.length > 0 ? (
+            <>
+            {recordings.length >= TIMELINE_LIMIT && <p className="mb-2 text-xs text-muted-foreground">{t('common:recordingLimit.range', { count: TIMELINE_LIMIT })}</p>}
             <div className="divide-y rounded-lg border">
               {recordings.map((rec: any, idx: number) => (
                 <div key={rec.id || idx} className="flex items-center justify-between px-4 py-3">
@@ -1786,6 +1808,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                 </div>
               ))}
             </div>
+            </>
           ) : !recordingSupported ? (
             <div className="text-center py-8 text-muted-foreground">
               <HardDrive className="h-10 w-10 mx-auto mb-3 opacity-40" />
@@ -1877,7 +1900,7 @@ function RecordingsTab({ camera }: { camera: CameraDetail }) {
                       size="icon"
                       className="h-8 w-8 text-destructive"
                       aria-label={t('CameraDetailPage.recordings.evidence.release')} title={t('CameraDetailPage.recordings.evidence.release')}
-                      disabled={deleteHoldMut.isPending}
+                      disabled={!mayExport || deleteHoldMut.isPending}
                       onClick={async () => {
                         const ok = await confirm({
                           title: t('CameraDetailPage.recordings.evidence.confirmReleaseTitle'),

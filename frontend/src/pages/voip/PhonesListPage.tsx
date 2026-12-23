@@ -12,6 +12,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { refreshPhones } from './refreshPhones';
+import { isPhoneOnline } from './phoneOnline';
 import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
@@ -52,6 +53,7 @@ import { Separator } from '@/components/ui/separator';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { voipApi, type BulkPhoneResult } from '@/lib/api';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
@@ -71,6 +73,8 @@ import { formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { wholeList } from '@/lib/api/readAllPages';
+import { everyPhoneTemplate } from './voipQueries';
 const EMPTY_NEW_PHONE = { name: '', mac_address: '', ip_address: '', vendor: 'grandstream', model: '', location: '' };
 
 export default function PhonesListPage() {
@@ -82,6 +86,10 @@ export default function PhonesListPage() {
   const [searchParams] = useSearchParams();
   const { toast } = useToast();
   const confirm = useConfirm();
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
+  // A row goes by its own site; deleting removes a record, which takes an "admin" level there.
+  const mayWriteAt = useMayWriteAt();
 
   const [search, setSearch] = useState('');
   const [filterLifecycle, setFilterLifecycle] = useState(searchParams.get('lifecycle') || 'all');
@@ -96,6 +104,8 @@ export default function PhonesListPage() {
   const [bulkConnectCreds, setBulkConnectCreds] = useState({ username: 'admin', password: '' });
   const [showBulkPassword, setShowBulkPassword] = useState(false);
   const [bulkConnectResults, setBulkConnectResults] = useState<any>(null);
+  // Phones a bulk action left with something to know: a failure, or a configuration that lacks something.
+  const [bulkNotes, setBulkNotes] = useState<{ name: string; text: string }[]>([]);
 
   // Site context
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -104,14 +114,15 @@ export default function PhonesListPage() {
 
   const { data: phonesRes, isLoading, isError: phonesError, refetch } = useQuery({
     queryKey: ['voip-phones', filterLifecycle, filterVendor, filterStatus, search, { siteId: selectedSiteId }],
-    queryFn: () => voipApi.getPhones({
+    queryFn: () => wholeList<VoIPPhone>(500, (offset) => voipApi.getPhones({
       limit: 500,
+      offset,
       ...(selectedSiteId ? { site_id: selectedSiteId } : {}),
       status: filterStatus !== 'all' ? filterStatus : undefined,
       lifecycle_state: filterLifecycle !== 'all' ? filterLifecycle : undefined,
       vendor: filterVendor !== 'all' ? filterVendor : undefined,
       search: search || undefined,
-    } as any),
+    } as any)),
     refetchInterval: pollUntilFinal(30_000),
     staleTime: 10_000,
   });
@@ -120,7 +131,7 @@ export default function PhonesListPage() {
 
   const { data: templatesRes, isError: templatesError } = useQuery({
     queryKey: ['voip-templates-list'],
-    queryFn: () => voipApi.getTemplates({ limit: 100 }),
+    queryFn: () => everyPhoneTemplate(),
     staleTime: 60_000,
   });
   const templates = templatesRes?.data?.items ?? [];
@@ -164,6 +175,10 @@ export default function PhonesListPage() {
       if (res?.data?.rebooted === false) {
         toast({ title: t('PhoneDetailPage.toasts.rebootRefused'), variant: 'destructive' });
       }
+      // The configuration was written, but without the password the phone registers with.
+      if (res?.data?.sip_password_note) {
+        toast({ title: t('PhoneDetailPage.toasts.noSipPassword'), description: res.data.sip_password_note, variant: 'destructive', duration: 15_000 });
+      }
     },
     onError: (err: any) => toast({ title: t('PhonesListPage.toasts.provisionFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
   });
@@ -178,6 +193,11 @@ export default function PhonesListPage() {
       description: missed ? t('PhonesListPage.toasts.bulkMissed', { failed: r.failed, skipped: r.skipped }) : descKey ? t(descKey) : undefined,
       variant: r.failed ? 'destructive' : undefined,
     });
+    const nameOf = (row: Record<string, string | undefined>) => phones.find((p) => p.id === row.phone_id)?.name || row.mac || row.phone_id || '-';
+    setBulkNotes([
+      ...(r.errors ?? []).map((row) => ({ name: nameOf(row), text: row.error })),
+      ...(r.warnings ?? []).map((row) => ({ name: nameOf(row), text: row.warning ?? '' })),
+    ].filter((row) => row.text));
   };
 
   const bulkRebootMutation = useMutation({
@@ -460,27 +480,37 @@ export default function PhonesListPage() {
               <Eye className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.viewDetails')}
             </DropdownMenuItem>
             {row.lifecycle_state === 'discovered' && (
-              <DropdownMenuItem onClick={() => { setSelectedPhone(row); setShowOnboardDialog(true); setOnboardData({ name: row.name || '', config_template_id: '', location: row.location || '' }); }}>
+              <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id)} onClick={() => { setSelectedPhone(row); setShowOnboardDialog(true); setOnboardData({ name: row.name || '', config_template_id: '', location: row.location || '' }); }}>
                 <Upload className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.onboard')}
               </DropdownMenuItem>
             )}
             {row.lifecycle_state === 'managed' && (
               <>
-                <DropdownMenuItem disabled={provisionMutation.isPending} onClick={() => provisionMutation.mutate(row.id)}>
+                <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id) || provisionMutation.isPending} onClick={async () => {
+                  // Provisioning reboots the phone, so it asks first, as Reboot does.
+                  const ok = await confirm({
+                    title: t('PhoneDetailPage.confirmProvision.title', { name: row.name || row.mac_address || row.id }),
+                    description: t('PhoneDetailPage.confirmProvision.body'),
+                    confirmLabel: t('PhoneDetailPage.confirmProvision.action'),
+                  });
+                  if (ok) provisionMutation.mutate(row.id);
+                }}>
                   <Settings className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.reprovision')}
                 </DropdownMenuItem>
-                <DropdownMenuItem disabled={maintenanceMutation.isPending} onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: true })}>
+                <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id) || maintenanceMutation.isPending} onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: true })}>
                   <Wrench className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.maintenanceMode')}
                 </DropdownMenuItem>
               </>
             )}
             {row.lifecycle_state === 'maintenance' && (
-              <DropdownMenuItem disabled={maintenanceMutation.isPending} onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: false })}>
+              <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id) || maintenanceMutation.isPending} onClick={() => maintenanceMutation.mutate({ id: row.id, enabled: false })}>
                 <CheckCircle className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.exitMaintenance')}
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
+            {row.lifecycle_state !== 'decommissioned' && (
             <DropdownMenuItem
+              disabled={!mayWriteAt('voip.manage_phones', row.site_id)}
               onClick={async () => {
                 const name = row.name || row.mac_address || row.id;
                 const ok = await confirm({
@@ -495,7 +525,9 @@ export default function PhonesListPage() {
             >
               <XCircle className="h-4 w-4 mr-2" /> {t('PhonesListPage.rowActions.decommission')}
             </DropdownMenuItem>
+            )}
             <DropdownMenuItem
+              disabled={!mayWriteAt('voip.manage_phones', row.site_id, 'admin')}
               onClick={async () => {
                 const name = row.name || row.mac_address || row.id;
                 const ok = await confirm({
@@ -516,12 +548,12 @@ export default function PhonesListPage() {
         </div>
       ),
     },
-  ], [t, navigate, provisionMutation, maintenanceMutation, decommissionMutation, deleteMutation, confirm]);
+  ], [t, navigate, provisionMutation, maintenanceMutation, decommissionMutation, deleteMutation, confirm, mayWriteAt]);
 
   // ── Render ──
 
   // ── Stats ──
-  const onlineCount = phones.filter((p) => p.status === 'online').length;
+  const onlineCount = phones.filter((p) => isPhoneOnline(p.status)).length;
   // A failed first read has no phones to count: say so rather than 0.
   const phonesUnknown = phonesError && !phonesRes;
   const phoneCount = (n: number): number | string => (phonesUnknown ? '-' : n);
@@ -542,7 +574,7 @@ export default function PhonesListPage() {
     <EmptyState
       icon={Phone}
       title={t('PhonesListPage.empty.title')}
-      action={{ label: t('PhonesListPage.actions.addPhone'), onClick: openAddPhone, icon: Plus }}
+      action={mayWrite ? { label: t('PhonesListPage.actions.addPhone'), onClick: openAddPhone, icon: Plus } : undefined}
       secondaryAction={{ label: t('PhonesListPage.empty.discoverDevices'), onClick: () => navigate('/voip/discovery') }}
     />
   );
@@ -555,18 +587,20 @@ export default function PhonesListPage() {
         description={t('PhonesListPage.header.description', { count: isLoading || phonesUnknown ? ('-' as unknown as number) : phones.length })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
-        primaryAction={{ label: t('PhonesListPage.actions.addPhone'), icon: Plus, onClick: openAddPhone }}
+        primaryAction={{ label: t('PhonesListPage.actions.addPhone'), icon: Plus, onClick: openAddPhone, disabled: !mayWrite }}
         secondaryActions={[
           {
             label: autoLinkMutation.isPending ? t('PhonesListPage.actions.linking') : t('PhonesListPage.actions.autoLink'),
             icon: Link2,
             onClick: () => autoLinkMutation.mutate(),
-            disabled: autoLinkMutation.isPending,
+            disabled: !mayWrite || autoLinkMutation.isPending,
           },
           { label: t('PhonesListPage.actions.discover'), icon: Radar, onClick: () => navigate('/voip/discovery') },
           { label: t('PhonesListPage.actions.export'), icon: Download, onClick: exportPhonesCsv, disabled: phones.length === 0 },
         ]}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       {(phonesError || templatesError) && (
         <Card className="border-destructive">
@@ -630,6 +664,7 @@ export default function PhonesListPage() {
             <SelectItem value="onboarding">{t('PhonesListPage.filters.lifecycle.onboarding')}</SelectItem>
             <SelectItem value="managed">{t('PhonesListPage.filters.lifecycle.managed')}</SelectItem>
             <SelectItem value="maintenance">{t('PhonesListPage.filters.lifecycle.maintenance')}</SelectItem>
+            <SelectItem value="firmware_updating">{t('PhonesListPage.filters.lifecycle.firmwareUpdating')}</SelectItem>
             <SelectItem value="decommissioned">{t('PhonesListPage.filters.lifecycle.decommissioned')}</SelectItem>
           </SelectContent>
         </Select>
@@ -697,7 +732,7 @@ export default function PhonesListPage() {
           data={phones} searchQuery={search}
           columns={columns}
           isLoading={isLoading}
-          selectable
+          selectable={mayWrite}
           onSelectionChange={(rows) => setSelectedIds(rows.map((r) => r.id))}
           getRowId={(row) => row.id}
           getRowLabel={(row) => row.name || row.mac_address || row.id}
@@ -785,6 +820,7 @@ export default function PhonesListPage() {
             label: t('PhonesListPage.bulkActions.delete'),
             icon: Trash2,
             variant: 'destructive',
+            disabled: !phones.filter((p) => selectedIds.includes(p.id)).every((p) => mayWriteAt('voip.manage_phones', p.site_id, 'admin')),
             onClick: handleBulkDelete,
           },
         ]}
@@ -797,7 +833,7 @@ export default function PhonesListPage() {
             <DialogTitle>{t('PhonesListPage.addDialog.title')}</DialogTitle>
             <DialogDescription>{t('PhonesListPage.addDialog.description')}</DialogDescription>
           </DialogHeader>
-          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMutation.mutate(trimFormText(newPhone)); }}>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMutation.mutate({ ...trimFormText(newPhone), site_id: selectedSiteId ?? undefined }); }}>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
               <Label>{t('PhonesListPage.addDialog.fields.name')}<RequiredMark /></Label>
@@ -845,7 +881,7 @@ export default function PhonesListPage() {
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setShowAddDialog(false)}>{t('PhonesListPage.common.cancel')}</Button>
-            <Button type="submit" disabled={!newPhone.name?.trim() || netProblem('address', newPhone.ip_address)}>
+            <Button type="submit" disabled={!mayWrite || !newPhone.name?.trim() || netProblem('address', newPhone.ip_address)}>
               <Plus className="h-4 w-4 mr-2" /> {t('PhonesListPage.actions.addPhone')}
             </Button>
           </DialogFooter>
@@ -1187,6 +1223,30 @@ export default function PhonesListPage() {
               </div>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* What a bulk reboot or provision says about single phones; the toast only counts them. */}
+      <Dialog open={bulkNotes.length > 0} onOpenChange={(open) => { if (!open) setBulkNotes([]); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t('PhonesListPage.bulkActions.notesTitle')}</DialogTitle>
+            <DialogDescription>{t('PhonesListPage.bulkActions.notesDescription')}</DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-[50vh] space-y-2 overflow-y-auto">
+            {bulkNotes.map((row, i) => (
+              <li key={i} className="flex items-start gap-2 rounded-md border p-3 text-sm">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="font-medium break-words">{row.name}</p>
+                  <p className="text-xs text-muted-foreground break-words">{row.text}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="flex justify-end">
+            <Button onClick={() => setBulkNotes([])}>{t('PhonesListPage.common.done')}</Button>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

@@ -79,7 +79,7 @@ async def _page_create(monkeypatch: pytest.MonkeyPatch, adapter: _Listing) -> tu
         site_id=uuid4(),
         network_metadata=None,
     )
-    ctrl = SimpleNamespace(id=net.controller_id)
+    ctrl = SimpleNamespace(id=net.controller_id, controller_type="unifi")
     session = MagicMock()
     session.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=ctrl))

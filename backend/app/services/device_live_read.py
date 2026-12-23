@@ -76,6 +76,8 @@ CACHED_HEADER = "X-FreeSDN-Cached"
 CACHE_REASON_HEADER = "X-FreeSDN-Cache-Reason"
 FRESHNESS_HEADERS = (AS_OF_HEADER, CACHED_HEADER, CACHE_REASON_HEADER)
 _STAMP_FIELDS = ("as_of", "cached", "cache_reason")
+#: Which of a controller's own sites a page shows. A remembered answer has it as well.
+SITE_HEADER = "X-Controller-Site"
 
 
 #: ``error.type`` of the 503 a busy device with nothing remembered answers, so
@@ -346,9 +348,9 @@ class _ServeRememberedResponse(BaseException):
     device is neither.
     """
 
-    def __init__(self, body: Any, as_of: str) -> None:
+    def __init__(self, body: Any, as_of: str, site: str | None = None) -> None:
         super().__init__("device busy; serving the last response")
-        self.body, self.as_of = body, as_of
+        self.body, self.as_of, self.site = body, as_of, site
 
 
 @dataclass
@@ -444,7 +446,9 @@ async def take_device_turn(slot_key: str) -> None:
         if request.cacheable:
             remembered = await _load_response(key)
             if remembered is not None:
-                raise _ServeRememberedResponse(remembered["body"], str(remembered["as_of"]))
+                raise _ServeRememberedResponse(
+                    remembered["body"], str(remembered["as_of"]), remembered.get("site")
+                )
         rest = max(0.0, float(conf.DEVICE_UI_READ_MAX_WAIT_SECONDS) - wait)
         lease = await device_slots.acquire(
             slot_key, holder, mode=SHARED, wait=rest, ttl=API_TTL_SECONDS
@@ -461,8 +465,8 @@ async def take_device_turn(slot_key: str) -> None:
     request.taken = True
 
 
-def _store_response_sync(key: str, body: Any, as_of: str) -> None:
-    raw = json.dumps({"as_of": as_of, "body": _for_cache(body)}, default=str)
+def _store_response_sync(key: str, body: Any, as_of: str, site: str | None) -> None:
+    raw = json.dumps({"as_of": as_of, "site": site, "body": _for_cache(body)}, default=str)
     if len(raw) > _MAX_CACHED_BYTES:
         return
     _redis().set(key, raw, ex=int(_settings().DEVICE_UI_READ_CACHE_SECONDS))
@@ -478,9 +482,9 @@ def _load_response_sync(key: str) -> dict[str, Any] | None:
     return data
 
 
-async def _store_response(key: str, body: Any, as_of: str) -> None:
+async def _store_response(key: str, body: Any, as_of: str, site: str | None) -> None:
     try:
-        await asyncio.to_thread(_store_response_sync, key, body, as_of)
+        await asyncio.to_thread(_store_response_sync, key, body, as_of, site)
     except Exception:  # noqa: BLE001 - a lost entry only costs a later live read
         logger.debug("live-read response store failed for %s", key, exc_info=True)
 
@@ -608,7 +612,8 @@ class DeviceReadTurnMiddleware:
             await _release_all(request)
             request.observations.append((hit.as_of, True, "device_busy"))
             body = _stamp_body(hit.body, hit.as_of, cached=True, reason="device_busy")
-            await self._send_json(send, 200, body, request, [])
+            site = [(SITE_HEADER.lower().encode(), hit.site.encode())] if hit.site else []
+            await self._send_json(send, 200, body, request, site)
         except _StillBusy as busy:
             request.finished = True
             await _release_all(request)
@@ -638,7 +643,10 @@ class DeviceReadTurnMiddleware:
             pass
         else:
             if request.cacheable and fresh:
-                await _store_response(request.cache_key(), body, as_of)
+                site = _header(headers, SITE_HEADER.lower().encode())
+                await _store_response(
+                    request.cache_key(), body, as_of, site.decode() if site else None
+                )
             stamped = _stamp_body(body, as_of, cached=False, reason=None)
             if stamped is not body:
                 raw = _json_body(stamped)

@@ -328,4 +328,4 @@ async def test_a_staged_static_map_says_why(exc, status) -> None:
     with pytest.raises(HTTPException) as caught:
         await svc.build_applier(change)(change)
     assert (caught.value.status_code, caught.value.detail) == (status, str(exc))
-    client.close.assert_awaited_once()
+    client.close.assert_not_awaited()  # shared with other requests (E220)

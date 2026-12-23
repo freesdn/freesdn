@@ -224,6 +224,8 @@ const LABEL_ALIASES: Record<string, string> = {
   tailscale: 'Tailscale',
   wireguard: 'WireGuard',
   zerotier: 'ZeroTier',
+  // An integration type that writes its name in lower case.
+  n8n: 'n8n',
 };
 
 /**

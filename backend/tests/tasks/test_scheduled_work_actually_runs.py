@@ -5,7 +5,7 @@ Six ways scheduled work reported itself as done without having happened.
 
 1. A FAILED PoE PUSH WAS RECORDED AS DONE AND NEVER RETRIED
    ``evaluate_poe_schedules`` discarded the ``AdapterResult`` from
-   ``configure_switch_port``. A refused write comes back as
+   ``change_switch_port``. A refused write comes back as
    ``success=False`` and does NOT raise, so ``any_device_succeeded`` was set on
    a switch that was never touched -- and with it ``last_action``, which the
    guard at the top of the loop uses to skip a schedule already in the desired
@@ -80,18 +80,17 @@ def _code(obj) -> str:
 
 def test_the_poe_schedule_checks_the_adapter_result() -> None:
     """
-    ``configure_switch_port`` returns AdapterResult and a refusal does not
-    raise, so an unchecked call cannot tell success from failure.
+    ``change_switch_ports`` returns an AdapterResult for each port and a refusal
+    does not raise, so an unchecked call cannot tell success from failure.
     """
     from app.tasks import poe
 
     code = _code(poe)
-    assert "raise_for_adapter_result" in code, (
+    assert "done = await write_switch_ports(" in code
+    assert "for n, r in done.items() if not r.success" in code, (
         "the scheduled PoE push still discards the adapter's verdict"
     )
-    assert "await adapter.configure_switch_port(" not in code.replace(
-        "port_result = await adapter.configure_switch_port(", ""
-    ), "an unchecked configure_switch_port call remains"
+    assert "adapter.change_switch_port" not in code, "an unchecked change_switch_port call remains"
 
 
 def test_the_result_is_checked_before_the_schedule_is_marked_done() -> None:
@@ -103,12 +102,12 @@ def test_the_result_is_checked_before_the_schedule_is_marked_done() -> None:
     from app.tasks import poe
 
     code = _code(poe)
-    assert code.index("raise_for_adapter_result") < code.index("any_device_succeeded = True")
+    assert code.index("problems = await _apply_schedule_to_device(") < code.index(
+        "run.done = run.done or len(problems) < len(todo)"
+    )
     # The ASSIGNMENT, not the comparison at the top of the loop -- the two read
     # almost identically and matching the wrong one would make this vacuous.
-    assert code.index("any_device_succeeded = True") < code.index(
-        "schedule.last_action = desired_action"
-    )
+    assert code.index("len(problems) < len(todo)") < code.index("schedule.last_action = run.action")
 
 
 def test_the_skip_guard_that_makes_it_permanent_is_still_there() -> None:

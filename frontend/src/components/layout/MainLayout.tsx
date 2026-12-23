@@ -135,12 +135,14 @@ export function MainLayout({ children }: MainLayoutProps) {
       <Sidebar
         collapsed={sidebarCollapsed}
         onCollapsedChange={setSidebarCollapsed}
+        drawer={!isLg}
         mobileOpen={sidebarMobileOpen}
         onMobileOpenChange={setSidebarMobileOpen}
       />
 
-      {/* Main content area */}
+      {/* Main content area. Out of reach for the keyboard and screen readers while the drawer covers it. */}
       <div
+        inert={!isLg && sidebarMobileOpen}
         className="min-w-0 transition-all duration-200"
         style={{ marginLeft: `${marginLeft}px` }}
       >

@@ -288,13 +288,6 @@ class GatewayModule(BaseModule):
             settings_schema={
                 "type": "object",
                 "properties": {
-                    "sync_interval_minutes": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 1440,
-                        "default": 5,
-                        "description": "Data sync interval for brain devices (minutes)",
-                    },
                     "drift_check_interval_minutes": {
                         "type": "integer",
                         "minimum": 5,
@@ -324,7 +317,6 @@ class GatewayModule(BaseModule):
                 },
             },
             default_settings={
-                "sync_interval_minutes": 5,
                 "drift_check_interval_minutes": 15,
                 "distribution_lock_ttl_seconds": 300,
                 "auto_remediate_drift": False,

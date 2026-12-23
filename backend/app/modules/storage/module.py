@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 def _worse(a: str, b: str) -> str:
-    order = {"ok": 0, "warning": 1, "error": 2}
+    order = {"ok": 0, "unknown": 1, "warning": 2, "error": 3}
     return a if order.get(a, 0) >= order.get(b, 0) else b
 
 
@@ -118,12 +118,19 @@ async def _fabric_storage_health_handler(ctx: Any) -> Any:
         entry.update(
             {
                 "status": summ["status"],
+                "status_reason": summ["status_reason"],
                 "pools": len(pools),
                 "degraded_pools": summ["degraded_pools"],
                 "over_capacity_pools": summ["over_capacity_pools"],
-                "alerts": len(alerts),
-                "critical_alerts": summ["critical_alerts"],
+                # None, not 0: the appliance did not give its alerts (E265).
+                "alerts": None if alerts is None else len(alerts),
+                "critical_alerts": None if alerts is None else summ["critical_alerts"],
                 "max_temp_c": summ["max_temp_c"],
+                "unread": [
+                    part
+                    for part, read in (("alerts", alerts), ("disk_temperatures", temps))
+                    if read is None
+                ],
             }
         )
         appliances.append(entry)
@@ -257,6 +264,7 @@ class StorageModule(BaseModule):
                 "controller_id": {"type": "string"},
                 "controller_name": {"type": "string"},
                 "pool": {"type": "string"},
+                "pool_status": {"type": "string"},
                 "capacity_pct": {"type": "number"},
                 "critical_alerts": {"type": "integer"},
             },

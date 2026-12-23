@@ -2,26 +2,30 @@
   "PendingChangesPage": {
     "header": {
       "title": "Pending Changes",
-      "description": "Every staged write across VPN, firmware, profiles, firewall, and WiFi. Reads run live; writes wait here for explicit apply."
+      "description": "Changes that wait until you apply them, for one controller or firewall at a time. The changes to a phone system wait on its own page."
     },
     "filter": {
       "title": "Filter",
-      "controller": "Controller",
-      "chooseController": "Choose controller",
-      "site": "Site",
-      "chooseSite": "Choose site",
       "status": "Status"
     },
     "status": {
       "pending": "Pending",
+      "applying": "Applying",
+      "reconciliation_required": "Needs verification",
+      "failed": "Failed",
       "applied": "Applied",
-      "discarded": "Discarded",
-      "failed": "Failed"
+      "discarded": "Discarded"
     },
     "empty": {
-      "pickControllerSite": "Pick a controller and site",
+      "pickControllerSite": "Pick a controller or firewall, and a site where one is asked for",
       "inboxZero": "Inbox zero",
-      "noStatusChanges": "No {{status}} changes",
+      "none": {
+        "applying": "No changes are being applied",
+        "reconciliation_required": "No changes need verification",
+        "failed": "No failed changes",
+        "applied": "No applied changes",
+        "discarded": "No discarded changes"
+      },
       "noneWaiting": "No changes waiting to be applied.",
       "noneInReadSources": "No changes in the sources that could be read",
       "offline": "Offline: pending changes load once the connection is back"
@@ -29,7 +33,8 @@
     "list": {
       "countOne": "{{count}} change",
       "countOther": "{{count}} changes",
-      "gateNote": "The Apply button is gated server-side; production deployments refuse it unless OMADA_READ_ONLY is off."
+      "gateNote": "Apply is refused while read-only mode is on. Read-only mode is switched in Settings; ADAPTER_READ_ONLY=true in the server environment always wins and cannot be lifted there.",
+      "cut": "Only the newest {{limit}} changes of each kind are listed."
     },
     "table": {
       "feature": "Feature",
@@ -38,8 +43,7 @@
       "notes": "Notes",
       "created": "Created",
       "status": "Status",
-      "actions": "Actions",
-      "failureTooltip": "Failure: {{reason}}"
+      "actions": "Actions"
     },
     "actions": {
       "discardTooltip": "Discard this change",
@@ -48,7 +52,7 @@
     },
     "confirmApply": {
       "title": "Apply to live controller?",
-      "description": "This will push the change to the Omada controller. The server-side OMADA_READ_ONLY flag must also be off for the apply to succeed; otherwise the request is refused with a 403. There is no undo, verify the payload first.",
+      "description": "This will push the change to the Omada controller. While read-only mode is on (in Settings, or by ADAPTER_READ_ONLY=true in the server environment) the apply is refused. There is no undo: check the payload first.",
       "cancel": "Cancel",
       "apply": "Apply"
     },
@@ -65,10 +69,17 @@
       },
       "applyRefused": {
         "title": "Apply refused"
+      },
+      "resolved": {
+        "title": "Change marked as resolved"
+      },
+      "resolveFailed": {
+        "title": "Could not mark the change as resolved"
       }
     },
     "errors": {
       "loadFailed": "Failed to load pending changes",
+      "firewallsFailed": "The firewalls could not be loaded, so they are not in the list of controllers.",
       "someSourcesFailed_one": "{{failed}} of {{total}} change source could not be read, so this list may be incomplete.",
       "someSourcesFailed_other": "{{failed}} of {{total}} change sources could not be read, so this list may be incomplete.",
       "someSourcesForbidden_one": "{{count}} of {{total}} change sources is not shown: your role may not read it.",

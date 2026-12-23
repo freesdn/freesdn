@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.db.session import get_session
 from app.schemas.gateway_vpn import (
     PendingChangeRequest,
@@ -71,7 +71,11 @@ async def stage_unifi_wlans_change(
         except Exception as exc:
             raise HTTPException(
                 400,
-                detail=(reply_text(f"unifi.wlans.* target_id must be a WLAN ObjectID: {exc}")),
+                detail=(
+                    reply_text(
+                        f"unifi.wlans.* target_id must be a WLAN ObjectID: {exception_text(exc)}"
+                    )
+                ),
             ) from exc
     svc = GatewayUniFiWlansService(session)
     change = await svc.stage_change(

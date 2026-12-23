@@ -12,6 +12,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Power, RefreshCw, RotateCcw, Zap } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -99,6 +100,8 @@ export function UniFiDevicesTab({
   isActive,
 }: UniFiDevicesTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_devices.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [confirm, setConfirm] = useState<DeviceOp | null>(null);
@@ -216,7 +219,7 @@ export function UniFiDevicesTab({
                   label: manualMac,
                 })
               }
-              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
+              disabled={!mayWrite || !manualMac.trim() || netProblem('mac', manualMac)}
             >
               <RotateCcw className="h-4 w-4 mr-1" /> {t('UniFiDevicesTab.actions.restart')}
             </Button>
@@ -231,7 +234,7 @@ export function UniFiDevicesTab({
                   disabled: true,
                 })
               }
-              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
+              disabled={!mayWrite || !manualMac.trim() || netProblem('mac', manualMac)}
             >
               <Power className="h-4 w-4 mr-1" /> {t('UniFiDevicesTab.actions.disable')}
             </Button>
@@ -274,7 +277,7 @@ export function UniFiDevicesTab({
                   mode: poeMode,
                 })
               }
-              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
+              disabled={!mayWrite || !manualMac.trim() || netProblem('mac', manualMac)}
             >
               <Zap className="h-4 w-4 mr-1" /> {t('UniFiDevicesTab.actions.stagePoe')}
             </Button>
@@ -325,7 +328,7 @@ export function UniFiDevicesTab({
                           label,
                         })
                       }
-                      disabled={stageMut.isPending}
+                      disabled={!mayWrite || stageMut.isPending}
                     >
                       <RotateCcw className="h-4 w-4 mr-1" /> {t('UniFiDevicesTab.actions.restart')}
                     </Button>
@@ -340,7 +343,7 @@ export function UniFiDevicesTab({
                           disabled: !d.disabled,
                         })
                       }
-                      disabled={stageMut.isPending}
+                      disabled={!mayWrite || stageMut.isPending}
                     >
                       <Power className="h-4 w-4 mr-1" />{' '}
                       {d.disabled

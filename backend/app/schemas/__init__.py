@@ -94,6 +94,7 @@ from app.schemas.core import (
     OrganizationResponse,
     OrganizationUpdate,
     OrganizationWithStats,
+    OwnUserResponse,
     PaginatedResponse,
     PaginationParams,
     PasswordChangeRequest,
@@ -317,6 +318,7 @@ __all__ = [
     "UserCreate",
     "UserUpdate",
     "UserResponse",
+    "OwnUserResponse",
     "UserWithOrg",
     # Organization
     "OrganizationCreate",

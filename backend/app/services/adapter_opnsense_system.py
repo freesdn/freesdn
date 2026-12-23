@@ -35,14 +35,18 @@ the access BEFORE the controller fetch, mirroring Omada's
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import contextlib
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.exceptions import AdapterConfirmationRequiredError
 from app.adapters.validation import validate_id
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_opnsense_firewall import held_back, why_no_restart
+from app.services.opnsense_waiting_loads import TOLD_KEY
 
 # (feature, operation) → bound client method name.
 #
@@ -62,6 +66,21 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
+# What restarts the firewall, now or later: with the saved changes that cut FreeSDN off.
+_RESTARTS = ("opnsense.system.reboot", "opnsense.system.halt", "opnsense.system.firmware_update")
+# How long the next Apply is the answer to what the note of such a change just said.
+_TOLD_FOR = timedelta(minutes=15)
+
+
+def _just_told(change: Any) -> set[str]:
+    """The changes the note of ``change`` named a short while ago, by id."""
+    with contextlib.suppress(KeyError, TypeError, ValueError):
+        told = change.payload[TOLD_KEY]
+        if datetime.now(UTC) - datetime.fromisoformat(told["at"]) < _TOLD_FOR:
+            return set(told["held"])
+    return set()
+
+
 class GatewayOpnsenseSystemService(GatewayServiceBase):
     """Live reads + staged writes for OPNsense system / firmware /
     backup."""
@@ -76,10 +95,7 @@ class GatewayOpnsenseSystemService(GatewayServiceBase):
     async def get_info(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            item = await client.get_system_status()
-        finally:
-            await client.close()  # Item 14
+        item = await client.get_system_status()
         return {
             "controller_id": controller_id,
             "item": item,
@@ -91,10 +107,7 @@ class GatewayOpnsenseSystemService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            item = await client.get_firmware_status()
-        finally:
-            await client.close()  # Item 14
+        item = await client.get_firmware_status()
         return {
             "controller_id": controller_id,
             "item": item,
@@ -104,10 +117,7 @@ class GatewayOpnsenseSystemService(GatewayServiceBase):
     async def list_backups(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            items = await client.get_backup_list()
-        finally:
-            await client.close()  # Item 14
+        items = await client.get_backup_list()
         return {
             "controller_id": controller_id,
             "items": items,
@@ -122,72 +132,98 @@ class GatewayOpnsenseSystemService(GatewayServiceBase):
         """
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            return await client.download_config_xml()
-        finally:
-            await client.close()  # Item 14
+        return await client.download_config_xml()
 
     # ── Apply path ───────────────────────────────────────────────────
+
+    async def ask_first(self, change: Any, confirmed: bool) -> None:
+        """Before a staged restart, halt or firmware update: refused, still pending, while
+        the firewall holds saved changes that cut FreeSDN off. ``confirmed`` says nothing of
+        them: every one is applied with it. So the change's note says it, and an Apply soon
+        after (``_TOLD_FOR``) is the answer; a later one is asked again, and so is one that
+        would start more than the note named."""
+        from app.models.staging import AdapterPendingChange
+        from app.services.device_writes import ledger_session
+
+        if change.feature not in _RESTARTS or not confirmed:
+            return
+        if change.status != "pending":
+            return
+        ctrl = await self._resolve_controller_or_gateway(
+            change.controller_id, change.organization_id
+        )
+        held = await held_back(self.db, change.controller_id, await self._get_client(ctrl))
+        ids = [str(write.id) for write in held]
+        if _just_told(change).issuperset(ids):
+            return
+        why = why_no_restart(
+            held,
+            "or apply this change again to go on all the same",
+            change.feature.rsplit(".", 1)[1],
+        )
+        async with ledger_session(self.db) as ledger:
+            row = await ledger.get(AdapterPendingChange, change.id)
+            if row is not None and row.status == "pending":
+                told = {"at": datetime.now(UTC).isoformat(), "held": ids}
+                row.payload = {**(row.payload or {}), TOLD_KEY: told}
+                if why not in (row.notes or ""):
+                    row.notes = f"{row.notes or ''} {why}".strip()
+                await ledger.commit()
+        raise AdapterConfirmationRequiredError(why, adapter_id="opnsense")
 
     def build_applier(self, change: Any) -> Any:
         async def _apply(c: Any) -> Any:
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
-            try:
-                payload = c.payload or {}
-                target_id = c.target_id
+            payload = c.payload or {}
+            target_id = c.target_id
 
-                method_name = _APPLY.get((c.feature, c.operation))
-                if method_name is None:
+            method_name = _APPLY.get((c.feature, c.operation))
+            if method_name is None:
+                raise HTTPException(
+                    400,
+                    detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
+                )
+            method = getattr(client, method_name, None)
+            if method is None:
+                raise HTTPException(
+                    501,
+                    detail=(
+                        f"OPNsense adapter has no method {method_name!r}; missing implementation"
+                    ),
+                )
+
+            # No-arg writes
+            if c.feature in (
+                "opnsense.system.reboot",
+                "opnsense.system.halt",
+                "opnsense.system.firmware_check",
+                "opnsense.system.firmware_update",
+                "opnsense.system.backup_create",
+            ):
+                return await method(force=True)
+
+            # Backup ops that need a filename. Prefer ``target_id`` (the
+            # canonical staging-layer slot); fall back to
+            # ``payload['filename']`` so older callers that put the name
+            # in the body still work.
+            if c.feature in (
+                "opnsense.system.backup_delete",
+                "opnsense.system.backup_restore",
+            ):
+                filename = target_id or payload.get("filename")
+                if not filename:
                     raise HTTPException(
                         400,
-                        detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
+                        detail=(f"feature={c.feature!r} requires target_id or payload['filename']"),
                     )
-                method = getattr(client, method_name, None)
-                if method is None:
-                    raise HTTPException(
-                        501,
-                        detail=(
-                            f"OPNsense adapter has no method {method_name!r}; "
-                            "missing implementation"
-                        ),
-                    )
+                # re-validate the filename at apply-time.
+                # The endpoint validates at stage-time but a row
+                # inserted directly into the staging table could
+                # carry a path-traversal payload otherwise.
+                validate_id(str(filename), label="backup_id")
+                return await method(filename, force=True)
 
-                # No-arg writes
-                if c.feature in (
-                    "opnsense.system.reboot",
-                    "opnsense.system.halt",
-                    "opnsense.system.firmware_check",
-                    "opnsense.system.firmware_update",
-                    "opnsense.system.backup_create",
-                ):
-                    return await method(force=True)
-
-                # Backup ops that need a filename. Prefer ``target_id`` (the
-                # canonical staging-layer slot); fall back to
-                # ``payload['filename']`` so older callers that put the name
-                # in the body still work.
-                if c.feature in (
-                    "opnsense.system.backup_delete",
-                    "opnsense.system.backup_restore",
-                ):
-                    filename = target_id or payload.get("filename")
-                    if not filename:
-                        raise HTTPException(
-                            400,
-                            detail=(
-                                f"feature={c.feature!r} requires target_id or payload['filename']"
-                            ),
-                        )
-                    # re-validate the filename at apply-time.
-                    # The endpoint validates at stage-time but a row
-                    # inserted directly into the staging table could
-                    # carry a path-traversal payload otherwise.
-                    validate_id(str(filename), label="backup_id")
-                    return await method(filename, force=True)
-
-                raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
-            finally:
-                await client.close()  # Item 14
+            raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
         return _apply

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * Dialogs that stay mounted keep their state between opens. Until 2026-12-08 the VoIP page's Add PBX reopened with the
+ * Dialogs that stay mounted keep their state between opens. Until 2026-12-08 Add PBX reopened with the
  * last attempt (address and password included, even after a successful add), and the PBX page's New ring group and
  * New inbound route reopened with whatever a Cancel left behind. Each open now starts clean.
  */
@@ -13,7 +13,7 @@ import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 import PBXDetailPage from '../PBXDetailPage';
-import VoIPPage from '../VoIPPage';
+import PBXPage from '../PBXPage';
 
 const PBX_ID = '5b6c7d8e-1111-4222-8333-444455556666';
 const oldAdapter = api.defaults.adapter;
@@ -39,13 +39,13 @@ afterEach(() => {
 
 it('Add PBX opens empty after a closed attempt', async () => {
   const user = userEvent.setup();
-  renderWithProviders(<VoIPPage />, { initialPath: '/voip/pbx' });
+  renderWithProviders(<PBXPage />, { initialPath: '/voip/pbx' });
   await user.click(await screen.findByRole('button', { name: 'Add PBX' }));
-  await user.type(screen.getByPlaceholderText('e.g. Office PBX, Main FreePBX'), 'Old attempt');
+  await user.type(screen.getByPlaceholderText('Office PBX'), 'Old attempt');
   await user.keyboard('{Escape}');
-  await waitFor(() => expect(screen.queryByPlaceholderText('e.g. Office PBX, Main FreePBX')).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByPlaceholderText('Office PBX')).not.toBeInTheDocument());
   await user.click(screen.getByRole('button', { name: 'Add PBX' }));
-  expect(await screen.findByPlaceholderText('e.g. Office PBX, Main FreePBX')).toHaveValue('');
+  expect(await screen.findByPlaceholderText('Office PBX')).toHaveValue('');
 });
 
 it('New ring group opens empty after a Cancel', async () => {

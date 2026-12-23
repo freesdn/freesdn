@@ -16,11 +16,8 @@ import {
   Network,
   Lock,
   Clock,
-  RefreshCw,
-  CheckCircle,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
   Card,
@@ -49,12 +46,13 @@ import {
   gatewayVpnApi,
   type VPNProtocol,
 } from '@/lib/api/gatewayVpn';
-import { controllersApi } from '@/lib/api/controllers';
+import { everyController } from '@/lib/api/everyRow';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
-import { humanizeValue } from '@/lib/statusText';
-import { typeLabel } from '@/components/ui/type-badge';
+import { GatewayPendingCard } from '../gateway-firmware/GatewayPendingCard';
+import { controllerBytes, controllerTime } from '../gateway-firmware/controllerValue';
+import { statusText } from '@/lib/statusText';
 
 const PROTOCOLS: { id: VPNProtocol; label: string; hasUsers: boolean }[] = [
   { id: 'ipsec', label: 'IPsec', hasUsers: false },
@@ -81,7 +79,7 @@ export default function GatewayVPNPage() {
     // Gateway VPN only supports Omada controllers (backend rejects others
     // with 400). Constrain the picker so non-Omada controllers aren't
     // offered as targets that can never work.
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, 100, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -132,7 +130,7 @@ export default function GatewayVPNPage() {
           onValueChange={setTab}
           className="w-full"
         >
-          <TabsList className="flex-wrap">
+          <TabsList>
             {PROTOCOLS.map((p) => (
               <TabsTrigger key={p.id} value={p.id}>
                 {p.label}
@@ -160,11 +158,12 @@ export default function GatewayVPNPage() {
           ))}
 
           <TabsContent value="pending">
-            <PendingPanel
-              loading={pendingQuery.isLoading}
-              isError={pendingQuery.isError}
-              items={pendingQuery.data?.data ?? []}
-              onRefresh={() => pendingQuery.refetch()}
+            <GatewayPendingCard
+              title={t('GatewayVPNPage.pendingChanges')}
+              empty={t('GatewayVPNPage.noPendingChanges')}
+              query={pendingQuery}
+              controllerId={controllerId}
+              siteId={siteId}
             />
           </TabsContent>
         </Tabs>
@@ -224,6 +223,7 @@ function ProtocolView({
     },
   });
 
+  const label = PROTOCOLS.find((p) => p.id === protocol)?.label ?? protocol;
   const items =
     ((listQuery.data?.data as { items?: unknown[] })?.items ?? []) as Array<
       Record<string, unknown>
@@ -238,7 +238,7 @@ function ProtocolView({
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
-            {t('GatewayVPNPage.protocolConfiguration', { protocol: typeLabel(protocol) })}
+            {t('GatewayVPNPage.protocolConfiguration', { protocol: label })}
           </CardTitle>
           <CardDescription>
             {t('GatewayVPNPage.protocolConfigDescription')}
@@ -252,7 +252,7 @@ function ProtocolView({
               message={
                 isControllerUnreachable(configQuery.error ?? listQuery.error)
                   ? t('GatewayControllerSitePicker.unreachable')
-                  : t('GatewayVPNPage.configLoadError', { protocol })
+                  : t('GatewayVPNPage.configLoadError', { protocol: label })
               }
               onRetry={() => {
                 configQuery.refetch();
@@ -264,7 +264,7 @@ function ProtocolView({
               icon={Lock}
               title={t('GatewayVPNPage.nothingConfigured')}
               description={t('GatewayVPNPage.nothingConfiguredDescription', {
-                protocol,
+                protocol: label,
                 entryType: hasUsers
                   ? t('GatewayVPNPage.entryType.users')
                   : t('GatewayVPNPage.entryType.entries'),
@@ -317,7 +317,7 @@ function ProtocolView({
               message={
                 isControllerUnreachable(statusQuery.error)
                   ? t('GatewayControllerSitePicker.unreachable')
-                  : t('GatewayVPNPage.statusLoadError', { protocol })
+                  : t('GatewayVPNPage.statusLoadError', { protocol: label })
               }
               onRetry={() => {
                 statusQuery.refetch();
@@ -344,13 +344,12 @@ function ProtocolView({
                     <TableCell className="font-mono text-xs">
                       {String(s.peer ?? s.name ?? '-')}
                     </TableCell>
-                    <TableCell>{String(s.state ?? '-')}</TableCell>
+                    <TableCell>{statusText(t, s.state == null ? null : String(s.state))}</TableCell>
                     <TableCell className="text-xs">
-                      {String(s.bytes_rx ?? 0)} /{' '}
-                      {String(s.bytes_tx ?? 0)}
+                      {`${controllerBytes(s.bytes_rx)} / ${controllerBytes(s.bytes_tx)}`}
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
-                      {String(s.last_handshake ?? '-')}
+                      {controllerTime(s.last_handshake)}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -386,94 +385,4 @@ function summariseEntry(
   }
   // user-style protocols
   return String(it.allowedSubnets ?? it.username ?? '');
-}
-
-function PendingPanel({
-  loading,
-  isError,
-  items,
-  onRefresh,
-}: {
-  loading: boolean;
-  isError: boolean;
-  items: unknown;
-  onRefresh: () => void;
-}) {
-  const { t } = useTranslation('gateway');
-  const list = (Array.isArray(items) ? items : []) as Array<
-    Record<string, unknown>
-  >;
-  return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0">
-        <div>
-          <CardTitle className="text-base">{t('GatewayVPNPage.pendingChanges')}</CardTitle>
-          <CardDescription>
-            {t('GatewayVPNPage.pendingChangesDescription')}
-          </CardDescription>
-        </div>
-        <Button aria-label={t('common:refresh')} variant="ghost" size="sm" onClick={onRefresh}>
-          <RefreshCw className="h-4 w-4" />
-        </Button>
-      </CardHeader>
-      <CardContent>
-        {loading ? (
-          <Skeleton className="h-24 w-full" />
-        ) : isError ? (
-          <ErrorState
-            message={t('GatewayVPNPage.pendingLoadError')}
-            onRetry={onRefresh}
-          />
-        ) : list.length === 0 ? (
-          <EmptyState
-            icon={CheckCircle}
-            title={t('GatewayVPNPage.noPendingChanges')}
-          />
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('GatewayVPNPage.columns.feature')}</TableHead>
-                <TableHead>{t('GatewayVPNPage.columns.op')}</TableHead>
-                <TableHead>{t('GatewayVPNPage.columns.target')}</TableHead>
-                <TableHead>{t('GatewayVPNPage.columns.created')}</TableHead>
-                <TableHead>{t('GatewayVPNPage.columns.status')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {list.map((it, i) => (
-                <TableRow key={i}>
-                  <TableCell className="font-mono text-xs">
-                    {String(it.feature ?? '-')}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline">{it.operation ? humanizeValue(String(it.operation)) : '-'}</Badge>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {String(it.target_id ?? '-')}
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {String(it.created_at ?? '-')}
-                  </TableCell>
-                  <TableCell>
-                    <Badge
-                      variant={
-                        it.status === 'failed'
-                          ? 'destructive'
-                          : it.status === 'applied'
-                            ? 'default'
-                            : 'secondary'
-                      }
-                    >
-                      {String(it.status ?? '-')}
-                    </Badge>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </CardContent>
-    </Card>
-  );
 }

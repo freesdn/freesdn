@@ -393,7 +393,7 @@ class TestExpandedWritesForceCallsClient:
         adapter = _make_adapter()
         _stub_owned_site(adapter)
         mock = _stub_client_method(adapter, "delete_wlan")
-        await adapter.delete_ssid("default", _FAKE_OID, force=True)
+        await adapter.delete_ssid_on_site("default", _FAKE_OID, force=True)
         mock.assert_awaited_once_with(_FAKE_OID)
 
     @pytest.mark.asyncio
@@ -708,7 +708,7 @@ class TestExpandedWriteIdValidation:
         adapter = _make_adapter()
         client_mock = _stub_client_method(adapter, "delete_wlan")
         with pytest.raises(AdapterError):
-            await adapter.delete_ssid("default", _BAD_OID, force=True)
+            await adapter.delete_ssid_on_site("default", _BAD_OID, force=True)
         client_mock.assert_not_awaited()
 
     @pytest.mark.asyncio

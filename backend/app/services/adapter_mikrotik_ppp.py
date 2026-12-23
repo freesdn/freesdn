@@ -33,6 +33,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_mikrotik_interfaces import management_address, refuse_cutting_off
 from app.services.adapter_redaction import redact_secrets
 
 # the shared ``redact_secrets`` helper now
@@ -184,6 +185,9 @@ class GatewayMikrotikPppService(GatewayServiceBase):
 
     # ── Apply path ───────────────────────────────────────────────────
 
+    async def _management_address(self, client: Any) -> str | None:
+        return await management_address(str(getattr(client, "host", "") or ""))
+
     def build_applier(self, change: Any) -> Any:
         async def _apply(c: Any) -> Any:
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
@@ -205,6 +209,19 @@ class GatewayMikrotikPppService(GatewayServiceBase):
                         f"MikroTik adapter has no method {method_name!r}; missing implementation"
                     ),
                 )
+
+            # The uplink FreeSDN comes in through, as any other interface.
+            if c.feature == "mikrotik.ppp.pppoe_client" and target_id:
+                router = await self._management_address(client)
+                if router:
+                    await refuse_cutting_off(
+                        client,
+                        await client.get_pppoe_clients(),
+                        target_id,
+                        router,
+                        operation=c.operation,
+                        payload=payload,
+                    )
 
             # Every PPP feature is row-scoped with the same shape:
             #   create(payload), update(id, payload), delete(id).

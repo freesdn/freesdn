@@ -62,7 +62,6 @@ import {
   CalendarDays,
   Save,
   Download,
-  Plus,
   X,
   Link2,
   ExternalLink,
@@ -73,6 +72,7 @@ import {
   FastForward,
   ChevronDown,
 } from 'lucide-react';
+import { useMayWrite, usePageSite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -131,6 +131,7 @@ import { camerasApi, nvrApi, getApiErrorMessage } from '@/lib/api';
 import type { HolidayEntry } from '@/lib/api/types';
 import { cn } from '@/lib/utils';
 import { relativeTimeOrNever } from '@/lib/relativeTime';
+import { useAuthStore } from '@/stores/authStore';
 import { useToast } from '@/hooks/use-toast';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { useConfirm } from '@/hooks';
@@ -147,9 +148,12 @@ import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { opensPage } from '@/lib/pressable';
 import { toLocalInput } from '@/lib/localInput';
 import { clockOffset, timeModeLabel } from './recorderClock';
+import { NvrDeleteText } from './NvrDeleteText';
+import { diskHealth, diskState, type DiskState } from './diskHealth';
 import { Checkbox } from '@/components/ui/checkbox';
 
-import { pollUntilFinal } from '@/lib/api/liveRead';
+import { isNotSupportedError, pollUntilFinal } from '@/lib/api/liveRead';
+import type { TFunction } from 'i18next';
 const VALID_NVR_TABS = new Set(['overview', 'channels', 'storage', 'network', 'playback', 'ch-status', 'holidays']);
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -158,6 +162,7 @@ const VALID_NVR_TABS = new Set(['overview', 'channels', 'storage', 'network', 'p
 
 interface NVRData {
   id: string;
+  site_id?: string;
   name: string;
   description?: string;
   ip_address: string;
@@ -233,7 +238,8 @@ interface SMARTAttribute {
 }
 
 interface DiskData {
-  id?: number;
+  /** null (or 0, from an older server) when the recorder gives the disk no number. */
+  id?: number | null;
   name?: string;
   capacity_mb?: number;
   free_mb?: number;
@@ -297,6 +303,29 @@ interface RecordingTrack {
   src_url?: string;
 }
 
+/** The channel as the Channels tab numbers it: Hikvision gives a track's own ID here (201 is channel 2, main stream). */
+function trackChannel(track: RecordingTrack): number | string {
+  const channel = Number(track.channel ?? NaN);
+  return channel >= 100 && String(channel) === String(track.id) ? Math.floor(channel / 100) : track.channel ?? '-';
+}
+
+/** What an ONVIF recorder lists instead: its recordings, each with its tracks. */
+interface OnvifRecording {
+  recording_token: string;
+  source_id?: string;
+  name?: string;
+  tracks?: { token?: string; track_type?: string; description?: string }[];
+}
+/** Video, audio or metadata when the recorder says; an older server leaves the kind out, then the track's own name. */
+function onvifTrackLabel(track: { token?: string; track_type?: string }, t: TFunction<'cameras'>): string | undefined {
+  const kind = track.track_type?.toLowerCase();
+  if (kind === 'video') return t('NVRDetailPage.tracks.kindVideo');
+  if (kind === 'audio') return t('NVRDetailPage.tracks.kindAudio');
+  if (kind === 'metadata') return t('NVRDetailPage.tracks.kindMetadata');
+  return track.track_type || track.token;
+}
+const isOnvifRecording = (row: RecordingTrack | OnvifRecording): row is OnvifRecording => 'recording_token' in row;
+
 interface RecordingSegment {
   source_id?: string;
   track_id?: string;
@@ -335,18 +364,23 @@ function fmtPowerOnHours(hours: number): string {
 function smartStatusBadge(status?: string | null): { variant: 'outline'; className: string; kind: 'unknown' | 'healthy' | 'warning' | 'critical' } {
   if (!status) return { variant: 'outline', className: 'bg-muted/50 text-muted-foreground border-muted', kind: 'unknown' };
   const s = status.toLowerCase();
-  if (['ok', 'good', 'normal', 'passed'].includes(s))
+  if (diskState(s) === 'unknown')
+    return { variant: 'outline', className: 'bg-muted/50 text-muted-foreground border-muted', kind: 'unknown' };
+  if (diskState(s) === 'ok')
     return { variant: 'outline', className: 'bg-success/10 text-success border-success/20', kind: 'healthy' };
   if (['warning', 'marginal'].includes(s))
     return { variant: 'outline', className: 'bg-warning/10 text-warning border-warning/20', kind: 'warning' };
   return { variant: 'outline', className: 'bg-destructive/10 text-destructive border-destructive/20', kind: 'critical' };
 }
 
-/** ISAPI sends a disk's status in lower case ("ok"); other firmware and the demo send "OK". */
-function diskOk(status?: string | null): boolean {
-  const s = (status ?? '').trim().toLowerCase();
-  return s === 'ok' || s === 'normal';
-}
+/** The most parts one recording search returns. */
+const SEARCH_LIMIT = 200;
+
+const DISK_BADGE: Record<DiskState, string> = {
+  ok: 'bg-success/10 text-success border-success/20',
+  bad: 'bg-warning/10 text-warning border-warning/20',
+  unknown: 'bg-muted/50 text-muted-foreground border-muted',
+};
 
 function tempColor(c: number | null | undefined): string {
   if (c == null) return 'text-muted-foreground';
@@ -381,6 +415,7 @@ function StatusBadge({ status }: { status: string }) {
     recording: { label: t('NVRDetailPage.status.recording'), cls: 'bg-info/10 text-info border-info/20' },
     rebooting: { label: t('NVRDetailPage.status.rebooting'), cls: 'bg-warning/10 text-warning border-warning/20' },
     error: { label: t('NVRDetailPage.status.error'), cls: 'bg-destructive/10 text-destructive border-destructive/20' },
+    maintenance: { label: t('common:statusValues.maintenance'), cls: 'bg-warning/10 text-warning border-warning/20' },
     unknown: { label: t('NVRDetailPage.status.unknown'), cls: 'bg-muted-foreground/10 text-muted-foreground border-muted-foreground/20' },
   };
   const c = map[status] ?? map.unknown;
@@ -484,6 +519,13 @@ export default function NVRDetailPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('cameras');
+  // For a reboot the server also asks the role: site admin or above (modules/cameras/api.py).
+  const rebootRole = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin || s.user.role === 'site_admin');
+  const mayManage = useMayWrite('cameras.manage');
+  const mayReboot = rebootRole && mayManage;
+  // Sync, settings, the stream key and deleting; deleting also takes an "admin" level at the site.
+  const mayWrite = useMayWrite('cameras.nvr');
+  const mayDelete = useSiteAllows('admin') && mayWrite;
   const confirm = useConfirm();
   const { id, tab } = useParams<{ id: string; tab?: string }>();
   const navigate = useNavigate();
@@ -550,6 +592,7 @@ export default function NVRDetailPage() {
   });
 
   const nvr: NVRData | null = nvrRes?.data ?? null;
+  usePageSite(nvr?.site_id);
   const isOnline = nvr?.status === 'online';
 
   const {
@@ -568,13 +611,14 @@ export default function NVRDetailPage() {
   // be masked as "No channels".
   const channelsFetched = !!channelsRes && !channelsError;
 
-  const { data: storageRes, refetch: refetchStorage, isFetching: storageFetching, isError: storageError } = useQuery({
+  const { data: storageRes, refetch: refetchStorage, isLoading: storageLoading, isFetching: storageFetching, isError: storageError } = useQuery({
     queryKey: ['nvr-storage', id],
     queryFn: () => nvrApi.getStorage(id!),
     enabled: !!id && isOnline,
     staleTime: 60_000,
   });
   const storage: StorageData | null = storageRes?.data ?? null;
+  const diskSummary = diskHealth(storage ?? {});
 
   const { data: sysInfoRes, isLoading: _sysInfoLoading, isError: sysInfoError, refetch: refetchSysInfo } = useQuery({
     queryKey: ['nvr-sysinfo', id],
@@ -598,7 +642,9 @@ export default function NVRDetailPage() {
     enabled: !!id && isOnline && activeTab === 'overview',
     staleTime: 60_000,
   });
-  const recTracks: RecordingTrack[] = recStatusRes?.data?.data ?? [];
+  const recRows: (RecordingTrack | OnvifRecording)[] = recStatusRes?.data?.data ?? [];
+  const onvifRecordings = recRows.filter(isOnvifRecording);
+  const recTracks = recRows.filter((row): row is RecordingTrack => !isOnvifRecording(row));
 
   // ── Live Channel Status (ISAPI) ──
   const { data: chStatusRes, isError: chStatusError, error: chStatusLoadError, refetch: refetchChStatus } = useQuery({
@@ -703,7 +749,7 @@ export default function NVRDetailPage() {
   const exportSmartCsv = useCallback((disk: DiskData, idx: number) => {
     const attrs = disk.smart_attributes ?? [];
     if (attrs.length === 0) return;
-    const diskLabel = disk.name || disk.model || `disk-${(disk.id ?? idx) + 1}`;
+    const diskLabel = disk.name || disk.model || (disk.id ? `disk-${disk.id}` : `disk-row-${idx + 1}`);
     downloadCsv(
       `${slugify(nvr?.name ?? 'nvr')}-smart-${slugify(diskLabel)}`,
       toCsv(attrs, [
@@ -773,11 +819,11 @@ export default function NVRDetailPage() {
         actions={
           <>
             <StatusBadge status={nvr.status} />
-            <Button variant="outline" size="sm" onClick={() => syncMut.mutate()} disabled={syncMut.isPending}>
+            <Button variant="outline" size="sm" onClick={() => syncMut.mutate()} disabled={!mayWrite || syncMut.isPending}>
               <RefreshCw className={cn('h-4 w-4 mr-2', syncMut.isPending && 'animate-spin')} />
               {syncMut.isPending ? t('NVRDetailPage.actions.syncing') : t('NVRDetailPage.actions.sync')}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setShowSettings(true)}>
+            <Button disabled={!mayWrite} variant="outline" size="sm" onClick={() => setShowSettings(true)}>
               <Settings className="h-4 w-4 mr-2" /> {t('NVRDetailPage.actions.settings')}
             </Button>
             <DropdownMenu>
@@ -793,12 +839,14 @@ export default function NVRDetailPage() {
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
+                  disabled={!mayReboot}
                   className="text-warning"
                   onClick={() => setConfirmReboot(true)}
                 >
                   <Power className="h-4 w-4 mr-2" /> {t('NVRDetailPage.menu.rebootNvr')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
+                  disabled={!mayDelete}
                   className="text-destructive"
                   onClick={() => setConfirmDelete(true)}
                 >
@@ -809,6 +857,7 @@ export default function NVRDetailPage() {
           </>
         }
       />
+      <ViewOnlyNote show={!mayWrite && !mayManage} />
       <StaleReadBanner show={isError} updatedAt={nvrUpdatedAt} onRetry={() => void refetchNvr()} />
 
       {/* ── QUICK STATS ── */}
@@ -988,7 +1037,7 @@ export default function NVRDetailPage() {
                   {(showAllTracks ? recTracks : recTracks.slice(0, 20)).map((tr, i) => (
                     <TableRow key={tr.id ?? i} title={tr.description ?? undefined}>
                       <TableCell className="font-mono text-xs">{tr.id ?? '-'}</TableCell>
-                      <TableCell>{tr.channel ?? '-'}</TableCell>
+                      <TableCell>{trackChannel(tr)}</TableCell>
                       <TableCell className="text-xs">{tr.stream ? t(`NVRDetailPage.tracks.streams.${tr.stream}`, tr.stream) : '-'}</TableCell>
                       <TableCell className="font-mono text-xs">{tr.codec ?? '-'}</TableCell>
                       <TableCell className="font-mono text-xs">{tr.resolution ?? '-'}</TableCell>
@@ -1009,6 +1058,49 @@ export default function NVRDetailPage() {
                 <div className="flex items-center justify-between px-4 py-3 border-t">
                   <p className="text-xs text-muted-foreground">
                     {t('NVRDetailPage.tracks.showingCount', { shown: showAllTracks ? recTracks.length : 20, total: recTracks.length })}
+                  </p>
+                  <Button variant="ghost" size="sm" onClick={() => setShowAllTracks(v => !v)}>
+                    {showAllTracks ? t('NVRDetailPage.tracks.showLess') : t('NVRDetailPage.tracks.showAll')}
+                  </Button>
+                </div>
+              )}
+            </Card>
+          )}
+
+          {/* An ONVIF recorder lists its recordings: it says nothing of channels, streams or what is switched on. */}
+          {onvifRecordings.length > 0 && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <FileVideo className="h-4 w-4" /> {t('NVRDetailPage.tracks.recordingsTitle', { n: onvifRecordings.length })}
+                </CardTitle>
+              </CardHeader>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('NVRDetailPage.tracks.recording')}</TableHead>
+                    <TableHead>{t('NVRDetailPage.tracks.name')}</TableHead>
+                    <TableHead>{t('NVRDetailPage.tracks.source')}</TableHead>
+                    <TableHead>{t('NVRDetailPage.tracks.tracks')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {(showAllTracks ? onvifRecordings : onvifRecordings.slice(0, 20)).map((rec, i) => (
+                    <TableRow key={rec.recording_token || i}>
+                      <TableCell className="font-mono text-xs break-all">{rec.recording_token || '-'}</TableCell>
+                      <TableCell>{rec.name || '-'}</TableCell>
+                      <TableCell className="font-mono text-xs break-all">{rec.source_id || '-'}</TableCell>
+                      <TableCell className="text-xs">
+                        {(rec.tracks ?? []).map((tr) => onvifTrackLabel(tr, t)).filter(Boolean).join(', ') || '-'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              {onvifRecordings.length > 20 && (
+                <div className="flex items-center justify-between px-4 py-3 border-t">
+                  <p className="text-xs text-muted-foreground">
+                    {t('NVRDetailPage.tracks.showingCount', { shown: showAllTracks ? onvifRecordings.length : 20, total: onvifRecordings.length })}
                   </p>
                   <Button variant="ghost" size="sm" onClick={() => setShowAllTracks(v => !v)}>
                     {showAllTracks ? t('NVRDetailPage.tracks.showLess') : t('NVRDetailPage.tracks.showAll')}
@@ -1061,7 +1153,7 @@ export default function NVRDetailPage() {
                     <Button
                       type="button"
                       size="sm"
-                      disabled={!encKeyChanged || encKeyMut.isPending}
+                      disabled={!mayWrite || !encKeyChanged || encKeyMut.isPending}
                       onClick={() => encKeyMut.mutate(encryptionKey)}
                     >
                       {encKeyMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : t('NVRDetailPage.encryption.saveKey')}
@@ -1071,7 +1163,7 @@ export default function NVRDetailPage() {
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={encKeyMut.isPending}
+                        disabled={!mayWrite || encKeyMut.isPending}
                         onClick={async () => {
                           const ok = await confirm({
                             title: t('NVRDetailPage.encryption.removeConfirm.title'),
@@ -1304,9 +1396,9 @@ export default function NVRDetailPage() {
               {storage && (
                 <p className="text-xs text-muted-foreground mt-0.5">
                   {t('NVRDetailPage.storage.disksDetected', { count: storage.disk_count || storage.disks?.length || 0 })}
-                  {storage.unhealthy_count > 0 && (
+                  {diskSummary.bad > 0 && (
                     <span className="text-destructive font-medium ml-2">
-                      {t('NVRDetailPage.storage.disksNeedAttention', { count: storage.unhealthy_count })}
+                      {t('NVRDetailPage.storage.disksNeedAttention', { count: diskSummary.bad })}
                     </span>
                   )}
                 </p>
@@ -1366,15 +1458,22 @@ export default function NVRDetailPage() {
                     <Shield className="h-4 w-4" />
                     <span className="text-xs font-medium uppercase tracking-wide">{t('NVRDetailPage.storage.diskHealth')}</span>
                   </div>
-                  {storage.unhealthy_count > 0 ? (
+                  {diskSummary.state === 'unknown' ? (
                     <>
-                      <p className="text-2xl font-bold text-destructive">{t('NVRDetailPage.storage.issues', { count: storage.unhealthy_count })}</p>
+                      <p className="text-2xl font-bold text-muted-foreground">{t('NVRDetailPage.storage.notKnown')}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {diskSummary.unknown ? t('NVRDetailPage.storage.noStatusFor', { count: diskSummary.unknown }) : t('NVRDetailPage.storage.noDisks')}
+                      </p>
+                    </>
+                  ) : diskSummary.state === 'bad' ? (
+                    <>
+                      <p className="text-2xl font-bold text-destructive">{t('NVRDetailPage.storage.issues', { count: diskSummary.bad })}</p>
                       <p className="text-xs text-destructive">{t('NVRDetailPage.storage.attentionRequired')}</p>
                     </>
                   ) : (
                     <>
                       <p className="text-2xl font-bold text-success">{t('NVRDetailPage.storage.allGood')}</p>
-                      <p className="text-xs text-muted-foreground">{t('NVRDetailPage.storage.disksHealthy', { count: storage.healthy_count || storage.disks?.length || 0 })}</p>
+                      <p className="text-xs text-muted-foreground">{t('NVRDetailPage.storage.disksHealthy', { count: diskSummary.ok })}</p>
                     </>
                   )}
                 </CardContent>
@@ -1405,6 +1504,10 @@ export default function NVRDetailPage() {
                   </div>
                   <Progress value={storagePct} className="h-4" />
                   <p className="text-xs text-muted-foreground text-center">{t('NVRDetailPage.storage.cachedNote')}</p>
+                </div>
+              ) : isOnline && storageLoading ? (
+                <div role="status" className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" /> {t('NVRDetailPage.storage.reading')}
                 </div>
               ) : (
                 <div className="text-center py-6">
@@ -1507,25 +1610,24 @@ export default function NVRDetailPage() {
                 const usedMB = totalMB - freeMB;
                 const pct = totalMB > 0 ? Math.round((usedMB / totalMB) * 100) : null;
                 const smartBadge = smartStatusBadge(disk.smart_status);
+                // Never a number the recorder did not give: another disk can have it.
+                const diskNumber = disk.id ? t('NVRDetailPage.disks.diskN', { n: disk.id }) : t('NVRDetailPage.disks.noNumber');
                 const hasExtended = disk.model || disk.serial_number || disk.firmware;
                 const hasSmart = disk.smart_status || disk.temperature_c != null || disk.power_on_hours != null;
 
                 return (
-                  <Card key={disk.id ?? i} className="overflow-hidden">
+                  // Its place in the list: a disk can come without a number, or two with the same one.
+                  <Card key={i} className="overflow-hidden">
                     {/* Disk header */}
                     <CardHeader className="pb-3">
                       <div className="flex items-start justify-between">
                         <div className="flex items-center gap-3">
-                          <div className={cn('p-2 rounded-lg',
-                            diskOk(disk.status)
-                              ? 'bg-success/10' : 'bg-warning/10')}>
-                            <HardDrive className={cn('h-5 w-5',
-                              diskOk(disk.status)
-                                ? 'text-success' : 'text-warning')} />
+                          <div className={cn('p-2 rounded-lg', DISK_BADGE[diskState(disk.status)])}>
+                            <HardDrive className="h-5 w-5" />
                           </div>
                           <div>
                             <CardTitle className="text-base">
-                              {disk.name || t('NVRDetailPage.disks.diskN', { n: (disk.id ?? i) + 1 })}
+                              {disk.name || diskNumber}
                               {distinctLabel(disk.name, disk.model) && <span className="text-sm font-normal text-muted-foreground ml-2">({disk.model})</span>}
                             </CardTitle>
                             <CardDescription className="text-xs mt-0.5">
@@ -1533,17 +1635,15 @@ export default function NVRDetailPage() {
                                 disk.hdd_type && t('NVRDetailPage.disks.typePrefix', { value: disk.hdd_type }),
                                 disk.property && t('NVRDetailPage.disks.propertyPrefix', { value: disk.property }),
                                 disk.serial_number && t('NVRDetailPage.disks.snPrefix', { value: disk.serial_number }),
-                              ].filter(Boolean).join(' · ') || t('NVRDetailPage.disks.hddN', { n: (disk.id ?? i) + 1 })}
+                              ].filter(Boolean).join(' · ') || (disk.id ? t('NVRDetailPage.disks.hddN', { n: disk.id }) : null)}
                             </CardDescription>
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
                           {/* HDD status badge */}
-                          <Badge variant="outline" className={cn('text-[10px]',
-                            diskOk(disk.status)
-                              ? 'bg-success/10 text-success border-success/20'
-                              : 'bg-warning/10 text-warning border-warning/20'
-                          )}>{disk.status ?? t('NVRDetailPage.disks.statusUnknown')}</Badge>
+                          <Badge variant="outline" className={cn('text-[10px]', DISK_BADGE[diskState(disk.status)])}>
+                            {!disk.status || disk.status.toLowerCase() === 'unknown' ? t('NVRDetailPage.disks.statusUnknown') : disk.status}
+                          </Badge>
                           {/* SMART badge */}
                           {hasSmart && (
                             <Badge variant={smartBadge.variant} className={cn('text-[10px] gap-1', smartBadge.className)}>
@@ -1879,9 +1979,7 @@ export default function NVRDetailPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('NVRDetailPage.confirmDelete.title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('NVRDetailPage.confirmDelete.description', { name: nvr.name })}
-            </AlertDialogDescription>
+            <AlertDialogDescription><NvrDeleteText nvrs={confirmDelete ? [{ id: id!, name: nvr.name }] : []} /></AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('NVRDetailPage.confirmDelete.cancel')}</AlertDialogCancel>
@@ -1955,21 +2053,26 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
       setSelectedChannel(ch.id);
       setSelectedChannelNum(ch.channel_id ?? 1);
       setHasSearched(false);
-      setPlayerStartIso(null);
-      setPlayerUnavailable(null);
+      anchorPlayer();
     }
     onPreselectConsumed?.();
   }, [preselectChannelId, channels, onPreselectConsumed]);
 
+  // The server's own rule: a search changes nothing, but takes the permission to manage recorders (modules/cameras/api.py).
+  const maySearch = useMayWrite('cameras.nvr', undefined, 'read');
   const searchMut = useMutation({
     mutationFn: () => nvrApi.searchRecordings(nvrId, {
       channel: selectedChannelNum,
       start_time: new Date(startDate).toISOString(),
       end_time: new Date(endDate).toISOString(),
-      max_results: 200,
+      max_results: SEARCH_LIMIT,
     }),
     onSuccess: () => setHasSearched(true),
-    onError: (err) => { toast({ title: t('NVRDetailPage.toasts.searchFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }); },
+    onError: (err) => {
+      // 501: the recorder has no such search. That is its answer, said under the form, not a failure to try again.
+      if (isNotSupportedError(err)) return;
+      toast({ title: t('NVRDetailPage.toasts.searchFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any });
+    },
   });
 
   // A cleared field or an end at or before the start is not sent (an empty field threw on toISOString()).
@@ -1986,8 +2089,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
     const ch = channels.find(c => c.id === cameraId);
     setSelectedChannelNum(ch?.channel_id ?? 1);
     setHasSearched(false);
-    setPlayerStartIso(null);
-    setPlayerUnavailable(null);
+    anchorPlayer();
   };
 
   // ── Scrubber-driven player engine (single camera) ───────────────────────
@@ -1996,6 +2098,12 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
   // on the per-second advance).
   const [playhead, setPlayhead] = useState<Date>(() => new Date(Date.now() - 60 * 60 * 1000));
   const [isPlaying, setIsPlaying] = useState(false);
+  // Another channel goes on from where this one was. Without a fixed start the player takes it from the moving playhead
+  // and opens a new recorder session at every step.
+  function anchorPlayer() {
+    setPlayerStartIso(isPlayingRef.current ? playheadRef.current.toISOString() : null);
+    setPlayerUnavailable(null);
+  }
   const [showAdvanced, setShowAdvanced] = useState(false);
   const playheadRef = useRef(playhead);
   playheadRef.current = playhead;
@@ -2068,7 +2176,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
 
       {/* ── Player: channel · video · scrubber · transport ── */}
       <Card>
-        <CardContent noOffset className="p-0">
+        <CardContent className="p-0 sm:p-0">
           {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
             <Select value={selectedChannel} onValueChange={handleChannelChange}>
@@ -2184,7 +2292,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
               <Label className="text-xs">{t('NVRDetailPage.playback.end')}</Label>
               <Input aria-label={t('NVRDetailPage.playback.end')} type="datetime-local" value={endDate} onChange={e => setEndDate(e.target.value)} aria-invalid={rangeOrderBad || undefined} />
             </div>
-            <Button onClick={() => searchMut.mutate()} disabled={searchMut.isPending || !selectedChannel || rangeBad}>
+            <Button onClick={() => searchMut.mutate()} disabled={!maySearch || searchMut.isPending || !selectedChannel || rangeBad}>
               {searchMut.isPending ? (
                 <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> {t('NVRDetailPage.playback.searching')}</>
               ) : (
@@ -2207,7 +2315,7 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
                 <Play className="h-4 w-4 mr-2" /> {t('NVRDetailPage.playback.playFromStart')}
               </Button>
               {playerStartIso && (
-                <Button variant="ghost" size="sm" onClick={() => { setPlayerStartIso(null); setPlayerUnavailable(null); }}>
+                <Button variant="ghost" size="sm" onClick={() => { setIsPlaying(false); setPlayerStartIso(null); setPlayerUnavailable(null); }}>
                   <X className="h-4 w-4 mr-2" /> {t('NVRDetailPage.playback.closePlayer')}
                 </Button>
               )}
@@ -2243,8 +2351,15 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
         </Card>
       )}
 
-      {/* Results */}
-      {hasSearched && (
+      {searchMut.isError && isNotSupportedError(searchMut.error) && (
+        <p role="status" className="flex items-start gap-2 rounded-md border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          <Info className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
+          {t('NVRDetailPage.playback.searchNotOffered')}
+        </p>
+      )}
+
+      {/* Results: only of a search that was answered. A failed or running one after it read "No recordings found". */}
+      {hasSearched && searchMut.isSuccess && (
         <Card>
           <CardHeader className="pb-2 flex-row items-center justify-between space-y-0">
             <CardTitle className="text-base flex items-center gap-2">
@@ -2256,8 +2371,11 @@ function PlaybackPanel({ nvrId, nvrName, nvrVendor, channels, isOnline, preselec
               </Button>
             )}
           </CardHeader>
+          {recordings.length >= SEARCH_LIMIT && (
+            <p className="px-6 pb-3 text-xs text-muted-foreground">{t('NVRDetailPage.playback.searchFull', { count: SEARCH_LIMIT })}</p>
+          )}
           {recordings.length === 0 ? (
-            <CardContent className="p-6 text-center">
+            <CardContent noOffset className="p-6 text-center">
               <FileVideo className="h-8 w-8 text-muted-foreground/30 mx-auto mb-2" />
               <p className="text-sm text-muted-foreground">{t('NVRDetailPage.playback.noRecordings')}</p>
             </CardContent>
@@ -2384,7 +2502,12 @@ function ChannelStatusPanel({ nvrId }: { nvrId: string }) {
             <CardContent noOffset className="p-3">
               <div className="flex items-center justify-between mb-1">
                 <span className="text-xs font-mono font-medium">{t('NVRDetailPage.channels.chShort', { n: ch.id })}</span>
-                <div className={cn("h-2 w-2 rounded-full", ch.online ? "bg-success" : "bg-destructive")} />
+                <span
+                  role="img"
+                  aria-label={t(ch.online ? 'common:statusValues.online' : 'common:statusValues.offline')}
+                  title={t(ch.online ? 'common:statusValues.online' : 'common:statusValues.offline')}
+                  className={cn('h-2 w-2 rounded-full', ch.online ? 'bg-success' : 'bg-destructive')}
+                />
               </div>
               <p className="text-[11px] text-muted-foreground truncate" title={ch.name || t('NVRDetailPage.channelStatus.channelN', { n: ch.id })}>{ch.name || t('NVRDetailPage.channelStatus.channelN', { n: ch.id })}</p>
               {ch.ip_address && <p className="text-[10px] text-muted-foreground font-mono">{ch.ip_address}</p>}
@@ -2400,11 +2523,15 @@ function ChannelStatusPanel({ nvrId }: { nvrId: string }) {
 // Holidays Panel
 // ═══════════════════════════════════════════════════════════════════════════════
 
-// Valid Hikvision holiday modes.
+// Valid Hikvision holiday modes; a holiday by week or month has no dates of its own.
 const HOLIDAY_MODES = ['date', 'week', 'month'] as const;
 
+// The backend writes the name, the dates and on or off of the holidays the recorder already lists, and nothing
+// else: it cannot add or delete one or change its mode. So this list offers only that.
 function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: boolean; active: boolean }) {
   const { t } = useTranslation('cameras');
+  // The server's own rule for a change here (modules/cameras/api.py).
+  const mayManage = useMayWrite('cameras.manage');
   const { toast } = useToast();
   const qc = useQueryClient();
 
@@ -2447,32 +2574,6 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
     setDirty(true);
   };
 
-  const deleteHoliday = (id: number) => {
-    setDraft(prev => prev.filter(h => h.id !== id));
-    setDirty(true);
-  };
-
-  const addHoliday = () => {
-    setDraft(prev => {
-      // Pick the next free id (Hikvision indexes holidays 1..N).
-      const nextId = prev.reduce((m, h) => Math.max(m, h.id ?? 0), 0) + 1;
-      return [
-        ...prev,
-        {
-          id: nextId,
-          enabled: true,
-          name: t('NVRDetailPage.holidays.newHolidayName'),
-          mode: 'date',
-          start_month: 1,
-          start_day: 1,
-          end_month: 1,
-          end_day: 1,
-        },
-      ];
-    });
-    setDirty(true);
-  };
-
   if (!isOnline) {
     return (
       <Card>
@@ -2507,41 +2608,33 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
   return (
     <Card>
       <CardHeader className="pb-2">
-        <div className="flex items-center justify-between gap-2">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 max-w-prose">
             <CardTitle className="text-base flex items-center gap-2">
-              <CalendarDays className="h-4 w-4" /> {t('NVRDetailPage.holidays.title', { n: draft.length })}
+              <CalendarDays className="h-4 w-4 shrink-0" /> {t('NVRDetailPage.holidays.title', { n: draft.length })}
             </CardTitle>
             <CardDescription>{t('NVRDetailPage.holidays.descriptionEditable')}</CardDescription>
           </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={addHoliday} disabled={saveMut.isPending}>
-              <Plus className="h-4 w-4 mr-2" /> {t('NVRDetailPage.holidays.add')}
-            </Button>
+          {draft.length > 0 && (
             <Button
               size="sm"
-              disabled={saveMut.isPending || !dirty}
+              disabled={!mayManage || saveMut.isPending || !dirty}
               onClick={() => saveMut.mutate(draft)}
             >
               {saveMut.isPending
                 ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> {t('NVRDetailPage.holidays.saving')}</>
                 : <><Save className="h-4 w-4 mr-2" /> {t('NVRDetailPage.holidays.save')}</>}
             </Button>
-          </div>
+          )}
         </div>
       </CardHeader>
-      {draft.length === 0 ? (
+      {!data?.holidays?.length ? (
         <CardContent>
           <EmptyState
             variant="compact"
             icon={CalendarDays}
             title={t('NVRDetailPage.holidays.emptyTitle')}
             description={t('NVRDetailPage.holidays.emptyEditable')}
-            action={{
-              label: t('NVRDetailPage.holidays.add'),
-              icon: Plus,
-              onClick: addHoliday,
-            }}
           />
         </CardContent>
       ) : (
@@ -2554,12 +2647,11 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
               <TableHead>{t('NVRDetailPage.holidays.colStart')}</TableHead>
               <TableHead>{t('NVRDetailPage.holidays.colEnd')}</TableHead>
               <TableHead className="w-24">{t('NVRDetailPage.holidays.colEnabled')}</TableHead>
-              <TableHead className="w-12 text-right">{t('NVRDetailPage.holidays.colActions')}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {draft.map((h, i) => (
-              <TableRow key={h.id ?? i}>
+              <TableRow key={h.id ?? i} data-holiday={h.id}>
                 <TableCell className="font-mono text-xs">{h.id ?? '-'}</TableCell>
                 <TableCell>
                   <Input
@@ -2572,19 +2664,12 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
                   />
                 </TableCell>
                 <TableCell>
-                  <Select value={h.mode || 'date'} onValueChange={v => patchHoliday(h.id, { mode: v })}>
-                    <SelectTrigger aria-label={t('NVRDetailPage.holidays.colMode')} className="h-8">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {HOLIDAY_MODES.map(m => (
-                        <SelectItem key={m} value={m}>{t(`NVRDetailPage.holidays.mode.${m}`)}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <span className="text-sm">
+                    {(HOLIDAY_MODES as readonly string[]).includes(h.mode || 'date') ? t(`NVRDetailPage.holidays.mode.${h.mode || 'date'}`) : h.mode}
+                  </span>
                 </TableCell>
                 <TableCell>
-                  <div className="flex items-center gap-1.5">
+                  {(h.mode || 'date') !== 'date' ? '-' : <div className="flex items-center gap-1.5">
                     <IntegerInput min={1} max={12}
                       value={h.start_month ?? 1}
                       onValueChange={(n) => patchHoliday(h.id, { start_month: n })}
@@ -2598,10 +2683,10 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
                       className="h-8 w-16"
                       aria-label={t('NVRDetailPage.holidays.startDayAria', { n: h.id })}
                     />
-                  </div>
+                  </div>}
                 </TableCell>
                 <TableCell>
-                  <div className="flex items-center gap-1.5">
+                  {(h.mode || 'date') !== 'date' ? '-' : <div className="flex items-center gap-1.5">
                     <IntegerInput min={1} max={12}
                       value={h.end_month ?? 1}
                       onValueChange={(n) => patchHoliday(h.id, { end_month: n })}
@@ -2615,11 +2700,12 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
                       className="h-8 w-16"
                       aria-label={t('NVRDetailPage.holidays.endDayAria', { n: h.id })}
                     />
-                  </div>
+                  </div>}
                 </TableCell>
                 <TableCell>
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <Checkbox
+                      disabled={!mayManage}
                       checked={!!h.enabled}
                       onCheckedChange={() => toggleEnabled(h.id)}
                       aria-label={t('NVRDetailPage.holidays.toggleAria', { name: h.name || String(h.id) })}
@@ -2629,24 +2715,13 @@ function HolidaysPanel({ nvrId, isOnline, active }: { nvrId: string; isOnline: b
                     </span>
                   </label>
                 </TableCell>
-                <TableCell className="text-right">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8 text-destructive hover:text-destructive"
-                    onClick={() => deleteHoliday(h.id)}
-                    aria-label={t('NVRDetailPage.holidays.deleteAria', { name: h.name || String(h.id) })} title={t('NVRDetailPage.holidays.deleteAria', { name: h.name || String(h.id) })}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       )}
       {dirty && (
-        <CardContent className="pt-3">
+        <CardContent className="pt-3 sm:pt-3">
           <p className="text-[11px] text-warning">{t('NVRDetailPage.holidays.unsavedNote')}</p>
         </CardContent>
       )}
@@ -2667,14 +2742,22 @@ function SettingsDialog({ open, onOpenChange, nvr, nvrId }: {
   const [name, setName] = useState(nvr.name);
   const [port, setPort] = useState(String(nvr.port));
   const [description, setDescription] = useState(nvr.description ?? '');
+  // The server does not send a stored password to a new port: a change of it needs the password in the same request.
+  const [password, setPassword] = useState('');
+  const portChanged = Number(port) !== nvr.port;
 
-  useEffect(() => {
+  // Filled in when the dialog opens, not on every read: the NVR is read again every 30 seconds, and each new answer
+  // put the saved values back over what was being typed.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
     if (open) {
       setName(nvr.name);
       setPort(String(nvr.port));
       setDescription(nvr.description ?? '');
+      setPassword('');
     }
-  }, [open, nvr]);
+  }
 
   const saveMut = useMutation({
     mutationFn: () => {
@@ -2683,7 +2766,7 @@ function SettingsDialog({ open, onOpenChange, nvr, nvrId }: {
         return Promise.reject(new Error('Port must be 1-65535'));
       }
       // An emptied description is sent empty, which the server stores as cleared; leaving it out kept the old one.
-      return nvrApi.update(nvrId, { name, port: portNum, description: description.trim() });
+      return nvrApi.update(nvrId, { name, port: portNum, description: description.trim(), ...(portChanged ? { password } : {}) });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['nvr-detail', nvrId] });
@@ -2725,6 +2808,14 @@ function SettingsDialog({ open, onOpenChange, nvr, nvrId }: {
               <Input aria-label={t('NVRDetailPage.settings.ipAddress')} value={nvr.ip_address} disabled className="text-muted-foreground" />
             </div>
           </div>
+          {portChanged && (
+            <div className="space-y-2">
+              <Label htmlFor="nvr-port-password">{t('NVRDetailPage.settings.password')}</Label>
+              <Input id="nvr-port-password" type="password" autoComplete="new-password" maxLength={200} value={password}
+                onChange={e => setPassword(e.target.value)} aria-describedby="nvr-port-password-hint" />
+              <p id="nvr-port-password-hint" className="text-xs text-muted-foreground">{t('NVRDetailPage.settings.passwordHint')}</p>
+            </div>
+          )}
           <div className="space-y-2">
             <Label>{t('NVRDetailPage.settings.serialNumber')}</Label>
             <Input aria-label={t('NVRDetailPage.settings.serialNumber')} value={nvr.serial_number ?? '-'} disabled className="text-muted-foreground font-mono text-xs" />
@@ -2732,7 +2823,7 @@ function SettingsDialog({ open, onOpenChange, nvr, nvrId }: {
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('NVRDetailPage.settings.cancel')}</Button>
-          <Button type="submit" disabled={!name.trim() || saveMut.isPending}>
+          <Button type="submit" disabled={!name.trim() || (portChanged && !password) || saveMut.isPending}>
             {saveMut.isPending ? t('NVRDetailPage.settings.saving') : t('NVRDetailPage.settings.save')}
           </Button>
         </DialogFooter>

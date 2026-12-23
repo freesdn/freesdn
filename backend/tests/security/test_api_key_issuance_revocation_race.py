@@ -172,8 +172,11 @@ async def test_queued_key_creation_revalidates_after_database_lock(monkeypatch, 
                     else:
                         await holder.commit()
                     response = await asyncio.wait_for(request, timeout=10)
-                    permitted = change in {"unchanged", "restore_rollback"}
-                    assert response.status_code == (201 if permitted else 401), {"status": response.status_code, "change": change}
+                    alive = change in {"unchanged", "restore_rollback"}
+                    # A key makes no other key, whatever happened while it waited (E504).
+                    permitted = alive and credential == "jwt"
+                    expected = 201 if permitted else 403 if alive else 401
+                    assert response.status_code == expected, change
                     async with AsyncSession(engine) as check:
                         children = list((await check.scalars(select(APIKey).where(APIKey.user_id == user_id, APIKey.id != parent_id))).all())
                         assert len(children) == int(permitted)

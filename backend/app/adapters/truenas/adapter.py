@@ -49,6 +49,7 @@ from app.adapters.truenas.models import (
     parse_snapshot,
 )
 from app.adapters.truenas.ws_client import TrueNASWSClient
+from app.core.url_secrets import exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -105,9 +106,9 @@ def _refuse_if_read_only(action: str) -> None:
 class TrueNASAdapter(BaseAdapter):
     """Read-only adapter for TrueNAS storage appliances.
 
-    Auth precedence — pass ``api_key`` via kwargs to use Bearer auth
-    (preferred). Falls back to HTTP Basic with ``username`` /
-    ``password`` from the BaseAdapter slots.
+    Auth: hand on the stored secret as ``password``, be it an API key
+    (preferred) or a login password; the client of either transport tells
+    them apart. ``api_key`` is for a caller that knows it has a key.
 
     Example::
 
@@ -156,7 +157,9 @@ class TrueNASAdapter(BaseAdapter):
                 models=["TrueNAS*", "FreeNAS*", "*"],
             ),
         },
-        auth_methods=["api_key", "username_password"],
+        # What the setup page asks for (E281). A login password in its place is tried as
+        # one, but the file uploads of 25.04 and later take only a key.
+        auth_methods=["api_key"],
         # TrueNAS tolerates more polling than network controllers —
         # but its REST handler is single-threaded so we keep concurrency
         # low (≤2) to avoid head-of-line blocking on big pool listings.
@@ -266,17 +269,18 @@ class TrueNASAdapter(BaseAdapter):
             )
         except AdapterAuthenticationError as exc:
             return AdapterResult.fail(
-                f"TrueNAS auth failed: {exc}",
+                # No colon after "auth": a reply hides a text that seems to name one.
+                f"TrueNAS did not accept the login. {exception_text(exc)}",
                 error_code="AUTH",
             )
         except AdapterConnectionError as exc:
             return AdapterResult.fail(
-                f"TrueNAS unreachable: {exc}",
+                f"TrueNAS unreachable: {exception_text(exc)}",
                 error_code="UNREACHABLE",
             )
         except Exception as exc:  # noqa: BLE001 — surface to caller
             return AdapterResult.fail(
-                f"TrueNAS test failed: {exc}",
+                f"TrueNAS test failed: {exception_text(exc)}",
                 error_code="UNKNOWN",
             )
         finally:
@@ -326,24 +330,20 @@ class TrueNASAdapter(BaseAdapter):
             # Credential revoked/expired — distinct from pool-health "error"
             # so the dashboard prompts a re-auth instead of treating it as a
             # transient appliance fault. Mirrors test_connection()'s AUTH path.
-            return {"status": "auth_failed", "error": str(exc)}
+            return {"status": "auth_failed", "error": exception_text(exc)}
         except AdapterConnectionError as exc:
             # Appliance unreachable — a connectivity signal, not a health fault.
-            return {"status": "unreachable", "error": str(exc)}
+            return {"status": "unreachable", "error": exception_text(exc)}
         except Exception as exc:  # noqa: BLE001 — any other failure is a generic error
-            return {"status": "error", "error": str(exc)}
+            return {"status": "error", "error": exception_text(exc)}
 
-        # Pool health rollup — DEGRADED on any pool drops the appliance
-        # to "warning"; OFFLINE/FAULTED to "error". Mirrors the way the
-        # Proxmox adapter rolls up node health from nodes.
-        worst = "ok"
-        for raw in pools:
-            status = (raw.get("status") or "").upper()
-            if status in ("FAULTED", "OFFLINE", "REMOVED"):
-                worst = "error"
-                break
-            if status in ("DEGRADED", "UNAVAIL"):
-                worst = "warning"
+        # Pool health rollup, in the Storage page's and the monitor's words
+        # (health.py). Mirrors the way the Proxmox adapter rolls up node
+        # health from nodes.
+        from app.modules.storage.health import pool_state
+
+        states = {pool_state(p.get("status"), p.get("healthy")) for p in pools}
+        worst = next((word for word in ("error", "warning") if word in states), "ok")
 
         return {
             "status": worst,
@@ -385,26 +385,29 @@ class TrueNASAdapter(BaseAdapter):
         return [parse_disk(d) for d in await self._api.list_disks()]
 
     # ------------------------------------------------------------------
-    # Richer health surface (WS API 25.x). Each wrapper degrades to an
-    # empty result if the active transport doesn't expose it (e.g. the
-    # REST fallback for legacy boxes) or the call fails transiently — a
-    # missing alert feed must never fail the whole storage view.
+    # Richer health surface (WS API 25.x). Each wrapper answers None if
+    # the active transport doesn't expose it (e.g. the REST fallback for
+    # legacy boxes) or the call fails transiently: a missing alert feed
+    # must never fail the whole storage view, nor read as "no alerts",
+    # "stopped" or "no tasks" (E265).
     # ------------------------------------------------------------------
 
-    async def get_alerts(self) -> list[dict[str, Any]]:
-        """Active (non-dismissed) appliance alerts, normalized.
+    async def get_alerts(self) -> list[dict[str, Any]] | None:
+        """Active (non-dismissed) appliance alerts, normalized, or None when this
+        connection has no alert feed or the read failed. The storage monitor took a
+        failed read as "no alerts" and announced every alert as new at the next good one.
 
         ``datetime`` arrives as a ``{"$date": ms}`` wrapper; we flatten it
         to epoch ms so the FE can format it.
         """
         fn = getattr(self._api, "list_alerts", None)
         if fn is None:
-            return []
+            return None
         try:
             raw = await fn()
         except Exception as exc:  # noqa: BLE001 — never fail the view on alerts
             logger.debug("TrueNAS get_alerts failed: %s", exc)
-            return []
+            return None
 
         out: list[dict[str, Any]] = []
         for a in raw:
@@ -449,28 +452,28 @@ class TrueNASAdapter(BaseAdapter):
                 }
         return out
 
-    async def get_disk_temperatures(self) -> dict[str, float]:
-        """Per-disk temperatures in °C, keyed by device name."""
+    async def get_disk_temperatures(self) -> dict[str, float] | None:
+        """Per-disk temperatures in °C, keyed by device name; None when not read."""
         fn = getattr(self._api, "disk_temperatures", None)
         if fn is None:
-            return {}
+            return None
         try:
             data = await fn()
         except Exception as exc:  # noqa: BLE001
             logger.debug("TrueNAS get_disk_temperatures failed: %s", exc)
-            return {}
+            return None
         return {str(k): float(v) for k, v in (data or {}).items() if isinstance(v, (int, float))}
 
-    async def get_services(self) -> list[dict[str, Any]]:
-        """Service state (SMB/NFS/iSCSI/SSH/…), normalized."""
+    async def get_services(self) -> list[dict[str, Any]] | None:
+        """Service state (SMB/NFS/iSCSI/SSH/…), normalized; None when not read."""
         fn = getattr(self._api, "list_services", None)
         if fn is None:
-            return []
+            return None
         try:
             raw = await fn()
         except Exception as exc:  # noqa: BLE001
             logger.debug("TrueNAS get_services failed: %s", exc)
-            return []
+            return None
         return [
             {
                 "service": str(s.get("service") or ""),
@@ -481,16 +484,23 @@ class TrueNASAdapter(BaseAdapter):
             if isinstance(s, dict)
         ]
 
-    async def get_data_protection(self) -> dict[str, int]:
-        """Configured data-protection task counts (coverage signal)."""
+    async def get_data_protection(self) -> dict[str, int | None]:
+        """Configured data-protection task counts (coverage signal); None for each
+        count that was not read."""
+        unread: dict[str, int | None] = dict.fromkeys(
+            ("snapshot_tasks", "replication", "cloudsync")
+        )
         fn = getattr(self._api, "data_protection_counts", None)
         if fn is None:
-            return {"snapshot_tasks": 0, "replication": 0, "cloudsync": 0}
+            return unread
         try:
-            return await fn()
+            counts = await fn()
         except Exception as exc:  # noqa: BLE001
             logger.debug("TrueNAS get_data_protection failed: %s", exc)
-            return {"snapshot_tasks": 0, "replication": 0, "cloudsync": 0}
+            return unread
+        if not isinstance(counts, dict):
+            return unread
+        return {part: n if isinstance(n := counts.get(part), int) else None for part in unread}
 
     # ------------------------------------------------------------------
     # Write surface (v2) — reached ONLY through the staged-change apply

@@ -214,7 +214,7 @@ async def test_an_ssid_update_whose_answer_was_lost_answers_502_through_the_api(
     """The route, its push and the API's middleware: staging raises the lost answer,
     the push reads it, the route answers it, and the API says so."""
     wifi = _stored_wifi()
-    controller = SimpleNamespace(id=wifi.controller_id)
+    controller = SimpleNamespace(id=wifi.controller_id, controller_type="unifi")
     session = MagicMock()
     session.execute = AsyncMock(
         return_value=MagicMock(

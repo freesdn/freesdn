@@ -10,6 +10,8 @@ Endpoints for SSO provider management and OIDC/SAML/LDAP auth flows.
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -21,12 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import CurrentUser, require_roles
 from app.core.dependencies import ROLE_HIERARCHY, is_unscoped_superuser
+from app.core.organization_access import WRONG_LOGIN
 from app.core.url_secrets import reply_text
 from app.core.user_lifecycle import lock_user_lifecycle
 from app.db import get_session
 from app.models.api_keys import APIKey, verify_api_key
 from app.models.core import Organization, User, UserRole
-from app.models.sso import SSOProtocol, SSOProvider
+from app.models.sso import SSOProtocol, SSOProvider, SSOSession
 from app.schemas.sso import (
     LDAPAuthRequest,
     SSOAuthorizeRequest,
@@ -41,12 +44,17 @@ from app.schemas.sso import (
 )
 from app.services.sso import (
     PRESENTATION_COLUMNS,
+    SSOAccountRefusedError,
     SSOAuthError,
     SSOCallbackError,
+    SSOClientRefusedError,
     SSOConfigError,
+    SSODirectoryRefusedError,
     SSONotSupportedError,
     SSOProviderInUseError,
     SSOService,
+    SSOSlugTakenError,
+    SSOUnavailableError,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,6 +68,125 @@ def _org_id(user: User | CurrentUser) -> Any:
     if not oid:
         raise HTTPException(400, detail="Organization context required")
     return oid
+
+
+async def _record_sign_in(request: Request, result: SSOCallbackResponse, *, method: str) -> None:
+    """Record an SSO sign-in as a password one is, in the audit log and as a security event.
+
+    Nothing did, so an administrator who signs in by SSO had never signed in as far as the
+    rule for automatic address blocks could tell. With local MFA the second step records it.
+    """
+    from app.api.v1.endpoints.auth import _audit_auth_event
+
+    if result.user is not None:
+        await _audit_auth_event(
+            action="login",
+            request=request,
+            user=result.user,  # type: ignore[arg-type]  # id, email and organization
+            method=method,
+        )
+
+
+@asynccontextmanager
+async def _refusals_recorded(
+    request: Request,
+    *,
+    method: str,
+    provider: str | None = None,
+    state: str | None = None,
+    name: str | None = None,
+) -> AsyncGenerator[None]:
+    """Record an SSO or LDAP sign-in that is refused in here as a wrong password is.
+
+    Nothing did, so guesses at a directory password were on no page and never blocked an
+    address. The name is what was typed; a refused answer of an identity provider names
+    nobody who can be trusted, so the provider stands there. Never the password, and never
+    the provider's answer. A directory or provider that is down has refused nobody: its
+    outage must not add up to a blocked address. Nor has one that refuses FreeSDN's own
+    client: that goes to the audit log, where an administrator finds what is wrong.
+    """
+    try:
+        yield
+    except SSOUnavailableError as exc:
+        if isinstance(exc, SSOClientRefusedError):
+            await _record_client_refused(request, exc, method=method)
+        raise
+    except (SSOAuthError, SSOCallbackError) as exc:
+        reason = f"{method}_refused"
+        if isinstance(exc, SSOAccountRefusedError):
+            # An identity provider vouched for the person: no guess, so it counts for nobody
+            # (ACCOUNT_REFUSED). A directory password was typed here, and that counts whatever
+            # the cause: a block that comes for wrong ones only tells which one was right.
+            reason = reply_text(f"{method}_{exc.why}" if method == "ldap" else exc.why)
+        elif isinstance(exc, SSODirectoryRefusedError):
+            reason = reply_text(f"{method}_{exc.answer}")
+        await _record_refusal(
+            request, method, provider=provider, state=state, name=name, reason=reason
+        )
+        raise
+
+
+async def _record_client_refused(
+    request: Request, refusal: SSOClientRefusedError, *, method: str
+) -> None:
+    """An audit log row of the provider's organization, best effort."""
+    from app.api.v1.endpoints.auth import _client_ip
+    from app.db.session import audit_session_factory
+    from app.services.audit import AuditService
+
+    try:
+        async with audit_session_factory() as s:
+            await AuditService(s).log(
+                action="sso.client_refused",
+                resource_type="sso_provider",
+                resource_id=refusal.provider_id,
+                resource_name=refusal.provider_name,
+                organization_id=refusal.organization_id,
+                actor_type="system",
+                actor_name="sso",
+                ip_address=_client_ip(request),
+                request_path=request.url.path,
+                status="failure",
+                error_message=f"{refusal}. The identity provider refuses FreeSDN's own client. "
+                "Check the client ID and the client secret.",
+                tags=["auth", method],
+            )
+            await s.commit()
+    except Exception as exc:
+        logger.warning("Refused SSO client not recorded (%s)", type(exc).__name__)
+
+
+async def _record_refusal(
+    request: Request,
+    method: str,
+    *,
+    provider: str | None,
+    state: str | None,
+    name: str | None,
+    reason: str,
+) -> None:
+    from app.api.v1.endpoints.auth import _audit_failed_login
+
+    if state is not None:
+        try:
+            from app.db.session import audit_session_factory
+
+            async with audit_session_factory() as s:
+                provider = await s.scalar(
+                    select(SSOProvider.slug)
+                    .join(SSOSession, SSOSession.provider_id == SSOProvider.id)
+                    .where(SSOSession.state == state)
+                    # A sign-in is also refused because its provider was just deleted.
+                    .execution_options(include_deleted=True)
+                )
+        except Exception:
+            logger.debug("provider of a refused sign-in not found", exc_info=True)
+    await _audit_failed_login(
+        identifier=name or f"{method}:{provider or 'unknown'}",
+        request=request,
+        reason=reason,
+        context={"method": method, "provider": provider},
+    )
 
 
 def _require_saml_certificate(protocol: Any, saml_certificate: str | None) -> None:
@@ -399,7 +526,7 @@ async def oidc_authorize(
         await db.commit()
         return result
     except SSOConfigError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(e))
 
 
 @router.post(
@@ -409,21 +536,27 @@ async def oidc_authorize(
 )
 async def oidc_callback(
     body: SSOCallbackRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_session),
 ) -> SSOCallbackResponse:
     """Exchange the OIDC authorization code for FreeSDN tokens."""
+    from app.api.v1.endpoints.auth import refuse_blocked_address
+
+    await refuse_blocked_address(db, request)
     if not body.code:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing authorization code")
 
     svc = SSOService(db)
     try:
-        result = await svc.oidc_callback(state=body.state, code=body.code)
+        async with _refusals_recorded(request, method="oidc", state=body.state):
+            result = await svc.oidc_callback(state=body.state, code=body.code)
         await db.commit()
         # if local MFA is required, do NOT set auth cookies —
         # the client must complete the TOTP challenge via /auth/login/mfa.
         if result.require_mfa:
             return result
+        await _record_sign_in(request, result, method="oidc")
         # Set httpOnly cookies for browser clients
         from app.core.cookies import set_auth_cookies
 
@@ -440,9 +573,9 @@ async def oidc_callback(
             result.authenticated = True
         return result
     except SSOCallbackError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(e))
     except SSOAuthError as e:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, reply_text(str(e)))
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, reply_text(e))
     except SSOConfigError as e:
         logger.error("SSO configuration error: %s", e, exc_info=True)
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "SSO configuration error")
@@ -475,7 +608,7 @@ async def saml_login(
         await db.commit()
         return result
     except SSOConfigError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(e))
 
 
 @router.post(
@@ -485,21 +618,27 @@ async def saml_login(
 )
 async def saml_callback(
     body: SSOCallbackRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_session),
 ) -> SSOCallbackResponse:
     """Process a SAML Response and issue FreeSDN tokens."""
+    from app.api.v1.endpoints.auth import refuse_blocked_address
+
+    await refuse_blocked_address(db, request)
     if not body.saml_response:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing SAML response")
 
     svc = SSOService(db)
     try:
-        result = await svc.saml_callback(state=body.state, saml_response_b64=body.saml_response)
+        async with _refusals_recorded(request, method="saml", state=body.state):
+            result = await svc.saml_callback(state=body.state, saml_response_b64=body.saml_response)
         await db.commit()
         # if local MFA is required, do NOT set auth cookies —
         # the client must complete the TOTP challenge via /auth/login/mfa.
         if result.require_mfa:
             return result
+        await _record_sign_in(request, result, method="saml")
         # Set httpOnly cookies for browser clients
         from app.core.cookies import set_auth_cookies
 
@@ -517,19 +656,16 @@ async def saml_callback(
     except SSONotSupportedError as e:
         # SAML acceptance path is disabled until a reference-
         # validating verifier replaces the XSW-vulnerable validate_sign()+re-parse.
-        raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, reply_text(str(e)))
+        raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, reply_text(e))
     except SSOCallbackError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(e))
     except SSOAuthError as e:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, reply_text(str(e)))
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, reply_text(e))
 
 
 # =============================================================================
 # LDAP Flow
 # =============================================================================
-
-
-_LDAP_BAD_LOGIN = "Invalid LDAP credentials"
 
 
 @router.post(
@@ -553,6 +689,7 @@ async def ldap_authenticate(
         check_auth_rate_limit,
         check_auth_user_rate_limit,
         record_auth_user_failure,
+        refuse_blocked_address,
         reset_auth_user_rate_limit,
     )
 
@@ -561,10 +698,11 @@ async def ldap_authenticate(
         path=request.url.path,
         fail_closed=True,
     )
+    await refuse_blocked_address(db, request)
     # Its own bucket: directory failures never count against a local account's name.
     name_key = f"ldap:{body.username}"
     if await check_auth_user_rate_limit(name_key):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, _LDAP_BAD_LOGIN)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, WRONG_LOGIN)
 
     svc = SSOService(db)
     provider = await svc.get_provider_by_slug(body.provider_slug)
@@ -574,13 +712,17 @@ async def ldap_authenticate(
         raise HTTPException(status.HTTP_403_FORBIDDEN, "SSO provider is not active")
 
     try:
-        result = await svc.ldap_authenticate(provider, body.username, body.password)
+        async with _refusals_recorded(
+            request, method="ldap", provider=body.provider_slug, name=body.username
+        ):
+            result = await svc.ldap_authenticate(provider, body.username, body.password)
         await db.commit()
         await reset_auth_user_rate_limit(name_key)
         # if local MFA is required, do NOT set auth cookies —
         # the client must complete the TOTP challenge via /auth/login/mfa.
         if result.require_mfa:
             return result
+        await _record_sign_in(request, result, method="ldap")
         # Set httpOnly cookies for browser clients
         from app.core.cookies import set_auth_cookies
 
@@ -596,10 +738,12 @@ async def ldap_authenticate(
             result.authenticated = True
         return result
     except SSOAuthError as e:
-        await record_auth_user_failure(name_key)
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, reply_text(str(e)))
+        # Every refusal, also one after the right password: the limit must not tell it.
+        if not isinstance(e, SSOUnavailableError):
+            await record_auth_user_failure(name_key)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, reply_text(e))
     except SSOConfigError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(e)))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(e))
 
 
 # =============================================================================
@@ -665,7 +809,10 @@ async def create_provider(
     _validate_default_role(getattr(body, "default_role", None), current_user)
     _validate_role_mapping(getattr(body, "role_mapping", None), current_user)
     svc = SSOService(db)
-    provider = await svc.create_provider(body, created_by=current_user.id)
+    try:
+        provider = await svc.create_provider(body, created_by=current_user.id)
+    except SSOSlugTakenError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(e)) from None
     await db.commit()
     return SSOProviderResponse.model_validate(provider)
 
@@ -830,7 +977,7 @@ async def delete_provider(
     try:
         deleted = await svc.delete_provider(provider_id)
     except SSOProviderInUseError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc))) from exc
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc)) from exc
     if not deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "SSO provider not found")
     await db.commit()

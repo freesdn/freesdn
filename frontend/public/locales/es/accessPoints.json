@@ -20,8 +20,15 @@
     "toast": {
       "errorTitle": "Error",
       "operationFailed": "Operación fallida",
-      "radioSettingsUpdated": "Configuración de radio actualizada",
-      "radioSettingsUpdatedDesc": "Los cambios pueden tardar un momento en aplicarse a todos los AP."
+      "rebootSent": "Reinicio enviado a {{name}}",
+      "locateSent": "{{name}} está parpadeando su LED",
+      "upgradeSent": "Actualización de firmware enviada a {{name}}",
+      "adoptSent": "Adopción enviada a {{name}}",
+      "forgotten": "Se olvidó {{name}}",
+      "radioSent": "Configuración de radio enviada a {{name}}",
+      "renamed": "Se cambió el nombre a {{name}}",
+      "renamedLocalTitle": "Nombre cambiado solo en FreeSDN",
+      "renamedLocal": "El controlador no aceptó el nombre nuevo. Motivo: {{warning}}"
     },
     "status": {
       "online": "En línea",
@@ -78,7 +85,8 @@
     },
     "detail": {
       "back": "Volver",
-      "refresh": "Actualizar"
+      "refresh": "Actualizar",
+      "readFailed": "No se pudieron leer los detalles del punto de acceso: {{reason}}"
     },
     "actions": {
       "rename": "Renombrar",
@@ -142,8 +150,8 @@
       "overridesTitle": "Anulaciones de SSID",
       "overridesCardDescription": "Anulaciones de configuración de SSID por AP",
       "overridesTabDescription": "Las anulaciones de SSID por AP permiten personalizar los nombres de red y la configuración para este punto de acceso específico",
-      "noneConfigured": "No hay anulaciones de SSID configuradas",
-      "noneForAp": "No hay anulaciones de SSID configuradas para este AP",
+      "noneConfigured": "No se informaron anulaciones de SSID",
+      "noneForAp": "No se informaron anulaciones de SSID para este AP",
       "colSsid": "SSID",
       "colGlobalName": "Nombre global",
       "colSecurity": "Seguridad",
@@ -155,7 +163,7 @@
       "title": "Clientes conectados",
       "description": "Dispositivos conectados actualmente a este punto de acceso",
       "loading": "Cargando clientes…",
-      "emptyTitle": "No hay clientes conectados actualmente",
+      "emptyTitle": "No se informaron clientes",
       "emptyDescription": "Los dispositivos conectados actualmente a este punto de acceso aparecerán aquí.",
       "colName": "Nombre",
       "colMac": "MAC",
@@ -182,8 +190,8 @@
       "currentVersion": "Versión actual",
       "updateAvailableLabel": "Actualización disponible",
       "updateAvailable": "Actualización disponible",
-      "upToDate": "Actualizado",
-      "quickActions": "Acciones rápidas"
+      "quickActions": "Acciones rápidas",
+      "noUpdateReported": "Ninguna actualización informada"
     },
     "rfHealth": {
       "noController": "No hay controlador disponible para los datos de RF.",
@@ -226,22 +234,18 @@
       "colSecurity": "Seguridad",
       "colDetectedBy": "Detectado por",
       "colLastSeen": "Visto por última vez",
-      "hidden": "Oculto"
+      "hidden": "Oculto",
+      "classification": {
+        "rogue": "No autorizado",
+        "neighbor": "Vecino",
+        "known": "Conocido"
+      }
     },
     "radioSettings": {
       "noController": "No hay controlador disponible para la configuración de radio.",
       "loadError": "No se pudo cargar la configuración de radio. El controlador puede no estar accesible o esta función puede no ser compatible.",
       "noneTitle": "Sin configuración de radio",
-      "noneDescription": "La configuración de radio no está disponible para este controlador.",
-      "fastRoamingTitle": "Itinerancia rápida (802.11k/r/v)",
-      "fastRoamingDescription": "Habilita el traspaso fluido de clientes entre puntos de acceso. Recomendado para VoIP, video y dispositivos móviles.",
-      "dot11rTitle": "802.11r (transición rápida de BSS)",
-      "dot11rDescription": "Preautentica a los clientes en los AP vecinos para un traspaso casi instantáneo (<50ms)",
-      "dot11kTitle": "802.11k (administración de recursos de radio)",
-      "dot11kDescription": "Proporciona a los clientes informes de AP vecinos para acelerar las decisiones de itinerancia",
-      "dot11vTitle": "802.11v (administración de transición de BSS)",
-      "dot11vDescription": "Permite que los AP sugieran mejores AP a los clientes para equilibrio de carga e itinerancia",
-      "applyingChanges": "Aplicando cambios…"
+      "noneDescription": "La configuración de radio no está disponible para este controlador."
     },
     "renameDialog": {
       "title": "Renombrar punto de acceso",

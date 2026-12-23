@@ -56,6 +56,7 @@ import { Breadcrumb } from '@/components/ui/breadcrumb';
 import { cn, safeExternalUrl } from '@/lib/utils';
 import { useModuleStore } from '@/stores/moduleStore';
 import { useAuthStore } from '@/stores/authStore';
+import { LockedNote } from './LockedNote';
 import { useModuleToggle, moduleQueryKeys } from '@/hooks/useModules';
 import { modulesApi } from '@/lib/api';
 import { resolveIcon } from '@/utils/lucide-icon-map';
@@ -140,6 +141,8 @@ export default function ModuleDetailPage() {
   const queryClient = useQueryClient();
   const { user } = useAuthStore();
   const orgId = user?.organization_id;
+  // The server lets only an organization or super administrator switch a module.
+  const canChange = !!(user?.is_superuser || user?.is_org_admin);
 
   const { modules: storeModules, enabledModules, orgModules: storeOrgModules, setModules, setOrgModules } = useModuleStore();
   const { toggleModule, isToggling, toggleError, resetError } = useModuleToggle();
@@ -365,7 +368,7 @@ export default function ModuleDetailPage() {
                 className="h-8 gap-1.5"
                 onClick={handleToggleClick}
                 disabled={
-                  (module.is_core && isEnabled) || isToggling || togglingLocal
+                  !canChange || (module.is_core && isEnabled) || isToggling || togglingLocal
                 }
               >
                 {(isToggling || togglingLocal) && (
@@ -377,6 +380,8 @@ export default function ModuleDetailPage() {
           </>
         }
       />
+
+      {!canChange && !comingSoon && <LockedNote>{t('messages.orgAdminOnly')}</LockedNote>}
 
       {/* ── Module metadata badges ─────────────────────────── */}
       <div className="flex items-center gap-2 flex-wrap">

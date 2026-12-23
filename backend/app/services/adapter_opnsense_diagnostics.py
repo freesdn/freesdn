@@ -81,21 +81,18 @@ class GatewayOpnsenseDiagnosticsService(GatewayServiceBase):
         """
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            if category == "system":
-                items = await client.get_system_log(count)
-            elif category == "firewall":
-                items = await client.get_firewall_log(count)
-            else:
-                # Defensive: the endpoint should already reject this.
-                from fastapi import HTTPException
+        if category == "system":
+            items = await client.get_system_log(count)
+        elif category == "firewall":
+            items = await client.get_firewall_log(count)
+        else:
+            # Defensive: the endpoint should already reject this.
+            from fastapi import HTTPException
 
-                raise HTTPException(
-                    400,
-                    detail=(f"unknown log category={category!r}; expected 'system' or 'firewall'"),
-                )
-        finally:
-            await client.close()  # Item 14
+            raise HTTPException(
+                400,
+                detail=(f"unknown log category={category!r}; expected 'system' or 'firewall'"),
+            )
         return {
             "controller_id": controller_id,
             "category": category,
@@ -107,10 +104,7 @@ class GatewayOpnsenseDiagnosticsService(GatewayServiceBase):
     async def get_traffic_stats(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            item = await client.get_traffic_stats()
-        finally:
-            await client.close()  # Item 14
+        item = await client.get_traffic_stats()
         return {
             "controller_id": controller_id,
             "item": item,
@@ -120,10 +114,7 @@ class GatewayOpnsenseDiagnosticsService(GatewayServiceBase):
     async def get_arp_table(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            items = await client.get_arp_table()
-        finally:
-            await client.close()  # Item 14
+        items = await client.get_arp_table()
         return {
             "controller_id": controller_id,
             "items": items,
@@ -133,10 +124,7 @@ class GatewayOpnsenseDiagnosticsService(GatewayServiceBase):
     async def get_ndp_table(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            items = await client.get_ndp_table()
-        finally:
-            await client.close()  # Item 14
+        items = await client.get_ndp_table()
         return {
             "controller_id": controller_id,
             "items": items,
@@ -162,16 +150,13 @@ class GatewayOpnsenseDiagnosticsService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            # validate the host argument before it lands in
-            # the controller-side ping body. ``host`` is validated by
-            # the adapter as well, but defending at the service layer
-            # closes the gap for any caller that goes around the
-            # endpoint (Celery jobs, future internal callers).
-            _validate_diag_host(host)
-            item = await client.ping(host, count, force=True)
-        finally:
-            await client.close()  # Item 14
+        # validate the host argument before it lands in
+        # the controller-side ping body. ``host`` is validated by
+        # the adapter as well, but defending at the service layer
+        # closes the gap for any caller that goes around the
+        # endpoint (Celery jobs, future internal callers).
+        _validate_diag_host(host)
+        item = await client.ping(host, count, force=True)
         return {
             "controller_id": controller_id,
             "host": host,
@@ -185,12 +170,9 @@ class GatewayOpnsenseDiagnosticsService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            # same validation as ping.
-            _validate_diag_host(host)
-            item = await client.traceroute(host, force=True)
-        finally:
-            await client.close()  # Item 14
+        # same validation as ping.
+        _validate_diag_host(host)
+        item = await client.traceroute(host, force=True)
         return {
             "controller_id": controller_id,
             "host": host,
@@ -207,15 +189,12 @@ class GatewayOpnsenseDiagnosticsService(GatewayServiceBase):
         traceroute so a reader can't probe arbitrary hostnames."""
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            # Same defensive validation as ping/traceroute. The endpoint
-            # already runs ``validate_id`` on the hostname (capped at 64
-            # chars) so this is a belt-and-suspenders check for service
-            # callers that bypass the endpoint.
-            _validate_diag_host(hostname)
-            item = await client.dns_lookup(hostname)
-        finally:
-            await client.close()  # Item 14
+        # Same defensive validation as ping/traceroute. The endpoint
+        # already runs ``validate_id`` on the hostname (capped at 64
+        # chars) so this is a belt-and-suspenders check for service
+        # callers that bypass the endpoint.
+        _validate_diag_host(hostname)
+        item = await client.dns_lookup(hostname)
         return {
             "controller_id": controller_id,
             "hostname": hostname,

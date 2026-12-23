@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -23,7 +23,9 @@ from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.url_secrets import reply_text
 from app.models.core import Controller, Site
 from app.models.radius import Dot1xAuthEvent, Dot1xPortConfig, RadiusServerProfile
-from app.services.adapter_factory import build_adapter_for_controller, get_adapter
+from app.modules.network.models import PortProfile, WifiNetwork
+from app.services.adapter_factory import build_adapter_for_controller, choose_site
+from app.services.device_writes import adapter_has
 from app.services.radius_probe import probe_status_server, probe_timeout
 
 # Epoch numbers above this are milliseconds (a second count this large is past 5000 AD).
@@ -41,19 +43,25 @@ def _event_time(value: Any) -> datetime:
     anything else, text longer than 64 characters, or a time out of range is the time
     of the sync. It never raises: an event is kept whatever its time (OM-2).
     """
+    return _known_event_time(value) or datetime.now(UTC)
+
+
+def _known_event_time(value: Any) -> datetime | None:
+    """The time an 802.1X event gives, in UTC, or None when it cannot be read."""
     try:
-        return _read_event_time(value).astimezone(UTC)
+        at = _read_event_time(value)
+        return at.astimezone(UTC) if at else None
     except (ArithmeticError, OSError, ValueError, TypeError):
-        return datetime.now(UTC)
+        return None
 
 
-def _read_event_time(value: Any) -> datetime:
+def _read_event_time(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
     if isinstance(value, str):
         text = value.strip()
         if not text or len(text) > _TIME_TEXT_MAX:
-            return datetime.now(UTC)
+            return None
         if not (text.isascii() and text.isdigit()):
             if text[-1] in "Zz":  # only a final Z is UTC
                 text = text[:-1] + "+00:00"
@@ -63,7 +71,7 @@ def _read_event_time(value: Any) -> datetime:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         seconds = value / 1000 if value >= _EPOCH_MS_FROM else value
         return datetime.fromtimestamp(seconds, UTC)
-    return datetime.now(UTC)
+    return None
 
 
 logger = logging.getLogger(__name__)
@@ -167,13 +175,23 @@ class RadiusProfileService:
             return {"success": False, "error": "Failed to initialize controller adapter"}
 
         # Push via adapter if method exists
-        if not hasattr(adapter, "update_dot1x_config"):
+        if not adapter_has(adapter, "update_dot1x_config"):
             config.push_status = "failed"
             await self.db.flush()
             return {
                 "success": False,
                 "error": "Controller does not support 802.1X config push",
             }
+
+        # The controller's site of the port profile or SSID that the configuration is for.
+        of_profile = select(PortProfile.site_id).where(
+            PortProfile.id == config.port_profile_id, PortProfile.deleted_at.is_(None)
+        )
+        of_wifi = select(WifiNetwork.site_id).where(
+            WifiNetwork.id == config.wifi_network_id, WifiNetwork.deleted_at.is_(None)
+        )
+        its_site = await self.db.scalar(of_profile) or await self.db.scalar(of_wifi)
+        await choose_site(self.db, adapter, controller, its_site)
 
         payload = {
             "auth_mode": config.auth_mode,
@@ -266,19 +284,10 @@ class RadiusProfileService:
         if not controller:
             return {"success": False, "error": "Controller not found", "synced": 0}
 
-        adapter_kwargs: dict[str, Any] = {
-            "port": controller.port,
-            "use_ssl": controller.use_ssl,
-            "verify_ssl": controller.verify_ssl,
-        }
+        # From the row, as the push above: built by hand it had no cloud login, so a
+        # cloud-connected controller's events were never read (E390).
         try:
-            adapter = get_adapter(
-                controller.controller_type,
-                host=controller.host,
-                username=_safe_decrypt(controller.username),
-                password=_safe_decrypt(controller.password),
-                **adapter_kwargs,
-            )
+            adapter = build_adapter_for_controller(controller)
         except Exception:
             logger.exception("Cannot create adapter for controller %s", controller.id)
             return {
@@ -287,7 +296,7 @@ class RadiusProfileService:
                 "synced": 0,
             }
 
-        if not hasattr(adapter, "get_dot1x_auth_events"):
+        if not adapter_has(adapter, "get_dot1x_auth_events"):
             return {
                 "success": False,
                 "error": "Controller does not support auth-event sync",
@@ -333,6 +342,34 @@ class RadiusProfileService:
         )
         valid_profile_ids = {row[0] for row in rp_result.all()}
 
+        # The controller gives its recent events again on every sync, and each was
+        # stored again every five minutes (E390). One without a readable time got a new time
+        # at each sync, so it is known by everything else it says, and kept once.
+        times: set[datetime] = set()
+        undated: set[str] = set()
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            if read_at := _known_event_time(ev.get("timestamp")):
+                times.add(read_at)
+            elif isinstance(mac := ev.get("client_mac"), str):
+                undated.add(mac)
+        known_result = await self.db.execute(
+            select(
+                Dot1xAuthEvent.client_mac,
+                Dot1xAuthEvent.auth_result,
+                Dot1xAuthEvent.timestamp,
+                Dot1xAuthEvent.username,
+                Dot1xAuthEvent.reject_reason,
+            ).where(
+                Dot1xAuthEvent.controller_id == controller.id,
+                or_(Dot1xAuthEvent.timestamp.in_(times), Dot1xAuthEvent.client_mac.in_(undated)),
+            )
+        )
+        known: set[tuple[Any, ...]] = set()
+        for mac, result, at, username, reason in known_result.all():
+            known |= {(mac, result, at), (mac, result, username, reason)}
+
         synced = 0
         for ev in events:
             try:
@@ -346,6 +383,14 @@ class RadiusProfileService:
                     )
                     continue
 
+                key: tuple[Any, ...] = (ev["client_mac"], ev["auth_result"])
+                if read_at := _known_event_time(ev.get("timestamp")):
+                    key = (*key, read_at)
+                else:
+                    key = (*key, ev.get("username"), ev.get("reject_reason"))
+                if key in known:
+                    continue
+                known.add(key)
                 event = Dot1xAuthEvent(
                     organization_id=org_id,
                     controller_id=controller.id,
@@ -356,7 +401,7 @@ class RadiusProfileService:
                     reject_reason=ev.get("reject_reason"),
                     assigned_vlan=ev.get("assigned_vlan"),
                     radius_profile_id=ev_radius_profile_id,
-                    timestamp=_event_time(ev.get("timestamp")),
+                    timestamp=read_at or datetime.now(UTC),
                 )
                 self.db.add(event)
                 synced += 1

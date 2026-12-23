@@ -35,6 +35,7 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -45,7 +46,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.devices import Device
+from app.core.url_secrets import exception_text
+from app.models.devices import Device, device_mac
 from app.models.sync_lock import DeviceSyncLock
 from app.modules.base import DeviceSource
 
@@ -291,6 +293,47 @@ def _conflict_set(
     return set_
 
 
+async def _upsert_device(
+    session: AsyncSession,
+    values: dict[str, Any],
+    *,
+    within: Collection[UUID] | None = None,
+    **dated: Any,
+) -> UUID | None:
+    """Insert or update one device by its ``external_id``; its id, or None when it is
+    already that of a device at a site outside ``within``.
+
+    When another live device holds the row's MAC (``uq_devices_mac_alive``), the device
+    is stored without it: one phone a controller had found too stopped the import of
+    every phone."""
+
+    def _statement(row: dict[str, Any]) -> Any:
+        stmt = pg_insert(Device.__table__).values(**row)
+        return stmt.on_conflict_do_update(
+            index_elements=["external_id"],
+            index_where=text("external_id IS NOT NULL"),
+            set_=_conflict_set(stmt, row, **dated),
+            where=None if within is None else Device.__table__.c.site_id.in_(list(within)),
+        ).returning(Device.__table__.c.id)
+
+    if not values.get("mac_address"):
+        return (await session.execute(_statement(values))).scalar_one_or_none()
+    try:
+        async with session.begin_nested():
+            return (await session.execute(_statement(values))).scalar_one_or_none()
+    except IntegrityError as exc:
+        if "uq_devices_mac_alive" not in str(exc.orig):
+            raise
+    logger.warning(
+        "Device %s is stored without its MAC: another device already has it",
+        values["external_id"],
+    )
+    # Written as NULL, not left out: a deleted row comes back with the MAC it still holds,
+    # and met the index a second time.
+    without_mac = await session.execute(_statement({**values, "mac_address": None}))
+    return without_mac.scalar_one_or_none()
+
+
 def _last_read_name(device: Any) -> str | None:
     """The name the controller gave ``device`` at the discovery's last read: the
     ``name`` of the raw data merged into ``device_metadata`` (Omada, UniFi). None
@@ -458,7 +501,7 @@ class DeviceSyncService:
                     _cooldown_until.pop(module_id, None)
 
                 except Exception as exc:
-                    errors[module_id] = str(exc)
+                    errors[module_id] = exception_text(exc)
                     logger.exception("Device sync failed for module %s", module_id)
                     _failure_counts[module_id] = _failure_counts.get(module_id, 0) + 1
                     if _failure_counts[module_id] >= MAX_CONSECUTIVE_FAILURES:
@@ -523,6 +566,8 @@ class DeviceSyncService:
         is_plugin: bool = False,
     ) -> tuple[int, int]:
         """Batch-upsert one source.  Returns (total_synced, new_created)."""
+        from app.models.core import Site
+
         site_org_map = site_org_map or {}
 
         # 1. Load source rows
@@ -550,14 +595,22 @@ class DeviceSyncService:
             source_rows = source_rows[:effective_limit]
 
         # 3. Load existing shadow devices for this prefix (batch, not N+1)
+        # A deleted one is not there, but it is the row that comes back: its site counts.
         prefix_pattern = f"{source.external_id_prefix}:%"
-        existing_result = await session.execute(
-            select(Device.external_id, Device.site_id).where(
-                Device.external_id.like(prefix_pattern), Device.deleted_at.is_(None)
+        existing_rows = (
+            await session.execute(
+                select(Device.external_id, Device.site_id, Site.organization_id, Device.deleted_at)
+                .join(Site, Device.site_id == Site.id)
+                .where(Device.external_id.like(prefix_pattern))
             )
+        ).all()
+        existing_sites: dict[str, tuple[UUID, UUID]] = {
+            ext: (site, org) for ext, site, org, _ in existing_rows
+        }
+        existing_ext_ids: set[str] = {ext for ext, _, _, gone in existing_rows if gone is None}
+        deleted_site_ids = set(
+            await session.scalars(select(Site.id).where(Site.deleted_at.is_not(None)))
         )
-        existing_sites: dict[str, UUID] = {row[0]: row[1] for row in existing_result}
-        existing_ext_ids: set[str] = set(existing_sites)
 
         # 4. Atomic upsert each row
         created = 0
@@ -602,14 +655,22 @@ class DeviceSyncService:
             # fallback was the first of a set, so a gateway without a site moved
             # whenever a site was added (the lab OPNsense's row went to the new
             # Lab Branch, 2026-12-09), and a bulk job or a tunnel by site followed it.
-            kept_site_id = existing_sites.get(ext_id)
-            if kept_site_id is not None and kept_site_id in allowed_site_ids:
+            # Also when that site was deleted: it was pushed into the oldest live site,
+            # which could then not be deleted either (E488).
+            kept_site_id, kept_org_id = existing_sites.get(ext_id, (None, None))
+            if kept_site_id is not None and row_org_id in (None, kept_org_id):
                 row_fallback_site_id = kept_site_id
 
             site_id = fields.get("site_id")
             if source.site_id_resolver:
                 site_id = source.site_id_resolver(row, row_fallback_site_id)
-            if site_id and site_id not in allowed_site_ids:
+            if site_id in deleted_site_ids:
+                # The source is still in a site that was deleted: its device stays where
+                # it is, and none is made in a site the source was never in.
+                if ext_id not in existing_ext_ids:
+                    continue
+                site_id = row_fallback_site_id
+            elif site_id and site_id not in allowed_site_ids:
                 logger.warning(
                     "Source %s: invalid or out-of-tenant site_id %s, using fallback",
                     source.external_id_prefix,
@@ -667,25 +728,27 @@ class DeviceSyncService:
             ):
                 if f in fields and fields[f] is not None:
                     values[f] = fields[f]
+            if "mac_address" in values:
+                values["mac_address"] = device_mac(values["mac_address"])
 
             # Track new devices
             if ext_id not in existing_ext_ids:
+                # Its site may have been deleted since the sites were read: the next run
+                # looks for a site again. Held no stronger than the insert holds it, as this
+                # transaction goes on through the other modules, which contact devices.
+                still_there = select(Site.id).where(Site.id == site_id, Site.deleted_at.is_(None))
+                if not await session.scalar(still_there.with_for_update(read=True, key_share=True)):
+                    continue
                 created += 1
                 existing_ext_ids.add(ext_id)
 
-            stmt = pg_insert(Device.__table__).values(**values)
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["external_id"],
-                index_where=text("external_id IS NOT NULL"),
-                set_=_conflict_set(
-                    stmt,
-                    values,
-                    # A row no task reads takes the import's status as it is (R13).
-                    dated_status=source.status_dated_by_last_seen and status_read,
-                    stale_cutoff=stale_cutoff,
-                ),
+            await _upsert_device(
+                session,
+                values,
+                # A row no task reads takes the import's status as it is (R13).
+                dated_status=source.status_dated_by_last_seen and status_read,
+                stale_cutoff=stale_cutoff,
             )
-            await session.execute(stmt)
 
         return len(source_rows), created
 
@@ -708,8 +771,16 @@ class DeviceSyncService:
         mac_address: str | None = None,
         serial_number: str | None = None,
         status: str = "unknown",
-    ) -> UUID:
-        """Atomic upsert of a single device row. Returns the device ID."""
+        within: Collection[UUID],
+    ) -> UUID | None:
+        """Atomic upsert of a single device row. Returns the device ID, or None when the
+        ``external_id`` is already that of a device at a site outside ``within`` (the sites
+        the caller may change devices at; values, as a subquery in this place loses its
+        schema name).
+
+        Decided in the statement: an external_id is unique over all organizations, so the
+        same plugin in a second one took the first one's device over, and a check before
+        it would miss a row that is stored in between."""
         values: dict[str, Any] = {
             "name": _sanitize_log_safe(name)[:MAX_NAME_LENGTH],
             "device_type": device_type,
@@ -720,6 +791,9 @@ class DeviceSyncService:
             "is_active": True,
             "is_managed": True,
             "lifecycle_state": "managed",
+            # A plugin device registered again after it was deleted is shown again, as an
+            # imported one is: the row is the same one (unique external_id).
+            "deleted_at": None,
         }
         values["discovery_data"] = {"source_name": values["name"]}
         if model:
@@ -729,18 +803,11 @@ class DeviceSyncService:
         if ip_address:
             values["ip_address"] = ip_address
         if mac_address:
-            values["mac_address"] = mac_address
+            values["mac_address"] = device_mac(mac_address)
         if serial_number:
             values["serial_number"] = _sanitize_log_safe(serial_number)[:MAX_STRING_LENGTH]
 
-        stmt = pg_insert(Device.__table__).values(**values)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["external_id"],
-            index_where=text("external_id IS NOT NULL"),
-            set_=_conflict_set(stmt, values),
-        ).returning(Device.__table__.c.id)
-        result = await session.execute(stmt)
-        return result.scalar_one()
+        return await _upsert_device(session, values, within=within)
 
     # ------------------------------------------------------------------
     # Incremental: sync a single module by ID

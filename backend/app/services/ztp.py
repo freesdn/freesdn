@@ -9,21 +9,26 @@ Evaluates newly discovered devices against adoption rules and
 executes the multi-step adoption pipeline.
 """
 
+import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.adapters.base import AdapterResult, BaseAdapter
+from app.adapters.exceptions import leaves_outcome_unknown
 from app.core.url_secrets import reply_text
-from app.models.devices import Device, DeviceStatus
-from app.models.enterprise import LifecycleState
+from app.models.devices import Device, DeviceStatus, normalize_device_status
+from app.models.enterprise import DeviceLifecycleLog, LifecycleState, LifecycleTrigger
+from app.models.staging import AdapterPendingChange
 from app.models.ztp import (
     AdoptionJob,
     AdoptionJobStatus,
@@ -32,9 +37,42 @@ from app.models.ztp import (
     MACPreRegistration,
     ProvisioningProfile,
 )
-from app.services.adapter_factory import get_adapter
+from app.services.adapter_factory import (
+    build_adapter_for_controller,
+    choose_site_to_adopt,
+    device_id_for,
+)
+from app.services.discovered_hosts import FORGOTTEN_AT, unwanted_since
 
 logger = logging.getLogger(__name__)
+
+#: How often a job that failed, or still waits for its device, is run again
+#: (``app/tasks/adoption.py``, every ten minutes).
+MAX_RETRY_COUNT = 3
+#: How long one run waits for the adopted device to come online, and how often it asks:
+#: well inside the task's time limit. A device that takes longer (an adoption with a
+#: firmware upgrade) is asked again by the next pass.
+VERIFY_WAIT_SECONDS = 60
+VERIFY_EVERY_SECONDS = 20
+#: Omada's own status of a device that upgrades, or works on what it was sent (is
+#: provisioned, configured, upgraded, restarted): it still reports the old version.
+_OMADA_BUSY = frozenset({5, 10, 11, 12, 13})
+
+
+def _is_online(status: Any) -> bool:
+    """Whether an adapter's ``get_device_status`` answer is that of a device online.
+
+    The status itself, not that there is one: every adapter answers, also
+    ``{"status": "offline"}`` and ``{"status": "unknown"}``. An appliance's own adapter
+    answers an AdapterResult: it answered, so it is online. A Grandstream phone that
+    answers has no ``status`` at all: its adapter gives what the phone said about
+    itself (``PhoneStatus``), and a ``status`` with an ``error`` when it did not answer."""
+    if isinstance(status, AdapterResult):
+        return bool(status.success)
+    answer = status or {}
+    if "status" not in answer and "error" not in answer and isinstance(answer.get("info"), dict):
+        return bool(answer["info"].get("model") or answer["info"].get("firmware_version"))
+    return normalize_device_status(answer.get("status")) is DeviceStatus.ONLINE
 
 
 def _result_field(result: Any, name: str, default: Any = None) -> Any:
@@ -89,23 +127,48 @@ async def resolve_profile_config(
     return _deep_merge(dict(tpl.config), config)
 
 
-def _decrypt_if_needed(value: str | None) -> str:
-    """Return plaintext value for encrypted controller secrets."""
-    if not value:
-        return ""
-    try:
-        from app.core.crypto import decrypt_credential, is_encrypted
-
-        if not is_encrypted(value):
-            return value
-        return decrypt_credential(value)
-    except (ValueError, Exception):
-        return value or ""
-
-
 # =========================================================================
 # ZTP Engine — rule evaluation
 # =========================================================================
+
+#: In ``Device.discovery_data``: its site was assigned here, not by the controller's mapping.
+SITE_ASSIGNED = "site_assigned"
+
+
+async def _assign_site(session: AsyncSession, device: Device, site_id: UUID) -> None:
+    """Move a device to the site a rule or a pre-registration names, and record it: the
+    next discovery, five minutes later, moved it back to the mapped site (E413). A deleted
+    or disabled site is no target: nobody would see the device there."""
+    from app.models.core import Site
+
+    live = await session.execute(
+        select(Site.id).where(
+            Site.id == site_id, Site.deleted_at.is_(None), Site.is_active.is_(True)
+        )
+    )
+    if live.scalar_one_or_none() is None:
+        logger.warning("Device %s stays at its site: the one a rule names is gone", device.name)
+        return
+    device.site_id = site_id
+    # A new dict: the JSONB column sees the change.
+    device.discovery_data = {**(device.discovery_data or {}), SITE_ASSIGNED: True}
+
+
+def awaits_adoption(device: Device) -> bool:
+    """Whether its controller reports the device as waiting to be adopted.
+
+    Read from the controller's own answer, which the discovery keeps in
+    ``device_metadata``: UniFi says ``adopted``; Omada's 2 is pending, as the status of
+    older controllers and as the ``statusCategory`` of newer ones. A device of any other
+    adapter is never waiting: none of them adopts."""
+    return says_waiting(device.device_metadata or {})
+
+
+def says_waiting(raw: dict[str, Any]) -> bool:
+    """:func:`awaits_adoption` of the controller's answer itself."""
+    if "adopted" in raw:
+        return not raw["adopted"]
+    return 2 in (raw.get("status"), raw.get("statusCategory"))
 
 
 class ZTPEngine:
@@ -122,6 +185,9 @@ class ZTPEngine:
         1. Check MACPreRegistration for exact MAC match
         2. If no MAC match, evaluate AutoAdoptionRules (ordered by priority)
         3. If match found, create AdoptionJob and return it for dispatch
+
+        A device that somebody forgot or deleted is adopted by no rule any more, also when
+        its record is a new one: a user adopts it.
         """
         if not device.mac_address:
             return None
@@ -150,7 +216,13 @@ class ZTPEngine:
         if job:
             return job
 
-        # 2. Evaluate adoption rules
+        # 2. Evaluate adoption rules, for a device that waits to be adopted. Adding a
+        # controller in use started an adoption for each of its working devices (E414).
+        if not awaits_adoption(device):
+            return None
+        if await unwanted_since(session, org_id, device.mac_address) is not None:
+            logger.info("No rule adopts device %s: a user forgot or deleted it", device.name)
+            return None
         job = await self._evaluate_rules(device, org_id, session)
         if job:
             return job
@@ -191,6 +263,15 @@ class ZTPEngine:
         prereg = result.scalar_one_or_none()
         if not prereg:
             return None
+        unwanted = await unwanted_since(session, org_id, mac)
+        if unwanted is not None and prereg.created_at <= unwanted:
+            logger.info(
+                "Device %s (%s) is not adopted: a user forgot or deleted it after its "
+                "pre-registration",
+                device.name,
+                mac,
+            )
+            return None
 
         logger.info(
             "MAC pre-registration match for device %s (%s)",
@@ -204,7 +285,7 @@ class ZTPEngine:
 
         # Move to target site if specified
         if prereg.target_site_id:
-            device.site_id = prereg.target_site_id
+            await _assign_site(session, device, prereg.target_site_id)
 
         # Create adoption job
         job = AdoptionJob(
@@ -254,7 +335,7 @@ class ZTPEngine:
 
                 # Apply rule actions
                 if rule.target_site_id:
-                    device.site_id = rule.target_site_id
+                    await _assign_site(session, device, rule.target_site_id)
 
                 job = AdoptionJob(
                     device_id=device.id,
@@ -298,6 +379,97 @@ class ZTPEngine:
 # =========================================================================
 # Adoption Orchestrator — multi-step pipeline
 # =========================================================================
+
+
+def _set_lifecycle(
+    session: AsyncSession,
+    device: Device,
+    job: AdoptionJob,
+    state: LifecycleState,
+    error: str | None = None,
+) -> None:
+    """Change the device's lifecycle state and write the change to its lifecycle log, as a
+    manual transition does: the log knew nothing of a zero-touch adoption (E599)."""
+    before = device.lifecycle_state
+    device.lifecycle_state = state
+    device.lifecycle_error = error
+    if before == state:
+        return
+    device.lifecycle_changed_at = datetime.now(UTC)
+    by_hand = job.triggered_by in (AdoptionTrigger.MANUAL, AdoptionTrigger.API)
+    session.add(
+        DeviceLifecycleLog(
+            device_id=device.id,
+            organization_id=job.organization_id,
+            from_state=before,
+            to_state=state,
+            trigger=LifecycleTrigger.USER_ACTION if by_hand else LifecycleTrigger.AUTO_DISCOVERY,
+            details={"adoption_job_id": str(job.id), **({"error": error} if error else {})},
+        )
+    )
+
+
+def mark_adoption_failed(
+    session: AsyncSession, device: Device, job: AdoptionJob, error: str
+) -> None:
+    """The device's side of a failed adoption job."""
+    device.status = DeviceStatus.ADOPTION_FAILED
+    _set_lifecycle(session, device, job, LifecycleState.ERROR, error)
+
+
+#: What the pages say of a device that was just forgotten.
+NOT_ADOPTED_AGAIN = "No auto-adoption rule adopts it again: adopt it yourself."
+
+
+async def note_forgotten(session: AsyncSession, *which: Any) -> None:
+    """Note that somebody just had their controller forget the devices ``which`` selects.
+
+    They can be adopted again, from their pages, too: those refused a device that a batch
+    had forgotten as "already adopted". But only a user adopts them (``unwanted_since``).
+
+    Their open adoption jobs end: the pass every ten minutes adopted them again, with their
+    firmware and profile. A person can still retry such a job. One that a worker runs at
+    this moment is left to it: its next pass finds the device waiting for an adoption, and
+    ends it."""
+    now = datetime.now(UTC)
+    devices = (
+        await session.scalars(
+            select(Device)
+            .where(Device.deleted_at.is_(None), *which)
+            .order_by(Device.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    for device in devices:
+        device.is_adopted = False
+        device.status = DeviceStatus.UNKNOWN
+        device.discovery_data = {**(device.discovery_data or {}), FORGOTTEN_AT: now.isoformat()}
+    ended = (AdoptionJobStatus.COMPLETED, AdoptionJobStatus.FAILED)
+    jobs = await session.scalars(
+        select(AdoptionJob.id)
+        .where(
+            AdoptionJob.device_id.in_([device.id for device in devices]),
+            or_(
+                AdoptionJob.status.not_in(ended),
+                and_(
+                    AdoptionJob.status == AdoptionJobStatus.FAILED,
+                    AdoptionJob.retry_count < MAX_RETRY_COUNT,
+                ),
+            ),
+        )
+        .with_for_update(skip_locked=True)
+    )
+    await session.execute(
+        update(AdoptionJob)
+        .where(AdoptionJob.id.in_(jobs.all()))
+        .values(
+            status=AdoptionJobStatus.FAILED,
+            error_message="The device was forgotten: it was taken off its controller",
+            retry_count=MAX_RETRY_COUNT,
+            completed_at=now,
+        )
+    )
 
 
 class AdoptionOrchestrator:
@@ -374,7 +546,15 @@ class AdoptionOrchestrator:
         return f"zero-touch adoption job {job.id} ({job.triggered_by})"
 
     async def execute(self, job_id: UUID, session: AsyncSession) -> dict[str, Any]:
-        """Run adoption pipeline for a job."""
+        """Run adoption pipeline for a job.
+
+        Each step the controller accepted is committed at once, and a later run does not
+        send it again: everything was rolled back when the device was not online yet, so
+        each retry sent the adoption, the firmware and the profile once more. A device
+        that is still adopting leaves the job in "adopting", for the next pass. An adoption
+        that failed after the controller had accepted it is started again, but a device that
+        somebody took back is not, unless a person asks for it (:meth:`_start_again`).
+        """
         result = await session.execute(
             select(AdoptionJob)
             .options(selectinload(AdoptionJob.device))
@@ -392,6 +572,11 @@ class AdoptionOrchestrator:
         device = job.device
         if not device:
             return await self._fail_job(job, "Device not found", session)
+        gone = await self._why_not_any_more(device, session)
+        if gone is not None:
+            # No later pass takes it up. Once that is put right, a retry by hand does.
+            job.retry_count = max(job.retry_count, MAX_RETRY_COUNT)
+            return await self._fail_job(job, gone, session, device=device)
 
         # Pre-load controller for pipeline steps
         self._cached_controller = None
@@ -409,7 +594,8 @@ class AdoptionOrchestrator:
         # Update status
         job.status = AdoptionJobStatus.ADOPTING
         device.status = DeviceStatus.ADOPTING
-        device.lifecycle_state = LifecycleState.ADOPTING
+        _set_lifecycle(session, device, job, LifecycleState.ADOPTING)
+        await session.commit()
 
         # Publish start event
         await self._publish_event(
@@ -420,13 +606,39 @@ class AdoptionOrchestrator:
         )
 
         steps_skipped: list[str] = []
+        # A retry by hand leaves an accepted adoption at this step; the pass every ten
+        # minutes takes it to the check.
+        by_hand = job.current_step == "adopt"
         try:
+            if "adopt" in job.steps_completed:
+                ended = await self._start_again(device, job, session, by_hand=by_hand)
+                if ended is not None:
+                    job.retry_count = max(job.retry_count, MAX_RETRY_COUNT)
+                    return await self._fail_job(job, ended, session, device=device)
             for step in self.STEPS:
+                # Accepted in an earlier run. The checks before anything is sent are
+                # made again.
+                if step != "validate" and step in job.steps_completed:
+                    continue
                 job.current_step = step
                 await session.flush()
 
                 step_method = getattr(self, f"_step_{step}")
                 step_result = await step_method(device, job, session)
+                if step == "verify" and self._still_adopting(step_result):
+                    step_result = await self._wait_until_online(device, job, session)
+                    if step_result.get("adoption_failed"):
+                        job.current_step = "adopt"  # the step that failed
+                    elif self._still_adopting(step_result):
+                        if job.retry_count < MAX_RETRY_COUNT:
+                            await session.commit()
+                            return {
+                                "success": False,
+                                "waiting": True,
+                                "job_id": str(job.id),
+                                "error": step_result["error"],
+                            }
+                        step_result = {"error": "The device did not come online once adopted"}
 
                 if not step_result.get("success"):
                     return await self._fail_job(
@@ -443,7 +655,9 @@ class AdoptionOrchestrator:
                     steps_skipped.append(f"{step}: {step_result['skipped']}")
                     continue
 
-                job.steps_completed = [*job.steps_completed, step]
+                if step not in job.steps_completed:
+                    job.steps_completed = [*job.steps_completed, step]
+                await session.commit()
 
                 await self._publish_event(
                     "adoption.step_completed",
@@ -462,9 +676,9 @@ class AdoptionOrchestrator:
             device.is_adopted = True
             device.adopted_at = datetime.now(UTC)
             device.status = DeviceStatus.ONLINE
-            device.lifecycle_state = LifecycleState.MANAGED
+            _set_lifecycle(session, device, job, LifecycleState.MANAGED)
 
-            await session.flush()
+            await session.commit()
 
             await self._publish_event(
                 "adoption.completed",
@@ -486,6 +700,61 @@ class AdoptionOrchestrator:
             return await self._fail_job(
                 job, "Internal adoption pipeline error", session, device=device
             )
+
+    @staticmethod
+    async def _why_not_any_more(device: Device, session: AsyncSession) -> str | None:
+        """Why a job that waited is not run any more: its device or its site was deleted, or
+        the site switched off, since it was made. The next pass adopted the device anyway."""
+        from app.models.core import Site
+
+        if device.deleted_at is not None:
+            return "The device was deleted before it was adopted"
+        active = await session.scalar(
+            select(Site.is_active).where(Site.id == device.site_id, Site.deleted_at.is_(None))
+        )
+        if active is None:
+            return "The site of this device was deleted before the device was adopted"
+        if not active:
+            return "The site of this device is inactive: activate it, then try again"
+        return None
+
+    async def _start_again(
+        self, device: Device, job: AdoptionJob, session: AsyncSession, *, by_hand: bool
+    ) -> str | None:
+        """Forget the steps of an accepted adoption when the controller says that it
+        failed, or that the device waits for one: it was reset, or refused the login. The
+        device is asked before anything is sent again. Online by now, or still restarting,
+        it keeps them, and the run goes on at the check: a second adoption would interrupt
+        the first.
+
+        One that waits for its adoption may have been forgotten or reset on purpose, or be
+        meant for another controller. Only a person (``by_hand``) has it adopted again: for
+        the ten-minute pass the answer is why the job ends."""
+        verified = await self._step_verify(device, job, session)
+        if verified.get("waits_for_adoption") and not by_hand:
+            return f"{verified['error']}. It is not adopted again unless you retry this job"
+        if verified.get("adoption_failed"):
+            job.steps_completed = [s for s in job.steps_completed if s == "validate"]
+        return None
+
+    @staticmethod
+    def _still_adopting(verified: dict[str, Any]) -> bool:
+        """The device answers not (yet), and asking again can change that."""
+        return not verified.get("success") and not verified.get("final")
+
+    async def _wait_until_online(
+        self, device: Device, job: AdoptionJob, session: AsyncSession
+    ) -> dict[str, Any]:
+        """Ask again until the device is online, for ``VERIFY_WAIT_SECONDS`` at most.
+
+        A controller answers the adoption when it has taken it on; the device restarts
+        and reports online later."""
+        deadline = time.monotonic() + VERIFY_WAIT_SECONDS
+        while True:
+            await asyncio.sleep(VERIFY_EVERY_SECONDS)
+            verified = await self._step_verify(device, job, session)
+            if not self._still_adopting(verified) or time.monotonic() >= deadline:
+                return verified
 
     # ---- Pipeline steps ----
 
@@ -522,7 +791,7 @@ class AdoptionOrchestrator:
         session: AsyncSession,
     ) -> dict[str, Any]:
         """Call adapter.adopt_device() to claim the device."""
-        adapter = await self._get_adapter(device, session)
+        adapter = await self._get_adapter(device, session, adopts=job)
         if not adapter:
             return {"success": False, "error": "Cannot create adapter"}
 
@@ -614,9 +883,24 @@ class AdoptionOrchestrator:
             }
 
         mac = device.mac_address or ""
+        if job.retry_count:
+            answer = await self._after_earlier_upgrade(adapter, device, job, target)
+            if answer is not None:
+                return answer
 
         async def _upgrade() -> Any:
             async with adapter:
+                if type(adapter).upgrade_firmware is not BaseAdapter.upgrade_firmware:
+                    # The adapter installs the version its controller offers and takes no
+                    # other, so only the profile's version is started: the job said the
+                    # target was being installed, whatever came (E420).
+                    info = await adapter.get_firmware_info(mac) or {}
+                    offered = info.get("latest_version")
+                    if offered != target:
+                        return AdapterResult.fail(
+                            f"the controller offers {offered or 'no version'}",
+                            error_code="VERSION_NOT_OFFERED",
+                        )
                 return await adapter.upgrade_firmware(mac)
 
         try:
@@ -663,18 +947,73 @@ class AdoptionOrchestrator:
                 "success": True,
                 "skipped": f"this device's adapter cannot upgrade firmware to {target}",
             }
-        except Exception:
+        except Exception as exc:
             logger.warning(
                 "Firmware upgrade dispatch failed for %s — adoption continues",
                 device.name,
                 exc_info=True,
             )
+            if leaves_outcome_unknown(exc):
+                return {
+                    "success": True,
+                    "skipped": f"the answer to the firmware upgrade to {target} was lost, so it "
+                    "may have started: check the version the device has",
+                }
             return {
                 "success": True,
                 "skipped": f"the request to upgrade firmware to {target} failed",
             }
 
         return {"success": True}
+
+    async def _after_earlier_upgrade(
+        self, adapter: Any, device: Device, job: AdoptionJob, target: str
+    ) -> dict[str, Any] | None:
+        """The firmware step's answer when an earlier run of this job asked for the upgrade
+        and the device may have taken it; None when it is to be sent (E586).
+
+        The device decides: one that still works on the upgrade, or cannot be read, is
+        never sent a second one."""
+        from app.services.adapter_staging import STATUS_RECONCILIATION_REQUIRED
+
+        async with self._ledger_session() as ledger:
+            asked = (
+                await ledger.execute(
+                    select(AdapterPendingChange.payload)
+                    .where(
+                        AdapterPendingChange.feature == "direct.ztp.firmware_upgrade",
+                        AdapterPendingChange.notes == self._job_note(job),  # has the job's id
+                        AdapterPendingChange.status.in_(
+                            ("applied", "applying", STATUS_RECONCILIATION_REQUIRED)
+                        ),
+                    )
+                    .order_by(AdapterPendingChange.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        if asked is None:
+            return None
+        info: Any = None
+        try:
+            async with adapter:
+                info = await adapter.get_device_info(device.mac_address or "")
+        except Exception:
+            logger.warning("Could not read the firmware of %s", device.name, exc_info=True)
+        before = asked.get("from_version")
+        now = getattr(info, "firmware_version", None)
+        if now and (now == target or (before and now != before)):
+            return {"success": True}
+        idle = (
+            normalize_device_status(getattr(info, "status", None)) is DeviceStatus.ONLINE
+            and (getattr(info, "raw_data", None) or {}).get("status") not in _OMADA_BUSY
+        )
+        if idle and now and now == before:
+            return None
+        return {
+            "success": True,
+            "skipped": f"the upgrade to {target} was asked for before and may still run, so it "
+            "was not sent again: check the version the device has",
+        }
 
     async def _step_provision(
         self,
@@ -701,11 +1040,9 @@ class AdoptionOrchestrator:
         if not adapter:
             return {"success": False, "error": "Cannot create adapter"}
 
-        mac = device.mac_address or device.external_id or ""
-
         async def _push() -> Any:
             async with adapter:
-                return await adapter.push_full_config(mac, config)
+                return await adapter.push_full_config(device_id_for(adapter, device), config)
 
         try:
             result = await self._device_write(
@@ -719,7 +1056,7 @@ class AdoptionOrchestrator:
             )
             if _result_field(result, "success", False):
                 device.status = DeviceStatus.PROVISIONING
-                device.lifecycle_state = LifecycleState.PROVISIONING
+                _set_lifecycle(session, device, job, LifecycleState.PROVISIONING)
                 return {"success": True}
             # No adapter implements full-config push yet — base returns
             # AdapterResult.fail(error_code="NOT_SUPPORTED"). Skip honestly
@@ -755,25 +1092,43 @@ class AdoptionOrchestrator:
         Honesty fix: this used to return success on EVERY branch (no adapter, no
         status data, exception), so a device that never came online was still
         marked adopted/ONLINE. Now it only succeeds when the device confirms
-        online; otherwise it fails so the retry sweep re-verifies — a genuinely
-        slow device gets retried, a dead one is honestly marked failed.
+        online. A device that is not online yet is asked again (``execute``); an answer
+        marked ``final`` is not.
         """
         adapter = await self._get_adapter(device, session)
         if not adapter:
             return {
                 "success": False,
                 "error": "Cannot verify: no adapter for device's controller",
+                "final": True,
             }
 
         try:
             async with adapter:
                 mac = device.mac_address or ""
                 status = await adapter.get_device_status(mac)
-                if status:
+                if _is_online(status):
                     return {"success": True}
+                # Asked again all the same: right after an adoption was sent, or sent once
+                # more, these are still the answers from before it.
+                if isinstance(status, dict) and status.get("waits_for_adoption"):
+                    return {
+                        "success": False,
+                        "error": "The controller lists the device as waiting for its adoption: "
+                        "it was forgotten or reset, or the adoption did not reach it",
+                        "adoption_failed": True,
+                        "waits_for_adoption": True,
+                    }
+                if isinstance(status, dict) and status.get("status") == "adoption_failed":
+                    return {
+                        "success": False,
+                        "error": "The controller reports that the adoption failed: it may not "
+                        "know the device's login, or the device was reset",
+                        "adoption_failed": True,
+                    }
                 return {
                     "success": False,
-                    "error": "Device not yet reporting online (will retry)",
+                    "error": "Device not yet reporting online",
                 }
         except Exception:
             logger.warning(
@@ -785,8 +1140,27 @@ class AdoptionOrchestrator:
 
     # ---- Helpers ----
 
-    async def _get_adapter(self, device: Device, session: AsyncSession) -> Any | None:
-        """Create adapter instance for device's controller."""
+    @staticmethod
+    async def _site_said(device: Device, job: AdoptionJob, session: AsyncSession) -> UUID | None:
+        """The site that was said for an adoption: the one a person saw the device in, the
+        one its rule or pre-registration put it in, or the one its rule is for. None: the
+        device is where the discovery put it, and nobody chose that (E671)."""
+        if job.triggered_by in (AdoptionTrigger.MANUAL, AdoptionTrigger.API):
+            return device.site_id
+        rule = await session.get(AutoAdoptionRule, job.rule_id) if job.rule_id else None
+        if rule and rule.target_site_id and not (device.discovery_data or {}).get(SITE_ASSIGNED):
+            # The rule got it since the job was made, as the refusal asks for.
+            await _assign_site(session, device, rule.target_site_id)
+            await session.commit()
+        if (device.discovery_data or {}).get(SITE_ASSIGNED):
+            return device.site_id
+        return rule.match_site_id if rule else None
+
+    async def _get_adapter(
+        self, device: Device, session: AsyncSession, *, adopts: AdoptionJob | None = None
+    ) -> Any | None:
+        """Create adapter instance for device's controller. ``adopts``: the job that adopts
+        the device with it, into the controller's own site that was said for it."""
         if not device.controller_id:
             return None
 
@@ -805,25 +1179,12 @@ class AdoptionOrchestrator:
         if not ctrl:
             return None
 
-        kwargs: dict[str, Any] = {
-            "port": ctrl.port,
-            "use_ssl": ctrl.use_ssl,
-            "verify_ssl": ctrl.verify_ssl,
-            "mode": ctrl.connection_mode,
-        }
-        if ctrl.connection_mode == "cloud":
-            kwargs["client_id"] = ctrl.client_id or ""
-            kwargs["client_secret"] = _decrypt_if_needed(ctrl.client_secret)
-            kwargs["omada_id"] = ctrl.omada_id or ""
-            kwargs["cloud_region"] = ctrl.cloud_region or ""
-
-        return get_adapter(
-            ctrl.controller_type,
-            host=ctrl.host,
-            username=_decrypt_if_needed(ctrl.username),
-            password=_decrypt_if_needed(ctrl.password),
-            **kwargs,
-        )
+        adapter = build_adapter_for_controller(ctrl, device)
+        if adopts is not None:
+            choose_site_to_adopt(
+                adapter, ctrl, device, await self._site_said(device, adopts, session)
+            )
+        return adapter
 
     async def _fail_job(
         self,
@@ -832,17 +1193,16 @@ class AdoptionOrchestrator:
         session: AsyncSession,
         device: Device | None = None,
     ) -> dict[str, Any]:
-        """Mark job as failed and update device state."""
+        """Mark job as failed and update device state. Committed: the steps before it are,
+        and the verdict belongs to them."""
         job.status = AdoptionJobStatus.FAILED
         job.error_message = error
         job.completed_at = datetime.now(UTC)
 
         if device:
-            device.status = DeviceStatus.ADOPTION_FAILED
-            device.lifecycle_state = LifecycleState.ERROR
-            device.lifecycle_error = error
+            mark_adoption_failed(session, device, job, error)
 
-        await session.flush()
+        await session.commit()
 
         if device:
             await self._publish_event(
@@ -901,6 +1261,9 @@ class AdoptionOrchestrator:
                 category=EventCategory.SYSTEM,
                 priority=EventPriority.NORMAL,
                 source="ztp",
+                # Webhooks, automation and the live updates read the owner here,
+                # never in the payload (E122).
+                organization_id=str(job.organization_id),
             )
             await get_event_bus().publish(event)
         except Exception:
@@ -945,11 +1308,9 @@ class ProvisioningProfileService:
         if not adapter:
             return {"success": False, "error": "Cannot create adapter for device"}
 
-        mac = device.mac_address or device.external_id or ""
-
         async def _push() -> Any:
             async with adapter:
-                return await adapter.push_full_config(mac, config)
+                return await adapter.push_full_config(device_id_for(adapter, device), config)
 
         try:
             result = await orchestrator._device_write(

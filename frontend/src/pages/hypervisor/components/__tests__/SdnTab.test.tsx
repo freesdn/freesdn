@@ -28,9 +28,9 @@ describe('SDN inspection boundary', () => {
     renderWithProviders(<SdnTab controllerId="controller" />);
     await screen.findByText('Configured (desired)');
     expect(screen.getByText('Running (committed)')).toBeInTheDocument();
-    expect(screen.getByText('Native pending changes')).toBeInTheDocument();
+    expect(screen.getByText('Changes pending in Proxmox')).toBeInTheDocument();
     for (const name of ['draft-zone', 'running-zone', 'pending-zone']) expect(screen.getByText(new RegExp(name))).toBeInTheDocument();
-    expect(within(screen.getByRole('note')).getByText(/permission-filtered observations/)).toBeInTheDocument();
+    expect(within(screen.getByRole('note')).getByText(/Only what the FreeSDN account may see/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /apply|create|delete/i })).not.toBeInTheDocument();
     expect(hypervisorApi.getSdnDryRun).not.toHaveBeenCalled();
   });
@@ -46,8 +46,8 @@ describe('SDN inspection boundary', () => {
     renderWithProviders(<SdnTab controllerId="controller" />);
     await screen.findByText(/draft-zone/);
     vi.mocked(hypervisorApi.inspectSdn).mockRejectedValue(new Error('private transport diagnostic'));
-    await userEvent.click(screen.getByRole('button', { name: 'Refresh observations' }));
-    await screen.findByText(/Previous data must not be treated as current/);
+    await userEvent.click(screen.getByRole('button', { name: 'Read again' }));
+    await screen.findByText(/Do not rely on what was shown before/);
     expect(screen.queryByText(/draft-zone/)).not.toBeInTheDocument();
     expect(screen.queryByText(/private transport/)).not.toBeInTheDocument();
     expect(hypervisorApi.inspectSdn).toHaveBeenCalledTimes(2);
@@ -73,7 +73,7 @@ describe('SDN inspection boundary', () => {
   it('rejects observations belonging to a different controller', async () => {
     vi.mocked(hypervisorApi.inspectSdn).mockResolvedValue({ data: observation('foreign') } as Awaited<ReturnType<typeof hypervisorApi.inspectSdn>>);
     renderWithProviders(<SdnTab controllerId="controller" />);
-    await screen.findByText(/Previous data must not be treated as current/);
+    await screen.findByText(/Do not rely on what was shown before/);
     expect(screen.queryByText(/draft-zone/)).not.toBeInTheDocument();
   });
   it('resets node selection when controller changes', async () => {
@@ -93,7 +93,7 @@ describe('SDN inspection boundary', () => {
     renderWithProviders(<SdnTab controllerId="controller" />);
     await userEvent.type(screen.getByLabelText('Exact Proxmox node name'), 'pve1');
     await userEvent.click(screen.getByRole('button', { name: 'Read dry-run' }));
-    await screen.findByText(/Previous data must not be treated as current/);
+    await screen.findByText(/Do not rely on what was shown before/);
     expect(screen.queryByText(/2 added lines/)).not.toBeInTheDocument();
   });
 });

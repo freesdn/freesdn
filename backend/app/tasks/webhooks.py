@@ -27,6 +27,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.core.celery_app import celery_app
+from app.core.url_secrets import exception_text, reply_text
 from app.tasks.base import async_task
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,21 @@ async def retry_webhook_delivery(self, delivery_id: str) -> None:
         if not wh or not wh.enabled:
             delivery.status = DeliveryStatus.FAILED
             delivery.error_message = "Webhook disabled or deleted during retry"
+            if wh:
+                # Kept as any other delivery that failed for good, so it can be replayed
+                # once the webhook is enabled again: the event was lost (E412).
+                session.add(
+                    WebhookDeadLetter(
+                        webhook_id=wh.id,
+                        delivery_id=delivery.id,
+                        organization_id=wh.organization_id,
+                        event_type=delivery.event_type,
+                        payload=delivery.payload,
+                        failure_reason=delivery.error_message,
+                        attempt_count=delivery.attempt_number,
+                        final_attempt_at=datetime.now(UTC),
+                    )
+                )
             await session.commit()
             return
 
@@ -182,12 +198,12 @@ async def retry_webhook_delivery(self, delivery_id: str) -> None:
             elapsed_ms = (time.monotonic() - start) * 1000
             delivery.response_time_ms = elapsed_ms
             delivery.sent_at = datetime.now(UTC)
-            error_msg = f"SSRF blocked: {exc}"
+            error_msg = f"SSRF blocked: {exception_text(exc)}"
         except Exception as exc:
             elapsed_ms = (time.monotonic() - start) * 1000
             delivery.response_time_ms = elapsed_ms
             delivery.sent_at = datetime.now(UTC)
-            error_msg = str(exc)
+            error_msg = exception_text(exc)
 
         # ── Handle failure ─────────────────────────────────────────────────
         if not success:
@@ -196,7 +212,7 @@ async def retry_webhook_delivery(self, delivery_id: str) -> None:
             # in failing URLs don't leak into the delivery log.
             from app.services.webhooks import _sanitize_webhook_error
 
-            delivery.error_message = _sanitize_webhook_error(error_msg)
+            delivery.error_message = reply_text(_sanitize_webhook_error(error_msg))
             # Bounded by the attempts recorded on the row (see MAX_ATTEMPTS), so
             # a requeued or replayed delivery gets the same budget as a live one:
             # attempts 1 to 4, then the dead-letter queue.
@@ -222,7 +238,7 @@ async def retry_webhook_delivery(self, delivery_id: str) -> None:
                     organization_id=wh.organization_id,
                     event_type=delivery.event_type,
                     payload=delivery.payload,
-                    failure_reason=error_msg,
+                    failure_reason=delivery.error_message,
                     attempt_count=delivery.attempt_number,
                     final_attempt_at=datetime.now(UTC),
                 )

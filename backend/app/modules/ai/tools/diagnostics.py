@@ -84,7 +84,7 @@ async def _get_device_health(
         "uptime_seconds": device.uptime_seconds,
         "temperature_celsius": device.temperature_celsius,
         "last_check": device.last_seen.isoformat() if device.last_seen else None,
-        "health_score": health.health_score if health else None,
+        "health_score": health.measured_score if health else None,
         "health_status": str(health.health_status) if health else None,
     }
 

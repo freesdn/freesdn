@@ -40,6 +40,7 @@ import {
   Info,
   type LucideIcon,
 } from 'lucide-react';
+import { useMayWrite, usePageSite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -52,12 +53,14 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { PageHeader } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { useSiteStore } from '@/stores/siteStore';
+import { useAuthStore } from '@/stores/authStore';
 import { controllersApi } from '@/lib/api';
 import type { StorageInventory, StoragePool, StorageDisk, StorageDataset, StorageSnapshot } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { relativeTime } from '@/lib/relativeTime';
 import { AddTrueNASDialog } from './AddTrueNASDialog';
 import { candidateDisks } from './poolCreate';
+import { applianceHealth, severeAlerts, wasRead } from './storageHealth';
 import {
   SnapshotDatasetDialog,
   CreateDatasetDialog,
@@ -69,11 +72,12 @@ import { PendingChangesBadge } from '@/components/gateways/PendingChangesBadge';
 import { PendingChangesDrawer } from '@/components/gateways/PendingChangesDrawer';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
-import { formatMeasure } from '@/lib/number';
+import { formatMeasure, formatPercent } from '@/lib/number';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { everyController } from '@/lib/api/everyRow';
 // ─── helpers ─────────────────────────────────────────────────────────────
 /** A snapshot's creation time in the reader's locale; a value that is not a date (some pools report text) as is. */
 function snapshotTime(value: string | null | undefined): string {
@@ -111,6 +115,18 @@ function fillTone(pct: number): Tone {
   return 'success';
 }
 
+/** A ZFS state or TrueNAS alert level in words: the common ones, and those only TrueNAS has (a spare is AVAIL or INUSE). */
+const zfsStatusText = (t: TFunction, status: string): string =>
+  t(`zfsStatus.${status.toLowerCase()}`, { defaultValue: statusText(t, status) });
+
+/** The last scan of a pool in words. A resilver (a disk being rebuilt) is no scrub: only part of the pool was read. */
+function scanText(t: TFunction, scan: NonNullable<StoragePool['scrub']>): string {
+  const state = scrubStateLabel(t, scan.state ?? '');
+  const text = isResilver(scan) ? t('pool.resilverState', { state }) : t('pool.scrubState', { state });
+  return scan.state === 'SCANNING' && scan.percentage != null ? `${text} · ${formatPercent(scan.percentage)}` : text;
+}
+const isResilver = (scan: StoragePool['scrub']) => (scan?.function ?? '').toUpperCase() === 'RESILVER';
+
 /** TrueNAS reports scrub state as FINISHED, SCANNING or CANCELED; anything else is shown as sent. */
 function scrubStateLabel(t: TFunction, state: string): string {
   const key = state.toUpperCase();
@@ -122,11 +138,14 @@ function scrubStateLabel(t: TFunction, state: string): string {
 
 const HEALTH_META: Record<string, { labelKey: string; cls: string; Icon: LucideIcon }> = {
   ok: { labelKey: 'health.ok', cls: 'text-success', Icon: CheckCircle2 },
+  // Pools are fine, but nothing else was read (the older REST API).
+  poolsOk: { labelKey: 'health.poolsOk', cls: 'text-success', Icon: CheckCircle2 },
   warning: { labelKey: 'health.warning', cls: 'text-warning', Icon: AlertTriangle },
   error: { labelKey: 'health.error', cls: 'text-destructive', Icon: XCircle },
 };
 
 const ALERT_META: Record<string, { cls: string; Icon: LucideIcon }> = {
+  EMERGENCY: { cls: 'border-destructive/40 bg-destructive/10 text-destructive', Icon: XCircle },
   CRITICAL: { cls: 'border-destructive/40 bg-destructive/10 text-destructive', Icon: XCircle },
   ALERT: { cls: 'border-destructive/40 bg-destructive/10 text-destructive', Icon: XCircle },
   ERROR: { cls: 'border-destructive/40 bg-destructive/10 text-destructive', Icon: XCircle },
@@ -142,6 +161,7 @@ const SERVICE_ORDER = ['cifs', 'nfs', 'iscsitarget', 'ssh', 'snmp'];
 
 interface ControllerListItem {
   id: string;
+  site_id?: string;
   name: string;
   host: string;
   status?: string;
@@ -149,6 +169,9 @@ interface ControllerListItem {
 
 export default function StoragePage() {
   const { t } = useTranslation('storage');
+  // The server's own rules: adding an appliance (controllers.py) and changing one (adapter_truenas_storage.py).
+  const mayAdd = useMayWrite('controller:create');
+  const mayWrite = useMayWrite('storage.write');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const [addOpen, setAddOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -161,12 +184,12 @@ export default function StoragePage() {
     refetch: refetchDevices,
   } = useQuery({
     queryKey: ['storage-devices', selectedSiteId],
-    queryFn: async () =>
-      (await controllersApi.getAll(selectedSiteId ?? undefined, 100, 'truenas')).data,
+    queryFn: () => everyController<ControllerListItem>(selectedSiteId ?? undefined, 'truenas'),
   });
 
   const devices: ControllerListItem[] = useMemo(() => devicesResp?.items ?? [], [devicesResp]);
   const activeId = selectedId && devices.some((d) => d.id === selectedId) ? selectedId : devices[0]?.id ?? null;
+  usePageSite(devices.find((d) => d.id === activeId)?.site_id);
 
   const {
     data: inv,
@@ -202,7 +225,7 @@ export default function StoragePage() {
                 onOpenChange={setPendingOpen}
               />
             )}
-            <Button onClick={() => setAddOpen(true)}>
+            <Button disabled={!mayAdd} onClick={() => setAddOpen(true)}>
               <Plus className="h-4 w-4 mr-2" /> {t('actions.addTrueNAS')}
             </Button>
           </div>
@@ -213,6 +236,7 @@ export default function StoragePage() {
         }}
         refreshing={invFetching}
       />
+      <ViewOnlyNote show={!mayAdd && !mayWrite} />
 
       {devicesLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -225,7 +249,7 @@ export default function StoragePage() {
           icon={HardDrive}
           title={t('empty.title')}
           description={t('empty.description')}
-          action={{ label: t('actions.addTrueNAS'), onClick: () => setAddOpen(true) }}
+          action={mayAdd ? { label: t('actions.addTrueNAS'), onClick: () => setAddOpen(true) } : undefined}
         />
       ) : (
         <>
@@ -297,12 +321,19 @@ function StorageDashboard({
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('storage');
-  const health = HEALTH_META[inv.health.status] ?? HEALTH_META.ok;
+  const overWs = inv.transport === 'ws';
+  const alertsRead = wasRead(inv, 'alerts');
+  // Why a part is not known: the older REST API has none of these, or the read failed.
+  const notRead = t(overWs ? 'stats.readFailed' : 'stats.notRead');
+  const overall = applianceHealth(inv);
+  const health = HEALTH_META[overall === 'ok' && (!alertsRead || inv.health.status === 'unknown') ? 'poolsOk' : overall];
 
-  // Writes are WS-only. On a legacy REST appliance the actions are disabled
-  // with a reason rather than hidden, so an operator is not left wondering.
-  const canWrite = inv.transport === 'ws';
-  const writeDisabledReason = canWrite ? undefined : t('writes.needWs');
+  // Writes are WS-only and need storage.write. The actions are disabled with
+  // a reason rather than hidden, so an operator is not left wondering.
+  const mayWriteRole = useAuthStore((s) => s.hasPermission('storage.write'));
+  const mayWrite = useSiteAllows('write') && mayWriteRole;
+  const canWrite = overWs && mayWrite;
+  const writeDisabledReason = !mayWrite ? t('writes.needPermission') : !overWs ? t('writes.needWs') : undefined;
 
   // One piece of dialog state; only one storage action is ever open at a time.
   const [snapshotTarget, setSnapshotTarget] = useState<StorageDataset | null>(null);
@@ -324,8 +355,17 @@ function StorageDashboard({
   );
   const rawTotal = inv.disks.reduce((a, d) => a + d.size, 0);
   const dp = inv.data_protection;
-  const dpTotal = dp.snapshot_tasks + dp.replication + dp.cloudsync;
-  const crit = inv.health.critical_alert_count;
+  // null: not read. Three parts, each of its own: one that failed does not hide the others.
+  const tasks = [
+    wasRead(inv, 'snapshot_tasks') ? dp.snapshot_tasks : null,
+    wasRead(inv, 'replication') ? dp.replication : null,
+    wasRead(inv, 'cloudsync') ? dp.cloudsync : null,
+  ];
+  const tasksKnown = tasks.filter((n): n is number => n != null);
+  const dpTotal = tasksKnown.reduce((a, n) => a + n, 0);
+  const allTasksRead = tasksKnown.length === tasks.length;
+  const crit = severeAlerts(inv);
+  const alertCount = inv.health.alert_count ?? inv.alerts.length;
 
   // ── uniform KPI row ───────────────────────────────────────────────────
   const stats = [
@@ -343,31 +383,37 @@ function StorageDashboard({
       variant:
         hottest != null && hottest >= 55 ? ('destructive' as const)
         : hottest != null && hottest >= 45 ? ('warning' as const)
+        : hottest == null ? ('default' as const)
         : ('success' as const),
       description:
         hottest != null
           ? t('stats.disksHottest', { temp: hottest.toFixed(0), raw: formatBytes(rawTotal) })
           : t('stats.disksRaw', { raw: formatBytes(rawTotal) }),
     },
-    {
+    // "None" only when all three were read: no task among two of three says nothing about the third.
+    dpTotal === 0 && !allTasksRead ? {
+      title: t('stats.dataProtection'), value: '-', icon: ShieldCheck, variant: 'default' as const, description: notRead,
+    } : {
       title: t('stats.dataProtection'),
       value: dpTotal,
       icon: dpTotal > 0 ? ShieldCheck : ShieldAlert,
-      variant: dpTotal > 0 ? ('success' as const) : ('warning' as const),
+      variant: dpTotal === 0 ? ('warning' as const) : allTasksRead ? ('success' as const) : ('default' as const),
       description:
         dpTotal > 0
-          ? t('stats.dataProtectionSummary', { snap: dp.snapshot_tasks, repl: dp.replication, cloud: dp.cloudsync })
+          ? t('stats.dataProtectionSummary', { snap: tasks[0] ?? '?', repl: tasks[1] ?? '?', cloud: tasks[2] ?? '?' })
           : t('stats.dataProtectionNone'),
     },
-    {
+    !alertsRead ? {
+      title: t('stats.alerts'), value: '-', icon: AlertTriangle, variant: 'default' as const, description: notRead,
+    } : {
       title: t('stats.alerts'),
-      value: inv.health.alert_count,
-      icon: crit > 0 ? XCircle : inv.health.alert_count > 0 ? AlertTriangle : CheckCircle2,
-      variant: crit > 0 ? ('destructive' as const) : inv.health.alert_count > 0 ? ('warning' as const) : ('success' as const),
+      value: alertCount,
+      icon: crit > 0 ? XCircle : alertCount > 0 ? AlertTriangle : CheckCircle2,
+      variant: crit > 0 ? ('destructive' as const) : alertCount > 0 ? ('warning' as const) : ('success' as const),
       description:
         crit > 0
           ? t('stats.alertsCritical', { n: crit })
-          : inv.health.alert_count > 0
+          : alertCount > 0
             ? t('stats.alertsActive')
             : t('stats.alertsClear'),
     },
@@ -398,7 +444,8 @@ function StorageDashboard({
                   <health.Icon className="h-4 w-4" />
                   {t(health.labelKey)}
                   <span className="text-muted-foreground font-normal">
-                    ·{' '}
+                    {/* On a phone the line wraps here, and a dot would start the second one. */}
+                    <span className="hidden sm:inline">· </span>
                     {t('capacity.summary', {
                       used: formatBytes(totalUsed),
                       total: formatBytes(totalSize),
@@ -429,7 +476,7 @@ function StorageDashboard({
                 <meta.Icon className="h-4 w-4 mt-0.5 shrink-0" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold uppercase text-xs tracking-wide">{statusText(t, a.level)}</span>
+                    <span className="font-semibold uppercase text-xs tracking-wide">{zfsStatusText(t, a.level)}</span>
                     {a.klass && <span className="text-xs">{a.klass}</span>}
                     {a.at_ms && <span className="text-xs">· {relativeTime(a.at_ms) ?? ''}</span>}
                   </div>
@@ -488,7 +535,7 @@ function StorageDashboard({
 
       {/* Services */}
       <Section icon={Share2} title={t('sections.services')}>
-        <div className="flex flex-wrap gap-2">
+        {!wasRead(inv, 'services') ? <p className="text-sm text-muted-foreground">{t(overWs ? 'services.readFailed' : 'services.notRead')}</p> : <div className="flex flex-wrap gap-2">
           {SERVICE_ORDER.map((svc) => {
             const found = inv.services.find((s) => s.service === svc);
             const running = found?.state === 'RUNNING';
@@ -502,11 +549,11 @@ function StorageDashboard({
               >
                 <span className={cn('h-2 w-2 rounded-full', running ? 'bg-success' : 'bg-muted-foreground/40')} />
                 <span className="font-medium">{SERVICE_LABELS[svc] ?? svc}</span>
-                <span className="text-xs">{running ? t('services.running') : t('services.stopped')}</span>
+                <span className="text-xs">{t(running ? 'services.running' : found ? 'services.stopped' : 'services.unknown')}</span>
               </div>
             );
           })}
-        </div>
+        </div>}
       </Section>
 
       {/* Disks */}
@@ -655,8 +702,9 @@ const diskColumns = (t: TFunction): DataTableColumn<StorageDisk>[] => [
     accessorFn: (d) => d.zfs_status ?? '',
     cell: (d) => {
       if (!d.zfs_status) return <span className="text-xs text-muted-foreground">{t('disks.unassigned')}</span>;
-      const ok = d.zfs_status === 'ONLINE';
-      return <span className={cn('text-xs font-medium', ok ? 'text-success' : 'text-destructive')}>{statusText(t, d.zfs_status)}</span>;
+      // A spare is AVAIL while it waits and INUSE while it stands in for a failed disk.
+      const tone = { ONLINE: 'text-success', AVAIL: 'text-muted-foreground', INUSE: 'text-warning' }[d.zfs_status.toUpperCase()] ?? 'text-destructive';
+      return <span className={cn('text-xs font-medium', tone)}>{zfsStatusText(t, d.zfs_status)}</span>;
     },
   },
   {
@@ -787,7 +835,7 @@ function snapshotColumns(
     },
     {
       id: 'used',
-      header: t('snapshots.referenced'),
+      header: t('snapshots.used'),
       accessorFn: (sn) => sn.used_bytes,
       className: 'text-right tabular-nums',
       headerClassName: 'text-right',
@@ -881,17 +929,19 @@ function PoolCard({
   const { t } = useTranslation('storage');
   const scrub = p.scrub;
   const scrubClean = scrub && (scrub.errors ?? 0) === 0 && scrub.state === 'FINISHED';
-  const scrubbing = scrub?.state === 'SCANNING';
+  const scanning = scrub?.state === 'SCANNING';
+  const rebuilding = scanning && isResilver(scrub);
+  const scrubbing = scanning && !rebuilding;
   return (
     <Card className="h-full transition-shadow hover:shadow-md">
-      <CardContent className="p-4 flex h-full flex-col gap-3">
+      <CardContent noOffset className="p-4 flex h-full flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Database className="h-4 w-4 text-muted-foreground shrink-0" />
             <span title={p.name} className="font-semibold truncate">{p.name}</span>
             {!p.is_decrypted && <Lock className="h-3.5 w-3.5 text-warning shrink-0" />}
           </div>
-          <Badge variant={p.healthy ? 'success' : 'destructive'}>{statusText(t, p.status)}</Badge>
+          <Badge variant={p.healthy ? 'success' : 'destructive'}>{zfsStatusText(t, p.status)}</Badge>
         </div>
 
         <div className="flex items-center gap-4">
@@ -921,7 +971,7 @@ function PoolCard({
           <Activity className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           {scrub && scrub.state ? (
             <span className={scrubClean ? 'text-success' : 'text-warning'}>
-              {t('pool.scrubState', { state: scrubStateLabel(t, scrub.state) })}
+              {scanText(t, scrub)}
               {scrub.finished_at_ms ? ` ${relativeTime(scrub.finished_at_ms) ?? ''}` : ''}
               {scrub.errors != null ? ` · ${t('pool.scrubErrors', { count: scrub.errors })}` : ''}
             </span>
@@ -935,8 +985,8 @@ function PoolCard({
             size="sm"
             variant="outline"
             className="flex-1"
-            disabled={!canWrite || scrubbing}
-            title={!canWrite ? writeDisabledReason : scrubbing ? t('pool.scrubRunning') : undefined}
+            disabled={!canWrite || scanning}
+            title={!canWrite ? writeDisabledReason : rebuilding ? t('pool.resilverRunning') : scrubbing ? t('pool.scrubRunning') : undefined}
             onClick={onScrub}
           >
             <Play className="mr-1.5 h-3.5 w-3.5" /> {scrubbing ? t('pool.scrubbing') : t('pool.scrub')}

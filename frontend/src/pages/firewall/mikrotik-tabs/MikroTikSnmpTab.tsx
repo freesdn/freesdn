@@ -36,6 +36,7 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -150,6 +151,8 @@ export function MikroTikSnmpTab({
   isActive,
 }: MikroTikSnmpTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_security.py).
+  const mayWrite = useMayWrite('controller:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -178,11 +181,13 @@ export function MikroTikSnmpTab({
 
   // The dialog edits what the router has: it reads /snmp when it opens and fills the form from it. Until 2026-12-08
   // it opened blank, so a save turned SNMP off unless "Enable" was ticked again, and an emptied contact or location
-  // was left out, keeping the old value while the dialog said it was saved.
+  // was left out, keeping the old value while the dialog said it was saved. The card shows the same read, so it runs
+  // with the tab; it does not repeat behind an open dialog, whose form it fills.
   const settingsQuery = useQuery({
     queryKey: SETTINGS_KEY(controllerId),
     queryFn: () => mikrotikApi.getSnmpSettings(controllerId),
-    enabled: !!controllerId && settingsDialogOpen,
+    enabled: !!controllerId && (isActive || settingsDialogOpen),
+    refetchInterval: settingsDialogOpen ? false : pollUntilFinal(60_000),
   });
   const currentSettings = settingsQuery.data?.data?.item;
 
@@ -418,18 +423,52 @@ export function MikroTikSnmpTab({
               </CardDescription>
             </div>
             <Button
+              disabled={!mayWrite}
               size="sm"
               variant="outline"
-              onClick={() => setSettingsDialogOpen(true)}
+              onClick={() => {
+                // The dialog edits what the router has now, not what the card read up to a minute ago.
+                void queryClient.resetQueries({ queryKey: SETTINGS_KEY(controllerId) });
+                setSettingsDialogOpen(true);
+              }}
             >
               <Pencil className="h-4 w-4 mr-1" aria-hidden="true" /> {t('MikroTikSnmpTab.actions.editSettings')}
             </Button>
           </div>
         </CardHeader>
         <CardContent>
-          <p className="text-sm text-muted-foreground">
-            {t('MikroTikSnmpTab.server.body')}
-          </p>
+          {settingsQuery.isError ? (
+            <ErrorState
+              variant="compact"
+              message={getApiErrorMessage(settingsQuery.error, t('MikroTikSnmpTab.settingsDialog.loadError'))}
+              onRetry={() => settingsQuery.refetch()}
+            />
+          ) : !currentSettings ? (
+            <p className="text-sm text-muted-foreground">
+              {settingsQuery.isFetching ? t('MikroTikSnmpTab.server.checking') : t('MikroTikSnmpTab.server.unknown')}
+            </p>
+          ) : (
+            <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
+              <div>
+                <dt className="text-muted-foreground">{t('MikroTikSnmpTab.server.state')}</dt>
+                <dd>
+                  {currentSettings.enabled === undefined || currentSettings.enabled === null ? '-' : (
+                    <Badge variant={flagOn(currentSettings.enabled) ? 'default' : 'secondary'}>
+                      {flagOn(currentSettings.enabled) ? t('MikroTikSnmpTab.server.on') : t('MikroTikSnmpTab.server.off')}
+                    </Badge>
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">{t('MikroTikSnmpTab.settingsDialog.contact')}</dt>
+                <dd className="break-words">{asStr(currentSettings.contact)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">{t('MikroTikSnmpTab.settingsDialog.location')}</dt>
+                <dd className="break-words">{asStr(currentSettings.location)}</dd>
+              </div>
+            </dl>
+          )}
         </CardContent>
       </Card>
 
@@ -445,7 +484,7 @@ export function MikroTikSnmpTab({
                 {t('MikroTikSnmpTab.traps.description')}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={() => setTrapDialogOpen(true)}>
+            <Button disabled={!mayWrite} size="sm" onClick={() => setTrapDialogOpen(true)}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikSnmpTab.actions.addTrap')}
             </Button>
           </div>
@@ -482,6 +521,7 @@ export function MikroTikSnmpTab({
                       </TableCell>
                       <TableCell className="text-right">
                         <Button
+                          disabled={!mayWrite}
                           size="sm"
                           variant="destructive"
                           onClick={() => setTrapDeleteTarget(trap)}
@@ -512,6 +552,7 @@ export function MikroTikSnmpTab({
               </CardDescription>
             </div>
             <Button
+              disabled={!mayWrite}
               size="sm"
               onClick={() => {
                 setEditingV3User(null);
@@ -571,6 +612,7 @@ export function MikroTikSnmpTab({
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1">
                           <Button
+                            disabled={!mayWrite}
                             size="sm"
                             variant="outline"
                             onClick={() => {
@@ -582,6 +624,7 @@ export function MikroTikSnmpTab({
                             {t('MikroTikSnmpTab.actions.edit')}
                           </Button>
                           <Button
+                            disabled={!mayWrite}
                             size="sm"
                             variant="destructive"
                             onClick={() => setV3UserDeleteTarget(u)}

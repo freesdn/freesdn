@@ -109,7 +109,7 @@ class TopologyService:
             health_result = await self.db.execute(health_stmt)
             for h in health_result.scalars().all():
                 health_map[h.device_id] = {
-                    "score": h.health_score,
+                    "score": h.measured_score,  # None, not 0, without a reading
                     "status": h.health_status,
                 }
 

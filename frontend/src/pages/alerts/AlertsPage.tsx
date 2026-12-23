@@ -47,6 +47,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { isValid } from 'date-fns';
+import { useMayWrite, useMayWriteAt, useSiteLimited } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { DataTable, type DataTableColumn, type SelectionInfo } from '@/components/ui/data-table';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
@@ -88,6 +89,10 @@ import {
   type CorrelationStats,
 } from '@/lib/api';
 import { useAlertBadgeStore } from '@/stores/alertBadgeStore';
+import { useAuthStore } from '@/stores/authStore';
+import { ListCapNote } from '@/components/ui/list-cap-note';
+import { AssigneeName } from '@/pages/enterprise/components/AssigneeName';
+import { severityRank } from '@/pages/enterprise/components/severityRank';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { relativeTime } from '@/lib/relativeTime';
@@ -228,16 +233,15 @@ function normalizeSecurityEvent(e: SecurityEvent, t: TFunction): UnifiedAlert {
 
 // ─── Helpers ────────────────────────────────────────────────────────────
 
-const SEVERITY_ORDER: Record<string, number> = {
-  critical: 0, high: 1, warning: 2, medium: 2, low: 3, info: 4,
-};
-
 function isActiveStatus(status: string) {
   return ['firing', 'open', 'investigating', 'mitigating', 'failed'].includes(status);
 }
 
 const ALERT_TABS = ['all', 'rules', 'incidents', 'security'] as const;
 type AlertTab = (typeof ALERT_TABS)[number];
+
+/** The most rows the alert, incident and security lists give at once. */
+const LIST_LIMIT = 200;
 
 function tabToPath(tab: AlertTab) {
   return tab === 'all' ? '/alerts' : `/alerts/${tab}`;
@@ -258,7 +262,10 @@ export default function AlertsPage() {
   const { toast } = useToast();
 
   // Deep-link tab from URL path
-  const activeTab: AlertTab = ALERT_TABS.includes(urlTab as AlertTab) ? (urlTab as AlertTab) : 'all';
+  // GET /audit/security answers only an organization administrator; for anyone else it is a 403, not a failure.
+  const maySeeSecurity = useAuthStore((s) => !!(s.user?.is_org_admin || s.user?.is_superuser));
+  const tabs = ALERT_TABS.filter((tab) => tab !== 'security' || maySeeSecurity);
+  const activeTab: AlertTab = tabs.includes(urlTab as AlertTab) ? (urlTab as AlertTab) : 'all';
   const setActiveTab = (t: string) => {
     navigate(tabToPath(t as AlertTab), { replace: true });
   };
@@ -280,6 +287,17 @@ export default function AlertsPage() {
   // ── Site Context ──
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
+  // The server's own rules: one for alerts (alert_rules.py), one for incidents (correlation.py). Marking all as read
+  // is for every account, so there is no view-only note.
+  const mayChangeAlerts = useMayWrite('alert:update');
+  const mayChangeIncidents = useMayWrite('event:write');
+  const siteLimited = useSiteLimited();
+  // Each one takes "write" at its own site as well.
+  const mayWriteAt = useMayWriteAt();
+  const mayChange = (a: UnifiedAlert) =>
+    mayWriteAt(a.source === 'incident' ? 'event:write' : 'alert:update', 'site_id' in a.raw ? a.raw.site_id : null);
+  const refusedSelection = selectedAlerts.some((a) => a.source !== 'security' && !mayChange(a));
+
   // ── Data Queries ──
 
   const alertRuleStatsQuery = useQuery({
@@ -291,7 +309,17 @@ export default function AlertsPage() {
 
   const alertInstancesQuery = useQuery({
     queryKey: ['alert-instances-all', { siteId: selectedSiteId }],
-    queryFn: async () => (await alertRulesApi.listAlerts({ limit: 200, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) })).data,
+    queryFn: async () => {
+      const site = selectedSiteId ? { site_id: selectedSiteId } : {};
+      // The list holds the newest alerts, whatever their state: one that has been firing for long would drop out of
+      // it, so the firing ones are read on their own too.
+      const [newest, firing] = await Promise.all([
+        alertRulesApi.listAlerts({ limit: LIST_LIMIT, ...site }),
+        alertRulesApi.listAlerts({ limit: LIST_LIMIT, status: 'firing', ...site }),
+      ]);
+      const seen = new Set(newest.data.alerts.map((a) => a.id));
+      return { alerts: [...newest.data.alerts, ...firing.data.alerts.filter((a) => !seen.has(a.id))], total: newest.data.total };
+    },
     staleTime: 15_000,
     refetchInterval: 30_000,
   });
@@ -305,7 +333,7 @@ export default function AlertsPage() {
 
   const incidentsQuery = useQuery({
     queryKey: ['incidents-all', { siteId: selectedSiteId }],
-    queryFn: async () => (await correlationApi.listIncidents({ limit: 200, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) })).data,
+    queryFn: async () => (await correlationApi.listIncidents({ limit: LIST_LIMIT, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) })).data,
     staleTime: 15_000,
     refetchInterval: 30_000,
   });
@@ -313,9 +341,10 @@ export default function AlertsPage() {
   const securityQuery = useQuery({
     queryKey: ['security-events', { siteId: selectedSiteId }],
     queryFn: async () => {
-      const res = await securityApi.getAll({ page: 1, per_page: 200 });
+      const res = await securityApi.getAll({ page: 1, per_page: LIST_LIMIT });
       return res.data;
     },
+    enabled: maySeeSecurity,
     staleTime: 30_000,
     refetchInterval: 60_000,
   });
@@ -364,7 +393,15 @@ export default function AlertsPage() {
 
   const evaluateMutation = useMutation({
     mutationFn: () => alertRulesApi.triggerEvaluation(),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      const done = (res.data ?? {}) as { rules_evaluated?: number; alerts_fired?: number };
+      toast({
+        title: t('AlertsPage.toast.evaluatedTitle'),
+        description: [
+          t('AlertsPage.toast.rulesChecked', { count: done.rules_evaluated ?? 0 }),
+          t('AlertsPage.toast.alertsFired', { count: done.alerts_fired ?? 0 }),
+        ].join(' · '),
+      });
       queryClient.invalidateQueries({ queryKey: ['alert-instances-all'] });
       queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
     },
@@ -387,7 +424,15 @@ export default function AlertsPage() {
 
   const triggerCorrelationMutation = useMutation({
     mutationFn: () => correlationApi.trigger({}),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      const done = (res.data ?? {}) as { incidents_created?: number; incidents_updated?: number };
+      toast({
+        title: t('AlertsPage.toast.correlatedTitle'),
+        description: [
+          t('AlertsPage.toast.incidentsCreated', { count: done.incidents_created ?? 0 }),
+          t('AlertsPage.toast.incidentsUpdated', { count: done.incidents_updated ?? 0 }),
+        ].join(' · '),
+      });
       queryClient.invalidateQueries({ queryKey: ['incidents-all'] });
       queryClient.invalidateQueries({ queryKey: ['correlation-stats'] });
     },
@@ -430,9 +475,8 @@ export default function AlertsPage() {
       ...securityEvents.map((e) => normalizeSecurityEvent(e, t)),
     ];
     all.sort((a, b) => {
-      const sevA = SEVERITY_ORDER[a.severity] ?? 5;
-      const sevB = SEVERITY_ORDER[b.severity] ?? 5;
-      if (sevA !== sevB) return sevA - sevB;
+      const bySeverity = severityRank(b.severity) - severityRank(a.severity);
+      if (bySeverity !== 0) return bySeverity;
       return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
     });
     return all;
@@ -455,7 +499,7 @@ export default function AlertsPage() {
         return (
           a.title.toLowerCase().includes(q) ||
           a.description.toLowerCase().includes(q) ||
-          a.source.includes(q)
+          t(`AlertsPage.${SOURCE_LABELS[a.source].labelKey}`).toLowerCase().includes(q)
         );
       }
       return true;
@@ -477,7 +521,21 @@ export default function AlertsPage() {
   const openIncidents = correlationStats?.open_incidents || 0;
   const failedSecurity = ((Array.isArray(securityQuery.data) ? securityQuery.data : securityQuery.data?.items ?? []) as SecurityEvent[]).filter((e) => !e.success).length;
 
-  const isLoading = alertInstancesQuery.isLoading && incidentsQuery.isLoading && securityQuery.isLoading;
+  // What each list holds of what the server has: the search and the counts cover only the rows read.
+  const listed = {
+    rules: { shown: alertInstancesQuery.data?.alerts.length ?? 0, total: alertInstancesQuery.data?.total ?? 0 },
+    incidents: { shown: incidentsQuery.data?.incidents?.length ?? 0, total: incidentsQuery.data?.total ?? 0 },
+    security: {
+      shown: (Array.isArray(securityQuery.data) ? securityQuery.data : securityQuery.data?.items ?? []).length as number,
+      total: Number(securityQuery.data?.total ?? 0),
+    },
+  };
+  const coverage = (tab: AlertTab) =>
+    tab !== 'all'
+      ? listed[tab]
+      : Object.values(listed).reduce((sum, list) => ({ shown: sum.shown + list.shown, total: sum.total + Math.max(list.shown, list.total) }), { shown: 0, total: 0 });
+
+  const isLoading = alertInstancesQuery.isLoading && incidentsQuery.isLoading && (securityQuery.isLoading || !maySeeSecurity);
   const isRefreshing = alertInstancesQuery.isFetching || incidentsQuery.isFetching || securityQuery.isFetching;
   const hasQueryError = alertRuleStatsQuery.isError || alertInstancesQuery.isError || correlationStatsQuery.isError || incidentsQuery.isError || securityQuery.isError;
 
@@ -496,7 +554,7 @@ export default function AlertsPage() {
     alertInstancesQuery.refetch();
     correlationStatsQuery.refetch();
     incidentsQuery.refetch();
-    securityQuery.refetch();
+    if (maySeeSecurity) securityQuery.refetch();
   };
 
   // ── Column definition ──
@@ -505,7 +563,7 @@ export default function AlertsPage() {
     {
       id: 'severity',
       header: t('AlertsPage.columns.severity'),
-      accessorKey: 'severity',
+      accessorFn: (row) => severityRank(row.severity),
       sortable: true,
       cell: (row) => (
         <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'info'} hideIcon size="sm">
@@ -664,7 +722,7 @@ export default function AlertsPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => evaluateMutation.mutate()}
-                disabled={evaluateMutation.isPending}
+                disabled={!mayChangeAlerts || evaluateMutation.isPending}
               >
                 <Play className="h-4 w-4 mr-2" />
                 {t('AlertsPage.actions.evaluateRules')}
@@ -673,7 +731,7 @@ export default function AlertsPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => triggerCorrelationMutation.mutate()}
-                disabled={triggerCorrelationMutation.isPending}
+                disabled={!mayChangeIncidents || siteLimited || triggerCorrelationMutation.isPending}
               >
                 <Zap className="h-4 w-4 mr-2" />
                 {t('AlertsPage.actions.correlate')}
@@ -698,14 +756,16 @@ export default function AlertsPage() {
 
       {/* Stats Row */}
       <StatsGrid
-        columns={5}
+        columns={maySeeSecurity ? 5 : 4}
         isLoading={isLoading}
         stats={[
           { title: t('AlertsPage.stats.activeAlerts'), value: unknown(anyListFailed, totalActive), icon: Siren, variant: 'destructive' },
           { title: t('AlertsPage.stats.critical'), value: unknown(anyListFailed, totalCritical), icon: AlertCircle, variant: 'destructive' },
-          { title: t('AlertsPage.stats.firingRules'), value: unknown(alertRuleStatsQuery.isError, firingRuleAlerts), icon: ShieldAlert, variant: 'primary', linkTo: '/alert-rules' },
+          { title: t('AlertsPage.stats.firingAlerts'), value: unknown(alertRuleStatsQuery.isError, firingRuleAlerts), icon: ShieldAlert, variant: 'primary', linkTo: '/alert-rules' },
           { title: t('AlertsPage.stats.openIncidents'), value: unknown(correlationStatsQuery.isError, openIncidents), icon: Layers, variant: 'info', linkTo: '/alerts/incidents' },
-          { title: t('AlertsPage.stats.failedSecurity'), value: unknown(securityQuery.isError, failedSecurity), icon: Shield, variant: 'destructive', linkTo: '/alerts/security' },
+          ...(maySeeSecurity
+            ? [{ title: t('AlertsPage.stats.failedSecurity'), value: unknown(securityQuery.isError, failedSecurity), icon: Shield, variant: 'destructive' as const, linkTo: '/alerts/security' }]
+            : []),
         ]}
       />
 
@@ -723,7 +783,7 @@ export default function AlertsPage() {
           </div>
           <div className="flex flex-wrap gap-3">
             <Select value={severityFilter} onValueChange={setSeverityFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('AlertsPage.filters.severityPlaceholder')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('AlertsPage.filters.severityPlaceholder')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('AlertsPage.filters.allSeverities')}</SelectItem>
                 <SelectItem value="critical">{t('AlertsPage.filters.critical')}</SelectItem>
@@ -734,7 +794,7 @@ export default function AlertsPage() {
               </SelectContent>
             </Select>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('AlertsPage.filters.statusPlaceholder')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('AlertsPage.filters.statusPlaceholder')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('AlertsPage.filters.allStatus')}</SelectItem>
                 <SelectItem value="active">{t('AlertsPage.filters.active')}</SelectItem>
@@ -757,16 +817,19 @@ export default function AlertsPage() {
           {
             label: t('AlertsPage.bulk.acknowledge'),
             icon: Check,
+            disabled: refusedSelection,
             onClick: handleBulkAcknowledge,
           },
           {
             label: t('AlertsPage.bulk.resolve'),
             icon: CheckCircle,
+            disabled: refusedSelection,
             onClick: handleBulkResolve,
           },
           {
             label: t('AlertsPage.bulk.suppress1h'),
             icon: BellOff,
+            disabled: !mayChangeAlerts || selectedAlerts.some((a) => a.source === 'rule' && !mayChange(a)),
             onClick: handleBulkSuppress,
           },
         ]}
@@ -779,16 +842,19 @@ export default function AlertsPage() {
             <TabsTrigger value="all">{t('AlertsPage.tabs.all')}<TabCount>{unknown(tabFailed.all, tabData.all.length)}</TabCount></TabsTrigger>
             <TabsTrigger value="rules">{t('AlertsPage.tabs.rules')}<TabCount>{unknown(tabFailed.rules, tabData.rules.length)}</TabCount></TabsTrigger>
             <TabsTrigger value="incidents">{t('AlertsPage.tabs.incidents')}<TabCount>{unknown(tabFailed.incidents, tabData.incidents.length)}</TabCount></TabsTrigger>
-            <TabsTrigger value="security">{t('AlertsPage.tabs.security')}<TabCount>{unknown(tabFailed.security, tabData.security.length)}</TabCount></TabsTrigger>
+            {maySeeSecurity && (
+              <TabsTrigger value="security">{t('AlertsPage.tabs.security')}<TabCount>{unknown(tabFailed.security, tabData.security.length)}</TabCount></TabsTrigger>
+            )}
           </TabsList>
 
-          {ALERT_TABS.map((tab) => (
-            <TabsContent key={tab} value={tab} className="mt-4">
+          {tabs.map((tab) => (
+            <TabsContent key={tab} value={tab} className="mt-4 space-y-3">
+              <ListCapNote {...coverage(tab)} />
               <DataTable
                 columns={unifiedColumns}
                 data={tabData[tab]}
                 searchable={false}
-                selectable
+                selectable={tab === 'rules' ? mayChangeAlerts : tab === 'incidents' ? mayChangeIncidents : mayChangeAlerts || mayChangeIncidents}
                 onSelectionChange={handleSelectionChange}
                 paginated
                 defaultPageSize={25}
@@ -841,7 +907,10 @@ export default function AlertsPage() {
 
       {/* Detail Dialog */}
       <UnifiedAlertDetail
+        // The suppress form belongs to the alert it was opened for.
+        key={selectedUnified?.id ?? 'none'}
         alert={selectedUnified}
+        mayChange={!!selectedUnified && mayChange(selectedUnified)}
         onClose={() => setSelectedUnified(null)}
         onAcknowledge={handleAcknowledge}
         onResolve={handleResolve}
@@ -853,6 +922,8 @@ export default function AlertsPage() {
         }}
         incidentEvents={incidentEventsQuery.data || []}
         incidentEventsLoading={incidentEventsQuery.isLoading}
+        incidentEventsFailed={incidentEventsQuery.isError && !incidentEventsQuery.data}
+        onRetryIncidentEvents={() => void incidentEventsQuery.refetch()}
       />
     </div>
   );
@@ -863,15 +934,18 @@ export default function AlertsPage() {
 // ═════════════════════════════════════════════════════════════════════════
 
 function UnifiedAlertDetail({
-  alert, onClose, onAcknowledge, onResolve, onSuppress, incidentEvents, incidentEventsLoading,
+  alert, mayChange, onClose, onAcknowledge, onResolve, onSuppress, incidentEvents, incidentEventsLoading, incidentEventsFailed, onRetryIncidentEvents,
 }: {
   alert: UnifiedAlert | null;
+  mayChange: boolean;
   onClose: () => void;
   onAcknowledge: (a: UnifiedAlert) => void;
   onResolve: (a: UnifiedAlert) => void;
   onSuppress: (a: UnifiedAlert, minutes: number, reason?: string) => void;
   incidentEvents: IncidentEvent[];
   incidentEventsLoading: boolean;
+  incidentEventsFailed: boolean;
+  onRetryIncidentEvents: () => void;
 }) {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
@@ -942,10 +1016,18 @@ function UnifiedAlertDetail({
           )}
 
           {alert.source === 'rule' && <AlertRuleDetail instance={raw as AlertInstance} />}
-          {alert.source === 'incident' && <IncidentDetail incident={raw as Incident} events={incidentEvents} eventsLoading={incidentEventsLoading} />}
+          {alert.source === 'incident' && (
+            <IncidentDetail
+              incident={raw as Incident}
+              events={incidentEvents}
+              eventsLoading={incidentEventsLoading}
+              eventsFailed={incidentEventsFailed}
+              onRetryEvents={onRetryIncidentEvents}
+            />
+          )}
           {alert.source === 'security' && <SecurityDetail event={raw as SecurityEvent} />}
 
-          {showSuppress && (
+          {canSuppress && showSuppress && (
             <div className="p-3 border rounded-lg space-y-3">
               <h3 className="text-sm font-medium">{t('AlertsPage.suppress.title')}</h3>
               <div className="grid grid-cols-2 gap-3">
@@ -970,17 +1052,17 @@ function UnifiedAlertDetail({
 
         <DialogFooter className="flex-wrap gap-2">
           {canSuppress && !showSuppress && (
-            <Button variant="outline" size="sm" onClick={() => setShowSuppress(true)}>
+            <Button variant="outline" size="sm" disabled={!mayChange} onClick={() => setShowSuppress(true)}>
               <BellOff className="h-4 w-4 mr-2" />{t('AlertsPage.detail.suppress')}
             </Button>
           )}
           {canAcknowledge && (
-            <Button variant="outline" size="sm" onClick={() => onAcknowledge(alert)}>
+            <Button variant="outline" size="sm" disabled={!mayChange} onClick={() => onAcknowledge(alert)}>
               <Check className="h-4 w-4 mr-2" />{alert.source === 'incident' ? t('AlertsPage.detail.investigate') : t('AlertsPage.detail.acknowledge')}
             </Button>
           )}
           {canResolve && (
-            <Button size="sm" onClick={() => onResolve(alert)}>
+            <Button size="sm" disabled={!mayChange} onClick={() => onResolve(alert)}>
               <CheckCircle className="h-4 w-4 mr-2" />{t('AlertsPage.detail.resolve')}
             </Button>
           )}
@@ -1043,7 +1125,13 @@ function AlertRuleDetail({ instance }: { instance: AlertInstance }) {
   );
 }
 
-function IncidentDetail({ incident, events, eventsLoading }: { incident: Incident; events: IncidentEvent[]; eventsLoading: boolean }) {
+function IncidentDetail({ incident, events, eventsLoading, eventsFailed, onRetryEvents }: {
+  incident: Incident;
+  events: IncidentEvent[];
+  eventsLoading: boolean;
+  eventsFailed: boolean;
+  onRetryEvents: () => void;
+}) {
   const { t } = useTranslation('alerts');
   return (
     <div className="space-y-3">
@@ -1059,7 +1147,7 @@ function IncidentDetail({ incident, events, eventsLoading }: { incident: Inciden
         {incident.assigned_to && (
           <div>
             <Label className="text-muted-foreground">{t('AlertsPage.incidentDetail.assignedTo')}</Label>
-            <p className="mt-1">{incident.assigned_to}</p>
+            <div className="mt-1"><AssigneeName userId={incident.assigned_to} /></div>
           </div>
         )}
         {incident.resolved_at && isValid(new Date(incident.resolved_at)) && (
@@ -1093,6 +1181,8 @@ function IncidentDetail({ incident, events, eventsLoading }: { incident: Inciden
         <Label className="text-muted-foreground mb-2 block">{t('AlertsPage.incidentDetail.linkedEvents')}</Label>
         {eventsLoading ? (
           <Skeleton className="h-20" />
+        ) : eventsFailed ? (
+          <ErrorState variant="compact" message={t('AlertsPage.incidentDetail.linkedEventsFailed')} onRetry={onRetryEvents} />
         ) : events.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t('AlertsPage.incidentDetail.noLinkedEvents')}</p>
         ) : (

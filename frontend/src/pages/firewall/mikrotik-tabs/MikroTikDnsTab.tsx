@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -122,8 +123,15 @@ function asStr(value: unknown): string {
   return '-';
 }
 
+/** RouterOS leaves the type out for an A record. */
+function recordType(value: unknown): string {
+  return value === undefined || value === null || value === '' ? 'A' : asStr(value);
+}
+
 export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTikDnsTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_dns.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const ctx = gatewayName ? `${gatewayName}: ` : '';
@@ -315,7 +323,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                 {t('MikroTikDnsTab.static.description')}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={openNewStatic}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewStatic}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikDnsTab.actions.addEntry')}
             </Button>
           </div>
@@ -331,7 +339,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
               variant="compact"
               title={t('MikroTikDnsTab.static.emptyTitle')}
               description={t('MikroTikDnsTab.static.emptyDescription')}
-              action={{ label: t('MikroTikDnsTab.actions.addEntry'), icon: Plus, onClick: openNewStatic }}
+              action={mayWrite ? { label: t('MikroTikDnsTab.actions.addEntry'), icon: Plus, onClick: openNewStatic } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -361,7 +369,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                       <tr key={id || row.name || Math.random()} className="border-b last:border-0">
                         <td className="px-3 py-2 font-medium">{asStr(row.name)}</td>
                         <td className="px-3 py-2">
-                          <Badge variant="secondary">{asStr(row.type) || 'A'}</Badge>
+                          <Badge variant="secondary">{recordType(row.type)}</Badge>
                         </td>
                         <td className="px-3 py-2 font-mono text-xs">{value}</td>
                         <td className="px-3 py-2">{asStr(row.ttl)}</td>
@@ -376,7 +384,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikDnsTab.actions.editAria', { name: dnsLabel })} title={t('MikroTikDnsTab.actions.editAria', { name: dnsLabel })}
                               onClick={() => openEditStatic(row)}
                             >
@@ -385,7 +393,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikDnsTab.actions.deleteAria', { name: dnsLabel })} title={t('MikroTikDnsTab.actions.deleteAria', { name: dnsLabel })}
                               onClick={() => setDeleteTarget(row)}
                             >
@@ -461,7 +469,7 @@ export function MikroTikDnsTab({ controllerId, isActive, gatewayName }: MikroTik
                       <tr key={id} className="border-b last:border-0">
                         <td className="px-3 py-2 font-mono text-xs">{asStr(row.name)}</td>
                         <td className="px-3 py-2">
-                          <Badge variant="secondary">{asStr(row.type) || 'A'}</Badge>
+                          <Badge variant="secondary">{recordType(row.type)}</Badge>
                         </td>
                         <td className="px-3 py-2 font-mono text-xs">{asStr(row.data)}</td>
                         <td className="px-3 py-2">{asStr(row.ttl)}</td>

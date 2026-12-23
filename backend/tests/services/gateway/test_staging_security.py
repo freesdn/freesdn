@@ -10,7 +10,7 @@ What we verify:
 
 1. Stage refuses bad ``target_id`` (path-traversal attempts).
 2. Stage refuses bad URL-path keys in payload (mac, wlan_id, etc.).
-3. Apply enforces the dual-gate (OMADA_READ_ONLY + force=true).
+3. Apply enforces the dual-gate (read-only mode off + force=true).
 4. Apply atomically claims the row (FOR UPDATE), preventing double-apply.
 5. Discard checks org BEFORE mutation (no cross-tenant write).
 6. Discard refuses non-pending rows unless force=True.
@@ -755,3 +755,15 @@ class TestSnapshotIdValidation:
 
         with pytest.raises(HTTPException):
             _validate_url_path_payload_keys({"rule_id": "a/b"})
+
+
+def test_the_apply_route_names_the_switch_that_holds_it():
+    """E578: the API's own page told operators to set OMADA_READ_ONLY, which nothing reads."""
+    from app.api.v1.endpoints.adapter_omada_vpn import router
+    from app.schemas.gateway_vpn import ApplyPendingChangeRequest
+
+    [route] = [r for r in router.routes if r.path.endswith("/changes/{change_id}/apply")]
+    said = f"{route.summary} {route.description} {ApplyPendingChangeRequest.model_json_schema()}"
+
+    assert "OMADA_READ_ONLY" not in said
+    assert "ADAPTER_READ_ONLY=true" in said and "the switch in Settings" in said

@@ -49,10 +49,15 @@ from app.services.backup_contributors import (
     NullableFK,
     RejectGuard,
     RestoreResult,
+    StoredLogin,
     restore_records,
 )
+from app.services.backup_contributors.restore_helpers import add_login_fingerprints
+from app.services.backup_contributors.vault_settings import VaultSecrets
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -97,6 +102,21 @@ def _vault_decrypt_dict(blob: Any) -> dict:
     return decrypt_dict(blob or {})
 
 
+#: What a config snapshot carries without its secrets.
+_REDACTED: dict[str, Callable[[Any], Any]] = {"settings": _redact}
+_DEVICE_LOGINS = (StoredLogin(("ip_address", "port", "vendor", "device_type"), ("settings",)),)
+#: A tunnel's key goes with the other end, and with the two names it is known by.
+_TUNNEL_LOGINS = (
+    StoredLogin(
+        ("remote_address", "remote_id", "local_id", "vpn_type", "auth_type", "device_id"),
+        ("settings",),
+    ),
+)
+_GATEWAY_LOGINS = (
+    StoredLogin(("host", "port", "verify_ssl", "settings.use_ssl", "vendor"), ("credentials",)),
+)
+
+
 class FirewallBackupContributor:
     """Backup/restore for the Firewall module's portable configuration."""
 
@@ -124,6 +144,7 @@ class FirewallBackupContributor:
 
         site_filter = options.get("site_id")
         include_secrets = bool(options.get("include_secrets", False))
+        for_undo = bool(options.get("for_undo", False))
 
         # --- Firewall devices (org-scoped via Site join) ---
         dev_q = (
@@ -261,6 +282,8 @@ class FirewallBackupContributor:
                 }
                 for v in vpn_rows
             ]
+            if for_undo:
+                add_login_fingerprints(vpn_data, vpn_rows, _TUNNEL_LOGINS, _REDACTED)
 
         # --- Gateway connections (org-scoped via org_id; creds stripped) ---
         gw_q = select(GatewayConnection).where(
@@ -277,6 +300,7 @@ class FirewallBackupContributor:
                 Site.deleted_at.is_(None),
             )
         gw_rows = (await session.execute(gw_q)).scalars().all()
+        secrets = VaultSecrets()
         gw_data = [
             {
                 "id": str(g.id),
@@ -289,16 +313,22 @@ class FirewallBackupContributor:
                 "host": g.host,
                 "port": g.port,
                 "verify_ssl": g.verify_ssl,
-                # Config snapshot: credentials (API keys/passwords) NEVER exported.
-                # Vault: the whole credentials dict is decrypted into the sealed payload
-                # (re-encrypted under the target key at restore).
-                **({"credentials": _vault_decrypt_dict(g.credentials)} if include_secrets else {}),
                 "sync_enabled": g.sync_enabled,
                 "sync_interval_seconds": g.sync_interval_seconds,
                 "settings": _settings_for(g.settings, include_secrets),
             }
             for g in gw_rows
         ]
+        if include_secrets:
+            # Config snapshot: credentials (API keys/passwords) NEVER exported.
+            # Vault: the whole credentials dict is decrypted into the sealed payload
+            # (re-encrypted under the target key at restore).
+            for rec, g in zip(gw_data, gw_rows, strict=True):
+                sealed = {"credentials": g.credentials}
+                secrets.columns(rec, sealed, "gateway_connections", _vault_decrypt_dict)
+        elif for_undo:
+            add_login_fingerprints(dev_data, dev_rows, _DEVICE_LOGINS, _REDACTED)
+            add_login_fingerprints(gw_data, gw_rows, _GATEWAY_LOGINS, _REDACTED)
 
         data = {
             "devices": dev_data,
@@ -317,6 +347,7 @@ class FirewallBackupContributor:
                 "captured_at": time.time(),
                 "source": "firewall_contributor.collect",
                 "secrets_excluded": not include_secrets,
+                **secrets.metadata(),
             },
         )
 
@@ -374,6 +405,9 @@ class FirewallBackupContributor:
             .all()
         }
 
+        # Settings a config snapshot carries without their secrets (a tunnel's PSK).
+        redacted = {} if include_secrets else _REDACTED
+
         # --- Firewall devices first (FK target for rules/nat/vpn) ---
         restored_dev_ids = await restore_records(
             session,
@@ -384,13 +418,16 @@ class FirewallBackupContributor:
             dry_run=dry_run,
             overwrite=overwrite,
             reject_guards=[RejectGuard("site_id", org_site_ids, "cross-tenant")],
+            redacted=redacted,
+            logins=_DEVICE_LOGINS,
+            include_secrets=include_secrets,
         )
 
         # --- Rules / NAT / VPN (device_id must be among restored devices) ---
-        for resource, model_cls in (
-            ("rules", FirewallRule),
-            ("nat_rules", NATRule),
-            ("vpn_tunnels", VPNTunnel),
+        for resource, model_cls, logins in (
+            ("rules", FirewallRule, ()),
+            ("nat_rules", NATRule, ()),
+            ("vpn_tunnels", VPNTunnel, _TUNNEL_LOGINS),
         ):
             await restore_records(
                 session,
@@ -403,6 +440,9 @@ class FirewallBackupContributor:
                 reject_guards=[
                     RejectGuard("device_id", restored_dev_ids, "orphan"),
                 ],
+                redacted=redacted,
+                logins=logins,
+                include_secrets=include_secrets,
             )
 
         # --- Gateway connections (org_id direct; site_id + device_id
@@ -428,6 +468,9 @@ class FirewallBackupContributor:
             # Config snapshot: credentials are stripped at collect; block on
             # insert/update too. Vault: restore the credentials dict (re-encrypted above).
             blocked_fields=(set() if include_secrets else {"credentials"}),
+            redacted=redacted,
+            logins=_GATEWAY_LOGINS,
+            include_secrets=include_secrets,
         )
 
         if not dry_run:

@@ -14,7 +14,7 @@
  * detail shows the per-agent contribution to those aggregates.
  */
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useParams, useNavigate, Link } from 'react-router-dom';
@@ -31,6 +31,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -50,6 +51,7 @@ import { Bell, AlertTriangle } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { ErrorState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { vendorLabel } from '@/components/ui/type-badge';
 import {
@@ -72,7 +74,7 @@ import { RunScanDialog } from '@/components/agent/RunScanDialog';
 import { AdHocScansPanel } from '@/components/agent/AdHocScansPanel';
 import { AgentSettingsPanel } from '@/components/agent/AgentSettingsPanel';
 import { getApiErrorMessage } from '@/lib/api/errors';
-import { formatDateTime } from '@/lib/formatLocale';
+import { formatDateTime, formatLocale } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 
 type TFn = (key: string, options?: Record<string, unknown>) => string;
@@ -95,8 +97,34 @@ const AGENT_TABS = new Set(['overview', 'schedules', 'runs', 'discoveries', 'top
 
 const AGENT_TYPE_KEYS = new Set(['site', 'scanner', 'collector', 'gateway']);
 
+// The most rows each route returns at once (backend/app/api/v1/endpoints/agent_detail.py). A count at the limit is
+// "500+": there may be more.
+const RUNS_LIMIT = 500;
+const DISCOVERIES_LIMIT = 1000;
+const TOPOLOGY_LIMIT = 1000;
+const counted = (n: number, limit: number) => (n >= limit ? `${limit.toLocaleString(formatLocale())}+` : n);
+
+/** A tab without rows: still reading, could not be read, or really none. */
+function NoRows({ query, children }: {
+  query: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown };
+  children: ReactNode;
+}) {
+  const { t } = useTranslation('agents');
+  if (query.isPending) {
+    return (
+      <div role="status" aria-label={t('AgentDetailPage.loading')} className="space-y-3 p-6">
+        {[1, 2, 3].map((i) => <Skeleton key={i} className="h-6 w-full" />)}
+      </div>
+    );
+  }
+  if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} variant="compact" />;
+  return <div className="p-6 text-sm text-muted-foreground">{children}</div>;
+}
+
 export function AgentDetailPage() {
   const { t } = useTranslation('agents');
+  // The server's own rule for a change here (endpoints/agents.py).
+  const mayWrite = useMayWrite('agent:write');
   const { id: agentId, tab: urlTab } = useParams<{ id: string; tab?: string }>();
   // The tab lives in the address, so a reload or a shared link opens it.
   const navigate = useNavigate();
@@ -121,11 +149,18 @@ export function AgentDetailPage() {
       return resp.data;
     },
     enabled: !!agentId,
+    // Online, offline and the last heartbeat change while the page is open.
+    refetchInterval: 30_000,
   });
+  usePageSite(agent?.site_id);
 
   const alertMutation = useMutation({
     mutationFn: async () => {
-      const channels: Record<string, unknown> = {};
+      // The server replaces all channels with what is sent, so the ones this dialog does not show (the webhook) go
+      // back as they were read; a masked address is restored by the server.
+      const channels: Record<string, unknown> = { ...agent?.notification_channels };
+      delete channels.email;
+      delete channels.slack;
       const emails = alertEmails.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
       if (emails.length > 0) channels.email = { to: emails };
       if (alertSlack.trim()) channels.slack = { channel: alertSlack.trim() };
@@ -148,30 +183,34 @@ export function AgentDetailPage() {
     },
   });
 
-  const { data: schedules = [] } = useQuery({
+  const schedulesQuery = useQuery({
     queryKey: ['agent-schedules-detail', agentId],
     queryFn: async () => (await agentDetailApi.schedules(agentId!)).data,
     enabled: !!agentId,
   });
+  const schedules = schedulesQuery.data ?? [];
 
-  const { data: runs = [] } = useQuery({
+  const runsQuery = useQuery({
     queryKey: ['agent-runs', agentId],
-    queryFn: async () => (await agentDetailApi.runs(agentId!, 50)).data,
+    queryFn: async () => (await agentDetailApi.runs(agentId!, RUNS_LIMIT)).data,
     enabled: !!agentId,
     refetchInterval: 30_000,
   });
+  const runs = runsQuery.data ?? [];
 
-  const { data: discoveries = [] } = useQuery({
+  const discoveriesQuery = useQuery({
     queryKey: ['agent-discoveries', agentId],
-    queryFn: async () => (await agentDetailApi.discoveries(agentId!, 100)).data,
+    queryFn: async () => (await agentDetailApi.discoveries(agentId!, DISCOVERIES_LIMIT)).data,
     enabled: !!agentId,
   });
+  const discoveries = discoveriesQuery.data ?? [];
 
-  const { data: topology = [] } = useQuery({
+  const topologyQuery = useQuery({
     queryKey: ['agent-topology', agentId],
-    queryFn: async () => (await agentDetailApi.topology(agentId!, 200)).data,
+    queryFn: async () => (await agentDetailApi.topology(agentId!, TOPOLOGY_LIMIT)).data,
     enabled: !!agentId,
   });
+  const topology = topologyQuery.data ?? [];
 
   if (!agentId) {
     return <div className="p-6">{t('AgentDetailPage.errors.noAgentId')}</div>;
@@ -184,15 +223,17 @@ export function AgentDetailPage() {
     );
   }
   // A real 404 means the agent doesn't exist → show the "not found" copy.
-  // Any other failure (network, 500, 403) is a load error → ErrorState + retry.
-  if (agentError && (agentErrorObj as any)?.response?.status !== 404) {
+  // Any other failure (network, 500, 403) is a load error → ErrorState + retry; one failed refresh of an agent that
+  // is already on screen keeps it there.
+  const agentGone = agentError && (agentErrorObj as any)?.response?.status === 404;
+  if (agentError && !agentGone && !agent) {
     return (
       <div className="p-6">
         <ErrorState onRetry={() => refetchAgent()} />
       </div>
     );
   }
-  if (!agent) {
+  if (!agent || agentGone) {
     return (
       <div className="p-6 text-sm text-destructive">
         {t('AgentDetailPage.errors.notFound')}
@@ -206,7 +247,7 @@ export function AgentDetailPage() {
       r.status === 'failed' &&
       Date.now() - new Date(r.started_at).getTime() < 24 * 60 * 60 * 1000,
   ).length;
-  const completedRuns24h = runs.filter(
+  const finishedRuns24h = failedRuns24h + runs.filter(
     (r: AgentRunRow) =>
       r.status === 'completed' &&
       Date.now() - new Date(r.started_at).getTime() < 24 * 60 * 60 * 1000,
@@ -227,6 +268,7 @@ export function AgentDetailPage() {
         description={agent.description || t('AgentDetailPage.defaultDescription')}
         icon={Bot}
       />
+      <ViewOnlyNote show={!mayWrite} />
 
       {(agent as any).offline_notified_at && !isOnline ? (
         <Card className="border-destructive bg-destructive/5">
@@ -262,31 +304,37 @@ export function AgentDetailPage() {
           },
           {
             title: t('AgentDetailPage.stats.schedules'),
-            value: schedules.length,
+            value: schedulesQuery.isPending ? '-' : schedules.length,
             icon: Clock,
             variant: 'default',
-            description: t('AgentDetailPage.stats.pinnedCount', {
+            description: schedulesQuery.isPending ? t('AgentDetailPage.loading') : t('AgentDetailPage.stats.pinnedCount', {
               n: schedules.filter((s) => s.is_pinned).length,
             }),
+            unavailable: schedulesQuery.isError && !schedulesQuery.data,
           },
           {
             title: t('AgentDetailPage.stats.runs24h'),
-            value: completedRuns24h + failedRuns24h,
+            value: runsQuery.isPending ? '-' : counted(finishedRuns24h, RUNS_LIMIT),
             icon: Activity,
-            variant: failedRuns24h > 0 ? 'warning' : 'success',
-            description:
-              failedRuns24h > 0
+            variant: failedRuns24h > 0 ? 'warning' : finishedRuns24h > 0 ? 'success' : 'default',
+            description: runsQuery.isPending
+              ? t('AgentDetailPage.loading')
+              : failedRuns24h > 0
                 ? t('AgentDetailPage.stats.failedCount', { n: failedRuns24h })
-                : t('AgentDetailPage.stats.allSucceeded'),
+                : finishedRuns24h > 0
+                  ? t('AgentDetailPage.stats.allSucceeded')
+                  : t('AgentDetailPage.stats.noRuns'),
+            unavailable: runsQuery.isError && !runsQuery.data,
           },
           {
             title: t('AgentDetailPage.stats.discoveries'),
-            value: discoveries.length,
+            value: discoveriesQuery.isPending ? '-' : counted(discoveries.length, DISCOVERIES_LIMIT),
             icon: Server,
             variant: 'default',
-            description: t('AgentDetailPage.stats.adoptedCount', {
+            description: discoveriesQuery.isPending ? t('AgentDetailPage.loading') : t('AgentDetailPage.stats.adoptedCount', {
               n: discoveries.filter((d) => d.is_adopted).length,
             }),
+            unavailable: discoveriesQuery.isError && !discoveriesQuery.data,
           },
         ]}
       />
@@ -306,7 +354,7 @@ export function AgentDetailPage() {
             {t('AgentDetailPage.tabs.runs')}
             {runs.length > 0 ? (
               <Badge variant="secondary" className="ml-1.5">
-                {runs.length}
+                {counted(runs.length, RUNS_LIMIT)}
               </Badge>
             ) : null}
           </TabsTrigger>
@@ -314,7 +362,7 @@ export function AgentDetailPage() {
             {t('AgentDetailPage.tabs.discoveries')}
             {discoveries.length > 0 ? (
               <Badge variant="secondary" className="ml-1.5">
-                {discoveries.length}
+                {counted(discoveries.length, DISCOVERIES_LIMIT)}
               </Badge>
             ) : null}
           </TabsTrigger>
@@ -322,7 +370,7 @@ export function AgentDetailPage() {
             {t('AgentDetailPage.tabs.topology')}
             {topology.length > 0 ? (
               <Badge variant="secondary" className="ml-1.5">
-                {topology.length}
+                {counted(topology.length, TOPOLOGY_LIMIT)}
               </Badge>
             ) : null}
           </TabsTrigger>
@@ -368,7 +416,7 @@ export function AgentDetailPage() {
                   }}
                 >
                   <DialogTrigger asChild>
-                    <Button variant="outline" size="sm">
+                    <Button disabled={!mayWrite} variant="outline" size="sm">
                       <Bell className="h-4 w-4 mr-1" />
                       {t('AgentDetailPage.alertsDialog.trigger')}
                     </Button>
@@ -448,9 +496,9 @@ export function AgentDetailPage() {
                 <dd>
                   <Link
                     to={`/sites/${agent.site_id}`}
-                    className="hover:underline text-sky-600"
+                    className="text-primary hover:underline"
                   >
-                    {agent.site_id}
+                    {agent.site_name || agent.site_id}
                   </Link>
                 </dd>
                 <dt className="text-muted-foreground">{t('AgentDetailPage.details.lastHeartbeat')}</dt>
@@ -470,9 +518,7 @@ export function AgentDetailPage() {
           <Card>
             <CardContent className="p-0">
               {schedules.length === 0 ? (
-                <div className="p-6 text-sm text-muted-foreground">
-                  {t('AgentDetailPage.schedules.empty')}
-                </div>
+                <NoRows query={schedulesQuery}>{t('AgentDetailPage.schedules.empty')}</NoRows>
               ) : (
                 <Table>
                   <TableHeader>
@@ -533,9 +579,7 @@ export function AgentDetailPage() {
           <Card>
             <CardContent className="p-0">
               {runs.length === 0 ? (
-                <div className="p-6 text-sm text-muted-foreground">
-                  {t('AgentDetailPage.runs.empty')}
-                </div>
+                <NoRows query={runsQuery}>{t('AgentDetailPage.runs.empty')}</NoRows>
               ) : (
                 <Table>
                   <TableHeader>
@@ -553,9 +597,9 @@ export function AgentDetailPage() {
                       <TableRow key={r.id}>
                         <TableCell>
                           {r.status === 'completed' ? (
-                            <CheckCircle2 className="h-4 w-4 text-success" />
+                            <CheckCircle2 role="img" aria-label={statusText(t, r.status)} className="h-4 w-4 text-success" />
                           ) : r.status === 'failed' ? (
-                            <XCircle className="h-4 w-4 text-destructive" />
+                            <XCircle role="img" aria-label={statusText(t, r.status)} className="h-4 w-4 text-destructive" />
                           ) : (
                             <Badge variant="outline" className="text-xs">
                               {statusText(t, r.status)}
@@ -579,7 +623,7 @@ export function AgentDetailPage() {
                         <TableCell className="text-xs tabular-nums">
                           {r.device_count}
                         </TableCell>
-                        <TableCell className="text-xs text-destructive max-w-[200px] truncate">
+                        <TableCell title={r.error_message || undefined} className="text-xs text-destructive max-w-[200px] truncate">
                           {r.error_message || ''}
                         </TableCell>
                       </TableRow>
@@ -595,9 +639,7 @@ export function AgentDetailPage() {
           <Card>
             <CardContent className="p-0">
               {discoveries.length === 0 ? (
-                <div className="p-6 text-sm text-muted-foreground">
-                  {t('AgentDetailPage.discoveries.empty')}
-                </div>
+                <NoRows query={discoveriesQuery}>{t('AgentDetailPage.discoveries.empty')}</NoRows>
               ) : (
                 <Table>
                   <TableHeader>
@@ -664,9 +706,7 @@ export function AgentDetailPage() {
           <Card>
             <CardContent className="p-0">
               {topology.length === 0 ? (
-                <div className="p-6 text-sm text-muted-foreground">
-                  {t('AgentDetailPage.topology.empty')}
-                </div>
+                <NoRows query={topologyQuery}>{t('AgentDetailPage.topology.empty')}</NoRows>
               ) : (
                 <Table>
                   <TableHeader>

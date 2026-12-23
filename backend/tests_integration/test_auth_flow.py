@@ -88,7 +88,7 @@ async def test_login_rejects_wrong_password_with_401(
     body = resp.json()
     # SECURITY: identical error for wrong-password and unknown-user paths
     detail = body.get("detail") or body.get("error", {}).get("message", "")
-    assert "Incorrect" in detail or "incorrect" in detail.lower()
+    assert detail == "Wrong login, or the account is not active."
 
 
 async def test_authenticated_request_succeeds(

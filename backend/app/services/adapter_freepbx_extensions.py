@@ -29,17 +29,32 @@ dual-gate apply) inherit from :class:`GatewayServiceBase` via the
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
+from sqlalchemy import select
 
 from app.adapters.base import AdapterResult
-from app.adapters.freepbx.rest_client import EXT_SECRET_NOT_SETTABLE
+from app.adapters.freepbx.rest_client import (
+    EXT_SECRET_NOT_SETTABLE,
+    EXTENSION_FIELD_NOT_CHANGEABLE,
+    EXTENSION_OFF_REFUSED,
+    FreePBXRestClient,
+)
 from app.core.url_secrets import reply_text
-from app.services.adapter_freepbx_base import FreePBXServiceBase
+from app.services.adapter_freepbx_base import (
+    FreePBXServiceBase,
+    failed_change,
+    told_when_lost,
+    waits_for_a_reload,
+)
 from app.services.adapter_redaction import redact_list, redact_secrets
+
+logger = logging.getLogger(__name__)
 
 # (feature, operation) -> the FreePBX client method the applier calls. The
 # operation is the feature's last part (the PBX page and API stage them so).
@@ -50,12 +65,52 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
+async def apply_and_keep(
+    apply: Callable[..., Awaitable[Any]],
+    service: FreePBXExtensionsService,
+    change: Any,
+    change_id: UUID,
+    **how: Any,
+) -> Any:
+    """``apply`` (``AdapterStagingService.apply_change``) for an extension update, and what
+    FreeSDN keeps of it: that the PBX waits for a reload, and the extension's new name and
+    caller ID, which the next edit starts from.
+
+    One operation: a stop of FreeSDN cuts off what comes after it, and the change then stayed
+    out of use with nothing to show it (E587).
+    """
+    from app.modules.voip.service import VoIPService
+
+    # Read now: a rollback in there expires the row.
+    pbx_id, number, payload = change.controller_id, change.target_id, dict(change.payload or {})
+    voip = VoIPService(service.db, organization_id=change.organization_id)
+    kept: Awaitable[None] | None = None
+    try:
+        applied = await apply(change_id, **how)
+        if applied.status == "applied":
+            kept = voip.keep_applied_extension(pbx_id, str(number), payload)
+        return applied
+    except HTTPException:
+        if service.waits_for_a_reload:
+            kept = voip.set_needs_reload(pbx_id, True)
+        raise
+    finally:
+        if kept is not None:
+            try:
+                await kept
+            except Exception:  # noqa: BLE001 - the change is made, and recorded
+                logger.warning("What PBX %s has now could not be noted", pbx_id, exc_info=True)
+
+
 class FreePBXExtensionsService(FreePBXServiceBase):
     """Live reads + staged writes for FreePBX extension CRUD.
 
     Resolution of the PBX (``voip.pbx``), the controllers-FK auto-pair,
     and adapter construction are inherited from :class:`FreePBXServiceBase`.
     """
+
+    #: Whether the update this service applied is on the PBX and not in use there yet.
+    waits_for_a_reload = False
 
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
@@ -162,6 +217,14 @@ class FreePBXExtensionsService(FreePBXServiceBase):
             isinstance(key, str) and key.lower() == "extpassword" for key in (payload or {})
         ):
             raise HTTPException(400, detail=EXT_SECRET_NOT_SETTABLE)
+        self._refuse_switching_off(payload or {})
+        if feature == "pbx.extension.update":
+            if others := FreePBXRestClient.unchangeable_extension_fields(payload):
+                refused = EXTENSION_FIELD_NOT_CHANGEABLE.format(fields=", ".join(others))
+                raise HTTPException(400, detail=refused)
+            payload = await self._with_cleared_caller_id(
+                payload or {}, controller_id, organization_id, target_id
+            )
 
         # ``_stage`` (FreePBXServiceBase) resolves + tenant-checks the PBX,
         # lazily auto-pairs the controllers row for the staging FK, then
@@ -177,6 +240,54 @@ class FreePBXExtensionsService(FreePBXServiceBase):
             actor_id=actor_id,
         )
 
+    @staticmethod
+    def _refuse_switching_off(payload: dict[str, Any]) -> None:
+        """FreePBX has no such switch: the field was left out and the change read applied,
+        with the extension still in use. The extension routes refuse it too (E204)."""
+        if payload.get("is_active") not in (None, True):
+            raise HTTPException(400, detail=EXTENSION_OFF_REFUSED)
+
+    async def _with_cleared_caller_id(
+        self,
+        payload: dict[str, Any],
+        controller_id: UUID,
+        organization_id: UUID,
+        target_id: str | None,
+    ) -> dict[str, Any]:
+        """A blank outbound caller ID clears it only where FreeSDN shows one (E439).
+
+        The page's form sends the field with every rename, blank for an extension whose
+        caller ID FreeSDN has not read: that blank is left out, or the rename would wipe
+        the one on the PBX. A caller ID the operator removed is recorded under FreePBX's
+        own name, the only blank its client sends, so a rename staged before this fix
+        clears nothing either.
+        """
+        blank = [k for k, v in payload.items() if str(k).lower() == "outboundcid" and v == ""]
+        if not blank:
+            return payload
+        from app.modules.voip.models import Extension
+
+        pbx = await self._load_pbx(controller_id, organization_id)
+        shown = await self.db.scalar(
+            select(Extension.settings).where(
+                Extension.pbx_id == pbx.id,
+                Extension.extension_number == str(target_id),
+                Extension.deleted_at.is_(None),
+            )
+        )
+        kept = {k: v for k, v in payload.items() if k not in blank}
+        if (shown or {}).get("outboundcid"):
+            kept["outboundCid"] = ""
+        elif not kept:
+            raise HTTPException(
+                400,
+                detail=(
+                    "FreeSDN knows of no outbound caller ID to clear for this extension; "
+                    "sync the PBX first. Nothing was staged."
+                ),
+            )
+        return kept
+
     # ── Apply path (only fires under ADAPTER_READ_ONLY=false + force=true) ─
 
     def build_applier(self, change: Any) -> Any:
@@ -188,13 +299,16 @@ class FreePBXExtensionsService(FreePBXServiceBase):
         """
 
         async def _apply(c: Any) -> Any:
+            payload = c.payload or {}
+            target_id = c.target_id
+            # Also for a change staged before these refusals.
+            self._refuse_emergency_settings(payload)
+            self._refuse_switching_off(payload)
+
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
 
             feature = c.feature
-            payload = c.payload or {}
-            target_id = c.target_id
-
             # ``force=True`` is correct here: this closure runs ONLY inside
             # AdapterStagingService.apply_change, which already enforced the
             # env half of the dual-gate (ADAPTER_READ_ONLY → 403 before any
@@ -211,7 +325,11 @@ class FreePBXExtensionsService(FreePBXServiceBase):
             elif feature == "pbx.extension.update":
                 if not target_id:
                     raise HTTPException(400, detail="extension update requires target_id")
-                result = await client.update_extension(target_id, payload, force=True)
+                result = await told_when_lost(
+                    c.controller_id, client.update_extension(target_id, payload, force=True)
+                )
+                if isinstance(result, AdapterResult):
+                    self.waits_for_a_reload = waits_for_a_reload(result)
             elif feature == "pbx.extension.delete":
                 if not target_id:
                     raise HTTPException(400, detail="extension delete requires target_id")
@@ -221,10 +339,7 @@ class FreePBXExtensionsService(FreePBXServiceBase):
 
             if isinstance(result, AdapterResult):
                 if not result.success:
-                    raise HTTPException(
-                        502,
-                        detail=reply_text(result.error) or "freepbx rejected the change",
-                    )
+                    raise failed_change(result)
                 return (
                     result.data
                     if result.data is not None

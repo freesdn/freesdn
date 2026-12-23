@@ -67,6 +67,7 @@ beforeEach(() => {
     else if (config.url === '/auth/me') data = atEntry;
     else if (list(config)) data = [row(atEntry)];
     else if (config.url === listURL + '/types/supported') data = { types: [] };
+    else if (config.url === '/backups/schedules') data = [];
     else if (probe(config)) data = { success: true, message: probeMarker, latency_ms: 1, details: {} };
     else if (deletion(config)) {
       if (deleteError) {
@@ -160,6 +161,8 @@ it.each([
 ] as const)('late delete completion does not notify a new identity: %s %s', async (transition, outcome) => {
   deleteError = outcome === 'error'; const held = gate(deletion); mount(); await action('Delete');
   const dialog = await screen.findByRole('dialog', { name: 'Delete storage location' });
+  // The page first reads whether a schedule uses the location.
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled());
   fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(held.entered).toHaveBeenCalledOnce());
   await refresh(transition); notification.toast.mockClear();

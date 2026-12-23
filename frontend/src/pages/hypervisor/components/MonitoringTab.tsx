@@ -4,7 +4,7 @@
  * Hypervisor Module - Monitoring Tab
  * Real-time CPU/Memory/Network/Disk I/O charts using RRD data
  */
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useQuery } from '@tanstack/react-query';
@@ -35,10 +35,9 @@ const buildTimeframes = (t: TFunction) => [
   { value: 'month', label: t('MonitoringTab.timeframes.month') },
 ];
 
-function formatTime(ts: number): string {
-  const d = new Date(ts * 1000);
-  return formatDateTime(d, 'timeShort');
-}
+/** A time of day says nothing on an axis that spans days: a week or a month gets dates. */
+const axisTime = (timeframe: string) => (ts: number): string =>
+  formatDateTime(new Date(ts * 1000), timeframe === 'week' || timeframe === 'month' ? 'dayMonth' : 'timeShort');
 
 function MetricChart({
   title,
@@ -46,12 +45,14 @@ function MetricChart({
   data,
   lines,
   yFormatter,
+  xFormatter,
 }: {
   title: string;
   icon: typeof Cpu;
   data: HypervisorRRDPoint[];
   lines: { key: string; name: string; color: string }[];
   yFormatter?: (v: number) => string;
+  xFormatter: (ts: number) => string;
 }) {
   const { t } = useTranslation('hypervisor');
   if (!data || data.length === 0) {
@@ -82,7 +83,7 @@ function MetricChart({
         <ResponsiveContainer width="100%" height={200}>
           <AreaChart data={data} margin={{ top: 5, right: 5, left: 5, bottom: 5 }}>
             <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-            <XAxis dataKey="time" tickFormatter={formatTime} tick={{ fontSize: 10 }} interval="preserveStartEnd" />
+            <XAxis dataKey="time" tickFormatter={xFormatter} tick={{ fontSize: 10 }} interval="preserveStartEnd" />
             <YAxis tick={{ fontSize: 10 }} tickFormatter={yFormatter} width={50} />
             <Tooltip
               labelFormatter={(v) => formatDateTime(new Date((v as number) * 1000))}
@@ -117,18 +118,14 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
   const TIMEFRAMES = buildTimeframes(t);
   const [timeframe, setTimeframe] = useRememberedState<string>('monitoringTimeframe', 'hour');
   const [selectedNode, setSelectedNode] = useRememberedState<string>('monitoringNode', '');
-  useEffect(() => {
-    if (!selectedNode && nodes.length > 0) {
-      setSelectedNode(nodes[0].node);
-    }
-  }, [nodes, selectedNode, setSelectedNode]);
   const [selectedVM, setSelectedVM] = useState<{ node: string; vmid: number; vmType: string } | null>(null);
 
   // Alert hysteresis settings
 
   // Persist alert config on change
 
-  const activeNode = selectedNode || nodes[0]?.node || '';
+  // The node picked is remembered; after a switch to another cluster it may not exist there.
+  const activeNode = nodes.some((n) => n.node === selectedNode) ? selectedNode : nodes[0]?.node || '';
 
   // Node RRD data
   const { data: nodeRrdResp, isLoading: nodeRrdLoading, isError: nodeRrdError, error: nodeRrdFailure, refetch: refetchNodeRrd } = useQuery({
@@ -243,6 +240,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
             title={t('MonitoringTab.charts.cpu.title')}
             icon={Cpu}
             data={rrdData}
+            xFormatter={axisTime(timeframe)}
             lines={[
               { key: 'cpu', name: t('MonitoringTab.charts.cpu.cpu'), color: 'hsl(var(--primary))' },
             ]}
@@ -252,6 +250,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
             title={t('MonitoringTab.charts.memory.title')}
             icon={MemoryStick}
             data={rrdData}
+            xFormatter={axisTime(timeframe)}
             lines={[
               { key: 'mem', name: t('MonitoringTab.charts.memory.used'), color: 'hsl(var(--chart-4))' },
               { key: 'maxmem', name: t('MonitoringTab.charts.memory.total'), color: 'hsl(var(--chart-4) / 0.5)' },
@@ -262,6 +261,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
             title={t('MonitoringTab.charts.network.title')}
             icon={Network}
             data={rrdData}
+            xFormatter={axisTime(timeframe)}
             lines={[
               { key: 'netin', name: t('MonitoringTab.charts.network.in'), color: 'hsl(var(--success))' },
               { key: 'netout', name: t('MonitoringTab.charts.network.out'), color: 'hsl(var(--warning))' },
@@ -272,6 +272,7 @@ export function MonitoringTab({ controllerId, nodes }: HypervisorTabProps) {
             title={t('MonitoringTab.charts.disk.title')}
             icon={HardDrive}
             data={rrdData}
+            xFormatter={axisTime(timeframe)}
             lines={[
               { key: 'diskread', name: t('MonitoringTab.charts.disk.read'), color: 'hsl(var(--info))' },
               { key: 'diskwrite', name: t('MonitoringTab.charts.disk.write'), color: 'hsl(var(--destructive))' },

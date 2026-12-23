@@ -72,7 +72,7 @@
     "emptyRules": {
       "title": "No se encontraron reglas",
       "description": "Crea tu primera regla de alerta para comenzar.",
-      "searchDescription": "Ninguna regla coincide con tu búsqueda."
+      "searchDescription": "Ninguna regla coincide con tus filtros."
     },
     "emptyAlerts": {
       "title": "Todo en orden",
@@ -103,7 +103,12 @@
       "evaluationFailed": "Falló la evaluación",
       "verificationFailed": "Falló la verificación",
       "providerVerifiedTitle": "Proveedor verificado",
-      "providerVerifiedDesc": "La comprobación de conectividad fue correcta."
+      "providerVerifiedDesc": "La comprobación de conectividad fue correcta.",
+      "evaluatedTitle": "Reglas evaluadas",
+      "rulesChecked_one": "{{count}} regla comprobada",
+      "rulesChecked_other": "{{count}} reglas comprobadas",
+      "alertsFired_one": "{{count}} alerta activada",
+      "alertsFired_other": "{{count}} alertas activadas"
     },
     "channels": {
       "email": "Correo electrónico",
@@ -125,7 +130,9 @@
       "default": "Predeterminado",
       "test": "Probar",
       "availableTypesTitle": "Tipos de proveedor disponibles",
-      "availableTypesDescription": "Estos tipos de proveedor de notificación se pueden configurar en la configuración del sistema."
+      "availableTypesDescription": "Estos tipos de proveedor de notificación se pueden configurar en la configuración del sistema.",
+      "failed": "No se pudieron cargar los proveedores de notificación.",
+      "builtIn": "No necesita configuración"
     },
     "ruleTypes": {
       "threshold": "Umbral",
@@ -137,8 +144,7 @@
       "low": "Baja",
       "warning": "Advertencia",
       "high": "Alta",
-      "critical": "Crítica",
-      "criticalOnly": "Solo crítica"
+      "critical": "Crítica"
     },
     "scopes": {
       "organization": "Organización",
@@ -155,6 +161,7 @@
       "notEqual": "Distinto"
     },
     "form": {
+      "eventTypeHint": "FreeSDN solo registra estos eventos, así que una regla no puede contar otros: {{events}}.",
       "dialogDescription": "Configura las condiciones de la regla, la gravedad y los canales de notificación.",
       "basicInformation": "Información básica",
       "ruleName": "Nombre de la regla *",
@@ -171,10 +178,10 @@
       "operator": "Operador",
       "thresholdValue": "Valor de umbral",
       "eventType": "Tipo de evento",
-      "eventTypePlaceholder": "p. ej. device.offline, link.down",
+      "eventTypePlaceholder": "p. ej. device.status.changed, camera.alert.tamper",
       "minimumCount": "Recuento mínimo",
       "timeWindow": "Ventana de tiempo (segundos)",
-      "anomalyDescription": "La detección de anomalías utiliza aprendizaje automático para identificar patrones de comportamiento inusuales. Configura la métrica a monitorear y el sistema detectará automáticamente los valores atípicos.",
+      "anomalyDescription": "Compara la última lectura de la métrica con sus lecturas recientes y se activa cuando se aleja del promedio más que la desviación que indiques.",
       "timingBehavior": "Tiempos y comportamiento",
       "checkInterval": "Intervalo de comprobación (segundos)",
       "checkIntervalHint": "Con qué frecuencia evaluar",
@@ -189,22 +196,14 @@
       "notificationChannels": "Canales de notificación",
       "notificationChannelsHint": "Selecciona qué canales deben recibir notificaciones cuando se dispare esta regla. Configura los ajustes específicos de cada canal a continuación.",
       "recipients": "Destinatarios (separados por comas)",
-      "minSeverityEmail": "Gravedad mínima para correo electrónico",
       "slackChannel": "Canal de Slack",
-      "mention": "Mención",
-      "mentionPlaceholder": "@oncall, @channel · deja vacío para no mencionar",
       "phoneNumbers": "Números de teléfono (separados por comas)",
-      "minSeveritySms": "Gravedad mínima para SMS",
-      "webhookUrl": "URL del webhook",
-      "httpMethod": "Método HTTP",
-      "secretHeader": "Encabezado secreto",
-      "secretHeaderPlaceholder": "Secreto de autenticación opcional",
-      "customHeaders": "Encabezados personalizados (JSON)",
-      "teamsWebhookUrl": "URL del webhook de Teams",
       "inAppHint": "Las notificaciones en la app aparecerán en la insignia de la barra lateral y en el centro de notificaciones. No se requiere configuración adicional.",
       "noProviderConfigured": "Ningún proveedor configurado",
       "tags": "Etiquetas (separadas por comas)",
-      "removeTag": "Quitar la etiqueta {{tag}}"
+      "removeTag": "Quitar la etiqueta {{tag}}",
+      "providerAddressHint": "Se envía a la dirección del proveedor de notificaciones. No hay nada que ajustar por regla.",
+      "dedupeWindowRange": "De 60 a 604800 segundos (7 días)"
     },
     "detail": {
       "status": "Estado",
@@ -218,18 +217,19 @@
       "details": "Detalles"
     },
     "paused": {
+      "bannerConditions": "En pausa: {{reason}}. Sus alertas siguen abiertas. Cambia lo que cuenta y guárdala para que vuelva a ejecutarse.",
       "badge": "En pausa",
       "reasons": {
         "author_cannot_edit": "su autor ya no puede editar reglas de alerta",
         "author_lacks_all_sites": "su autor ya no puede editar reglas de todos los sitios",
         "author_lacks_site": "su autor ya no puede editar reglas del sitio {{site}}"
       },
-      "banner": "En pausa: {{reason}}. Sus alertas siguen abiertas hasta que vuelva a ejecutarse. Guárdela para que vuelva a ejecutarse."
+      "banner": "En pausa: {{reason}}. Sus alertas siguen abiertas hasta que vuelva a ejecutarse. Guárdala para que vuelva a ejecutarse."
     }
   },
   "BulkOperationsPage": {
     "title": "Operaciones masivas",
-    "description": "Envía configuración, reinicia o actualiza el firmware en muchos dispositivos con despliegue por etapas",
+    "description": "Reinicia o actualiza el firmware en muchos dispositivos, de una vez o por etapas",
     "searchPlaceholder": "Buscar operaciones masivas…",
     "itemName": "operación",
     "itemNamePlural": "operaciones",
@@ -256,7 +256,8 @@
     "stats": {
       "totalJobs": {
         "title": "Total de trabajos",
-        "description": "Todas las operaciones"
+        "description": "Todas las operaciones",
+        "newest": "Solo los {{count}} más recientes"
       },
       "running": {
         "title": "En ejecución",
@@ -268,7 +269,7 @@
       },
       "failed": {
         "title": "Fallidas",
-        "description": "Fallidas o revertidas"
+        "description": "Fallidas o detenidas"
       }
     },
     "filters": {
@@ -284,25 +285,23 @@
       "created": "Creada"
     },
     "table": {
-      "failedCount": "{{count}} fallidos",
-      "stage": "Etapa {{stage}}"
+      "stage": "Etapa {{stage}}",
+      "failedCount_one": "{{count}} fallido",
+      "failedCount_other": "{{count}} fallidos"
     },
     "bulkActions": {
       "cancelRunning": "Cancelar en ejecución"
     },
     "createDialog": {
+      "takenTogether": "Solo incluye los switches y puntos de acceso del destino. Para incluir un firewall, un servidor o un grabador, elige «Lista de dispositivos» y selecciónalo allí.",
       "title": "Nueva operación masiva",
-      "description": "Envía configuración, reinicia dispositivos o activa actualizaciones de firmware en un conjunto de dispositivos.",
+      "description": "Reinicia dispositivos o inicia actualizaciones de firmware en un conjunto de dispositivos, de una vez o por etapas.",
       "operationType": "Tipo de operación",
-      "targetScope": "Ámbito de destino",
-      "scopeId": "ID de ámbito",
-      "scopeIdPlaceholder": "UUID del sitio/grupo",
+      "targetScope": "Alcance de destino",
       "deviceType": "Tipo de dispositivo (opcional)",
       "tag": "Etiqueta",
       "tagPlaceholder": "floor-3",
-      "deviceIds": "IDs de dispositivos",
-      "deviceIdsPlaceholder": "Pegue los UUID de dispositivos, uno por línea o separados por comas",
-      "deviceIdsHint": "Introduzca los UUID de dispositivos separados por saltos de línea o comas (hasta 500).",
+      "deviceIds": "Dispositivos",
       "configPayload": "Carga de configuración (JSON)",
       "confirmFirmware": "Entiendo que esto actualiza el firmware en todos los dispositivos seleccionados y no se puede deshacer."
     },
@@ -330,9 +329,10 @@
     "rollout": {
       "title": "Estrategia de despliegue",
       "failureThreshold": "Umbral de fallos (%)",
-      "autoRollback": "Reversión automática",
       "stages": "Etapas (JSON)",
-      "stagesHint": "Cada etapa:"
+      "stagesHint": "Cada etapa:",
+      "stopOnFailure": "Detener cuando fallen demasiados dispositivos",
+      "stopOnFailureHint": "El trabajo se detiene cuando falla más de este porcentaje de los dispositivos probados hasta el momento. Los dispositivos ya cambiados no se restauran."
     },
     "detailsDialog": {
       "title": "Detalles de la operación",
@@ -341,12 +341,18 @@
       "operation": "Operación",
       "stage": "Etapa",
       "progress": "Progreso",
-      "failed": "{{count}} fallidos",
-      "skipped": "{{count}} omitidos (sin acceso)",
       "created": "Creada",
       "started": "Iniciada",
       "finished": "Finalizada",
-      "error": "Error"
+      "error": "Error",
+      "failed_one": "{{count}} fallido",
+      "failed_other": "{{count}} fallidos",
+      "skipped_one": "{{count}} omitido",
+      "skipped_other": "{{count}} omitidos",
+      "notDone": "Dispositivos fallidos u omitidos",
+      "deletedDevice": "Dispositivo eliminado ({{id}}…)",
+      "permissionRevoked": "La persona que inició el trabajo ya no tiene el permiso en el sitio de este dispositivo.",
+      "loadFailed": "No se pudieron cargar los resultados por dispositivo."
     },
     "toasts": {
       "unknownError": "Error desconocido",
@@ -357,7 +363,7 @@
       "cancelRequested": "Cancelación solicitada",
       "queued": {
         "title": "Operación masiva en cola",
-        "description": "{{operation}} enviada ({{count}} dispositivos)",
+        "description": "{{operation}}. Los dispositivos se cuentan cuando el trabajo empieza.",
         "description_one": "{{operation}} enviada ({{count}} dispositivo)"
       },
       "nothingToCancel": {
@@ -382,7 +388,8 @@
       "minutesAgo": "hace {{minutes}} min",
       "hoursAgo": "hace {{hours}} h",
       "daysAgo": "hace {{days}} d"
-    }
+    },
+    "viewDevice": "Ver dispositivo"
   },
   "DeviceHealthDrawer": {
     "title": "Detalle de salud del dispositivo",
@@ -455,7 +462,8 @@
   "HealthTrendChart": {
     "title": "Tendencia de estado",
     "empty": "No hay datos de tendencia disponibles",
-    "healthScore": "Puntuación de estado"
+    "healthScore": "Puntuación de estado",
+    "failed": "No se pudo cargar la tendencia de estado."
   },
   "InfrastructureHealthPanel": {
     "title": "Estado de la infraestructura",
@@ -476,6 +484,13 @@
       "warning": "{{count}}a",
       "degraded": "{{count}}d",
       "critical": "{{count}}c"
+    },
+    "modules": {
+      "network": "Red",
+      "cameras": "Cámaras",
+      "voip": "VoIP",
+      "security": "Seguridad",
+      "compute": "Cómputo"
     }
   },
   "ScoreBar": {
@@ -501,17 +516,19 @@
     "noPolicies": "No hay políticas de SLA definidas",
     "activePolicies": "Políticas activas",
     "activeBreaches": "Incumplimientos activos",
-    "viewDashboard": "Ver panel de SLA"
+    "viewDashboard": "Ver panel de SLA",
+    "notEvaluated": "Aún sin evaluar"
   },
   "TopIssuesPanel": {
     "title": "Problemas principales",
     "error": "No se pudieron cargar los problemas principales.",
-    "empty": "No se detectaron problemas de estado."
+    "empty": "No se detectaron problemas de estado.",
+    "componentScore": "{{name}}: {{score}}"
   },
   "WANHealthPanel": {
-    "title": "Estado de la WAN",
-    "error": "No se pudieron cargar los datos de estado de la WAN.",
-    "empty": "No se encontraron dispositivos WAN.",
+    "title": "Puertas de enlace, routers y firewalls",
+    "error": "No se pudo cargar el estado de las puertas de enlace.",
+    "empty": "No se encontraron puertas de enlace, routers ni firewalls.",
     "columns": {
       "device": "Dispositivo",
       "site": "Sitio",
@@ -550,10 +567,11 @@
     },
     "orgHealth": {
       "heading": "Estado de la organización",
-      "summary": "Estado agregado de {{sites}} y {{devices}}. Las puntuaciones se calculan a partir de la accesibilidad, la latencia, la desviación de configuración, las tasas de error, la utilización y la actualidad del firmware."
+      "summary": "Estado agregado de {{sites}} y {{devices}}. Hoy una puntuación tiene en cuenta una sola cosa: si se puede acceder al dispositivo."
     },
     "actions": {
-      "reconcileAll": "Reconciliar todo"
+      "reconcileAll": "Reconciliar todo",
+      "reconcileSite": "Reconciliar este sitio"
     },
     "toast": {
       "reconcileDispatched": {
@@ -582,13 +600,13 @@
       "weightsHeading": "Pesos de la puntuación",
       "weights": {
         "reachability": "Accesibilidad",
-        "configDrift": "Desviación de configuración",
+        "configDrift": "Desviación de configuración (vista previa)",
         "latency": "Latencia (vista previa)",
         "errorRate": "Tasa de error (vista previa)",
         "utilization": "Utilización (vista previa)",
         "firmware": "Firmware (vista previa)"
       },
-      "previewNote": "Los componentes marcados como vista previa están integrados en la fórmula de puntuación, pero sus valores por dispositivo aún no provienen de telemetría en vivo; recurren a valores predeterminados neutrales.",
+      "previewNote": "Los componentes marcados como vista previa tienen un peso en la fórmula, pero aún no se miden. La puntuación omite lo que no se mide y reparte el peso entre el resto.",
       "thresholdsHeading": "Umbrales",
       "thresholds": {
         "healthy": "90-100 · En buen estado",
@@ -599,9 +617,9 @@
     },
     "measurementCoverage": "{{measured}} / {{total}} registros de estado con mediciones",
     "measurementCoverage_one": "{{measured}} / {{total}} registro de estado con mediciones",
-    "unmeasured_one": "{{count}} dispositivo no tiene registro de salud. FreeSDN mide los dispositivos adoptados (gestionados) cada pocos minutos; un dispositivo descubierto se mide cuando se adopta.",
-    "unmeasured_other": "{{count}} dispositivos no tienen registro de salud. FreeSDN mide los dispositivos adoptados (gestionados) cada pocos minutos; un dispositivo descubierto se mide cuando se adopta.",
-    "unmeasuredLink": "Ver dispositivos"
+    "unmeasured_one": "{{count}} dispositivo no tiene registro de salud. FreeSDN mide cada pocos minutos los dispositivos cuyo estado de ciclo de vida es Administrado.",
+    "unmeasured_other": "{{count}} dispositivos no tienen registro de salud. FreeSDN mide cada pocos minutos los dispositivos cuyo estado de ciclo de vida es Administrado.",
+    "unmeasuredLink": "Ver estados de ciclo de vida"
   },
   "IncidentsPage": {
     "header": {
@@ -659,7 +677,7 @@
     "status": {
       "open": "Abierto",
       "investigating": "En investigación",
-      "mitigating": "Mitigando",
+      "mitigating": "En mitigación",
       "resolved": "Resuelto",
       "closed": "Cerrado"
     },
@@ -698,7 +716,10 @@
       "linkedEvents": "Eventos vinculados",
       "loading": "Cargando…",
       "unknownEventType": "desconocido",
-      "patternPrefix": "patrón: {{pattern}}"
+      "patternPrefix": "patrón: {{pattern}}",
+      "linkedEventsFailed": "No se pudieron cargar los eventos vinculados.",
+      "noLinkedEvents": "No hay eventos vinculados.",
+      "assignedLabel": "Asignado a:"
     },
     "form": {
       "name": "Nombre",
@@ -714,7 +735,7 @@
       },
       "trigger": {
         "title": "Ejecutar correlación de eventos",
-        "description": "Escanee manualmente los eventos recientes y cree incidentes según las reglas de correlación activas.",
+        "description": "Escanea manualmente los eventos recientes y crea incidentes según las reglas de correlación activas.",
         "dryRun": "Simulación",
         "runNow": "Ejecutar ahora"
       }
@@ -722,14 +743,16 @@
     "validation": {
       "nameRequired": "El nombre es obligatorio",
       "patternsRequired": "Los patrones de eventos son obligatorios",
-      "invalidJson": "JSON no válido"
+      "invalidJson": "JSON no válido",
+      "windowRange": "Introduce de 30 a 86400 segundos"
     },
     "errors": {
       "unknown": "Error desconocido",
       "updateIncident": "Error al actualizar el incidente",
       "createRule": "Error al crear la regla de correlación",
       "triggerCorrelation": "Error al activar la correlación",
-      "loadFailed": "No se pudieron cargar los datos de incidentes"
+      "loadFailed": "No se pudieron cargar los datos de incidentes",
+      "usersFailed": "No se pudieron cargar los usuarios."
     },
     "confirm": {
       "deleteRule": {
@@ -741,9 +764,9 @@
   },
   "LifecyclePage": {
     "title": "Ciclo de vida del dispositivo",
-    "description": "Administre los estados de los dispositivos desde el descubrimiento hasta la baja",
+    "description": "El estado que FreeSDN guarda de cada dispositivo, desde descubierto hasta dado de baja. Un cambio aquí no toca el dispositivo.",
     "loadError": "Error al cargar los datos del ciclo de vida del dispositivo",
-    "stateMachine": "Máquina de estados",
+    "stateMachine": "Estados",
     "searchPlaceholder": "Buscar dispositivos por nombre o IP…",
     "allStates": "Todos los estados",
     "clearFilters": "Borrar filtros",
@@ -762,15 +785,15 @@
     "stats": {
       "managed": {
         "title": "Administrados",
-        "description": "Dispositivos en buen estado"
+        "description": "En servicio"
       },
       "discovered": {
         "title": "Descubiertos",
-        "description": "A la espera de adopción"
+        "description": "Aún sin administrar"
       },
       "offline": {
         "title": "Sin conexión",
-        "description": "Inaccesibles"
+        "description": "Marcados como sin conexión"
       },
       "error": {
         "title": "Error",
@@ -797,9 +820,9 @@
       "cancel": "Cancelar"
     },
     "bulkActions": {
-      "approve": "Aprobar",
-      "reject": "Rechazar",
-      "markStale": "Marcar como obsoleto"
+      "approve": "Marcar como adoptando",
+      "reject": "Ignorar",
+      "decommission": "Dar de baja"
     },
     "itemName": {
       "devices": "dispositivos",
@@ -808,27 +831,43 @@
     },
     "historyDialog": {
       "title": "Historial del ciclo de vida · {{name}}",
-      "description": "Registro de auditoría completo de las transiciones de este dispositivo"
+      "description": "Los últimos 50 cambios de estado registrados de este dispositivo"
     },
     "transitionDialog": {
       "title": "Cambiar el estado del dispositivo",
       "currentState": "Estado actual",
       "transitionTo": "Cambiar a",
-      "selectTarget": "Seleccione el estado de destino"
+      "selectTarget": "Selecciona el estado de destino",
+      "finalWarning": "La baja es definitiva: el dispositivo no puede volver a ningún otro estado. Esta acción no se puede deshacer."
     },
     "toast": {
       "transitionFailedTitle": "Error en la transición"
     },
     "errors": {
       "unknown": "Error desconocido"
+    },
+    "confirmDecommission": {
+      "title_one": "¿Dar de baja {{count}} dispositivo?",
+      "title_other": "¿Dar de baja {{count}} dispositivos?",
+      "description": "La baja es definitiva: un dispositivo no puede volver a ningún otro estado del ciclo de vida. Esta acción no se puede deshacer."
+    },
+    "bulkResult": {
+      "changed_one": "{{count}} dispositivo cambió",
+      "changed_other": "{{count}} dispositivos cambiaron",
+      "failed_one": "{{count}} falló",
+      "failed_other": "{{count}} fallaron",
+      "skipped_one": "{{count}} omitido: no es posible desde su estado actual",
+      "skipped_other": "{{count}} omitidos: no es posible desde su estado actual"
     }
   },
   "NotificationProvidersPage": {
     "typeNames": {
       "smtp": "Correo SMTP",
-      "webhook": "Webhook genérico",
-      "twilio": "SMS de Twilio",
-      "in_app": "Notificación en la aplicación"
+      "slack_webhook": "Webhook de Slack",
+      "teams_webhook": "Webhook de Microsoft Teams",
+      "generic_webhook": "Webhook genérico",
+      "twilio_sms": "SMS de Twilio",
+      "twilio_whatsapp": "WhatsApp de Twilio"
     },
     "common": {
       "default": "Predeterminado",
@@ -854,7 +893,7 @@
     },
     "header": {
       "title": "Proveedores de notificaciones",
-      "subtitle": "Configura, prueba y supervisa los canales de entrega de notificaciones · Gmail, SMTP, Mailgun, SendGrid, Brevo, SES, Postmark, Resend, Slack, Teams, SMS y Webhooks.",
+      "subtitle": "Los servicios que envían las alertas fuera de FreeSDN: correo, chat, push, SMS y webhooks. Configúralos y pruébalos aquí.",
       "loadError": "No se pudieron cargar los proveedores de notificaciones. Inténtalo de nuevo."
     },
     "stats": {
@@ -1034,7 +1073,7 @@
     "ownerCheck": {
       "title_one": "{{count}} proveedor necesita una revisión del propietario",
       "title_other": "{{count}} proveedores necesitan una revisión del propietario",
-      "description": "Revise su propietario: este proveedor no tiene organización y pudo pertenecer a una organización eliminada. Confírmelo como proveedor de la plataforma o elimínelo. Hasta entonces sigue enviando.",
+      "description": "Revisa a quién pertenece: este proveedor no tiene organización y pudo pertenecer a una organización eliminada. Confírmalo como proveedor de la plataforma o elimínalo. Hasta entonces sigue enviando.",
       "superAdminOnly": "Solo un superadministrador puede confirmar un proveedor de la plataforma.",
       "confirm": "Confirmar",
       "confirmNamed": "Confirmar {{name}} como proveedor de la plataforma",
@@ -1046,7 +1085,7 @@
   "ReconciliationPage": {
     "header": {
       "title": "Reconciliación de configuración",
-      "description": "Inspeccione la configuración deseada frente a la activa, detecte desviaciones y active la reconciliación"
+      "description": "Compara la configuración que tus plantillas dan a cada dispositivo con lo que FreeSDN tiene registrado"
     },
     "searchPlaceholder": "Buscar dispositivos por nombre o IP…",
     "unnamed": "Sin nombre",
@@ -1062,9 +1101,13 @@
       "reconcileAll": "Reconciliar todo",
       "clearFilters": "Borrar filtros",
       "rerun": "Reejecutar",
-      "dismissDiff": "Descartar diferencia"
+      "dismissDiff": "Descartar diferencia",
+      "reconcileSite": "Reconciliar este sitio"
     },
     "status": {
+      "notCompared": "Nada que comparar",
+      "dismissed": "Descartada",
+      "notComparedHint": "FreeSDN no tiene ninguna configuración registrada de este dispositivo, así que no hay nada que comparar con la plantilla.",
       "driftDetected": "Desviación detectada",
       "compliant": "Conforme"
     },
@@ -1079,28 +1122,35 @@
       "pushed": "Configuración aplicada",
       "running": "Configuración activa",
       "lastPushed": "Última aplicación: {{date}}",
-      "lastSynced": "| Última sincronización: {{date}}"
+      "lastSynced": "Última sincronización: {{date}}"
     },
     "resolved": {
       "templateChain": "Cadena de plantillas:",
-      "empty": "No hay configuración resuelta disponible"
+      "empty": "Ninguna plantilla se aplica a este dispositivo.",
+      "failed": "No se pudo cargar la configuración resuelta."
     },
     "inspector": {
       "title": "Inspector de configuración",
-      "description": "Modelo de configuración de tres estados para el dispositivo {{id}}…",
+      "description": "Modelo de configuración de tres estados de {{name}}",
       "loading": "Cargando configuración…",
       "push": "Aplicación: {{value}}",
       "neverPushed": "Nunca aplicada",
       "version": "Versión: {{value}}",
-      "autoRemediate": "Corrección automática"
+      "autoRemediate": "Corrección automática",
+      "autoRemediateHint": "FreeSDN no puede aplicar una configuración completa a un dispositivo, por lo que la corrección automática no se puede activar.",
+      "autoRemediateOnHint": "FreeSDN no puede aplicar una configuración completa a un dispositivo: cada corrección se rechaza. Desactiva la corrección automática.",
+      "failed": "No se pudo cargar la configuración del dispositivo."
     },
     "noConfig": {
       "title": "No se encontró ninguna entrada de configuración para este dispositivo.",
-      "description": "Las entradas de configuración se crean cuando un dispositivo se aprovisiona por primera vez a través del sistema de plantillas."
+      "description": "La entrada se crea al guardar mediante la API ajustes solo para este dispositivo. Abajo se muestran las plantillas que se le aplican."
     },
     "toast": {
       "dismissedTitle": "Desviación descartada",
-      "dismissed": "{{count}} descartados"
+      "dismissed_one": "{{count}} descartada",
+      "dismissed_other": "{{count}} descartadas",
+      "failed_one": "{{count}} falló",
+      "failed_other": "{{count}} fallaron"
     },
     "errors": {
       "unknown": "Error desconocido",
@@ -1110,6 +1160,7 @@
     }
   },
   "SiteGroupsPage": {
+    "limitedNote": "Un grupo de sitios puede contener cualquier sitio, por lo que una cuenta limitada a algunos sitios no puede crearlo, cambiarlo ni eliminarlo. Puedes añadir y quitar tus propios sitios.",
     "header": {
       "title": "Grupos",
       "description": "Organiza tu infraestructura con grupos de sitios y grupos de dispositivos para la jerarquía de plantillas"
@@ -1154,7 +1205,8 @@
       "clearFilters": "Borrar filtros",
       "delete": "Eliminar",
       "save": "Guardar",
-      "create": "Crear"
+      "create": "Crear",
+      "sites": "Sitios"
     },
     "search": {
       "siteGroups": "Buscar grupos de sitios…",
@@ -1177,9 +1229,9 @@
       "deleteSiteGroupAction": "Eliminar grupo de sitios",
       "bulkDeleteSiteGroupsDescription": "Sus sitios se desvinculan de los grupos, no se eliminan, y sus grupos hijos pasan al nivel superior.",
       "bulkDeleteSiteGroupsAction": "Eliminar grupos de sitios",
-      "deleteDeviceGroupDescription": "Sus dispositivos salen del grupo. Ningún dispositivo se elimina ni se reconfigura.",
+      "deleteDeviceGroupDescription": "Sus dispositivos salen del grupo; ninguno se elimina. Las programaciones de PoE del grupo se eliminan con él, y los puertos que apagaron recuperan la alimentación.",
       "deleteDeviceGroupAction": "Eliminar grupo de dispositivos",
-      "bulkDeleteDeviceGroupsDescription": "Sus dispositivos salen de los grupos. Ningún dispositivo se elimina ni se reconfigura.",
+      "bulkDeleteDeviceGroupsDescription": "Sus dispositivos salen de los grupos; ninguno se elimina. Las programaciones de PoE de los grupos se eliminan con ellos, y los puertos que apagaron recuperan la alimentación.",
       "bulkDeleteDeviceGroupsAction": "Eliminar grupos de dispositivos"
     },
     "dialogs": {
@@ -1217,18 +1269,18 @@
         "label": "Grupo padre",
         "none": "Ninguno (raíz)"
       },
-      "siteId": {
-        "label": "ID de sitio",
-        "placeholder": "UUID del sitio"
-      },
       "matchRules": {
-        "label": "Reglas de coincidencia (JSON)"
+        "label": "Reglas de coincidencia (JSON, solo se guardan)",
+        "hint": "FreeSDN guarda estas reglas con el grupo, pero no agrega dispositivos según ellas. Un dispositivo entra en el grupo solo cuando se agrega mediante la API."
+      },
+      "site": {
+        "label": "Sitio"
       }
     },
     "validation": {
       "nameRequired": "El nombre es obligatorio",
-      "siteIdRequired": "El ID de sitio es obligatorio",
-      "invalidJson": "JSON no válido"
+      "invalidJson": "JSON no válido",
+      "siteRequired": "Elige un sitio"
     },
     "errors": {
       "unknown": "Error desconocido",
@@ -1237,10 +1289,20 @@
       "deleteSiteGroup": "Error al eliminar el grupo de sitios",
       "createDeviceGroup": "Error al crear el grupo de dispositivos",
       "updateDeviceGroup": "Error al actualizar el grupo de dispositivos",
-      "deleteDeviceGroup": "Error al eliminar el grupo de dispositivos"
+      "deleteDeviceGroup": "Error al eliminar el grupo de dispositivos",
+      "addSite": "No se pudo agregar el sitio",
+      "removeSite": "No se pudo quitar el sitio"
     },
     "error": {
       "loadFailed": "Error al cargar los datos de los grupos"
+    },
+    "members": {
+      "title": "Sitios de {{name}}",
+      "description": "Las plantillas del grupo se aplican a estos sitios. Un sitio está como máximo en un grupo: al agregarlo aquí, sale de su otro grupo.",
+      "none": "Todavía no hay sitios en este grupo.",
+      "loadFailed": "No se pudieron cargar los sitios de este grupo.",
+      "add": "Agregar sitio",
+      "remove": "Quitar {{name}} del grupo"
     }
   },
   "SLAPage": {
@@ -1305,7 +1367,8 @@
       "threshold": "Umbral",
       "actual": "Real",
       "deviation": "Desviación",
-      "started": "Iniciado"
+      "started": "Iniciado",
+      "policy": "Política"
     },
     "itemNames": {
       "policies": "políticas",
@@ -1314,14 +1377,17 @@
       "breach": "incumplimiento"
     },
     "policies": {
-      "searchPlaceholder": "Buscar políticas por nombre u objetivo…"
+      "searchPlaceholder": "Buscar políticas por nombre u objetivo…",
+      "failed": "No se pudieron cargar las políticas."
     },
     "breaches": {
       "searchPlaceholder": "Buscar incumplimientos por métrica…",
       "allStatuses": "Todos los estados",
       "statusActive": "Activo",
       "statusAcknowledged": "Reconocido",
-      "statusResolved": "Resuelto"
+      "statusResolved": "Resuelto",
+      "policyNotListed": "No está en la lista",
+      "failed": "No se pudieron cargar los incumplimientos."
     },
     "detail": {
       "scope": "Alcance:",
@@ -1346,17 +1412,19 @@
         "site": "Sitio",
         "siteGroup": "Grupo de sitios",
         "deviceGroup": "Grupo de dispositivos",
-        "ssid": "SSID"
+        "ssid": "SSID",
+        "camera": "Cámara",
+        "nvr": "Grabador (NVR)"
       },
       "evalWindow": "Ventana de evaluación (min)",
-      "scopeId": "ID de alcance",
-      "scopeIdPlaceholder": "UUID",
-      "scopeName": "Nombre del alcance",
-      "scopeNamePlaceholder": "Nombre visible",
       "healthScoreMin": "Puntuación de salud mín.",
       "uptimePercentMin": "% de disponibilidad mín.",
-      "latencyMsMax": "Latencia ms máx.",
-      "optional": "opcional"
+      "targetRequired": "Elige para qué es la política",
+      "thresholdRequired": "Introduce un umbral",
+      "measuredHealth": "Las políticas de organización y de sitio miden la puntuación de salud de sus dispositivos.",
+      "measuredUptime": "Las políticas de cámara y de grabador miden la disponibilidad.",
+      "scopeNotMeasured": "FreeSDN todavía no mide las políticas de {{scope}}. Puedes cambiar el nombre de esta; sus umbrales se quedan como están.",
+      "thresholdsNotMeasured": "FreeSDN no mide esto para este alcance: {{metrics}}. Al guardar un umbral se quitan."
     },
     "measurementScope": "El cumplimiento requiere datos de todos los objetivos configurados. Las políticas de sitio y de organización miden por ahora el estado de los dispositivos; el tiempo de actividad muestreado está disponible para las políticas de cámaras y NVR. Las observaciones que faltan se muestran como N/A, no como éxito. Los informes históricos no son una garantía contractual de disponibilidad.",
     "confirm": {
@@ -1466,12 +1534,10 @@
     "form": {
       "name": "Nombre",
       "namePlaceholder": "Puntos de acceso de la sucursal",
-      "priority": "Prioridad (menor = mayor)",
+      "priority": "Prioridad (gana el número mayor)",
       "description": "Descripción",
       "descriptionPlaceholder": "Configuración estándar para los puntos de acceso de la sucursal",
       "scope": "Alcance",
-      "scopeId": "ID de alcance",
-      "scopeIdPlaceholder": "UUID (opcional para la organización)",
       "deviceType": "Tipo de dispositivo",
       "config": "Configuración (JSON)"
     },
@@ -1487,7 +1553,8 @@
     },
     "validation": {
       "nameRequired": "El nombre es obligatorio",
-      "invalidJson": "JSON no válido"
+      "invalidJson": "JSON no válido",
+      "targetRequired": "Elige para qué es la plantilla"
     },
     "errors": {
       "unknown": "Error desconocido",
@@ -1514,6 +1581,7 @@
       "types": "Tipos"
     },
     "toolbar": {
+      "layoutDisabledHint": "Selecciona un sitio para elegir un diseño",
       "searchPlaceholder": "Buscar dispositivos…",
       "health": "Estado",
       "exportPng": "Exportar como PNG",
@@ -1522,6 +1590,7 @@
       "saveLayoutDisabledHint": "Selecciona un sitio para guardar el diseño"
     },
     "layoutAlgorithm": {
+      "custom": "Diseño propio",
       "auto": "Diseño automático",
       "hierarchical": "Jerárquico",
       "forceDirected": "Dirigido por fuerzas"
@@ -1704,7 +1773,6 @@
       "dayOfMonth": "Día del mes",
       "timezone": "Zona horaria",
       "localTime": "Hora local",
-      "policyIds": "ID de políticas (separados por comas; vacío significa todas las políticas)",
       "policyHint": "Los operadores limitados a sitios deben elegir políticas concretas. Editar una programación reemplaza su aprobación de entrega; los avisos pendientes anteriores se cancelan al procesarse.",
       "enableGeneration": "Activar la generación de informes",
       "sendEmail": "Enviar avisos por correo de los próximos informes programados",
@@ -1714,10 +1782,54 @@
       "providerPlaceholder": "Elige un proveedor",
       "create": "Crear programación",
       "saveReapprove": "Guardar y volver a aprobar",
-      "cancelEdit": "Cancelar la edición"
+      "cancelEdit": "Cancelar la edición",
+      "policies": "Políticas (sin selección se incluyen todas)",
+      "policyNotListed": "No está en la lista ({{id}}…)"
     },
     "errors": {
       "fallback": "La solicitud falló. Actualiza la página e inténtalo de nuevo."
     }
+  },
+  "RecordsOnlyNote": {
+    "templates": "Solo registros: una plantilla se guarda en FreeSDN y no cambia ningún dispositivo. Para cambiar firewalls, usa",
+    "reconciliation": "Solo registros: nada de esta página lee ni cambia un dispositivo. Una comprobación compara las plantillas con lo que FreeSDN tiene registrado. Para cambiar firewalls, usa",
+    "pushConfig": "Solo registros: enviar configuración no cambia ningún dispositivo. FreeSDN lo rechaza en cada dispositivo y no envía nada. Para cambiar firewalls, usa",
+    "link": "Firewall > Orquestación"
+  },
+  "ScopeTargetSelect": {
+    "failed": "No se pudo cargar la lista.",
+    "unknown": "No está en la lista ({{id}}…)",
+    "choose": {
+      "site": "Elige un sitio",
+      "site_group": "Elige un grupo de sitios",
+      "device_group": "Elige un grupo de dispositivos",
+      "camera": "Elige una cámara",
+      "nvr": "Elige un grabador"
+    },
+    "none": {
+      "site": "No hay sitios",
+      "site_group": "No hay grupos de sitios",
+      "device_group": "No hay grupos de dispositivos",
+      "camera": "No hay cámaras",
+      "nvr": "No hay grabadores"
+    }
+  },
+  "providerSendRole": {
+    "sends": "Envía",
+    "backup": "Respaldo, solo envía si falla el predeterminado",
+    "backupNoDefault": "Respaldo, solo envía si falla el primero",
+    "backupNumbered": "Respaldo {{position}}, solo envía si fallan los anteriores",
+    "off": "Desactivado",
+    "rule": "Cuando un canal tiene varios proveedores, envía el predeterminado. Los demás son de respaldo: solo envían si aquel falla, así nadie recibe un mensaje dos veces.",
+    "sharedChannels": "Discord, ntfy, Gotify y los webhooks genéricos comparten un canal, igual que todos los servicios de correo.",
+    "oneSends": "{{enabled}} habilitados, solo uno envía",
+    "alsoEnabled": "Ya habilitados para {{channel}}: {{names}}."
+  },
+  "DevicePicker": {
+    "failed": "No se pudieron cargar los dispositivos.",
+    "search": "Buscar por nombre o IP…",
+    "noMatch": "Ningún dispositivo administrado coincide.",
+    "none": "No hay dispositivos administrados.",
+    "selected": "Seleccionados: {{count}} (máximo {{max}}). Un trabajo solo se ejecuta en dispositivos administrados."
   }
 }

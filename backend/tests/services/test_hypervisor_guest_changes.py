@@ -559,3 +559,44 @@ async def test_other_gateway_changes_do_not_hold_back_the_guest(
     await _other_change(guest, feature, target_id, payload, task_status)
     assert (await submit(guest, "config")).status == "applied"
     assert len(guest.guest.writes) == 1
+
+
+@pytest.mark.parametrize(
+    ("vm_type", "sent", "kept", "status"),
+    [
+        # A container's description comes back with a newline added.
+        ("lxc", "Web server\nfloor 2", "Web server\nfloor 2\n", "applied"),
+        # A virtual machine's comes back without the whitespace it ended in.
+        ("qemu", "Web server \n", "Web server", "applied"),
+        ("qemu", "Web server", "Mail server", "reconciliation_required"),
+        ("qemu", "Web server", " Web server", "reconciliation_required"),
+    ],
+)
+async def test_a_saved_description_is_recognised(guest, vm_type, sent, kept, status):
+    """E149: a description Proxmox had saved was reported as "Guest state not verified"
+    and held every later change of that guest until someone resolved it."""
+    plain = guest.handler
+
+    async def proxmox(request):
+        answer = await plain(request)
+        if request.method != "GET":
+            guest.guest.config["description"] = kept
+        return answer
+
+    guest.handler = proxmox
+    assert (await submit(guest, "config", vm_type, description=sent)).status == status
+    assert guest.guest.writes[0][1]["description"] == [sent]
+
+
+async def test_only_a_description_may_differ_in_trailing_whitespace(guest):
+    """E149: any other value has to come back as it was sent."""
+    plain = guest.handler
+
+    async def proxmox(request):
+        answer = await plain(request)
+        if request.method != "GET":
+            guest.guest.config["name"] = "web1 "
+        return answer
+
+    guest.handler = proxmox
+    assert (await submit(guest, "config", name="web1")).status == "reconciliation_required"

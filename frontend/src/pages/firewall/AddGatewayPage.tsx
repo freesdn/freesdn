@@ -28,6 +28,7 @@ import {
   RefreshCw,
   Circle,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -49,6 +50,7 @@ import { typeAccent } from '@/components/ui/type-badge';
 import { useSiteStore } from '@/stores/siteStore';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { GatewayAuthModePicker } from './GatewayAuthModePicker';
+import { InsecureTlsWarning } from './InsecureTlsWarning';
 import {
   defaultGatewayAuthMode,
   gatewayAuthModes,
@@ -57,6 +59,8 @@ import {
   type GatewayAuthMode,
 } from './gatewayCredentials';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { useSyncFloor } from '@/hooks/useSyncFloor';
+import { GATEWAY_SYNC_FLOOR, shortestIntervalText } from '@/lib/syncFloor';
 
 // ─── Types ─────────────────────────────────────────────────────────────
 
@@ -110,6 +114,8 @@ const STEPS: Step[] = ['vendor', 'credentials', 'test', 'configure'];
 
 export default function AddGatewayPage() {
   const { t } = useTranslation('firewall');
+  // The server's own rule for testing and adding a gateway (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -124,7 +130,7 @@ export default function AddGatewayPage() {
   const [description, setDescription] = useState('');
   const [host, setHost] = useState('');
   const [port, setPort] = useState<number>(443);
-  const [verifySsl, setVerifySsl] = useState(false);
+  const [verifySsl, setVerifySsl] = useState(true);
   const [apiKey, setApiKey] = useState('');
   const [apiSecret, setApiSecret] = useState('');
   const [username, setUsername] = useState('');
@@ -132,7 +138,8 @@ export default function AddGatewayPage() {
   const [authMode, setAuthMode] = useState<GatewayAuthMode | null>(null);
   const [showSecret, setShowSecret] = useState(false);
   const [syncEnabled, setSyncEnabled] = useState(true);
-  const [syncInterval, setSyncInterval] = useState(300);
+  const [syncInterval, setSyncInterval] = useState(GATEWAY_SYNC_FLOOR);
+  const syncFloor = useSyncFloor('gateway');
 
   // Test result
   const [testResult, setTestResult] = useState<GatewayTestResponse | null>(null);
@@ -157,6 +164,8 @@ export default function AddGatewayPage() {
     mutationFn: (data: GatewayConnectionCreate) => gatewayApi.create(data),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['gateways'] });
+      queryClient.invalidateQueries({ queryKey: ['fw-gateways'] });
+      queryClient.invalidateQueries({ queryKey: ['fw-gateways-summary'] });
       toast({ title: t('AddGatewayPage.toast.gatewayAdded.title'), description: t('AddGatewayPage.toast.gatewayAdded.description', { name }) });
       navigate(`/firewall/gateways/${res.data.id}`);
     },
@@ -169,6 +178,8 @@ export default function AddGatewayPage() {
   // ─── Helpers ────────────────────────────────────────────────────────
 
   const credentialFields = { apiKey, apiSecret, username, password };
+  // Shown in the empty name box, and saved when it stays empty.
+  const defaultName = `${selectedVendor?.name ?? ''} - ${testResult?.hostname || host}`;
   const stepIndex = STEPS.indexOf(step);
 
   function goNext() {
@@ -204,7 +215,7 @@ export default function AddGatewayPage() {
   function handleCreate() {
     if (!selectedVendor) return;
     const data: GatewayConnectionCreate = {
-      name: name || `${selectedVendor.name} - ${host}`,
+      name: name || defaultName,
       description,
       vendor: selectedVendor.id,
       host,
@@ -291,6 +302,8 @@ export default function AddGatewayPage() {
           </Link></Button>
         }
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       {renderStepIndicator()}
 
@@ -463,9 +476,15 @@ export default function AddGatewayPage() {
             )}
 
             <div className="flex items-center gap-2">
-              <Switch checked={verifySsl} onCheckedChange={setVerifySsl} id="verify-ssl" />
+              <Switch
+                checked={verifySsl}
+                onCheckedChange={setVerifySsl}
+                id="verify-ssl"
+                aria-describedby={!verifySsl ? 'verify-ssl-warning' : undefined}
+              />
               <Label htmlFor="verify-ssl" className="text-sm">{t('AddGatewayPage.credentials.verifySsl')}</Label>
             </div>
+            {!verifySsl && <InsecureTlsWarning id="verify-ssl-warning" />}
           </CardContent>
           <CardFooter className="flex justify-between">
             <Button variant="outline" onClick={goBack}>
@@ -492,7 +511,7 @@ export default function AddGatewayPage() {
               <div className="text-center py-8 space-y-4">
                 <Network className="h-16 w-16 mx-auto text-muted-foreground" />
                 <p className="text-muted-foreground">{t('AddGatewayPage.test.prompt')}</p>
-                <Button size="lg" onClick={handleTest} disabled={testMutation.isPending}>
+                <Button size="lg" onClick={handleTest} disabled={!mayWrite || testMutation.isPending}>
                   {testMutation.isPending ? <Loader2 className="h-5 w-5 mr-2 animate-spin" /> : <Shield className="h-5 w-5 mr-2" />}
                   {testMutation.isPending ? t('AddGatewayPage.test.testing') : t('AddGatewayPage.test.testButton')}
                 </Button>
@@ -556,7 +575,7 @@ export default function AddGatewayPage() {
 
 
                 <div className="flex justify-end gap-2 pt-2">
-                  <Button variant="outline" size="sm" onClick={handleTest} disabled={testMutation.isPending}>
+                  <Button variant="outline" size="sm" onClick={handleTest} disabled={!mayWrite || testMutation.isPending}>
                     {testMutation.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1" />}
                     {testMutation.isPending ? t('AddGatewayPage.test.testing') : t('AddGatewayPage.test.retest')}
                   </Button>
@@ -589,7 +608,7 @@ export default function AddGatewayPage() {
               <Label htmlFor="name">{t('AddGatewayPage.configure.nameLabel')}</Label>
               <Input
                 id="name"
-                placeholder={`${selectedVendor.name} - ${testResult?.hostname || host}`}
+                placeholder={defaultName}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
@@ -629,7 +648,9 @@ export default function AddGatewayPage() {
                     onValueChange={(n) => setSyncInterval(n)}
                   />
                   <p className="text-xs text-muted-foreground">
-                    {t('AddGatewayPage.configure.sync.intervalHelper')}
+                    {syncFloor === undefined
+                      ? t('AddGatewayPage.configure.sync.intervalHelper')
+                      : shortestIntervalText(syncFloor, t)}
                   </p>
                 </div>
               )}
@@ -656,7 +677,7 @@ export default function AddGatewayPage() {
                   </>
                 )}
                 <span className="text-muted-foreground">{t('AddGatewayPage.configure.summary.autoSync')}</span>
-                <span>{syncEnabled ? t('AddGatewayPage.configure.summary.everyN', { n: syncInterval }) : t('AddGatewayPage.configure.summary.disabled')}</span>
+                <span>{syncEnabled ? t('AddGatewayPage.configure.summary.everyN', { n: Math.max(syncInterval, syncFloor ?? 0) }) : t('AddGatewayPage.configure.summary.disabled')}</span>
               </div>
             </div>
           </CardContent>
@@ -664,7 +685,7 @@ export default function AddGatewayPage() {
             <Button variant="outline" onClick={goBack}>
               <ArrowLeft className="h-4 w-4 mr-2" /> {t('AddGatewayPage.actions.back')}
             </Button>
-            <Button onClick={handleCreate} disabled={createMutation.isPending}>
+            <Button onClick={handleCreate} disabled={!mayWrite || createMutation.isPending}>
               {createMutation.isPending ? (
                 <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> {t('AddGatewayPage.actions.saving')}</>
               ) : (

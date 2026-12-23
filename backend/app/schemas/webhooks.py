@@ -40,6 +40,18 @@ def _validate_webhook_url(v: str | None) -> str | None:
     return v
 
 
+#: The secret is stored encrypted in 256 characters, which hold 127 bytes of it.
+WEBHOOK_SECRET_MAX_BYTES = 127
+
+
+def _validate_webhook_secret(v: str | None) -> str | None:
+    """Refuse a secret that does not fit its column once encrypted: it was accepted, and
+    saving the webhook answered 500 (E429)."""
+    if v is not None and len(v.encode()) > WEBHOOK_SECRET_MAX_BYTES:
+        raise ValueError(f"secret must be at most {WEBHOOK_SECRET_MAX_BYTES} bytes")
+    return v
+
+
 # =============================================================================
 # Webhook
 # =============================================================================
@@ -62,6 +74,11 @@ class WebhookCreate(BaseSchema):
     @classmethod
     def _url_shape(cls, v: str) -> str:
         return _validate_webhook_url(v) or v
+
+    @field_validator("secret")
+    @classmethod
+    def _secret_fits(cls, v: str | None) -> str | None:
+        return _validate_webhook_secret(v)
 
     @field_validator("event_types")
     @classmethod
@@ -96,6 +113,11 @@ class WebhookUpdate(BaseSchema):
         if v == URL_HIDDEN:
             return v
         return _validate_webhook_url(v)
+
+    @field_validator("secret")
+    @classmethod
+    def _secret_fits(cls, v: str | None) -> str | None:
+        return _validate_webhook_secret(v)
 
     @field_validator("event_types")
     @classmethod

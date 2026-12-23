@@ -38,6 +38,7 @@ from app.modules.gateway.services.canonical_service import (
     SiteNotInOrgError,
     VLANConflictError,
     VLANNotFoundError,
+    VLANRangeError,
 )
 
 router = APIRouter(tags=["Gateway Canonical Resources"])
@@ -129,7 +130,9 @@ async def create_vlan(
         vlan = await svc.create_vlan(org_id, **body.model_dump(exclude_unset=True))
         return CanonicalVLANResponse.model_validate(vlan)
     except VLANConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
+    except VLANRangeError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reply_text(exc))
     except SiteNotInOrgError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Site not found")
 
@@ -150,6 +153,8 @@ async def update_vlan(
         return CanonicalVLANResponse.model_validate(vlan)
     except VLANNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "VLAN not found")
+    except VLANRangeError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reply_text(exc))
 
 
 @router.delete("/vlans/{vlan_id}", status_code=status.HTTP_204_NO_CONTENT)

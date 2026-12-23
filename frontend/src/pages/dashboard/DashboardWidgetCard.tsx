@@ -58,7 +58,7 @@ export function DashboardWidgetCard({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id, disabled: !editing });
+  } = useSortable({ id, disabled: !editing, attributes: { roleDescription: t('DashboardWidgetCard.dragHandle.role') } });
 
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
@@ -106,7 +106,8 @@ export function DashboardWidgetCard({
             )}
           </>
         )}
-        <CardHeader className={cn('pb-2', editing && 'pl-12 pr-12')}>
+        {/* Room for the handle and the X. The sm: pair is needed: the header's own sm:p-6 wins over a plain pl-12. */}
+        <CardHeader className={cn('pb-2', editing && 'pl-12 pr-12 sm:pl-12 sm:pr-12')}>
           <CardTitle className="text-base font-medium flex items-center gap-2">
             <Icon className="h-4 w-4 text-muted-foreground" />
             {title}

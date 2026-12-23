@@ -34,6 +34,10 @@ _SCRIPT = Path(__file__).parents[2] / "vpn-sidecar-entrypoint.sh"
 _HAS_SH = shutil.which("sh") is not None
 KEY_TEXT = "c2VjcmV0LWtleS10ZXh0LXRoYXQtbXVzdC1uZXZlci1sZWF2ZQ"
 
+ALL_TRAFFIC = (
+    "This file sends all traffic through the tunnel, and the VPN container may not set "
+    "src_valid_mark. Update docker-compose.yml"
+)
 # What wg-quick prints (alpine, musl), and the sentence each one becomes.
 CASES = [
     (
@@ -76,6 +80,27 @@ CASES = [
         "Unable to access interface: Protocol not supported\n",
         "This host could not create the WireGuard interface",
     ),
+    # E650: a file for all traffic, in a container that may not write /proc/sys. The
+    # resolvconf line is a warning here, not what stopped wg-quick.
+    (
+        "[#] ip -4 route add 0.0.0.0/0 dev wgabc table 51820\n"
+        "resolvconf: a warning\n"
+        "[#] sysctl -q net.ipv4.conf.all.src_valid_mark=1\n"
+        "sysctl: error setting key 'net.ipv4.conf.all.src_valid_mark': Read-only file system\n"
+        "[#] ip link delete dev wgabc\n",
+        ALL_TRAFFIC,
+    ),
+    (
+        "[#] sysctl -q net.ipv4.conf.all.src_valid_mark=1\n"
+        'sysctl: permission denied on key "net.ipv4.conf.all.src_valid_mark"\n',
+        ALL_TRAFFIC,
+    ),
+    # and the command alone, which wg-quick prints before it runs it, is no failure
+    (
+        "[#] sysctl -q net.ipv4.conf.all.src_valid_mark=1\n"
+        "[#] iptables-restore -n\niptables-restore: line 1 failed\n",
+        WIREGUARD_UP_FAILED,
+    ),
     (f"something new: `{KEY_TEXT}'\n", WIREGUARD_UP_FAILED),
     ("", WIREGUARD_UP_FAILED),
 ]
@@ -117,9 +142,14 @@ def test_the_sidecar_and_the_api_know_the_same_sentences() -> None:
     start = src.index("_wg_up_reason() {")
     func = src[start : src.index("\n}\n", start)]
     in_script = set(re.findall(r'echo "([^"]+)"', func))
-    refused = re.search(r"^WG_REFUSED='([^']*)'$", src, re.M)
-    assert refused and refused.group(1) == WIREGUARD_REFUSED
-    assert in_script | {WIREGUARD_REFUSED} == set(WIREGUARD_REASONS)
+    refused = dict(re.findall(r"^(WG_\w+)='([^']*)'$", src, re.M))
+    assert refused == {
+        "WG_REFUSED": WIREGUARD_REFUSED,
+        "WG_NOT_ALLOWED": vpn_integration.WIREGUARD_NOT_ALLOWED,
+        "WG_NOT_COPIED": vpn_integration.WIREGUARD_NOT_COPIED,
+        "WG_BAD_TABLE": vpn_integration.WIREGUARD_BAD_TABLE,
+    }
+    assert in_script | set(refused.values()) == set(WIREGUARD_REASONS)
 
 
 async def test_the_api_reads_only_a_known_sentence(

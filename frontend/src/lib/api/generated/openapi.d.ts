@@ -199,7 +199,8 @@ export interface paths {
         put?: never;
         /**
          * Locate Ap
-         * @description Flash LEDs to physically locate the AP.
+         * @description Let the AP's LED blink, to find it. No controller takes a ``duration``: it blinks
+         *     until Locate is ended on the controller.
          */
         post: operations["locate_ap_api_v1_access_points__ap_id__locate_post"];
         delete?: never;
@@ -263,7 +264,10 @@ export interface paths {
         head?: never;
         /**
          * Update Ap Name
-         * @description Update AP display name (pushes to controller).
+         * @description Rename the AP on its controller, then here.
+         *
+         *     The name is saved only once the controller took it: a failed write, read-only
+         *     mode or a vendor without this write (501) answers its error and changes nothing.
          */
         patch: operations["update_ap_name_api_v1_access_points__ap_id__name_patch"];
         trace?: never;
@@ -1188,7 +1192,8 @@ export interface paths {
         put?: never;
         /**
          * Register Agent
-         * @description Register a new remote agent for a site.
+         * @description Register a new remote agent for a site. This needs a signed-in session: an API
+         *     key cannot register one.
          *
          *     Returns a one-time API key that must be stored securely.
          *     The key is never shown again after this response.
@@ -2823,13 +2828,14 @@ export interface paths {
         };
         /**
          * List Api Keys
-         * @description List all API keys for the current user.
+         * @description List all API keys for the current user; an API key sees only itself.
          */
         get: operations["list_api_keys_api_v1_api_keys__get"];
         put?: never;
         /**
          * Create Api Key
-         * @description Create a new API key.
+         * @description Create a new API key. This needs a signed-in session: an API key cannot create
+         *     another one.
          *
          *     **Important:** The full API key is only returned once. Store it securely.
          */
@@ -2852,7 +2858,7 @@ export interface paths {
         post?: never;
         /**
          * Revoke Api Key
-         * @description Revoke (delete) an API key.
+         * @description Revoke (delete) an API key. An API key can end only itself.
          */
         delete: operations["revoke_api_key_api_v1_api_keys__key_id__delete"];
         options?: never;
@@ -3522,8 +3528,11 @@ export interface paths {
          * Register
          * @description Self-registration endpoint.
          *
-         *     Creates a new user with the VIEWER role.  Registration can be
-         *     disabled via the ``ALLOW_REGISTRATION`` env-var / setting.
+         *     Creates a new user with the VIEWER role, not active yet: a viewer without site
+         *     grants reads every site of the organization, so an administrator activates the
+         *     account first. The administrators have a notice. The answer here says so to everybody,
+         *     because a sign-in until then is refused like a wrong password.
+         *     Registration can be disabled via the ``ALLOW_REGISTRATION`` env-var / setting.
          */
         post: operations["register_api_v1_auth_register_post"];
         delete?: never;
@@ -4276,6 +4285,10 @@ export interface paths {
          * Export Config
          * @description Instant configuration export (pfSense-style).
          *     Returns a JSON file download.
+         *
+         *     Passwords, keys and other fields known to hold a secret are left out. Free text
+         *     (names, descriptions, the notes of a device, the names of subnets) is included as
+         *     typed, also when somebody wrote a password in it.
          */
         get: operations["export_config_api_v1_backups_export_get"];
         put?: never;
@@ -4297,13 +4310,18 @@ export interface paths {
         put?: never;
         /**
          * Import Config
-         * @description Import a .fsdn configuration file.
+         * @description Import sites, controllers, devices and user profiles from a configuration file.
          *
-         *     NOTE H11: aligned with /restore — SUPER_ADMIN ONLY. Import is functionally
-         *     a restore-from-arbitrary-file (it INSERTs/UPDATEs Site, Controller, Device
-         *     and User rows) so the same privilege gate applies.
-         *     NOTE C5: only the .fsdn format (with SHA-256 verification) is accepted.
-         *     Use dry_run=true to preview what would be imported.
+         *     Accepted: a .fsdn snapshot of this installation, encrypted or not, and the JSON file
+         *     of Export, gzip-compressed or not. Not accepted: a Full backup (.fsdnvault), a .fsdn
+         *     encrypted by another installation, and a file with a record of another organization.
+         *
+         *     A record that was deleted here after the export is left out, with the records that
+         *     belong to it, and a stored credential that is gone is left out of its device. The
+         *     reply counts them, and `message` names them.
+         *
+         *     Use dry_run=true to preview what would be imported. Super administrators only, as
+         *     for a restore.
          */
         post: operations["import_config_api_v1_backups_import_post"];
         delete?: never;
@@ -4341,7 +4359,8 @@ export interface paths {
         };
         /**
          * Get Restore Job
-         * @description Get status of a restore job.
+         * @description Get status of a restore job. Super-admin only (same gate as restore, since its
+         *     report names accounts and records of the whole organization).
          */
         get: operations["get_restore_job_api_v1_backups_restore__job_id__get"];
         put?: never;
@@ -8491,7 +8510,8 @@ export interface paths {
          * Delete Device
          * @description Soft-delete a device.
          *
-         *     Note: Device may be re-created on next controller sync.
+         *     Note: Device may be re-created on next controller sync. No auto-adoption rule adopts
+         *     it then: a user does.
          */
         delete: operations["delete_device_api_v1_devices__device_id__delete"];
         options?: never;
@@ -8501,7 +8521,8 @@ export interface paths {
          * @description Update device properties.
          *
          *     Note: Core device data (MAC, IP, etc.) is managed by controller sync.
-         *     This endpoint allows updating user-editable fields like name, location, notes.
+         *     This endpoint allows updating user-editable fields like name, location, notes, and the
+         *     IP address of a device that has no controller and no module to name it.
          */
         patch: operations["update_device_api_v1_devices__device_id__patch"];
         trace?: never;
@@ -8620,7 +8641,8 @@ export interface paths {
         put?: never;
         /**
          * Locate Device
-         * @description Flash LEDs to physically locate a device (APs only).
+         * @description Let a device's LED blink, to find it (APs only). No controller takes a
+         *     ``duration``: it blinks until Locate is ended on the controller.
          */
         post: operations["locate_device_api_v1_devices__device_id__locate_post"];
         delete?: never;
@@ -8702,8 +8724,8 @@ export interface paths {
          * Adopt Device
          * @description Adopt a discovered device into the inventory.
          *
-         *     Creates a Device record with ADOPTING status and optionally
-         *     starts background provisioning.
+         *     Creates a Device record: "adopting" until its controller's next sync reports it, or
+         *     online at once without a controller, since nothing would report it later.
          */
         post: operations["adopt_device_api_v1_discovery_adopt_post"];
         delete?: never;
@@ -8835,6 +8857,11 @@ export interface paths {
         /**
          * List hosts the agent has seen but not yet adopted
          * @description List discovered hosts (unadopted by default).
+         *
+         *     ``known_as`` is the controller or device, at a site the caller may see, that has the MAC
+         *     address of the host or, if none has, its IP address. Its ``ip_address`` is the one that
+         *     FreeSDN has for it, null if it has none. A different address than the host's means that
+         *     the MAC address matched: the device was seen at another address.
          *
          *     Authorization: ``discovery:run`` (operator+). Org-scoped automatically.
          */
@@ -9372,7 +9399,9 @@ export interface paths {
          * @description Create and dispatch a bulk operation job.
          *
          *     Supports push_config, reboot, and firmware_update operations
-         *     with optional staged rollout and automatic rollback. push_config reaches no
+         *     with optional staged rollout. A job whose failures pass its threshold stops: the
+         *     devices left are not touched, and what was done to the others stays; nothing is
+         *     rolled back. push_config reaches no
          *     device: no adapter applies a whole configuration, so each device's result is the
          *     refusal, and nothing is sent. A change across firewalls goes through the gateway
          *     endpoints.
@@ -11019,7 +11048,8 @@ export interface paths {
         put?: never;
         /**
          * Check Site Drift
-         * @description Trigger an on-demand drift check for a site.
+         * @description Run a drift check for a site now. ``not_checked`` names what could not be
+         *     compared (a gateway that is busy, paused or did not answer), and why.
          */
         post: operations["check_site_drift_api_v1_firewall_drift_check__site_id__post"];
         delete?: never;
@@ -11597,7 +11627,7 @@ export interface paths {
          *
          *     * ``controller:write`` permission (not the narrow ``firewall.view``).
          *     * ``super_admin`` minimum role.
-         *     * An audit/security log line written BEFORE the controller round-trip.
+         *     * An audit-log entry written BEFORE the controller round-trip.
          */
         get: operations["get_config_diff_api_v1_firewall_gateways__gateway_id__config_diff_get"];
         put?: never;
@@ -12435,7 +12465,8 @@ export interface paths {
         };
         /**
          * Get Ids Rules
-         * @description List individual IDS rules.
+         * @description List individual IDS rules: as many as are read at once, or with any of the
+         *     parameters one page (``count`` is then how many match).
          */
         get: operations["get_ids_rules_api_v1_firewall_gateways__gateway_id__ids_rules_get"];
         put?: never;
@@ -13346,6 +13377,12 @@ export interface paths {
          * Bulk Rule Operations
          * @description Perform bulk operations on firewall rules.
          *     Supports enable, disable, and delete across multiple rule UUIDs.
+         *
+         *     `applied` is about the load step after the batch, not about each rule: `failed` and
+         *     `details.failed` tell which rules failed. It is false, with `apply_error`, when that
+         *     step failed, or was left out because a rule cut FreeSDN off (OPNsense). MikroTik and
+         *     pfSense load each rule as it is changed and have no such step, so there `applied` is
+         *     true even when a rule failed.
          */
         post: operations["bulk_rule_operations_api_v1_firewall_gateways__gateway_id__rules_bulk_post"];
         delete?: never;
@@ -17188,6 +17225,7 @@ export interface paths {
          * @description Stream a backup / export file as bytes: a text export from its file row, a
          *     binary backup through RouterOS's ``/file/read``. 404 for a file the router does
          *     not have, 400 for another kind of file, 501 for a RouterOS without ``/file/read``.
+         *     Recorded in the audit log before the router is asked; without that record, 503.
          */
         get: operations["download_backup_api_v1_gateway_mikrotik_system__controller_id__backup_download__name__get"];
         put?: never;
@@ -22782,12 +22820,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Apply a pending change — gated by OMADA_READ_ONLY + force flag
-         * @description Push a staged change to the live controller.
+         * Apply a pending change of any vendor (read-only mode off, force=true)
+         * @description Push a staged change, of any vendor, to the live controller or device.
          *
-         *     Refused unless ``OMADA_READ_ONLY=false`` in the environment AND the
-         *     request body carries ``force=true``. Both must be set; the dual-gate
-         *     is intentional so a stray Apply click cannot mutate prod.
+         *     Refused while read-only mode is on, and without ``force=true`` in the
+         *     request body: a stray Apply click cannot change a device. Read-only mode
+         *     is the switch in Settings; ``ADAPTER_READ_ONLY=true`` in the environment
+         *     always wins, and ``force`` never lifts it.
          *
          *     Permission check is dynamic: this single endpoint applies changes
          *     from every feature domain (vpn, firewall, system, network, ...),
@@ -22860,7 +22899,7 @@ export interface paths {
          * Stage a VPN write. Does NOT touch the controller.
          * @description Record a write intent. The change shows up in ``GET /changes`` and
          *     only touches the live controller if an operator later force-applies it
-         *     AND ``OMADA_READ_ONLY=false`` in the environment.
+         *     while read-only mode is off.
          */
         post: operations["stage_vpn_change_api_v1_gateway_vpn__controller_id__sites__site_id__changes__feature__post"];
         delete?: never;
@@ -25252,7 +25291,7 @@ export interface paths {
         };
         /**
          * List Logs
-         * @description Unified log viewer — merges audit logs and security events into a single
+         * @description Unified log viewer: merges audit logs and security events into a single
          *     chronological stream with level/source/search filtering.
          *
          *     Requires admin privileges.
@@ -25275,7 +25314,11 @@ export interface paths {
         };
         /**
          * Export Logs
-         * @description Export logs as JSON or CSV.  Delegates filtering to the list_logs logic.
+         * @description Export logs as JSON or CSV: the rows the list's filters match, each once, newest first.
+         *
+         *     An export that reaches one of its limits ends there, a complete file of the newest
+         *     rows, and the answer has the header ``X-Export-Truncated: true``. Narrow the filters or
+         *     export the time before its last row for the rest.
          *
          *     Path params:
          *       fmt: "json" | "csv"
@@ -25728,6 +25771,8 @@ export interface paths {
         /**
          * Update module settings
          * @description Update settings for an enabled module.
+         *
+         *     They are kept and returned. In this release nothing in FreeSDN acts on them.
          */
         put: operations["update_module_settings_api_v1_modules_org__organization_id___module_id__settings_put"];
         post?: never;
@@ -25939,9 +25984,9 @@ export interface paths {
         put?: never;
         /**
          * Locate Device
-         * @description Flash device LEDs to help locate it physically.
+         * @description Let a device's LED blink, to find it: access points and some switches.
          *
-         *     Works on access points and some switches.
+         *     No controller takes a duration: it blinks until Locate is ended on the controller.
          */
         post: operations["locate_device_api_v1_network_devices__device_id__locate_post"];
         delete?: never;
@@ -26850,7 +26895,7 @@ export interface paths {
         };
         /**
          * Get Provider
-         * @description Get a single notification provider by ID (org-scoped).
+         * @description Get a single notification provider by ID (org-scoped). Requires admin.
          */
         get: operations["get_provider_api_v1_notifications_providers__provider_id__get"];
         /**
@@ -27220,6 +27265,9 @@ export interface paths {
         /**
          * List Site Access
          * @description List site-access grants for an organisation, optionally filtered.
+         *
+         *     A user with no entry can use every site. One whose only sites were deleted can use
+         *     none, and has an empty list too: ``include_deleted=true`` tells them apart.
          */
         get: operations["list_site_access_api_v1_organizations__org_id__site_access_get"];
         put?: never;
@@ -27245,6 +27293,14 @@ export interface paths {
         /**
          * Bulk Set Site Access
          * @description Replace all site-access grants for a user with the given site list.
+         *
+         *     A request that names no access level changes which sites, not how: a site that stays
+         *     keeps its level. One that names a level, null included, sets it for every site.
+         *
+         *     A user without a grant can use every site. So an empty list for a user who has one is
+         *     refused with 409; ``all_sites: true`` with an empty list removes the limit on purpose.
+         *     A grant on a deleted site counts too: a user who can reach no site would get all of
+         *     them by saving what the list shows. It goes with the first save that names a site.
          */
         put: operations["bulk_set_site_access_api_v1_organizations__org_id__site_access_bulk_put"];
         post?: never;
@@ -27267,6 +27323,9 @@ export interface paths {
         /**
          * Revoke Site Access
          * @description Revoke a specific site-access grant.
+         *
+         *     The last one is refused with 409 unless ``all_sites=true``: a user without a grant can
+         *     use every site.
          */
         delete: operations["revoke_site_access_api_v1_organizations__org_id__site_access__access_id__delete"];
         options?: never;
@@ -28317,6 +28376,15 @@ export interface paths {
          *
          *     ``write=True`` also rejects a SCOPED super_admin key — a narrowed
          *     credential may never mutate platform-global block state.
+         *
+         *     The block refuses new sign-ins (``Svc.is_sign_in_refused``), so nobody can block
+         *     the address they are signed in from: they could not sign in again to undo it. The
+         *     server itself is no address to block either.
+         *
+         *     An outer reverse proxy, or an office, is one address for everybody behind it. So an
+         *     address in FORWARDED_ALLOW_IPS, or one from which more than one active account signed
+         *     in lately, is refused with 409 and who would be shut out, until the caller sends
+         *     ``confirm_shared: true``. The same for an address from which only the caller did.
          */
         post: operations["block_ip_api_v1_security_ip_block_post"];
         delete?: never;
@@ -28423,7 +28491,10 @@ export interface paths {
         };
         /**
          * Get User Activity
-         * @description Get activity summary for a user.
+         * @description Get activity summary for a user: one's own, or anybody's for an administrator.
+         *
+         *     ``audit:read`` opened everybody's to every role down to viewer (E505); the same rows
+         *     under ``/audit/logs/user/{id}`` ask for this. A limited API key needs it still.
          */
         get: operations["get_user_activity_api_v1_security_user__user_id__activity_get"];
         put?: never;
@@ -28563,7 +28634,11 @@ export interface paths {
         /** Get available modules */
         get: operations["get_modules_api_v1_setup_modules_get"];
         put?: never;
-        /** Enable modules */
+        /**
+         * Enable modules
+         * @description The wizard's module step. It switches off every module that is not named, for any
+         *     organization and without an audit row, so it ends with the wizard.
+         */
         post: operations["enable_modules_api_v1_setup_modules_post"];
         delete?: never;
         options?: never;
@@ -28714,6 +28789,12 @@ export interface paths {
         /**
          * Delete Site
          * @description Soft-delete a site (admin required).
+         *
+         *     Refused while something still belongs to it. Controllers and devices stayed behind,
+         *     still polled with their logins and on no page (E488). Deleting them along would take
+         *     their history and stored logins on one confirmation that does not say how many there
+         *     are, and a site has no restore; so the answer names them and leaves that step to the
+         *     operator.
          */
         delete: operations["delete_site_api_v1_sites__site_id__delete"];
         options?: never;
@@ -28855,6 +28936,30 @@ export interface paths {
          * @description Create an SLA report schedule.
          */
         post: operations["create_schedule_api_v1_sla_report_schedules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sla/report-schedules/email-providers/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Report Email Providers
+         * @description The email providers a schedule may name, the default first.
+         *
+         *     Whoever may write a schedule chooses one of them, but the list of all providers
+         *     (``GET /notifications/providers``) is for organization administrators only, as it tells
+         *     their health, limits and settings. This one gives names alone.
+         */
+        get: operations["list_report_email_providers_api_v1_sla_report_schedules_email_providers__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -29181,7 +29286,10 @@ export interface paths {
         put?: never;
         /**
          * Apply Profile
-         * @description Apply a port profile to selected ports.
+         * @description Write a port profile's settings to the selected ports of the switch.
+         *
+         *     The database alone was changed before, and the page said "applied" (E377). A
+         *     profile this switch cannot take whole is refused before anything is sent.
          */
         post: operations["apply_profile_api_v1_switches__switch_id__apply_profile_post"];
         delete?: never;
@@ -29203,8 +29311,7 @@ export interface paths {
          * Apply Cli Profile
          * @description Apply a batch CLI configuration profile to multiple switch ports.
          *
-         *     Applies the given configuration dict to all specified ports using
-         *     the adapter's port profile override mechanism.
+         *     ``success`` is false when any port failed; ``results`` says which and why.
          */
         post: operations["apply_cli_profile_api_v1_switches__switch_id__cli_profile_apply_post"];
         delete?: never;
@@ -29920,7 +30027,8 @@ export interface paths {
          * Refresh Switch
          * @description Refresh switch data by pulling live info from the controller.
          *
-         *     Syncs connected clients (from /clients API and MAC table) into the DB.
+         *     Syncs connected clients (from /clients API and MAC table) into the DB. When nothing
+         *     could be read the answer is the failure; it was "success" (E462).
          */
         post: operations["refresh_switch_api_v1_switches__switch_id__refresh_post"];
         delete?: never;
@@ -30028,8 +30136,10 @@ export interface paths {
          * Bulk Vlan Port Assignment
          * @description Bulk assign VLAN memberships to ports.
          *
-         *     Each assignment specifies a port_index, optional native_vlan (untagged),
-         *     and a list of tagged_vlans. The adapter applies these via per-port config updates.
+         *     Each assignment specifies a port_index and what changes on it: native_vlan (untagged),
+         *     tagged_vlans, or both, named in changed_fields. tagged_vlans is the port's whole new
+         *     list, or "all"; an empty one takes every tagged VLAN off the port.
+         *     ``success`` is false when any port failed; ``results`` says which and why.
          */
         put: operations["bulk_vlan_port_assignment_api_v1_switches__switch_id__vlans_port_assignments_put"];
         post?: never;
@@ -30084,6 +30194,29 @@ export interface paths {
          *     in the server environment: the Settings switch cannot override it.
          */
         put: operations["set_adapter_read_only_state_api_v1_system_settings_adapter_read_only_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/sync-intervals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Sync Interval Floors
+         * @description The floors in force for a controller's and a gateway's own sync interval.
+         *
+         *     A lower interval is raised to its floor when it is saved, so a form can say the real
+         *     limit. For every signed-in user: who may add a controller need not read the settings.
+         */
+        get: operations["get_sync_interval_floors_api_v1_system_sync_intervals_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -30860,7 +30993,7 @@ export interface paths {
         put?: never;
         /**
          * Create User
-         * @description Create a new user.
+         * @description Create a new user. This needs a signed-in session: an API key cannot create one.
          *
          *     - Super admins can create users in any organization
          *     - Org admins can only create users in their organization
@@ -31688,7 +31821,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Pbx Extension
-         * @description Delete an extension from the PBX.
+         * @description Delete an extension from the PBX. The message names what FreePBX leaves behind.
          */
         delete: operations["delete_pbx_extension_api_v1_voip_pbx__pbx_id__extensions__ext_number__delete"];
         options?: never;
@@ -32864,7 +32997,8 @@ export interface paths {
         };
         /**
          * Get health check time-series for a VPN connection
-         * @description Return time-series health data for a VPN connection.
+         * @description Return time-series health data for a VPN connection, newest first: every check of
+         *     the period, or when there are more than ``limit``, that many spread evenly over it.
          */
         get: operations["get_health_history_api_v1_vpn_connections__connection_id__health_history_get"];
         put?: never;
@@ -33447,6 +33581,9 @@ export interface paths {
         /**
          * Test Site Vpn
          * @description Test VPN connectivity for a site.
+         *
+         *     ``checked`` is false when there was nothing to look at: ``vpn_connected`` then says
+         *     nothing about the tunnel, and ``error`` says why and what to do about it.
          */
         post: operations["test_site_vpn_api_v1_vpn_sites__site_id__test_post"];
         delete?: never;
@@ -34616,18 +34753,12 @@ export interface components {
         };
         /** APDetailOut */
         APDetailOut: {
-            /**
-             * Clients
-             * @default 0
-             */
-            clients: number;
+            /** Clients */
+            clients?: number | null;
             /** Controller Id */
             controller_id?: string | null;
-            /**
-             * Cpu Usage
-             * @default 0
-             */
-            cpu_usage: number;
+            /** Cpu Usage */
+            cpu_usage?: number | null;
             /** Firmware Version */
             firmware_version?: string | null;
             /** Id */
@@ -34651,11 +34782,8 @@ export interface components {
             } | null;
             /** Mac Address */
             mac_address?: string | null;
-            /**
-             * Memory Usage
-             * @default 0
-             */
-            memory_usage: number;
+            /** Memory Usage */
+            memory_usage?: number | null;
             /**
              * Mesh Enabled
              * @default false
@@ -34680,11 +34808,8 @@ export interface components {
              * @default unknown
              */
             status: string;
-            /**
-             * Uptime
-             * @default 0
-             */
-            uptime: number;
+            /** Uptime */
+            uptime?: number | null;
             /** Vendor */
             vendor?: string | null;
         };
@@ -34776,18 +34901,12 @@ export interface components {
         };
         /** APSummaryOut */
         APSummaryOut: {
-            /**
-             * Clients
-             * @default 0
-             */
-            clients: number;
+            /** Clients */
+            clients?: number | null;
             /** Controller Id */
             controller_id?: string | null;
-            /**
-             * Cpu Usage
-             * @default 0
-             */
-            cpu_usage: number;
+            /** Cpu Usage */
+            cpu_usage?: number | null;
             /** Firmware Version */
             firmware_version?: string | null;
             /** Id */
@@ -34798,11 +34917,8 @@ export interface components {
             led_enabled?: boolean | null;
             /** Mac Address */
             mac_address?: string | null;
-            /**
-             * Memory Usage
-             * @default 0
-             */
-            memory_usage: number;
+            /** Memory Usage */
+            memory_usage?: number | null;
             /**
              * Mesh Enabled
              * @default false
@@ -34828,11 +34944,8 @@ export interface components {
              * @default false
              */
             update_available: boolean;
-            /**
-             * Uptime
-             * @default 0
-             */
-            uptime: number;
+            /** Uptime */
+            uptime?: number | null;
             /** Vendor */
             vendor?: string | null;
         };
@@ -35174,6 +35287,11 @@ export interface components {
             /** Credential Id */
             credential_id?: string | null;
             /**
+             * Device Id
+             * @description The user confirms, as with same_device, that this host is this device of the site, which may have another IP address: it gets the host's. If the device has the host's MAC address already, also while another device still has that IP address: the message names it then.
+             */
+            device_id?: string | null;
+            /**
              * Device Type
              * @default other
              */
@@ -35186,6 +35304,12 @@ export interface components {
             mac_address?: string | null;
             /** Name */
             name: string;
+            /**
+             * Same Device
+             * @description The user confirms that this host is the device that has this IP address already. No device is created: that one gets the host's MAC address and keeps everything else. Needs mac_address. Only for one host at a time, and not for a device that has another MAC address or gets it from a controller or a module.
+             * @default false
+             */
+            same_device: boolean;
             /**
              * Site Id
              * Format: uuid
@@ -36436,9 +36560,8 @@ export interface components {
          * ApplyPendingChangeRequest
          * @description Body for ``POST /pending-changes/{id}/apply``.
          *
-         *     Refused unless ``OMADA_READ_ONLY=false`` AND ``force=true``. Both
-         *     must be set so accidentally clicking Apply in production cannot
-         *     write to the live controller.
+         *     Refused while read-only mode is on, and without ``force=true``, so that
+         *     clicking Apply by accident cannot write to the live controller.
          */
         ApplyPendingChangeRequest: {
             /**
@@ -36455,13 +36578,20 @@ export interface components {
             confirmed: boolean;
             /**
              * Force
-             * @description Must be True. Combined with OMADA_READ_ONLY=false in the environment, this is the explicit opt-in to push the staged change to the live controller.
+             * @description Must be True: the explicit opt-in to push the staged change to the live controller. It does not lift read-only mode, which is the switch in Settings (ADAPTER_READ_ONLY=true in the environment always wins).
              * @default false
              */
             force: boolean;
         };
         /** ApplyProfileIn */
         ApplyProfileIn: {
+            /**
+             * Confirm Switch Off
+             * @default false
+             */
+            confirm_switch_off: boolean;
+            /** Loopback Detection */
+            loopback_detection?: boolean | null;
             /** Port Ids */
             port_ids: string[];
             /** Profile Id */
@@ -37158,6 +37288,13 @@ export interface components {
             rollback_for_restore_job_id?: string | null;
             /** Schedule Id */
             schedule_id?: string | null;
+            /**
+             * Secrets Left Out
+             * @description Records in a full backup without their secret, because it could not be opened, counted by kind; {} when none is. null for a configuration backup, which holds no secrets, and for a backup from before 27.01.
+             */
+            secrets_left_out?: {
+                [key: string]: number;
+            } | null;
             /** Site Id */
             site_id?: string | null;
             /** Started At */
@@ -37464,6 +37601,12 @@ export interface components {
              */
             bandwidth_ctrl_type: number;
             /**
+             * Confirm Switch Off
+             * @description Needed with type 0, else 409
+             * @default false
+             */
+            confirm_switch_off: boolean;
+            /**
              * Egress Rate
              * @description Egress rate limit in kbps
              */
@@ -37661,6 +37804,8 @@ export interface components {
             change_id?: string | null;
             /** Error */
             error?: string | null;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /** Node */
             node: string;
             provider_task?: components["schemas"]["ProviderTaskResponse"] | null;
@@ -37745,6 +37890,13 @@ export interface components {
             succeeded: number;
             /** Total */
             total: number;
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: {
+                [key: string]: string;
+            }[];
         };
         /**
          * BulkDeviceResult
@@ -37834,6 +37986,7 @@ export interface components {
             created_at: string;
             /**
              * Current Stage
+             * @description The rollout stage the job is in or ended in, from 1; 0 before it starts
              * @default 0
              */
             current_stage: number;
@@ -39062,6 +39215,11 @@ export interface components {
             status?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Unavailable
+             * @description The parts that could not be read (null here), by the name of their field
+             */
+            unavailable?: string[];
         };
         /** CephStatusResponse */
         CephStatusResponse: {
@@ -39821,11 +39979,8 @@ export interface components {
              * @default 0
              */
             total_audit_entries: number;
-            /**
-             * Total Ip Blocks
-             * @default 0
-             */
-            total_ip_blocks: number;
+            /** Total Ip Blocks */
+            total_ip_blocks?: number | null;
             /**
              * Total Security Events
              * @default 0
@@ -40307,9 +40462,9 @@ export interface components {
             password: string;
             /**
              * Port
-             * @default 443
+             * @description Left out: the port this controller type listens on
              */
-            port: number;
+            port?: number | null;
             /** Site Id */
             site_id?: string | null;
             /** Site Mappings */
@@ -40466,8 +40621,16 @@ export interface components {
             status: components["schemas"]["ControllerStatus"];
             /** Sync Enabled */
             sync_enabled: boolean;
-            /** Sync Interval Seconds */
+            /**
+             * Sync Interval Seconds
+             * @description Seconds between two scheduled syncs of this controller. The server's floor (CONTROLLER_SYNC_MIN_INTERVAL_SECONDS, 600 unless changed) applies: a lower value is raised to it when it is saved, and shown as it applies.
+             */
             sync_interval_seconds: number;
+            /**
+             * Unknown Device Count
+             * @default 0
+             */
+            unknown_device_count: number;
             /**
              * Updated At
              * Format: date-time
@@ -40633,8 +40796,16 @@ export interface components {
             status: components["schemas"]["ControllerStatus"];
             /** Sync Enabled */
             sync_enabled: boolean;
-            /** Sync Interval Seconds */
+            /**
+             * Sync Interval Seconds
+             * @description Seconds between two scheduled syncs of this controller. The server's floor (CONTROLLER_SYNC_MIN_INTERVAL_SECONDS, 600 unless changed) applies: a lower value is raised to it when it is saved, and shown as it applies.
+             */
             sync_interval_seconds: number;
+            /**
+             * Unknown Device Count
+             * @default 0
+             */
+            unknown_device_count: number;
             /**
              * Updated At
              * Format: date-time
@@ -41766,6 +41937,8 @@ export interface components {
             metrics_summary?: {
                 [key: string]: unknown;
             };
+            /** Organization Wide */
+            organization_wide?: string[];
             /** Recent Alerts */
             recent_alerts?: {
                 [key: string]: unknown;
@@ -42096,6 +42269,12 @@ export interface components {
             };
             /** Drift Acknowledged */
             drift_acknowledged: boolean;
+            /**
+             * Drift Check
+             * @description What the drift check found. not_checked: FreeSDN has no pushed or running configuration of this device to compare with, so has_drift says nothing.
+             * @enum {string}
+             */
+            drift_check: "drifted" | "compliant" | "not_checked";
             /** Drift Details */
             drift_details: {
                 [key: string]: unknown;
@@ -42522,6 +42701,11 @@ export interface components {
             credential_id?: string | null;
             /** Floor */
             floor?: string | null;
+            /**
+             * Ip Address
+             * @description The device's IP address, if it has another one now. Not for a device that a controller or a module names the address of, and not an address that another device of the site has.
+             */
+            ip_address?: string;
             /** Is Active */
             is_active?: boolean;
             /** Is Managed */
@@ -43337,6 +43521,20 @@ export interface components {
              */
             server_version: string;
         };
+        /** DriftCheckResponse */
+        DriftCheckResponse: {
+            /** Events */
+            events: components["schemas"]["DriftEventResponse"][];
+            /** New Events */
+            new_events: number;
+            /** Not Checked */
+            not_checked: components["schemas"]["DriftNotChecked"][];
+            /**
+             * Site Id
+             * Format: uuid
+             */
+            site_id: string;
+        };
         /** DriftEventListResponse */
         DriftEventListResponse: {
             /** Items */
@@ -43399,6 +43597,20 @@ export interface components {
              * Format: uuid
              */
             site_id: string;
+        };
+        /**
+         * DriftNotChecked
+         * @description One thing a drift check could not compare: no events for it is no answer.
+         */
+        DriftNotChecked: {
+            /** Device */
+            device: string | null;
+            /** Device Id */
+            device_id: string | null;
+            /** Kind */
+            kind: string;
+            /** Reason */
+            reason: string;
         };
         /**
          * DriftResolveRequest
@@ -44886,6 +45098,16 @@ export interface components {
                 [key: string]: components["schemas"]["TaskStatistics"];
             };
         };
+        /** FlowControlIn */
+        FlowControlIn: {
+            /**
+             * Confirm Switch Off
+             * @default false
+             */
+            confirm_switch_off: boolean;
+            /** Enabled */
+            enabled: boolean;
+        };
         /**
          * GatewayConfigDownloadResponse
          * @description Running config download from the gateway.
@@ -44938,6 +45160,7 @@ export interface components {
             sync_enabled: boolean;
             /**
              * Sync Interval Seconds
+             * @description Seconds between two scheduled syncs of this gateway. The server's floor (GATEWAY_SYNC_MIN_INTERVAL_SECONDS, 1800 unless changed) applies: a lower value is raised to it when it is saved, and shown as it applies.
              * @default 300
              */
             sync_interval_seconds: number;
@@ -45220,6 +45443,11 @@ export interface components {
             rules?: {
                 [key: string]: unknown;
             }[];
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
             /** Vendor */
             vendor: string;
         };
@@ -46656,6 +46884,11 @@ export interface components {
             errors: number;
             /** Hour */
             hour: string;
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
         };
         /** HypervisorDashboardResponse */
         HypervisorDashboardResponse: {
@@ -46945,18 +47178,12 @@ export interface components {
             /** Associated Users */
             associated_users?: string[];
             block_info?: components["schemas"]["IPBlockResponse"] | null;
-            /**
-             * Failed Logins
-             * @default 0
-             */
-            failed_logins: number;
+            /** Failed Logins */
+            failed_logins?: number | null;
             /** Ip Address */
             ip_address: string;
-            /**
-             * Is Blocked
-             * @default false
-             */
-            is_blocked: boolean;
+            /** Is Blocked */
+            is_blocked?: boolean | null;
             /** Last Seen */
             last_seen?: string | null;
             /** Recent Events */
@@ -46982,6 +47209,12 @@ export interface components {
          * @description Manually block an IP.
          */
         IPBlockCreate: {
+            /**
+             * Confirm Shared
+             * @description Block an address that several people or you sign in from, or that can be a reverse proxy's. Without it such a block is refused with 409, which says who could not sign in any more.
+             * @default false
+             */
+            confirm_shared: boolean;
             /** Details */
             details?: {
                 [key: string]: unknown;
@@ -47484,6 +47717,11 @@ export interface components {
         ImportedInterfaceResponse: {
             /** Description */
             description: string | null;
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
             /** External Id */
             external_id: string;
             /**
@@ -47516,10 +47754,17 @@ export interface components {
             name: string;
             /** Parent Interface */
             parent_interface: string | null;
+            /**
+             * Site Id
+             * Format: uuid
+             */
+            site_id: string;
             /** Stats */
             stats: {
                 [key: string]: unknown;
             };
+            /** Status */
+            status: string;
             /** Vlan Tag */
             vlan_tag: number | null;
         };
@@ -47542,6 +47787,11 @@ export interface components {
             destination: {
                 [key: string]: unknown;
             };
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
             /** External Id */
             external_id: string;
             /**
@@ -47560,6 +47810,11 @@ export interface components {
             name: string;
             /** Nat Type */
             nat_type: string;
+            /**
+             * Site Id
+             * Format: uuid
+             */
+            site_id: string;
             /** Source */
             source: {
                 [key: string]: unknown;
@@ -47590,6 +47845,11 @@ export interface components {
             destination: {
                 [key: string]: unknown;
             };
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
             /** Direction */
             direction: string;
             /** External Id */
@@ -47616,6 +47876,11 @@ export interface components {
             protocol: string;
             /** Rule Index */
             rule_index: number;
+            /**
+             * Site Id
+             * Format: uuid
+             */
+            site_id: string;
             /** Source */
             source: {
                 [key: string]: unknown;
@@ -47636,6 +47901,11 @@ export interface components {
         ImportedVPNResponse: {
             /** Description */
             description: string | null;
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
             /** External Id */
             external_id: string;
             /**
@@ -47658,6 +47928,11 @@ export interface components {
             remote_config: {
                 [key: string]: unknown;
             };
+            /**
+             * Site Id
+             * Format: uuid
+             */
+            site_id: string;
             /** Stats */
             stats: {
                 [key: string]: unknown;
@@ -49294,10 +49569,14 @@ export interface components {
         MikroTikSnmpV3User: {
             /** .Id */
             ".id"?: string | null;
+            /** Addresses */
+            addresses?: string | null;
             /** Auth-Password */
             "auth-password"?: string | null;
             /** Auth-Protocol */
             "auth-protocol"?: string | null;
+            /** Comment */
+            comment?: string | null;
             /** Encryption-Password */
             "encryption-password"?: string | null;
             /** Encryption-Protocol */
@@ -50009,6 +50288,11 @@ export interface components {
              * @default false
              */
             synced: boolean;
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: string[];
         };
         /**
          * NVRListResponse
@@ -50244,6 +50528,16 @@ export interface components {
         NVRSyncResponse: {
             /** Added */
             added: number;
+            /**
+             * Grants Taken Over
+             * @default 0
+             */
+            grants_taken_over: number;
+            /**
+             * Groups Taken Over
+             * @default 0
+             */
+            groups_taken_over: number;
             /** Removed */
             removed: number;
             /** Updated */
@@ -50266,6 +50560,11 @@ export interface components {
         NVRUpdateRequest: {
             /** Channel Count */
             channel_count?: number | null;
+            /**
+             * Description
+             * @description null or "" clears it.
+             */
+            description?: string | null;
             /** Ip Address */
             ip_address?: string | null;
             /** Name */
@@ -51286,6 +51585,11 @@ export interface components {
             /** Slug */
             slug: string;
             /**
+             * Unknown Device Count
+             * @default 0
+             */
+            unknown_device_count: number;
+            /**
              * Updated At
              * Format: date-time
              */
@@ -51427,6 +51731,70 @@ export interface components {
              * @description Extension to call from
              */
             extension: string;
+        };
+        /**
+         * OwnUserResponse
+         * @description The signed-in user. ``site_access``: null for a user who is not limited to sites,
+         *     else each site it was given with what it may do there. The role's permissions apply
+         *     besides.
+         */
+        OwnUserResponse: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Email
+             * Format: email
+             */
+            email: string;
+            /** Full Name */
+            full_name?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Is Active */
+            is_active: boolean;
+            /**
+             * Is Org Admin
+             * @default false
+             */
+            is_org_admin: boolean;
+            /**
+             * Is Superuser
+             * @default false
+             */
+            is_superuser: boolean;
+            /** Is Verified */
+            is_verified: boolean;
+            /**
+             * Language
+             * @default en
+             */
+            language: string;
+            /** Last Login */
+            last_login: string | null;
+            /** Mfa Enabled */
+            mfa_enabled: boolean;
+            /** Organization Id */
+            organization_id: string | null;
+            /** Permissions */
+            permissions?: string[];
+            role: components["schemas"]["UserRole"];
+            /** Site Access */
+            site_access?: {
+                [key: string]: "read" | "write" | "admin";
+            } | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Username */
+            username: string;
         };
         /**
          * PBXCreate
@@ -51900,6 +52268,8 @@ export interface components {
             applied_response: {
                 [key: string]: unknown;
             } | null;
+            /** Auto Reload Note */
+            auto_reload_note?: string | null;
             /** Controller Id */
             controller_id: string | null;
             /**
@@ -51937,6 +52307,11 @@ export interface components {
                 [key: string]: unknown;
             };
             provider_task?: components["schemas"]["ProviderTaskResponse"] | null;
+            /**
+             * Requires Confirmation
+             * @description The apply is refused (409) without confirmed=true: ask the operator for the typed confirmation first.
+             */
+            requires_confirmation: boolean;
             /** Site Id */
             site_id: string | null;
             /**
@@ -52000,6 +52375,13 @@ export interface components {
             succeeded: number;
             /** Total */
             total: number;
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: {
+                [key: string]: string;
+            }[];
         };
         /**
          * PhoneConnectionTestRequest
@@ -52600,11 +52982,8 @@ export interface components {
              * @default false
              */
             poe_enabled: boolean;
-            /**
-             * Poe Mode
-             * @default auto
-             */
-            poe_mode: string;
+            /** Poe Mode */
+            poe_mode?: string | null;
             /**
              * Poe Status
              * @default disabled
@@ -52618,16 +52997,10 @@ export interface components {
             port_name: string;
             /** Power Class */
             power_class?: number | null;
-            /**
-             * Power Draw
-             * @default 0
-             */
-            power_draw: number;
-            /**
-             * Power Limit
-             * @default 0
-             */
-            power_limit: number;
+            /** Power Draw */
+            power_draw?: number | null;
+            /** Power Limit */
+            power_limit?: number | null;
             /** Voltage */
             voltage?: number | null;
         };
@@ -52760,26 +53133,14 @@ export interface components {
              * @default false
              */
             over_budget: boolean;
-            /**
-             * Power Available
-             * @default 0
-             */
-            power_available: number;
-            /**
-             * Power Budget
-             * @default 0
-             */
-            power_budget: number;
-            /**
-             * Power Percentage
-             * @default 0
-             */
-            power_percentage: number;
-            /**
-             * Power Used
-             * @default 0
-             */
-            power_used: number;
+            /** Power Available */
+            power_available?: number | null;
+            /** Power Budget */
+            power_budget?: number | null;
+            /** Power Percentage */
+            power_percentage?: number | null;
+            /** Power Used */
+            power_used?: number | null;
             /**
              * Total Poe Ports
              * @default 0
@@ -52992,12 +53353,16 @@ export interface components {
         };
         /** PortUpdateIn */
         PortUpdateIn: {
+            /** Changed Fields */
+            changed_fields?: ("name" | "enabled" | "speed" | "duplex" | "mtu" | "flow_control" | "vlan_config" | "poe_config" | "stp_config" | "security_config" | "loopback_detection")[] | null;
             /** Duplex */
             duplex?: string | null;
             /** Enabled */
             enabled?: boolean | null;
             /** Flow Control */
             flow_control?: boolean | null;
+            /** Loopback Detection */
+            loopback_detection?: boolean | null;
             /** Mtu */
             mtu?: number | null;
             /** Name */
@@ -53007,7 +53372,7 @@ export interface components {
             /** Speed */
             speed?: string | null;
             stp_config?: components["schemas"]["StpConfig"] | null;
-            vlan_config?: components["schemas"]["VlanConfig"] | null;
+            vlan_config?: components["schemas"]["VlanChangeIn"] | null;
         };
         /**
          * PortVlanIn
@@ -53345,6 +53710,8 @@ export interface components {
             rate_limit_per_day: number;
             /** Rate Limit Per Hour */
             rate_limit_per_hour: number;
+            /** Send Order */
+            send_order?: number | null;
             /** Updated At */
             updated_at: string;
         };
@@ -53696,11 +54063,8 @@ export interface components {
             channel?: number | null;
             /** Channel Width */
             channel_width?: number | null;
-            /**
-             * Clients
-             * @default 0
-             */
-            clients: number;
+            /** Clients */
+            clients?: number | null;
             /** Tx Power */
             tx_power?: number | null;
             /** Tx Power Mode */
@@ -54198,6 +54562,51 @@ export interface components {
              * @enum {string}
              */
             storage: "observed" | "unavailable";
+        };
+        /** RemoteMigrateContainerRequest */
+        RemoteMigrateContainerRequest: {
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
+            /**
+             * Delete Source
+             * @default false
+             */
+            delete_source: boolean;
+            /**
+             * Online
+             * @description Not used: Proxmox cannot move a container live
+             * @default true
+             */
+            online: boolean;
+            /**
+             * Restart
+             * @description Permit LXC shutdown, migration and restart
+             * @default false
+             */
+            restart: boolean;
+            /** Target Bridge */
+            target_bridge?: string | null;
+            /** Target Fingerprint */
+            target_fingerprint?: string | null;
+            /** Target Host */
+            target_host: string;
+            /**
+             * Target Port
+             * @default 8006
+             */
+            target_port: number;
+            /** Target Storage */
+            target_storage: string;
+            /** Target Token */
+            target_token: string;
+            /**
+             * Target User
+             * @default root@pam
+             */
+            target_user: string;
         };
         /** RemoteMigrateRequest */
         RemoteMigrateRequest: {
@@ -54764,7 +55173,10 @@ export interface components {
         };
         /** RolloutStage */
         RolloutStage: {
-            /** Percent */
+            /**
+             * Percent
+             * @description This stage's share of all target devices. The last stage also takes every device the stages leave over, so they need not add up to 100.
+             */
             percent: number;
             /**
              * Wait Minutes
@@ -54781,6 +55193,7 @@ export interface components {
             failure_threshold_percent: number;
             /**
              * Rollback On Failure
+             * @description Stop the job when more than failure_threshold_percent of the devices failed. Nothing is rolled back: what was done to a device stays.
              * @default true
              */
             rollback_on_failure: boolean;
@@ -55055,6 +55468,21 @@ export interface components {
             recipient_email: string;
             /** State */
             state: string;
+        };
+        /**
+         * SLAReportEmailProviderResponse
+         * @description What the choice of a provider needs, and nothing of how it is set up.
+         */
+        SLAReportEmailProviderResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Is Default */
+            is_default: boolean;
+            /** Name */
+            name: string;
         };
         /** SLAReportGenerateRequest */
         SLAReportGenerateRequest: {
@@ -57640,11 +58068,6 @@ export interface components {
         };
         /** SiteVPNConfigCreate */
         SiteVPNConfigCreate: {
-            /**
-             * Auto Connect
-             * @default true
-             */
-            auto_connect: boolean;
             /** Controller Id */
             controller_id?: string | null;
             /**
@@ -57711,11 +58134,6 @@ export interface components {
          * @description Matches frontend SiteVPNConfig interface.
          */
         SiteVPNConfigResponse: {
-            /**
-             * Auto Connect
-             * @default true
-             */
-            auto_connect: boolean;
             /** Brain Vpn Server Id */
             brain_vpn_server_id?: string | null;
             /** Cert Expires At */
@@ -57825,8 +58243,6 @@ export interface components {
         };
         /** SiteVPNConfigUpdate */
         SiteVPNConfigUpdate: {
-            /** Auto Connect */
-            auto_connect?: boolean | null;
             /** Controller Id */
             controller_id?: string | null;
             /** Enabled */
@@ -57948,6 +58364,11 @@ export interface components {
              * @default UTC
              */
             timezone: string;
+            /**
+             * Unknown Device Count
+             * @default 0
+             */
+            unknown_device_count: number;
             /**
              * Updated At
              * Format: date-time
@@ -58654,6 +59075,12 @@ export interface components {
              */
             broadcast_rate?: number | null;
             /**
+             * Confirm Switch Off
+             * @description Needed with all three off, else 409
+             * @default false
+             */
+            confirm_switch_off: boolean;
+            /**
              * Multicast Enabled
              * @default false
              */
@@ -58699,6 +59126,25 @@ export interface components {
              * @enum {string}
              */
             mode: "rstp" | "stp" | "mstp";
+        };
+        /**
+         * StpConfigOut
+         * @description A port's spanning tree as it was read; null for what the read did not say (E643).
+         */
+        StpConfigOut: {
+            /** Bpdu Filter */
+            bpdu_filter?: boolean | null;
+            /** Bpdu Guard */
+            bpdu_guard?: boolean | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Guard */
+            guard?: string | null;
+            /** Mode */
+            mode?: ("rstp" | "stp" | "mstp") | null;
         };
         /**
          * StreamStatsResponse
@@ -58940,20 +59386,14 @@ export interface components {
              * @default true
              */
             enabled: boolean;
-            /**
-             * Flow Control
-             * @default false
-             */
-            flow_control: boolean;
+            /** Flow Control */
+            flow_control?: boolean | null;
             /** Id */
             id: string;
             /** Last Status Change */
             last_status_change?: string | null;
-            /**
-             * Mtu
-             * @default 1500
-             */
-            mtu: number;
+            /** Mtu */
+            mtu?: number | null;
             /**
              * Name
              * @default
@@ -58971,7 +59411,12 @@ export interface components {
             /** Speed */
             speed?: string | null;
             status?: components["schemas"]["PortStatusOut"];
-            stp_config?: components["schemas"]["StpConfig"] | null;
+            stp_config?: components["schemas"]["StpConfigOut"] | null;
+            /**
+             * Uncertain
+             * @default false
+             */
+            uncertain: boolean;
             vlan_config?: components["schemas"]["VlanConfig"] | null;
         };
         /**
@@ -59033,6 +59478,8 @@ export interface components {
             site_id?: string | null;
             /** Stp Enabled */
             stp_enabled?: boolean | null;
+            /** Tagged Mode */
+            tagged_mode?: ("all" | "none" | "list") | null;
             /** Tagged Vlans */
             tagged_vlans?: number[] | null;
             /** Updated At */
@@ -59240,6 +59687,22 @@ export interface components {
              */
             vlans_configured: number;
         };
+        /**
+         * SyncIntervalFloors
+         * @description The shortest interval, in seconds, a scheduled sync keeps on this server.
+         */
+        SyncIntervalFloors: {
+            /**
+             * Controller Min Seconds
+             * @description CONTROLLER_SYNC_MIN_INTERVAL_SECONDS: controllers of every type.
+             */
+            controller_min_seconds: number;
+            /**
+             * Gateway Min Seconds
+             * @description GATEWAY_SYNC_MIN_INTERVAL_SECONDS: firewall gateways.
+             */
+            gateway_min_seconds: number;
+        };
         /** SyslogEntry */
         SyslogEntry: {
             /** N */
@@ -59253,7 +59716,7 @@ export interface components {
          */
         SystemHealthResponse: {
             /** Active Ip Blocks */
-            active_ip_blocks: number;
+            active_ip_blocks: number | null;
             /** Avg Response Ms */
             avg_response_ms: number | null;
             /** Critical Count 24H */
@@ -59269,7 +59732,7 @@ export interface components {
             /** Event Trend */
             event_trend: number;
             /** Failed Logins 24H */
-            failed_logins_24h: number;
+            failed_logins_24h: number | null;
             /** Needs Attention */
             needs_attention: {
                 [key: string]: unknown;
@@ -59367,7 +59830,7 @@ export interface components {
             accept_routes: boolean;
             /**
              * Advertise Exit Node
-             * @description Advertise this node as an exit node
+             * @description Advertise this node as an exit node. False does not switch off a node that is one: use the configure request for that
              * @default false
              */
             advertise_exit_node: boolean;
@@ -59393,7 +59856,7 @@ export interface components {
             login_server?: string | null;
             /**
              * Shields Up
-             * @description Block incoming connections from other tailnet nodes
+             * @description Block incoming connections from other tailnet nodes. False does not switch it off on a node that blocks them: use the configure request for that
              * @default false
              */
             shields_up: boolean;
@@ -59411,6 +59874,12 @@ export interface components {
             advertise_exit_node?: boolean | null;
             /** Advertise Routes */
             advertise_routes?: string[] | null;
+            /**
+             * Confirm Exit Node Off
+             * @description Switch off a running exit node. Without it, advertise_exit_node=false leaves a node that is one as it is, and the reply says so.
+             * @default false
+             */
+            confirm_exit_node_off: boolean;
             /** Hostname */
             hostname?: string | null;
             /** Shields Up */
@@ -59525,6 +59994,11 @@ export interface components {
          * @description Full Tailscale agent setup status.
          */
         TailscaleSetupStatusResponse: {
+            /**
+             * Advertise Exit Node
+             * @description Whether this node offers itself as an exit node (approved in the tailnet or not); null when that could not be read
+             */
+            advertise_exit_node?: boolean | null;
             /**
              * Authenticated
              * @default false
@@ -61271,6 +61745,12 @@ export interface components {
         UserSiteAccessBulk: {
             /** Access Level */
             access_level?: string | null;
+            /**
+             * All Sites
+             * @description Remove every limit, so that the user can use all sites. Only with an empty site_ids; without it an empty list is refused for a user who is limited.
+             * @default false
+             */
+            all_sites: boolean;
             /** Site Ids */
             site_ids: string[];
             /**
@@ -61317,6 +61797,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Site Deleted
+             * @description The site was deleted: the entry opens nothing, and still limits the user. Such entries are listed only with include_deleted=true.
+             * @default false
+             */
+            site_deleted: boolean;
             /**
              * Site Id
              * Format: uuid
@@ -62371,18 +62857,10 @@ export interface components {
             total_vlans: number;
         };
         /**
-         * VlanConfig
-         * @description Per-port VLAN settings sent by the port dialog.
-         *
-         *     ``voice_vlan`` and ``guest_vlan`` used to live here. Both were collected by
-         *     the dialog, accepted here, echoed back in the response -- and never added
-         *     to the config pushed to the controller. Omada models voice VLAN as
-         *     ``voiceNetworkEnable`` plus a network reference rather than a bare id, and
-         *     no write mapping for either has been validated against real hardware, so
-         *     they are not offered rather than accepted and dropped. Port PROFILES keep
-         *     their own voice_vlan field; that is a different path.
+         * VlanChangeIn
+         * @description The VLANs a request gives a port. Only the fields it carries are written.
          */
-        VlanConfig: {
+        VlanChangeIn: {
             /**
              * Mode
              * @default access
@@ -62393,6 +62871,31 @@ export interface components {
              * @default 1
              */
             native_vlan: number;
+            /** Tagged Vlans */
+            tagged_vlans?: number[] | "all";
+        };
+        /**
+         * VlanConfig
+         * @description Per-port VLAN settings as the port dialog shows them.
+         *
+         *     ``voice_vlan`` and ``guest_vlan`` used to live here. Both were collected by
+         *     the dialog, accepted here, echoed back in the response -- and never added
+         *     to the config pushed to the controller. Omada models voice VLAN as
+         *     ``voiceNetworkEnable`` plus a network reference rather than a bare id, and
+         *     no write mapping for either has been validated against real hardware, so
+         *     they are not offered rather than accepted and dropped. Port PROFILES keep
+         *     their own voice_vlan field, which ``apply_profile`` writes as a network.
+         */
+        VlanConfig: {
+            /**
+             * Mode
+             * @default access
+             */
+            mode: string;
+            /** Native Vlan */
+            native_vlan?: number | null;
+            /** Tagged Mode */
+            tagged_mode?: ("all" | "none" | "list") | null;
             /** Tagged Vlans */
             tagged_vlans?: number[];
         };
@@ -62546,12 +63049,14 @@ export interface components {
         };
         /** VlanPortAssignment */
         VlanPortAssignment: {
+            /** Changed Fields */
+            changed_fields?: ("native_vlan" | "tagged_vlans")[] | null;
             /** Native Vlan */
             native_vlan?: number | null;
             /** Port Index */
             port_index: number;
             /** Tagged Vlans */
-            tagged_vlans?: number[];
+            tagged_vlans?: number[] | "all";
         };
         /**
          * VlanResponse
@@ -64641,6 +65146,7 @@ export interface components {
             sync_enabled: boolean;
             /**
              * Sync Interval Seconds
+             * @description Seconds between two scheduled syncs of this controller. The server's floor (CONTROLLER_SYNC_MIN_INTERVAL_SECONDS, 600 unless changed) applies: a lower value is raised to it when it is saved, and shown as it applies.
              * @default 300
              */
             sync_interval_seconds: number;
@@ -64693,7 +65199,10 @@ export interface components {
             } | null;
             /** Sync Enabled */
             sync_enabled?: boolean | null;
-            /** Sync Interval Seconds */
+            /**
+             * Sync Interval Seconds
+             * @description Seconds between two scheduled syncs of this controller. The server's floor (CONTROLLER_SYNC_MIN_INTERVAL_SECONDS, 600 unless changed) applies: a lower value is raised to it when it is saved, and shown as it applies.
+             */
             sync_interval_seconds?: number | null;
             /** Token Id */
             token_id?: string | null;
@@ -65248,11 +65757,8 @@ export interface components {
              * @default 0
              */
             active_anomalies: number;
-            /**
-             * Blocked Ips
-             * @default 0
-             */
-            blocked_ips: number;
+            /** Blocked Ips */
+            blocked_ips?: number | null;
             /** By Category */
             by_category?: {
                 [key: string]: number;
@@ -65270,11 +65776,8 @@ export interface components {
              * @default 0
              */
             critical_events: number;
-            /**
-             * Failed Logins
-             * @default 0
-             */
-            failed_logins: number;
+            /** Failed Logins */
+            failed_logins?: number | null;
             /**
              * High Risk Events
              * @default 0
@@ -71818,7 +72321,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserResponse"];
+                    "application/json": components["schemas"]["OwnUserResponse"];
                 };
             };
         };
@@ -71842,7 +72345,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserResponse"];
+                    "application/json": components["schemas"]["OwnUserResponse"];
                 };
             };
             /** @description Validation Error */
@@ -86641,7 +87144,10 @@ export interface operations {
     };
     restart_service_api_v1_firewall_diagnostics_restart_service_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -86740,7 +87246,10 @@ export interface operations {
     };
     trigger_distribution_api_v1_firewall_distribution_trigger_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: a step may cut FreeSDN off from a router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -86804,7 +87313,10 @@ export interface operations {
     };
     retry_distribution_api_v1_firewall_distribution__record_id__retry_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: a step may cut FreeSDN off from a router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 record_id: string;
@@ -86835,7 +87347,10 @@ export interface operations {
     };
     rollback_distribution_api_v1_firewall_distribution__record_id__rollback_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: a step may cut FreeSDN off from a router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 record_id: string;
@@ -87009,7 +87524,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["DriftCheckResponse"];
                 };
             };
             /** @description Validation Error */
@@ -87060,7 +87575,10 @@ export interface operations {
     };
     resolve_drift_event_api_v1_firewall_drift_events__event_id__resolve_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: a step may cut FreeSDN off from a router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 event_id: string;
@@ -87539,7 +88057,10 @@ export interface operations {
     };
     create_alias_api_v1_firewall_gateways__gateway_id__aliases_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -87610,7 +88131,10 @@ export interface operations {
     };
     delete_alias_api_v1_firewall_gateways__gateway_id__aliases__vendor_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -88328,7 +88852,10 @@ export interface operations {
     };
     create_dhcp_static_mapping_api_v1_firewall_gateways__gateway_id__dhcp_static_mappings_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -88363,7 +88890,10 @@ export interface operations {
     };
     update_dhcp_static_mapping_api_v1_firewall_gateways__gateway_id__dhcp_static_mappings__vendor_id__put: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -88399,7 +88929,10 @@ export interface operations {
     };
     delete_dhcp_static_mapping_api_v1_firewall_gateways__gateway_id__dhcp_static_mappings__vendor_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -88990,7 +89523,10 @@ export interface operations {
     };
     push_firewall_rule_api_v1_firewall_gateways__gateway_id__firewall_rules_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -89025,7 +89561,10 @@ export interface operations {
     };
     update_firewall_rule_api_v1_firewall_gateways__gateway_id__firewall_rules__vendor_rule_id__put: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -89061,7 +89600,10 @@ export interface operations {
     };
     delete_vendor_rule_api_v1_firewall_gateways__gateway_id__firewall_rules__vendor_rule_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -89096,6 +89638,8 @@ export interface operations {
             query?: {
                 /** @description Set rule enabled (true) or disabled (false) */
                 enabled?: boolean;
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
             };
             header?: never;
             path: {
@@ -89224,6 +89768,8 @@ export interface operations {
             query?: {
                 /** @description Must be true — a firmware flash can brick the gateway. */
                 confirm?: boolean;
+                /** @description OPNsense: update it although it holds saved changes that would cut FreeSDN off when it restarts (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -89320,6 +89866,8 @@ export interface operations {
             query?: {
                 /** @description Must be true — halting powers the gateway OFF. */
                 confirm?: boolean;
+                /** @description OPNsense: halt it although it holds saved changes that would cut FreeSDN off when it starts again (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -89636,7 +90184,14 @@ export interface operations {
     };
     get_ids_rules_api_v1_firewall_gateways__gateway_id__ids_rules_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only this page of the rules */
+                page?: number | null;
+                /** @description Default 100 */
+                page_size?: number | null;
+                /** @description Only rules the firewall finds by this */
+                search?: string | null;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -89892,7 +90447,10 @@ export interface operations {
     };
     apply_ipsec_changes_api_v1_firewall_gateways__gateway_id__ipsec_apply_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -90583,7 +91141,10 @@ export interface operations {
     };
     create_openvpn_instance_api_v1_firewall_gateways__gateway_id__openvpn_instances_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -90618,7 +91179,10 @@ export interface operations {
     };
     update_openvpn_instance_api_v1_firewall_gateways__gateway_id__openvpn_instances__vendor_id__put: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -90654,7 +91218,10 @@ export interface operations {
     };
     delete_openvpn_instance_api_v1_firewall_gateways__gateway_id__openvpn_instances__vendor_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -91045,6 +91612,8 @@ export interface operations {
             query?: {
                 /** @description Must be true — rebooting the gateway disrupts the site. */
                 confirm?: boolean;
+                /** @description OPNsense: restart it although it holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
             };
             header?: never;
             path: {
@@ -91107,7 +91676,10 @@ export interface operations {
     };
     create_static_route_api_v1_firewall_gateways__gateway_id__routes_static_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -91142,7 +91714,10 @@ export interface operations {
     };
     update_static_route_api_v1_firewall_gateways__gateway_id__routes_static__vendor_id__put: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -91178,7 +91753,10 @@ export interface operations {
     };
     delete_static_route_api_v1_firewall_gateways__gateway_id__routes_static__vendor_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -91241,7 +91819,10 @@ export interface operations {
     };
     bulk_rule_operations_api_v1_firewall_gateways__gateway_id__rules_bulk_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from the router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -91307,7 +91888,10 @@ export interface operations {
     };
     control_service_api_v1_firewall_gateways__gateway_id__services__service_name__control_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -92261,7 +92845,10 @@ export interface operations {
     };
     create_wireguard_peer_api_v1_firewall_gateways__gateway_id__wireguard_peers_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -92296,7 +92883,10 @@ export interface operations {
     };
     update_wireguard_peer_api_v1_firewall_gateways__gateway_id__wireguard_peers__vendor_id__put: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -92332,7 +92922,10 @@ export interface operations {
     };
     delete_wireguard_peer_api_v1_firewall_gateways__gateway_id__wireguard_peers__vendor_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -92364,7 +92957,10 @@ export interface operations {
     };
     create_wireguard_server_api_v1_firewall_gateways__gateway_id__wireguard_servers_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -92399,7 +92995,10 @@ export interface operations {
     };
     update_wireguard_server_api_v1_firewall_gateways__gateway_id__wireguard_servers__vendor_id__put: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -92435,7 +93034,10 @@ export interface operations {
     };
     delete_wireguard_server_api_v1_firewall_gateways__gateway_id__wireguard_servers__vendor_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description OPNsense: make the change although the firewall reloads its rules with it and holds saved changes that would cut FreeSDN off when they start (refused with 409 confirmation_required otherwise). */
+                confirm_cut_off?: boolean;
+            };
             header?: never;
             path: {
                 gateway_id: string;
@@ -113016,7 +113618,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RemoteMigrateRequest"];
+                "application/json": components["schemas"]["RemoteMigrateContainerRequest"];
             };
         };
         responses: {
@@ -117614,6 +118216,8 @@ export interface operations {
             query?: {
                 /** @description Remove only FreeSDN's record and leave the controller unchanged (for a VLAN the controller refuses to delete or no longer manages). */
                 local_only?: boolean;
+                /** @description The answer to the 409 of type confirmation_required: the delete may cut FreeSDN off from the router (MikroTik) and is made all the same. */
+                confirmed?: boolean;
             };
             header?: never;
             path: {
@@ -119249,6 +119853,8 @@ export interface operations {
             query?: {
                 user_id?: string | null;
                 site_id?: string | null;
+                /** @description Also list entries on deleted sites, with site_deleted true. */
+                include_deleted?: boolean;
             };
             header?: never;
             path: {
@@ -119350,7 +119956,10 @@ export interface operations {
     };
     revoke_site_access_api_v1_organizations__org_id__site_access__access_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Remove the user's last grant too, which opens every site to them. */
+                all_sites?: boolean;
+            };
             header?: never;
             path: {
                 org_id: string;
@@ -122259,6 +122868,26 @@ export interface operations {
             };
         };
     };
+    list_report_email_providers_api_v1_sla_report_schedules_email_providers__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SLAReportEmailProviderResponse"][];
+                };
+            };
+        };
+    };
     update_schedule_api_v1_sla_report_schedules__schedule_id__put: {
         parameters: {
             query?: never;
@@ -124082,7 +124711,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ToggleIn"];
+                "application/json": components["schemas"]["FlowControlIn"];
             };
         };
         responses: {
@@ -124754,6 +125383,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_sync_interval_floors_api_v1_system_sync_intervals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncIntervalFloors"];
                 };
             };
         };
@@ -127663,11 +128312,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Validation Error */
             422: {
@@ -131244,6 +131895,8 @@ export interface operations {
             query?: {
                 /** @description Remove only FreeSDN's record and leave both gateways unchanged (for a tunnel a gateway refuses to remove or that FreeSDN no longer reaches). */
                 local_only?: boolean;
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from a router it reaches through the tunnel (MikroTik) and is made all the same. */
+                confirmed?: boolean;
             };
             header?: never;
             path: {
@@ -131273,7 +131926,10 @@ export interface operations {
     };
     tunnel_action_api_v1_vpn_tunnels__tunnel_id__action_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: the change may cut FreeSDN off from a router it reaches through the tunnel (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 tunnel_id: string;
@@ -131379,7 +132035,10 @@ export interface operations {
     };
     push_tunnel_config_api_v1_vpn_tunnels__tunnel_id__push_config__side__post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The answer to the 409 of type confirmation_required: the push may cut FreeSDN off from a router it reaches through the tunnel (MikroTik) and is made all the same. */
+                confirmed?: boolean;
+            };
             header?: never;
             path: {
                 tunnel_id: string;

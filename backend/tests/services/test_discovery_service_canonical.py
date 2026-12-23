@@ -67,6 +67,10 @@ def _isolate(db_session, monkeypatch, devices):
     async def _discover(self):
         return list(devices)
 
+    async def _sites(self):
+        return [{"id": "site-1", "name": "Default"}]
+
+    monkeypatch.setattr(OmadaAdapter, "get_sites", _sites)
     monkeypatch.setattr(OmadaAdapter, "connect", _connect)
     monkeypatch.setattr(OmadaAdapter, "disconnect", _disconnect)
     monkeypatch.setattr(OmadaAdapter, "discover_devices", _discover)

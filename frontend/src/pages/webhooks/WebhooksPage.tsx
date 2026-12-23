@@ -8,9 +8,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { useState, useEffect, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { PageHeader, PageToolbar } from '@/components/layout';
-import { webhooksApi, Webhook, WebhookDelivery, getApiErrorMessage } from '@/lib/api';
+import { integrationsApi, webhooksApi, Webhook, WebhookDelivery, getApiErrorMessage } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -23,6 +24,7 @@ import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import {
   Dialog,
   DialogContent,
@@ -109,6 +111,7 @@ const CreateWebhookModal: React.FC<CreateWebhookModalProps> = ({ isOpen, onClose
 
   return (
     <FormDialog<WebhookFormValues>
+      noValidate
       open={isOpen}
       onOpenChange={(next) => {
         if (!next) {
@@ -129,7 +132,12 @@ const CreateWebhookModal: React.FC<CreateWebhookModalProps> = ({ isOpen, onClose
       submitLabel={t('WebhooksPage.create.submit')}
       contentClassName="max-w-lg"
       onSubmit={async (values) => {
-        await onCreate(values);
+        // An event still in the box counts: dropping it saved a webhook for every event.
+        const typed = eventInput.trim();
+        const event_types =
+          typed && !values.event_types.includes(typed) ? [...values.event_types, typed] : values.event_types;
+        await onCreate({ ...values, event_types });
+        setEventInput('');
       }}
     >
       {(form) => {
@@ -208,7 +216,7 @@ const CreateWebhookModal: React.FC<CreateWebhookModalProps> = ({ isOpen, onClose
                       addEventType();
                     }
                   }}
-                  placeholder="device.online"
+                  placeholder="device.status.changed"
                   className="flex-1"
                 />
                 <Button type="button" variant="secondary" onClick={addEventType}>
@@ -275,10 +283,11 @@ const CreateWebhookModal: React.FC<CreateWebhookModalProps> = ({ isOpen, onClose
 
 interface DeliveriesModalProps {
   webhookId: string | null;
+  webhookName: string;
   onClose: () => void;
 }
 
-const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, onClose }) => {
+const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, webhookName, onClose }) => {
   const { t } = useTranslation('webhooks');
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([]);
   const [loading, setLoading] = useState(false);
@@ -314,7 +323,7 @@ const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, onClose })
     <Dialog open={!!webhookId} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="max-w-3xl max-h-[80vh] overflow-auto">
         <DialogHeader>
-          <DialogTitle>{t('WebhooksPage.deliveries.title')}</DialogTitle>
+          <DialogTitle>{t('WebhooksPage.deliveries.titleNamed', { name: webhookName })}</DialogTitle>
         </DialogHeader>
 
         <div>
@@ -332,11 +341,12 @@ const DeliveriesModal: React.FC<DeliveriesModalProps> = ({ webhookId, onClose })
             <div className="space-y-3">
               {deliveries.map((delivery) => (
                 <div key={delivery.id} className="p-4 bg-muted rounded-lg">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                       <StatusBadge variant={DELIVERY_STATUS_VARIANT[delivery.status] ?? 'unknown'}>
                         {statusText(t, delivery.status)}
                       </StatusBadge>
+                      <span className="break-all font-mono text-xs text-muted-foreground">{delivery.event_type}</span>
                       <span className="text-sm text-muted-foreground">
                         {t('WebhooksPage.deliveries.attempt', { n: delivery.attempt_number })}
                       </span>
@@ -377,9 +387,10 @@ export default function WebhooksPage() {
   const { t } = useTranslation('webhooks');
   const { toast } = useToast();
   const confirm = useConfirm();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [viewDeliveriesId, setViewDeliveriesId] = useState<string | null>(null);
+  const [viewDeliveries, setViewDeliveries] = useState<Webhook | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [selectedWebhooks, setSelectedWebhooks] = useState<Webhook[]>([]);
@@ -395,6 +406,20 @@ export default function WebhooksPage() {
       return response.data;
     },
   });
+
+  // An integration owns a webhook, which goes when the integration is deleted. The
+  // other way round a newer server refuses, and an older one deleted the integration
+  // too. Matched on the id it stores: the webhook's name can be changed.
+  const integrationsQuery = useQuery({
+    queryKey: ['integrations'],
+    queryFn: async () => (await integrationsApi.list({ per_page: 100 })).data,
+    refetchOnMount: 'always',
+  });
+  const integrationOf = new Map(
+    (integrationsQuery.data?.items ?? []).map((i) => [i.webhook_id, i.name] as const),
+  );
+  const integrationsKnown =
+    integrationsQuery.isSuccess && integrationsQuery.data.total <= integrationsQuery.data.items.length;
 
   const allWebhooks: Webhook[] = data?.items || [];
   // Server-reported total (may exceed the 100 rows we fetched). Used for the
@@ -486,17 +511,17 @@ export default function WebhooksPage() {
   // Promise.allSettled so one failure never blocks the rest, then surface a
   // single summary toast. Per-row mutations already raise their own
   // destructive toast on individual failures, so this avoids false success.
-  const summarize = (titleKey: string, failed: number) => {
-    if (failed === 0) {
-      // Title carries the action label; description reuses the generic
-      // success string (count summary keys don't exist in this namespace).
-      toast({ title: t(titleKey), description: t('WebhooksPage.toast.success') });
+  const summarize = (titleKey: string, failed: number, total: number) => {
+    if (total === 0) {
+      toast({ title: t(titleKey), description: t('WebhooksPage.bulk.noneEnabled') });
+    } else if (failed === 0) {
+      toast({ title: t(titleKey), description: t('WebhooksPage.bulk.allDone', { total }) });
     } else {
       // Per-row failures already toasted individually; this is the honest
       // partial-failure summary (no fake success).
       toast({
         title: t(titleKey),
-        description: t('WebhooksPage.toast.error'),
+        description: t('WebhooksPage.bulk.someFailed', { failed, total }),
         variant: 'destructive',
       });
     }
@@ -505,8 +530,9 @@ export default function WebhooksPage() {
   const handleBulkTest = async () => {
     const targets = [...selectedWebhooks];
     const results = await Promise.allSettled(targets.map((w) => testMutation.mutateAsync(w.id)));
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('WebhooksPage.bulk.test.title', failed);
+    // A delivery the endpoint refused is a 200 here with its own status.
+    const failed = results.filter((r) => r.status === 'rejected' || r.value.data.status !== 'delivered').length;
+    summarize('WebhooksPage.bulk.test.title', failed, targets.length);
     setSelectedWebhooks([]);
   };
 
@@ -516,15 +542,34 @@ export default function WebhooksPage() {
       targets.map((w) => toggleMutation.mutateAsync({ id: w.id, enabled: false })),
     );
     const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('WebhooksPage.bulk.disable.title', failed);
+    summarize('WebhooksPage.bulk.disable.title', failed, targets.length);
     setSelectedWebhooks([]);
   };
 
+  // The webhook of an integration is not deleted here: say so, and offer the way there.
+  const showOwned = async (w: Webhook) => {
+    const go = await confirm({
+      title: t('WebhooksPage.integration.ownedTitle', { name: w.name }),
+      description: t('WebhooksPage.integration.ownedBody', { name: integrationOf.get(w.id) }),
+      confirmLabel: t('WebhooksPage.integration.open'),
+    });
+    if (go) navigate('/integrations');
+  };
+
   const handleBulkDelete = async () => {
-    const targets = [...selectedWebhooks];
+    const targets = selectedWebhooks.filter((w) => !integrationOf.has(w.id));
+    const owned = selectedWebhooks.filter((w) => integrationOf.has(w.id));
+    if (targets.length === 0) {
+      await showOwned(owned[0]);
+      return;
+    }
     const ok = await confirm({
       title: t('WebhooksPage.bulk.delete.confirmTitle', { count: targets.length }),
-      description: t('WebhooksPage.bulk.delete.confirmBody'),
+      description: [
+        t('WebhooksPage.bulk.delete.confirmBody'),
+        owned.length > 0 && t('WebhooksPage.integration.leftOut', { names: owned.map((w) => w.name).join(', ') }),
+        !integrationsKnown && t('WebhooksPage.integration.notChecked'),
+      ].filter(Boolean).join(' '),
       count: targets.length,
       items: targets.map((w) => w.name),
       confirmLabel: t('WebhooksPage.bulk.delete.confirmAction'),
@@ -533,7 +578,7 @@ export default function WebhooksPage() {
     if (!ok) return;
     const results = await Promise.allSettled(targets.map((w) => deleteMutation.mutateAsync(w.id)));
     const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('WebhooksPage.bulk.delete.title', failed);
+    summarize('WebhooksPage.bulk.delete.title', failed, targets.length);
     setSelectedWebhooks([]);
   };
 
@@ -579,6 +624,15 @@ export default function WebhooksPage() {
           <div className="min-w-0">
             <div title={w.name} className="font-medium truncate">{w.name}</div>
             <div title={w.url} className="text-xs text-muted-foreground font-mono truncate">{w.url}</div>
+            {integrationOf.has(w.id) && (
+              <Link
+                to="/integrations"
+                onClick={(e) => e.stopPropagation()}
+                className="block truncate text-xs text-primary hover:underline"
+              >
+                {t('WebhooksPage.integration.label', { name: integrationOf.get(w.id) })}
+              </Link>
+            )}
           </div>
         </div>
       ),
@@ -667,16 +721,23 @@ export default function WebhooksPage() {
                 <FlaskConical className="h-4 w-4 mr-2" />
                 {t('WebhooksPage.actions.test')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setViewDeliveriesId(w.id)}>
+              <DropdownMenuItem onClick={() => setViewDeliveries(w)}>
                 <ClipboardList className="h-4 w-4 mr-2" />
                 {t('WebhooksPage.actions.viewDeliveries')}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={async () => {
+                  if (integrationOf.has(w.id)) {
+                    await showOwned(w);
+                    return;
+                  }
                   const ok = await confirm({
                     title: t('WebhooksPage.actions.deleteTitle', { name: w.name }),
-                    description: t('WebhooksPage.actions.deleteBody'),
+                    description: [
+                      t('WebhooksPage.actions.deleteBody'),
+                      !integrationsKnown && t('WebhooksPage.integration.notChecked'),
+                    ].filter(Boolean).join(' '),
                     items: [w.name],
                     confirmLabel: t('WebhooksPage.actions.deleteAction'),
                     destructive: true,
@@ -781,7 +842,7 @@ export default function WebhooksPage() {
           className="w-full sm:w-auto"
         />
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px]">
             <SelectValue placeholder={t('WebhooksPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -798,6 +859,8 @@ export default function WebhooksPage() {
         )}
       </PageToolbar>
 
+      <ListCapNote shown={allWebhooks.length} total={data?.total} />
+
       {/* Table */}
       <DataTable
         data={webhooks} searchQuery={searchQuery}
@@ -805,6 +868,7 @@ export default function WebhooksPage() {
         isLoading={isLoading}
         selectable
         onSelectionChange={setSelectedWebhooks}
+        selectedRows={selectedWebhooks}
         searchable={false}
         itemName={t('WebhooksPage.itemNamePlural')}
         getRowId={(w) => w.id}
@@ -844,8 +908,9 @@ export default function WebhooksPage() {
 
       {/* Deliveries Modal */}
       <DeliveriesModal
-        webhookId={viewDeliveriesId}
-        onClose={() => setViewDeliveriesId(null)}
+        webhookId={viewDeliveries?.id ?? null}
+        webhookName={viewDeliveries?.name ?? ''}
+        onClose={() => setViewDeliveries(null)}
       />
     </div>
   );

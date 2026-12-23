@@ -34,13 +34,16 @@ in an AdapterResult for consistency with the rest of the FreeSDN platform.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from app.adapters import dhcp_scope_notes
 from app.adapters.apply_context import answered_as_refused, undoing_own_writes
 from app.adapters.backup_inventory import validate_backup_metadata
 from app.adapters.base import (
@@ -70,9 +73,11 @@ from app.adapters.opnsense import (
 )
 from app.adapters.opnsense.client import (
     ConfigRestorePoint,
+    FirewallLoadUnclear,
     FirewallLockoutReverted,
     FirewallRestoreFailed,
     FirewallRollbackPending,
+    FirewallRunsPreviousRules,
     FirewallSavepointError,
     IdsOffError,
     NotAppliedError,
@@ -88,6 +93,9 @@ from app.adapters.opnsense.client import (
     _cut_short,
     _holds_item,
     _validate_backup_filename,
+    box_time,
+    host_record_type,
+    load_guard_code,
 )
 from app.adapters.opnsense.dhcp26 import StaticMapFieldError
 from app.adapters.opnsense.models import (
@@ -138,7 +146,9 @@ from app.adapters.wireguard_link import (
     tunnel_side,
 )
 from app.core.redaction import redact_secrets
-from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
+from app.core.tls_errors import failure_name, with_tls_reason
+from app.core.url_secrets import exception_text
+from app.core.xml_utils import parse_untrusted_xml
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +233,7 @@ def _listing_gap(raw: Any, what: str) -> str | None:
 
 def _search_failure(exc: BaseException) -> str:
     """An incomplete search says why; an adapter error only by its type name."""
-    return str(exc) if isinstance(exc, IncompleteSearchError) else type(exc).__name__
+    return str(exc) if isinstance(exc, IncompleteSearchError) else failure_name(exc)
 
 
 def _firewall_failure(exc: Exception) -> str:
@@ -240,10 +250,12 @@ def _firewall_failure(exc: Exception) -> str:
             FirewallRollbackPending,
             FirewallLockoutReverted,
             FirewallRestoreFailed,
+            FirewallRunsPreviousRules,
+            FirewallLoadUnclear,
         ),
     ):
         return str(exc)
-    return type(exc).__name__
+    return failure_name(exc)
 
 
 def _first(row: dict[str, Any], *names: str) -> str:
@@ -261,7 +273,7 @@ def _rule_failed(exc: Exception) -> AdapterResult:
     ``_firewall_failure`` tells it."""
     if isinstance(exc, (OPNsenseRefusedError, OPNsenseNotFoundError)):
         return _failed(exc)
-    return AdapterResult.fail(_firewall_failure(exc))
+    return AdapterResult.fail(_firewall_failure(exc), error_code=load_guard_code(exc))
 
 
 def _nat_failed(exc: Exception) -> AdapterResult:
@@ -275,9 +287,11 @@ def _nat_failed(exc: Exception) -> AdapterResult:
             FirewallRollbackPending,
             FirewallLockoutReverted,
             FirewallRestoreFailed,
+            FirewallRunsPreviousRules,
+            FirewallLoadUnclear,
         ),
     ):
-        return AdapterResult.fail(str(exc))
+        return AdapterResult.fail(str(exc), error_code=load_guard_code(exc))
     return _failed(exc)
 
 
@@ -292,6 +306,62 @@ def _tag_wireguard(cfg: Any, tag: str) -> Any:
         return cfg
     name = str(cfg.get("name") or "").strip()
     return {**cfg, "name": f"{name[: 63 - len(tag)]}-{tag}" if name else tag}
+
+
+# Suricata's severity is the rule's priority: 1 is the most severe, larger is less.
+_IDS_SEVERITY = {
+    "1": IDSAlertSeverity.CRITICAL,
+    "2": IDSAlertSeverity.HIGH,
+    "3": IDSAlertSeverity.MEDIUM,
+    **{str(level): level for level in IDSAlertSeverity},
+}
+
+
+# What Suricata's classification.config gives a rule that sets no priority itself.
+_IDS_CLASS_PRIORITY = {
+    name: priority
+    for priority, names in {
+        1: "attempted-user unsuccessful-user successful-user attempted-admin "
+        "successful-admin shellcode-detect trojan-activity web-application-attack "
+        "inappropriate-content policy-violation targeted-activity exploit-kit domain-c2 "
+        "credential-theft command-and-control",
+        2: "bad-unknown attempted-recon successful-recon-limited "
+        "successful-recon-largescale attempted-dos successful-dos rpc-portmap-decode "
+        "suspicious-filename-detect suspicious-login system-call-detect "
+        "unusual-client-port-connection denial-of-service non-standard-protocol "
+        "web-application-activity misc-attack default-login-attempt external-ip-check "
+        "pup-activity social-engineering coin-mining",
+        3: "not-suspicious unknown string-detect network-scan protocol-command-decode "
+        "misc-activity icmp-event",
+        4: "tcp-connection",
+    }.items()
+    for name in names.split()
+}
+# A rule's severity as looked up on the firewall: (host, port, sid) to when it was read
+# and what it says (None: the rule is not installed, or its class is not a known one).
+_IDS_RULE_SEVERITY: dict[tuple[str, int, str], tuple[float, IDSAlertSeverity | None]] = {}
+_IDS_RULE_TTL_S = 24 * 3600.0
+_IDS_RULES_KEPT = 5000
+
+# The lookups one alert read makes: well inside the firewall monitor's 15 s a read.
+_IDS_LOOKUPS = 20
+_IDS_LOOKUP_S = 5.0
+# The lease a new DHCP scope gets when none is asked for: a day, as the VLAN page shows.
+_NEW_SCOPE_LEASE = dhcp_scope_notes.NEW_SCOPE_LEASE
+
+
+def _ids_severity(value: Any) -> IDSAlertSeverity | None:
+    """Suricata's number or one of the words as a severity, None when it is neither
+    (E216: only the words were read)."""
+    text = str(value).strip().lower()
+    if text.isdigit() and int(text) > 3:
+        return IDSAlertSeverity.LOW
+    return _IDS_SEVERITY.get(text)
+
+
+def _ids_sid(row: dict[str, Any]) -> str:
+    """An alert row's signature id, which Suricata writes as a number; "" without one."""
+    return str(row.get("alert_sid") or "")
 
 
 _IDS_IPS_MODES = frozenset({"netmap", "divert"})
@@ -312,7 +382,8 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 
 def _selected(options: Any) -> list[str]:
-    """The chosen keys of an OPNsense getItem option list (``{"vtnet0": {"selected": 1}}``)."""
+    """The chosen keys of an OPNsense option field (``{"vtnet0": {"selected": 1}}``), or a
+    plain value as one key."""
     if not isinstance(options, dict):
         return [str(options)] if options not in (None, "") else []
     return [
@@ -422,6 +493,14 @@ def _trust_failed(exc: BaseException) -> AdapterResult:
     )
 
 
+def _counted(raw: Any, read: int, shown: int) -> dict[str, int]:
+    """``count``: the rows given. ``total``: how many there are, with the ones search
+    answer ``raw`` says it holds past the ``read`` ones; that was dropped (E541)."""
+    total = raw.get("total") if isinstance(raw, dict) else None
+    unread = max(0, total - read) if type(total) is int else 0
+    return {"count": shown, "total": shown + unread}
+
+
 def _failed(exc: BaseException) -> AdapterResult:
     """A failed OPNsense call, named: a path this OPNsense does not route (404
     "Endpoint not found") is NOT_SUPPORTED (a 501 on the page); an answer the
@@ -445,7 +524,7 @@ def _failed(exc: BaseException) -> AdapterResult:
         return AdapterResult.fail(_NO_SUCH_API, error_code="NOT_SUPPORTED")
     if exc.__cause__ is not None and _cut_short(exc.__cause__):
         return AdapterResult.fail(_CUT_SHORT)
-    return AdapterResult.fail(type(exc).__name__)
+    return AdapterResult.fail(failure_name(exc))
 
 
 def wireguard_server_with_keys(server: dict[str, Any]) -> tuple[dict[str, Any], Any]:
@@ -523,18 +602,6 @@ def _flat_item(item: dict[str, Any]) -> dict[str, Any]:
         )
         flat[field] = ",".join(k for k in _selected(value) if k) if is_options else value
     return flat
-
-
-def _selected(value: Any) -> list[str]:
-    """The chosen keys of an OPNsense option field (``{key: {"selected": 1}}``),
-    or a plain value as one key."""
-    if isinstance(value, dict):
-        return [
-            str(k)
-            for k, v in value.items()
-            if isinstance(v, dict) and str(v.get("selected", "0")) in ("1", "True", "true")
-        ]
-    return [str(value)] if value not in (None, "") else []
 
 
 def _flag(value: Any) -> bool:
@@ -850,6 +917,14 @@ class OPNsenseAdapter(BaseAdapter):
 
     # ── Initialisation ─────────────────────────────────────────────────────
 
+    # Set before a write from the gateway pages while staged writes wait to be loaded:
+    # the configuration from before the first of them (``hand_down_restore_point``).
+    staged_restore_to: ConfigRestorePoint | None = None
+    # What the last load of this connection was to put back, and when that was taken: right
+    # before the change it loads was saved.
+    restore_point_used: ConfigRestorePoint | None = None
+    restore_point_at: datetime | None = None
+
     def __init__(self, host: str, username: str, password: str, **kwargs: Any):
         # the high-level adapter write methods are
         # the DIRECT-route entry points (gateway-service / device-control).
@@ -990,9 +1065,9 @@ class OPNsenseAdapter(BaseAdapter):
                     "OPNsense authentication failed",
                     error_code="AUTH_FAILED",
                 )
-            except AdapterConnectionError:
+            except AdapterConnectionError as exc:
                 return AdapterResult.fail(
-                    "Could not connect to OPNsense",
+                    with_tls_reason("Could not connect to OPNsense", exc),
                     error_code="CONN_FAILED",
                 )
             except Exception:
@@ -1109,6 +1184,11 @@ class OPNsenseAdapter(BaseAdapter):
         except Exception as exc:
             logger.warning("OPNsense system information unavailable: %s", type(exc).__name__)
             return _failed(exc)
+
+    async def get_local_time(self) -> datetime | None:
+        """The firewall's own clock, in its own zone; None when it does not say."""
+        clock = await self._api.get_system_time()
+        return box_time(clock.get("datetime")) if isinstance(clock, dict) else None
 
     async def get_firmware_info(self) -> AdapterResult:
         """Read firmware status without initiating an update check or a write."""
@@ -1624,36 +1704,51 @@ class OPNsenseAdapter(BaseAdapter):
         Strategy:
         1. Try the MVC filter module (searchRule) — works if rules are
            managed through the OPNsense API / plugin.
-        2. If that returns zero rows, fall back to downloading config.xml
-           and parsing the legacy ``<filter><rule>`` elements that virtually
-           every OPNsense / pfSense box still uses.
+        2. If that lists no rule of the old rules page, also download config.xml
+           and parse the legacy ``<filter><rule>`` elements that virtually
+           every OPNsense / pfSense box still uses. 26.x lists those itself,
+           marked; before that one rule made through the API hid every rule of
+           the old page (E211).
 
         ``legacy_fallback=False`` skips step 2 and says so
-        (``legacy_skipped: True``, no rules). The periodic gateway sync uses it
+        (``legacy_skipped: True``, the API's rules only). The periodic gateway sync uses it
         to download the whole config.xml at most every few hours instead of on
         every sync: on a box whose rules all live in config.xml the MVC API is
         ALWAYS empty, so the fallback used to fetch the full configuration
         every five minutes on the 2026-11 soak.
         """
+        from app.adapters.opnsense.rule_refs import lists_old_page_rules
+
         try:
             raw = await self._api.get_firewall_rules(search)
             mvc_rows = self._rows(raw)
+            rules = self._normalize_mvc_rules(mvc_rows)
 
-            if mvc_rows:
-                # MVC filter rules present — use them directly
-                rules = self._normalize_mvc_rules(mvc_rows)
-                return AdapterResult.ok(data={"rules": rules, "count": len(rules), "source": "mvc"})
-            if not legacy_fallback:
-                return AdapterResult.ok(data={"rules": [], "count": 0, "legacy_skipped": True})
-            # Fall back to legacy config.xml rules
-            logger.info(
-                "MVC filter module returned 0 rules — falling back to config.xml legacy rules"
-            )
-            rules = await self._get_legacy_firewall_rules(search)
-
-            return AdapterResult.ok(
-                data={"rules": rules, "count": len(rules), "source": "config_xml"}
-            )
+            if lists_old_page_rules(mvc_rows):
+                # 26.x: the old page's rules are among them.
+                counted = _counted(raw, len(mvc_rows), len(rules))
+                return AdapterResult.ok(data={"rules": rules, **counted, "source": "mvc"})
+            if legacy_fallback:
+                try:
+                    legacy = await self._get_legacy_firewall_rules(search)
+                except Exception as exc:
+                    # Without a rule from the API there is nothing to show: a failed
+                    # read, not "no rules" (E217). With some, those, said to be partial.
+                    if not rules:
+                        raise
+                    logger.warning(
+                        "OPNsense %s: the old rules page's rules are not listed (%s)",
+                        self.host,
+                        type(exc).__name__,
+                    )
+                else:
+                    rules = [*rules, *legacy]
+                    counted = _counted(raw, len(mvc_rows), len(rules))
+                    return AdapterResult.ok(
+                        data={"rules": rules, **counted, "source": "config_xml"}
+                    )
+            counted = _counted(raw, len(mvc_rows), len(rules))
+            return AdapterResult.ok(data={"rules": rules, **counted, "legacy_skipped": True})
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
             return _failed(exc)
@@ -1698,25 +1793,18 @@ class OPNsenseAdapter(BaseAdapter):
         return rules
 
     async def _get_legacy_firewall_rules(self, search: str = "") -> list[dict]:
-        """Download config.xml and parse ``<filter><rule>`` elements."""
-        try:
-            xml_text = await self._api.download_config_xml()
-        except Exception as exc:
-            logger.warning("Failed to download config.xml for legacy rules: %s", exc)
-            return []
-        return self._parse_legacy_rules(xml_text, search)
+        """Download config.xml and parse ``<filter><rule>`` elements. A download or a
+        document that failed raises: it was taken for a firewall without rules (E217)."""
+        return self._parse_legacy_rules(await self._api.download_config_xml(), search)
 
     @staticmethod
     def _parse_legacy_rules(xml_text: str, search: str = "") -> list[dict]:
         """Parse legacy pfSense/OPNsense ``<filter><rule>`` XML into
-        normalised firewall rule dicts.
+        normalised firewall rule dicts. Raises ``UnsafeXML`` for an unsafe,
+        malformed or oversized document.
         """
         # This caps parsing allocation; the transport must also bound downloads.
-        try:
-            root = parse_untrusted_xml(xml_text, max_bytes=16 * 1024 * 1024)
-        except UnsafeXML:
-            logger.warning("Rejected unsafe, malformed or oversized config.xml")
-            return []
+        root = parse_untrusted_xml(xml_text, max_bytes=16 * 1024 * 1024)
 
         filter_el = root.find("filter")
         if filter_el is None:
@@ -1967,9 +2055,17 @@ class OPNsenseAdapter(BaseAdapter):
         ``apply_firewall_changes`` puts back if the new rules lock FreeSDN out.
         None when the API key may not read the history (or there is none):
         OPNsense 26.1 then rolls back to a savepoint as before, and 26.7, which
-        has no savepoint, keeps the change saved but does not load it."""
+        has no savepoint, keeps the change saved but does not load it.
+
+        With staged writes waiting on this firewall it is the entry from before the
+        first of them (``staged_restore_to``): the newest one holds them already."""
+        self.restore_point_used = self.staged_restore_to
+        self.restore_point_at = datetime.now(UTC)
+        if self.staged_restore_to is not None:
+            return self.staged_restore_to
         try:
-            return await self._api.config_restore_point()
+            self.restore_point_used = await self._api.config_restore_point()
+            return self.restore_point_used
         except OPNsenseAPIError as exc:
             if isinstance(exc, FirewallSavepointError) or exc.status_code in (403, 404):
                 logger.warning(
@@ -1981,9 +2077,13 @@ class OPNsenseAdapter(BaseAdapter):
             raise
 
     async def apply_firewall_changes(self) -> AdapterResult:
-        """Apply pending firewall changes (reconfigure filter)."""
+        """Apply pending firewall changes (reconfigure filter), with the same way back
+        as a rule write: OPNsense 26.7 loads nothing without one."""
         try:
-            result = await self._api.apply_firewall_changes(force=self._direct_write_force)
+            restore_to = await self._restore_point()
+            result = await self._api.apply_firewall_changes(
+                force=self._direct_write_force, restore_to=restore_to
+            )
             return AdapterResult.ok(data=result, message="Firewall changes applied")
         except Exception as exc:
             logger.exception("OPNsense apply_firewall_changes failed")
@@ -2079,10 +2179,9 @@ class OPNsenseAdapter(BaseAdapter):
                     "content": "\n".join(members or []),
                     "description": description,
                 }
+            restore_to = await self._restore_point()
             result = await self._api.add_alias(alias, force=self._direct_write_force)
-            if (
-                unloaded := await self._loaded(self._api.apply_alias_changes, "its aliases")
-            ) is not None:
+            if (unloaded := await self._aliases_loaded(restore_to)) is not None:
                 return unloaded
             return AdapterResult.ok(data=result, message="Alias created")
         except (AdapterConnectionError, AdapterAuthenticationError):
@@ -2090,6 +2189,27 @@ class OPNsenseAdapter(BaseAdapter):
         except Exception as exc:
             logger.exception("OPNsense create_alias failed")
             return _failed(exc)
+
+    async def _aliases_loaded(self, restore_to: ConfigRestorePoint | None) -> AdapterResult | None:
+        """``_loaded`` for an alias change. OPNsense loads every saved rule with its aliases
+        (``apply_alias_changes``), so it goes back to ``restore_to``, taken before the
+        change, when it cuts FreeSDN off (E208). An API key that may not read the
+        configuration history leaves nothing to go back to: loaded as before."""
+        if restore_to is None:
+            return await self._loaded(self._api.apply_alias_changes, "its aliases")
+        try:
+            return await self._loaded(
+                functools.partial(self._api.apply_alias_changes, restore_to=restore_to),
+                "its aliases",
+            )
+        except (
+            FirewallLockoutReverted,
+            FirewallRestoreFailed,
+            FirewallRunsPreviousRules,
+            FirewallLoadUnclear,
+        ) as exc:
+            # Put back: the change is not on the box. Not put back: it may be.
+            return AdapterResult.fail(exception_text(exc), error_code=load_guard_code(exc))
 
     async def _loaded(self, reload: Any, what: str) -> AdapterResult | None:
         """None once OPNsense confirms loading ``what`` (``reload``: the client's
@@ -2104,7 +2224,8 @@ class OPNsenseAdapter(BaseAdapter):
             raise
         except AdapterError as exc:
             return AdapterResult.fail(
-                f"OPNsense saved the change and did not confirm loading {what} ({exc}); "
+                f"OPNsense saved the change and did not confirm loading {what} "
+                f"({exception_text(exc)}); "
                 "the box may not use the change until it reloads them",
                 error_code=OUTCOME_UNKNOWN,
             )
@@ -2123,10 +2244,9 @@ class OPNsenseAdapter(BaseAdapter):
             return refused
         try:
             self._validate_uuid(uuid)
+            restore_to = await self._restore_point()
             result = await self._api.update_alias(uuid, alias, force=self._direct_write_force)
-            if (
-                unloaded := await self._loaded(self._api.apply_alias_changes, "its aliases")
-            ) is not None:
+            if (unloaded := await self._aliases_loaded(restore_to)) is not None:
                 return unloaded
             return AdapterResult.ok(data=result, message="Alias updated")
         except ValueError as exc:
@@ -2182,16 +2302,15 @@ class OPNsenseAdapter(BaseAdapter):
             # regardless — the lookup may return junk on a malformed
             # controller response.
             self._validate_uuid(target_uuid)
+            restore_to = await self._restore_point()
             try:
                 result = await self._api.delete_alias(target_uuid, force=self._direct_write_force)
             except AdapterOutcomeUnknownError as exc:
                 # OPNsense did not say the alias is gone (``pending``, a 5xx): it may
                 # be. Not a refusal, so a rollback reads it neither as still there nor
                 # as removed.
-                return AdapterResult.fail(str(exc), error_code=OUTCOME_UNKNOWN)
-            if (
-                unloaded := await self._loaded(self._api.apply_alias_changes, "its aliases")
-            ) is not None:
+                return AdapterResult.fail(exception_text(exc), error_code=OUTCOME_UNKNOWN)
+            if (unloaded := await self._aliases_loaded(restore_to)) is not None:
                 return unloaded
             return AdapterResult.ok(data=result, message="Alias deleted")
         except (AdapterConnectionError, AdapterAuthenticationError):
@@ -2561,6 +2680,11 @@ class OPNsenseAdapter(BaseAdapter):
                         hostname=row.get("hostname", ""),
                         domain=row.get("domain", ""),
                         fqdn=f"{row.get('hostname', '')}.{row.get('domain', '')}".strip("."),
+                        # Its own type: an MX or TXT record was listed as A (E531).
+                        record_type=host_record_type(row.get("rr")),
+                        mx_priority=int(prio)
+                        if (prio := str(row.get("mxprio") or "")).isdigit()
+                        else None,
                         server=row.get("server", ""),
                         description=row.get("description", ""),
                         enabled=str(row.get("enabled", "1")) == "1",
@@ -2959,11 +3083,7 @@ class OPNsenseAdapter(BaseAdapter):
 
     async def create_openvpn_instance(self, instance: dict[str, Any]) -> AdapterResult:
         try:
-            # An EMPTY vpnid makes OPNsense pick the first free one (its VPNIdField,
-            # legacy servers' ids reserved); a body without it is refused ("A value is
-            # required", lab 26.7).
-            body = {"vpnid": "", **instance}
-            result = await self._api.add_openvpn_instance(body, force=self._direct_write_force)
+            result = await self._api.add_openvpn_instance(instance, force=self._direct_write_force)
             await self._api.apply_openvpn_changes(force=self._direct_write_force)
             return AdapterResult.ok(data=result, message="OpenVPN instance created")
         except Exception as exc:
@@ -3241,7 +3361,7 @@ class OPNsenseAdapter(BaseAdapter):
             logger.exception("Failed to push VPN config")
             if push_unsettled(exc, made=False):
                 unsettled = AdapterResult.fail(
-                    f"{type(exc).__name__}; the answer was lost, so the tunnel may be on "
+                    f"{failure_name(exc)}; the answer was lost, so the tunnel may be on "
                     "this OPNsense: check it",
                     error_code=OUTCOME_UNKNOWN,
                 )
@@ -3285,20 +3405,20 @@ class OPNsenseAdapter(BaseAdapter):
                 any_succeeded = True
             except NotInEffectError as exc:
                 logger.warning("OPNsense %s: WireGuard server refused: %s", self.host, exc)
-                errors.append(f"Server creation failed: {exc}")
+                errors.append(f"Server creation failed: {exception_text(exc)}")
             except Exception as exc:
                 logger.exception("WireGuard server creation failed")
                 if push_unsettled(exc, made=False):
                     # The server may be on the box: nothing more is made on top of it
                     # (no peer, no apply) until someone has looked.
                     failed = AdapterResult.fail(
-                        f"Server creation failed: {type(exc).__name__}; no peer was made and "
+                        f"Server creation failed: {failure_name(exc)}; no peer was made and "
                         "nothing was applied" + UNSETTLED_SIDE,
                         error_code=OUTCOME_UNKNOWN,
                     )
                     failed.data = results
                     return failed
-                errors.append(f"Server creation failed: {type(exc).__name__}")
+                errors.append(f"Server creation failed: {failure_name(exc)}")
 
         # A requested part refused: nothing more is made, and nothing applied (a
         # server without its peer, or a peer without its server, put a half-made side
@@ -3313,10 +3433,10 @@ class OPNsenseAdapter(BaseAdapter):
                 any_succeeded = True
             except NotInEffectError as exc:
                 logger.warning("OPNsense %s: WireGuard peer refused: %s", self.host, exc)
-                errors.append(f"Peer creation failed: {exc}")
+                errors.append(f"Peer creation failed: {exception_text(exc)}")
             except Exception as exc:
                 logger.exception("WireGuard peer creation failed")
-                errors.append(f"Peer creation failed: {type(exc).__name__}")
+                errors.append(f"Peer creation failed: {failure_name(exc)}")
                 unknown = unknown or push_unsettled(exc, made=False)
 
         if unknown:
@@ -3338,7 +3458,7 @@ class OPNsenseAdapter(BaseAdapter):
                 logger.exception("OPNsense %s: applying the WireGuard changes failed", self.host)
                 failed = AdapterResult.fail(
                     f"OPNsense saved {', '.join(results)}, then applying it failed "
-                    f"({type(exc).__name__})" + UNSETTLED_SIDE,
+                    f"({failure_name(exc)})" + UNSETTLED_SIDE,
                     error_code=OUTCOME_UNKNOWN,
                 )
                 failed.data = results
@@ -3375,7 +3495,9 @@ class OPNsenseAdapter(BaseAdapter):
         try:
             side = tunnel_side(config)
         except TunnelSideError as exc:
-            return AdapterResult.fail(f"{exc}, so nothing was pushed", error_code="INVALID_CONFIG")
+            return AdapterResult.fail(
+                f"{exception_text(exc)}, so nothing was pushed", error_code="INVALID_CONFIG"
+            )
         name = side.name
         replaced: list[str] = []
         replace_done = False  # the earlier side, if any, is gone in full
@@ -3433,12 +3555,12 @@ class OPNsenseAdapter(BaseAdapter):
             logger.warning("OPNsense %s: WireGuard tunnel refused: %s", self.host, exc)
             unsettled = push_unsettled(exc, made=made)
             if not replaced and not unsettled:
-                return AdapterResult.fail(str(exc), error_code="WIREGUARD_PUSH_FAILED")
-            failure = f"OPNsense did not take the tunnel ({type(exc).__name__})"
+                return AdapterResult.fail(exception_text(exc), error_code="WIREGUARD_PUSH_FAILED")
+            failure = f"OPNsense did not take the tunnel ({failure_name(exc)})"
         except Exception as exc:
             logger.exception("OPNsense %s: WireGuard tunnel push failed", self.host)
             unsettled = push_unsettled(exc, made=made)
-            failure = f"OPNsense did not take the tunnel ({type(exc).__name__})"
+            failure = f"OPNsense did not take the tunnel ({failure_name(exc)})"
         else:
             return AdapterResult.ok(
                 data={
@@ -3514,7 +3636,7 @@ class OPNsenseAdapter(BaseAdapter):
             logger.exception("OPNsense %s: applying the OpenVPN instance failed", self.host)
             failed = AdapterResult.fail(
                 f"OPNsense saved the OpenVPN instance, then applying it failed "
-                f"({type(exc).__name__}); it may be running: check this OPNsense",
+                f"({failure_name(exc)}); it may be running: check this OPNsense",
                 error_code=OUTCOME_UNKNOWN,
             )
             failed.data = result
@@ -3901,13 +4023,13 @@ class OPNsenseAdapter(BaseAdapter):
             )
         except (AdapterConnectionError, AdapterAuthenticationError) as exc:
             if removed:
-                return _partly(type(exc).__name__)
+                return _partly(failure_name(exc))
             raise
         except Exception as exc:
             logger.exception("Failed to remove VPN config")
             if removed or answer_lost(exc):
                 # Deleted, then applying it failed; or the answer was lost.
-                return _partly(type(exc).__name__)
+                return _partly(failure_name(exc))
             return AdapterResult.fail(
                 type(exc).__name__,
                 error_code="VPN_REMOVE_FAILED",
@@ -4259,20 +4381,25 @@ class OPNsenseAdapter(BaseAdapter):
         (ransomware burst, port scan storm) can produce 100k+ alerts
         and the uncapped path would pull all of them in one request.
 
+        OPNsense's rows have no severity (it writes the signature's text over
+        Suricata's ``alert`` object), so it is the rule's (``_rule_severities``).
+        "medium" for an alert whose rule gave none, which is no statement about it.
         """
         bounded = max(1, min(int(limit), 5000))
         try:
             raw = await self._api.get_ids_alerts(bounded)
+            rows = self._rows(raw)
+            of_rule = await self._rule_severities(rows)
             alerts = []
-            for row in self._rows(raw):
-                sev_str = str(row.get("alert_severity", "medium")).lower()
+            for row in rows:
+                sid = _ids_sid(row)
                 alerts.append(
                     NormalizedIDSAlert(
                         timestamp=row.get("timestamp", ""),
-                        severity=IDSAlertSeverity(sev_str)
-                        if sev_str in IDSAlertSeverity.__members__.values()
-                        else IDSAlertSeverity.MEDIUM,
-                        alert_sid=row.get("alert_sid", ""),
+                        severity=_ids_severity(row.get("alert_severity"))
+                        or of_rule.get(sid)
+                        or IDSAlertSeverity.MEDIUM,
+                        alert_sid=sid,
                         alert_msg=row.get("alert", row.get("alert_msg", "")),
                         alert_category=row.get("alert_category", ""),
                         source_ip=row.get("src_ip", ""),
@@ -4281,14 +4408,53 @@ class OPNsenseAdapter(BaseAdapter):
                         destination_port=int(row["dest_port"]) if row.get("dest_port") else None,
                         protocol=row.get("proto", ""),
                         interface=row.get("in_iface", ""),
-                        action=row.get("action", ""),
+                        action=str(row.get("alert_action") or row.get("action") or ""),
                         raw=row,
                     ).model_dump()
                 )
-            return AdapterResult.ok(data={"alerts": alerts, "count": len(alerts)})
+            return AdapterResult.ok(
+                data={"alerts": alerts, **_counted(raw, len(rows), len(alerts))}
+            )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
             return _failed(exc)
+
+    async def _rule_severities(self, rows: list[dict[str, Any]]) -> dict[str, IDSAlertSeverity]:
+        """The severity of the rules behind ``rows``, by signature id: the priority of the
+        rule's class (E216). Each rule is looked up once a day per firewall, at most
+        ``_IDS_LOOKUPS`` of them and ``_IDS_LOOKUP_S`` seconds in one read, newest alerts
+        first; the next read goes on. A lookup that fails ends them for this read and
+        never fails the alerts."""
+        now = time.monotonic()
+        box = (self.host, self._api.port)
+        sids = dict.fromkeys(
+            sid
+            for row in rows
+            if (sid := _ids_sid(row)).isdigit() and _ids_severity(row.get("alert_severity")) is None
+        )
+
+        def held(sid: str) -> bool:
+            read = _IDS_RULE_SEVERITY.get((*box, sid))
+            return read is not None and now - read[0] < _IDS_RULE_TTL_S
+
+        try:
+            async with asyncio.timeout(_IDS_LOOKUP_S):
+                for sid in [s for s in sids if not held(s)][:_IDS_LOOKUPS]:
+                    rule = await self._api.get_ids_rule(sid)
+                    if len(_IDS_RULE_SEVERITY) >= _IDS_RULES_KEPT:
+                        _IDS_RULE_SEVERITY.clear()
+                    _IDS_RULE_SEVERITY[(*box, sid)] = (
+                        now,
+                        _ids_severity(_IDS_CLASS_PRIORITY.get(str(rule.get("classtype")))),
+                    )
+        except Exception as exc:  # noqa: BLE001 - the alerts are shown either way
+            logger.warning(
+                "OPNsense %s: the severity of some IDS rules is not known (%s)",
+                self.host,
+                type(exc).__name__,
+            )
+        found = {sid: _IDS_RULE_SEVERITY.get((*box, sid), (now, None))[1] for sid in sids}
+        return {sid: severity for sid, severity in found.items() if severity is not None}
 
     async def get_ids_rulesets(self) -> AdapterResult:
         """The rulesets OPNsense offers (``ids/settings/listRulesets``), as the IDS tab's
@@ -4316,9 +4482,15 @@ class OPNsenseAdapter(BaseAdapter):
         ]
         return AdapterResult.ok(data={"rulesets": rulesets, "count": len(rulesets)})
 
-    async def get_ids_rules(self) -> AdapterResult:
+    async def get_ids_rules(
+        self, *, page: int | None = None, page_size: int = 100, search: str = ""
+    ) -> AdapterResult:
         try:
-            return AdapterResult.ok(data=await self._api.get_ids_rules())
+            if page is None:
+                return AdapterResult.ok(data=await self._api.get_ids_rules())
+            return AdapterResult.ok(
+                data=await self._api.get_ids_rules(page=page, page_size=page_size, search=search)
+            )
         except Exception as exc:
             logger.exception("OPNsense adapter operation failed")
             return _failed(exc)
@@ -4365,7 +4537,7 @@ class OPNsenseAdapter(BaseAdapter):
         try:
             result = await self._api.drop_ids_alert_log(filename, force=self._direct_write_force)
         except ValueError as exc:
-            return AdapterResult.fail(str(exc), error_code="INVALID_CONFIG")
+            return AdapterResult.fail(exception_text(exc), error_code="INVALID_CONFIG")
         except Exception as exc:
             logger.exception("OPNsense drop_ids_alert_log failed")
             return _failed(exc)
@@ -6866,14 +7038,34 @@ class OPNsenseAdapter(BaseAdapter):
         """
         try:
             interface = f"vlan{vlan_id}"
-            if await self._detect_dhcp_backend() == "dnsmasq":
-                return await self._suppress_dhcp_dnsmasq(interface)
-            return await self.delete_dhcp_scope(interface)
+            on = await self._dhcp_backends()
+            if not on:
+                return _no_dhcp_server(interface)
+            # Every server that is on: Kea and Dnsmasq can both run, each on its own
+            # interfaces, and only the first was looked at (E215). A scope FreeSDN did
+            # not make in either is reported before anything is deleted.
+            row, _why = await self._dhcp_interface(interface)
+            if row is not None:
+                for backend in on:
+                    theirs = await self._dhcp_of_others(interface, row, backend)
+                    if theirs is not None:
+                        return theirs
+            done: list[AdapterResult] = []
+            for backend in on:
+                result = await (
+                    self._delete_dhcp_scope_kea(interface)
+                    if backend == "kea"
+                    else self._delete_dhcp_scope_dnsmasq(interface)
+                )
+                if not result.success:
+                    return result
+                done.append(result)
+            return next((r for r in done if not r.data.get("already_absent")), done[0])
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception as exc:
             return AdapterResult.fail(
-                f"Failed to suppress DHCP on VLAN {vlan_id}: {exc}",
+                f"Failed to suppress DHCP on VLAN {vlan_id}: {exception_text(exc)}",
             )
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -6888,17 +7080,17 @@ class OPNsenseAdapter(BaseAdapter):
         26.x has Kea and Dnsmasq in core and both APIs answer either way: this used
         to take "Kea's subnet search answers" for "Kea runs", so on the lab's 26.7,
         whose DHCP is Dnsmasq's, a DHCP scope went to Kea (which refused it)."""
+        return next(iter(await self._dhcp_backends()), "none")
+
+    async def _dhcp_backends(self) -> list[str]:
+        """Every DHCP server FreeSDN can manage here that is switched on, Kea first."""
         try:
             servers = await self._api.dhcp_servers_26()
         except (AdapterConnectionError, AdapterAuthenticationError):
             raise
         except Exception:
-            return "none"
-        if servers.get("kea_on"):
-            return "kea"
-        if servers.get("dnsmasq_on"):
-            return "dnsmasq"
-        return "none"
+            return []
+        return [name for name in ("kea", "dnsmasq") if servers.get(f"{name}_on")]
 
     async def _dhcp_interface(self, interface: str) -> tuple[dict[str, Any] | None, str]:
         """The assigned interface a DHCP scope for ``interface`` goes on: an
@@ -6934,12 +7126,40 @@ class OPNsenseAdapter(BaseAdapter):
             r for r in self._rows(await self._api.search_dnsmasq_ranges()) if isinstance(r, dict)
         ]
 
+    @staticmethod
+    def _dnsmasq_range_values(row: dict[str, Any]) -> dict[str, str]:
+        """What a Dnsmasq range hands out (``dhcp_scope_notes``); a field the row does not
+        name is left out."""
+        held = {}
+        span = [str(row.get(field) or "").strip() for field in ("start_addr", "end_addr")]
+        if any(span):
+            held["range"] = "-".join(span)
+        if "lease_time" in row:
+            lease = str(row["lease_time"] or "").strip()
+            held["lease time"] = f"{lease} s" if lease else dhcp_scope_notes.ROUTERS_OWN
+        if "domain" in row:
+            held["domain"] = str(row["domain"] or "").strip() or dhcp_scope_notes.ROUTERS_OWN
+        return held
+
     async def _create_dhcp_scope_dnsmasq(
-        self, interface: str, range_start: str, range_end: str, *, lease_time: int
+        self,
+        interface: str,
+        range_start: str,
+        range_end: str,
+        *,
+        dns_servers: list[str] | None = None,
+        domain_name: str | None = None,
+        lease_time: int | None = None,
     ) -> AdapterResult:
         """A Dnsmasq DHCP range on the assigned interface for ``interface``, marked as
         FreeSDN's; Dnsmasq is told to listen there when its listen list leaves it out
-        (a range on an interface Dnsmasq does not listen on hands out nothing)."""
+        (a range on an interface Dnsmasq does not listen on hands out nothing). One
+        FreeSDN made before with other addresses is changed to these (E213: it was
+        reported as already there, and the VLAN kept its old range), with another domain
+        or lease time too (E527).
+
+        OPNsense keeps the DNS servers Dnsmasq hands out in a list of DHCP options of its
+        own, not in the range. FreeSDN does not write that list and says so."""
         row, why = await self._dhcp_interface(interface)
         if row is None:
             return AdapterResult.fail(
@@ -6957,23 +7177,58 @@ class OPNsenseAdapter(BaseAdapter):
                 "so Dnsmasq would hand out nothing there. Nothing was written.",
                 error_code="INVALID_CONFIG",
             )
+        asked = dhcp_scope_notes.asked_for(
+            range_start,
+            range_end,
+            dns_servers=dns_servers,
+            domain_name=domain_name,
+            lease_time=lease_time,
+            own={str(net.ip) for net in vlan_l3.networks(row)},
+        )
+        notes: list[str] = []
+        dns = asked.pop("DNS servers", dhcp_scope_notes.ROUTER_ITSELF)
+        if dns_servers == [] or dns != dhcp_scope_notes.ROUTER_ITSELF:
+            not_done = f"{dns} were not set" if dns_servers else "were not cleared"
+            notes.append(
+                f"DNS servers {not_done}: FreeSDN does not write the DHCP options of "
+                f"OPNsense's Dnsmasq, so clients on {identifier} are given the firewall itself "
+                f"unless an option there says otherwise. {'Add' if dns_servers else 'Remove'} "
+                "them in OPNsense (Services > Dnsmasq DNS & DHCP > DHCP options, option 6)"
+            )
         marker = vlan_l3.scope_marker(interface)
         ours = [
             r
             for r in await self._dnsmasq_ranges()
             if str(r.get("description") or "").strip() == marker
         ]
-        if ours:
+        held = [self._dnsmasq_range_values(r) for r in ours]
+        same = [not dhcp_scope_notes.differing(values, asked) for values in held]
+        there_row = ours[same.index(True)] if True in same else None
+        if there_row is not None:
             return AdapterResult.ok(
                 data={
                     "interface": identifier,
-                    "uuid": ours[0].get("uuid", ""),
-                    "range_start": ours[0].get("start_addr", ""),
-                    "range_end": ours[0].get("end_addr", ""),
+                    "uuid": there_row.get("uuid", ""),
+                    "range_start": there_row.get("start_addr", ""),
+                    "range_end": there_row.get("end_addr", ""),
                     "backend": "dnsmasq",
                     "already_existed": True,
+                    **dhcp_scope_notes.cleared(
+                        held[same.index(True)],
+                        asked,
+                        dns_servers=dns_servers,
+                        domain_name=domain_name,
+                        lease_time=lease_time,
+                    ),
+                    **dhcp_scope_notes.noted(notes),
                 },
-                message=f"Dnsmasq already has FreeSDN's DHCP range on {identifier}",
+                message=". ".join(
+                    [f"Dnsmasq already has FreeSDN's DHCP range on {identifier}", *notes]
+                ),
+            )
+        if len(ours) > 1:
+            return AdapterResult.fail(
+                f"More than one Dnsmasq DHCP range is described {marker!r}; nothing was changed"
             )
         body: dict[str, Any] = {
             "interface": identifier,
@@ -6982,12 +7237,24 @@ class OPNsenseAdapter(BaseAdapter):
             "domain_type": "range",
             "description": marker,
         }
-        if lease_time:
-            body["lease_time"] = str(lease_time)
-        added = await self._api.add_dnsmasq_range(body, force=self._direct_write_force)
-        uuid = added.get("uuid", "") if isinstance(added, dict) else ""
-        if not uuid:
-            return AdapterResult.fail(f"Dnsmasq did not save the DHCP range: {added}")
+        if lease_time or not ours:
+            body["lease_time"] = str(lease_time or _NEW_SCOPE_LEASE)
+        if domain_name or (ours and "domain" in asked):
+            body["domain"] = domain_name or ""
+        changes = ""
+        if ours:
+            changes = dhcp_scope_notes.changes_text(
+                held[0], asked, dhcp_scope_notes.differing(held[0], asked)
+            )
+            notes.insert(0, dhcp_scope_notes.changed_note(identifier, changes))
+            uuid = str(ours[0].get("uuid") or "")
+            self._validate_uuid(uuid)
+            await self._api.set_dnsmasq_range(uuid, body, force=self._direct_write_force)
+        else:
+            added = await self._api.add_dnsmasq_range(body, force=self._direct_write_force)
+            uuid = added.get("uuid", "") if isinstance(added, dict) else ""
+            if not uuid:
+                return AdapterResult.fail(f"Dnsmasq did not save the DHCP range: {added}")
         listening = await self._api.get_dnsmasq_listen_interfaces()
         listen_added = bool(listening) and identifier not in listening
         if listen_added:
@@ -7004,8 +7271,19 @@ class OPNsenseAdapter(BaseAdapter):
                 "range_end": range_end,
                 "backend": "dnsmasq",
                 "listen_added": listen_added,
+                # Not made now: undoing this step deletes nothing.
+                **({"already_existed": True} if ours else {}),
+                **dhcp_scope_notes.cleared(
+                    asked,
+                    asked,
+                    dns_servers=dns_servers,
+                    domain_name=domain_name,
+                    lease_time=lease_time,
+                ),
+                **dhcp_scope_notes.noted(notes),
             },
             message=f"Dnsmasq hands out {range_start}-{range_end} on {identifier}"
+            + (f"; {changes}" if changes else "")
             + (" (now listening there)" if listen_added else ""),
         )
 
@@ -7037,32 +7315,47 @@ class OPNsenseAdapter(BaseAdapter):
             message=f"Deleted FreeSDN's Dnsmasq DHCP range for {interface}",
         )
 
-    async def _suppress_dhcp_dnsmasq(self, interface: str) -> AdapterResult:
-        """No Dnsmasq DHCP on the limb's VLAN: FreeSDN's own range there is deleted;
-        a range FreeSDN did not make is left alone and reported, since suppressing
-        it would mean deleting the operator's configuration."""
-        row, why = await self._dhcp_interface(interface)
-        if row is not None:
-            identifier = vlan_l3.assigned(row)
-            marker = vlan_l3.scope_marker(interface)
+    async def _dhcp_of_others(
+        self, interface: str, row: dict[str, Any], backend: str
+    ) -> AdapterResult | None:
+        """DHCP ``backend`` hands out on the limb's VLAN (assigned as ``row``) that FreeSDN
+        did not make: left alone and reported, since suppressing it would mean deleting
+        the operator's configuration. None when there is none."""
+        identifier = vlan_l3.assigned(row)
+        marker = vlan_l3.scope_marker(interface)
+        if backend == "kea":
+            # A Kea subnet names no interface: it serves the one it listens on whose
+            # network it is.
+            networks = [n.network for n in vlan_l3.networks(row)]
+            theirs = [
+                r
+                for r in self._rows(await self._api.get_kea_dhcpv4_subnets())
+                if str(r.get("description") or "").strip() != marker
+                and vlan_l3.covers(r.get("subnet"), networks)
+            ]
+            if not theirs or identifier not in await self._api.get_kea_listen_interfaces():
+                return None
+            server, what = "Kea", "subnet"
+            spans = ", ".join(str(r.get("pools") or r.get("subnet")) for r in theirs)
+            where = "Services > Kea DHCP > Kea DHCPv4 > Subnets"
+        else:
             theirs = [
                 r
                 for r in await self._dnsmasq_ranges()
                 if str(r.get("interface") or "") == identifier
                 and str(r.get("description") or "").strip() != marker
             ]
-            if theirs:
-                spans = ", ".join(
-                    f"{r.get('start_addr', '')}-{r.get('end_addr', '')}" for r in theirs
-                )
-                return AdapterResult.fail(
-                    f"Dnsmasq hands out {spans} on {identifier}, a range FreeSDN did not "
-                    "make, so DHCP there stays on. Remove it in OPNsense (Services > "
-                    "Dnsmasq DNS & DHCP > DHCP ranges) for the brain alone to serve "
-                    "this VLAN.",
-                    error_code="CONFLICT",
-                )
-        return await self._delete_dhcp_scope_dnsmasq(interface)
+            if not theirs:
+                return None
+            server, what = "Dnsmasq", "range"
+            spans = ", ".join(f"{r.get('start_addr', '')}-{r.get('end_addr', '')}" for r in theirs)
+            where = "Services > Dnsmasq DNS & DHCP > DHCP ranges"
+        return AdapterResult.fail(
+            f"{server} hands out {spans} on {identifier}, a {what} FreeSDN did not "
+            f"make, so DHCP there stays on. Remove it in OPNsense ({where}) for the "
+            "brain alone to serve this VLAN.",
+            error_code="CONFLICT",
+        )
 
     async def get_dhcp_scopes(self) -> AdapterResult:
         """Every DHCPv4 scope this OPNsense has in a server with an API (Dnsmasq
@@ -7094,8 +7387,8 @@ class OPNsenseAdapter(BaseAdapter):
         subnet: str = "",
         dns_servers: list[str] | None = None,
         ntp_servers: list[str] | None = None,
-        domain_name: str = "",
-        lease_time: int = 86400,
+        domain_name: str | None = None,
+        lease_time: int | None = None,
     ) -> AdapterResult:
         """
         Enable / create a DHCP scope on a specific interface.
@@ -7129,13 +7422,22 @@ class OPNsenseAdapter(BaseAdapter):
             Domain name for DHCP clients.
         lease_time : int, keyword-only
             Default/max lease time in seconds.
+
+        DNS servers, a domain or a lease time not given (None) are left as they are in a
+        scope FreeSDN made before. A new one gets a lease of a day, and OPNsense's defaults
+        for the others. An empty list or name clears them.
         """
         try:
             backend = await self._detect_dhcp_backend()
 
             if backend == "dnsmasq":
                 return await self._create_dhcp_scope_dnsmasq(
-                    interface, range_start, range_end, lease_time=lease_time
+                    interface,
+                    range_start,
+                    range_end,
+                    dns_servers=dns_servers,
+                    domain_name=domain_name,
+                    lease_time=lease_time,
                 )
             if backend == "kea":
                 return await self._create_dhcp_scope_kea(
@@ -7144,6 +7446,7 @@ class OPNsenseAdapter(BaseAdapter):
                     range_end,
                     gateway=gateway,
                     dns_servers=dns_servers,
+                    domain_name=domain_name,
                     lease_time=lease_time,
                 )
 
@@ -7154,6 +7457,34 @@ class OPNsenseAdapter(BaseAdapter):
             logger.exception("OPNsense create_dhcp_scope failed")
             return _failed(exc)
 
+    @staticmethod
+    def _kea_subnet_values(
+        row: dict[str, Any], asked: dict[str, str], own: Collection[str]
+    ) -> dict[str, str]:
+        """What a Kea subnet (a search row, its options as ``option_data.<name>``) hands
+        out; a field the row does not name is left out. One pool of several that is the
+        range asked for is that range."""
+        held = {}
+        written = re.split(r"[\n,]", str(row.get("pools") or ""))
+        pools = [pool for item in written if (pool := re.sub(r"\s+", "", item))]
+        if pools:
+            held["range"] = asked["range"] if asked["range"] in pools else ", ".join(pools)
+        if row.get("subnet"):
+            held["network"] = str(row["subnet"])
+        if "valid_lifetime" in row:
+            lease = str(row["valid_lifetime"] or "").strip()
+            held["lease time"] = f"{lease} s" if lease else dhcp_scope_notes.ROUTERS_OWN
+        if "option_data.domain_name_servers" in row:
+            servers = re.split(r"[\s,]+", str(row["option_data.domain_name_servers"] or ""))
+            held["DNS servers"] = dhcp_scope_notes.dns_text(servers, own)
+        if "option_data.routers" in row:
+            held["gateway"] = str(row["option_data.routers"] or "") or dhcp_scope_notes.ROUTERS_OWN
+        if "option_data.domain_name" in row:
+            held["domain"] = (
+                str(row["option_data.domain_name"] or "") or dhcp_scope_notes.ROUTERS_OWN
+            )
+        return held
+
     async def _create_dhcp_scope_kea(
         self,
         interface: str,
@@ -7162,7 +7493,8 @@ class OPNsenseAdapter(BaseAdapter):
         *,
         gateway: str = "",
         dns_servers: list[str] | None = None,
-        lease_time: int = 86400,
+        domain_name: str | None = None,
+        lease_time: int | None = None,
     ) -> AdapterResult:
         """A Kea subnet for the assigned interface for ``interface``: that interface's
         network with a pool ``range_start-range_end``, marked as FreeSDN's; Kea is told
@@ -7173,7 +7505,10 @@ class OPNsenseAdapter(BaseAdapter):
         ``subnet4``), the DNS servers as ``domain-name-servers`` (dropped: the field is
         ``domain_name_servers``) and, without a subnet from the caller,
         ``<range_start>/24`` (host bits set); the network now comes from the interface,
-        as for Dnsmasq."""
+        as for Dnsmasq. FreeSDN's own subnet with another network or pool is changed to
+        this one (E213), with another gateway, other DNS servers, another domain or lease
+        time too: the domain was dropped, and a change of these answered "already there"
+        (E527)."""
         row, why = await self._dhcp_interface(interface)
         if row is None:
             return AdapterResult.fail(
@@ -7197,37 +7532,87 @@ class OPNsenseAdapter(BaseAdapter):
             for r in self._rows(await self._api.get_kea_dhcpv4_subnets())
             if str(r.get("description") or "").strip() == marker
         ]
-        if ours:
-            return AdapterResult.ok(
-                data={
-                    "interface": identifier,
-                    "uuid": ours[0].get("uuid", ""),
-                    "subnet": ours[0].get("subnet", ""),
-                    "pools": ours[0].get("pools", ""),
-                    "backend": "kea",
-                    "already_existed": True,
-                },
-                message=f"Kea already has FreeSDN's DHCP subnet on {identifier}",
+        address = next(
+            str(net.ip) for net in vlan_l3.networks(row) if str(net.network) == str(network)
+        )
+        own = {gateway, *(str(net.ip) for net in vlan_l3.networks(row))}
+        asked = dhcp_scope_notes.asked_for(
+            range_start,
+            range_end,
+            dns_servers=dns_servers,
+            domain_name=domain_name,
+            lease_time=lease_time,
+            own=own,
+        )
+        asked["network"] = str(network)
+        if gateway:
+            asked["gateway"] = gateway
+        # With "auto collect" on, OPNsense puts the interface's own address in place of the
+        # routers and DNS servers of the subnet with every save of Kea's settings (E527),
+        # so it is on only where that is what is asked for. Off, both are named: without
+        # them the clients get none.
+        dns = asked.get("DNS servers", dhcp_scope_notes.ROUTER_ITSELF)
+        by_hand = gateway not in ("", address) or dns != dhcp_scope_notes.ROUTER_ITSELF
+        for there in ours:
+            if by_hand and str(there.get("option_data_autocollect") or "0") == "1":
+                continue
+            held = self._kea_subnet_values(there, asked, own)
+            if not dhcp_scope_notes.differing(held, asked):
+                return AdapterResult.ok(
+                    data={
+                        "interface": identifier,
+                        "uuid": there.get("uuid", ""),
+                        "subnet": there.get("subnet", ""),
+                        "pools": there.get("pools", ""),
+                        "backend": "kea",
+                        "already_existed": True,
+                        **dhcp_scope_notes.cleared(
+                            held,
+                            asked,
+                            dns_servers=dns_servers,
+                            domain_name=domain_name,
+                            lease_time=lease_time,
+                        ),
+                    },
+                    message=f"Kea already has FreeSDN's DHCP subnet on {identifier}",
+                )
+        if len(ours) > 1:
+            return AdapterResult.fail(
+                f"More than one KEA DHCP scope is described {marker!r}; nothing was changed"
             )
         body: dict[str, Any] = {
             "subnet": str(network),
             "description": marker,
-            "option_data_autocollect": "1",
             "pools": f"{range_start}-{range_end}",
         }
+        if by_hand or not ours:
+            body["option_data_autocollect"] = "0" if by_hand else "1"
         option_data: dict[str, str] = {}
-        if gateway:
-            option_data["routers"] = gateway
-        if dns_servers:
-            option_data["domain_name_servers"] = ",".join(dns_servers)
+        if gateway or (by_hand and not ours):
+            option_data["routers"] = gateway or address
+        # An edit names what is asked for though it is empty: that clears it.
+        if dns_servers or (by_hand if not ours else "DNS servers" in asked):
+            option_data["domain_name_servers"] = ",".join(dns_servers or [address])
+        if domain_name or (ours and "domain" in asked):
+            option_data["domain_name"] = domain_name or ""
         if option_data:
             body["option_data"] = option_data
-        if lease_time:
-            body["valid_lifetime"] = str(lease_time)
-        added = await self._api.add_kea_dhcpv4_subnet(body, force=self._direct_write_force)
-        uuid = added.get("uuid", "") if isinstance(added, dict) else ""
-        if not uuid:
-            return AdapterResult.fail(f"Kea did not save the DHCP subnet: {added}")
+        if lease_time or not ours:
+            body["valid_lifetime"] = str(lease_time or _NEW_SCOPE_LEASE)
+        changes = ""
+        if ours:
+            held = self._kea_subnet_values(ours[0], asked, own)
+            changes = dhcp_scope_notes.changes_text(
+                held, asked, dhcp_scope_notes.differing(held, asked)
+            )
+            uuid = str(ours[0].get("uuid") or "")
+            self._validate_uuid(uuid)
+            await self._api.set_kea_dhcpv4_subnet(uuid, body, force=self._direct_write_force)
+        else:
+            added = await self._api.add_kea_dhcpv4_subnet(body, force=self._direct_write_force)
+            uuid = added.get("uuid", "") if isinstance(added, dict) else ""
+            if not uuid:
+                return AdapterResult.fail(f"Kea did not save the DHCP subnet: {added}")
         listening = await self._api.get_kea_listen_interfaces()
         listen_added = identifier not in listening
         if listen_added:
@@ -7245,8 +7630,21 @@ class OPNsenseAdapter(BaseAdapter):
                 "range_end": range_end,
                 "backend": "kea",
                 "listen_added": listen_added,
+                # Not made now: undoing this step deletes nothing, and says what is left.
+                **({"already_existed": True} if ours else {}),
+                **dhcp_scope_notes.cleared(
+                    asked,
+                    asked,
+                    dns_servers=dns_servers,
+                    domain_name=domain_name,
+                    lease_time=lease_time,
+                ),
+                **dhcp_scope_notes.noted(
+                    [dhcp_scope_notes.changed_note(identifier, changes)] if changes else []
+                ),
             },
             message=f"Kea hands out {range_start}-{range_end} on {identifier}"
+            + (f"; {changes}" if changes else "")
             + (" (now listening there)" if listen_added else ""),
         )
 

@@ -6,8 +6,8 @@ Two edits of one object applied newest first leave the older values on the devic
 A Pending Changes drawer left open across the 26.12.0 upgrade still applied newest
 first, and "Apply all" reads only the latest 500 rows, so the order cannot rest on
 the page. ``apply_change`` refuses a queued change while an older change to the same
-object (controller, feature, target, vendor site) is pending or being applied; the
-refused change stays pending.
+object (controller, feature, target, vendor site, and the node, guest or port the
+target belongs to) is pending or being applied; the refused change stays pending.
 """
 
 from __future__ import annotations
@@ -147,6 +147,114 @@ async def test_another_object_holds_nothing(db_session, scope, other: dict[str, 
     newer = await _row(db_session, scope, 2)
     await _apply(db_session, newer, _Device())
     assert await _status(db_session, newer) == "applied"
+
+
+#: (feature, operation, target, the payload key that completes it, two values of it)
+_WITHIN = [
+    ("proxmox.node.service_action", "create", "corosync", "node", "pve1", "pve2"),
+    ("proxmox.snapshot.create", "create", "before-update", "vmid", 100, 101),
+    ("proxmox.snapshot.delete", "delete", "before-update", "vmid", 100, 101),
+    ("proxmox.snapshot.rollback", "create", "before-update", "vmid", 100, 101),
+    ("switch.port.enabled", "update", "aa:bb:cc:00:00:01", "port_index", 1, 2),
+    ("switch.port.poe", "update", "aa:bb:cc:00:00:01", "port_index", 1, 2),
+    ("unifi.clients.block", "update", "aa:bb:cc:00:00:02", "site", "default", "branch"),
+    ("unifi.devices.set_port_poe", "update", "aa:bb:cc:00:00:01", "port_idx", 1, 2),
+    ("unifi.radios.update", "update", "aa:bb:cc:00:00:03", "radio", "ng", "na"),
+    ("unifi.switch.port_profile", "update", "aa:bb:cc:00:00:01", "port_idx", 1, 2),
+    ("pbx.inbound_route.delete", "delete", "15551234", "cidnum", "100", None),
+]
+
+
+@pytest.mark.parametrize(("feature", "operation", "target", "key", "one", "two"), _WITHIN)
+async def test_the_same_target_elsewhere_is_another_object(
+    db_session, scope, feature, operation, target, key, one, two
+) -> None:
+    """E573: a refused restart of corosync on pve1 waits, and held its start on pve2."""
+
+    async def staged(minutes: int, parent: Any) -> AdapterPendingChange:
+        return await _row(
+            db_session,
+            scope,
+            minutes,
+            feature=feature,
+            operation=operation,
+            target_id=target,
+            payload={"value": minutes} if parent is None else {"value": minutes, key: parent},
+        )
+
+    await staged(1, one)
+    newer = await staged(2, two)
+    service = AdapterStagingService(db_session)
+    await service._refuse_out_of_order(newer)
+
+    # On the same node, guest or port the older change still goes first.
+    same = await staged(3, one)
+    with pytest.raises(HTTPException) as refused:
+        await service._refuse_out_of_order(same)
+    assert refused.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("feature", "target", "older", "newer"),
+    [
+        # The FreePBX client takes cidnum when old_cidnum is not given.
+        ("pbx.inbound_route.update", "15551234", {"old_cidnum": "100"}, {"cidnum": "100"}),
+        # The Omada client takes a MAC address in both spellings.
+        (
+            "switch.mirror_session",
+            "1",
+            {"mac": "AA-BB-CC-00-00-01"},
+            {"mac": "aa:bb:cc:00:00:01"},
+        ),
+        # The appliers read a port and a guest's id with int().
+        ("unifi.switch.set_poe", "aa:bb:cc:00:00:01", {"port_idx": 5}, {"port_idx": 5.0}),
+        ("unifi.switch.set_poe", "aa:bb:cc:00:00:01", {"port_idx": 5.0}, {"port_idx": 5}),
+        ("unifi.switch.set_poe", "aa:bb:cc:00:00:01", {"port_idx": "05"}, {"port_idx": 5}),
+        ("unifi.switch.set_poe", "aa:bb:cc:00:00:01", {"port_idx": 5}, {"port_idx": " 5"}),
+        ("unifi.switch.set_poe", "aa:bb:cc:00:00:01", {"port_idx": 5}, {"port_idx": "5"}),
+        ("unifi.switch.set_poe", "aa:bb:cc:00:00:01", {}, {"port_idx": 5}),
+        ("switch.port.poe", "aa:bb:cc:00:00:01", {"port_index": "05"}, {"port_index": 5}),
+        ("proxmox.snapshot.create", "before-update", {"vmid": "0100"}, {"vmid": 100}),
+    ],
+)
+async def test_one_object_written_in_two_ways_still_waits(
+    db_session, scope, feature, target, older, newer
+) -> None:
+    """E573: read as two objects, the newer change would pass the older one."""
+    over = {"feature": feature, "target_id": target}
+    await _row(db_session, scope, 1, payload={"value": 1, **older}, **over)
+    row = await _row(db_session, scope, 2, payload={"value": 2, **newer}, **over)
+    with pytest.raises(HTTPException) as refused:
+        await AdapterStagingService(db_session)._refuse_out_of_order(row)
+    assert refused.value.status_code == 409
+
+
+async def test_a_start_on_one_node_does_not_wait_for_another(db_session, scope) -> None:
+    """E573: the whole apply, with the restart of the other node still pending."""
+    for minutes, node, action in ((1, "pve1", "restart"), (2, "pve2", "start")):
+        row = await _row(
+            db_session,
+            scope,
+            minutes,
+            feature="proxmox.node.service_action",
+            operation="create",
+            target_id="corosync",
+            payload={"value": minutes, "node": node, "action": action},
+        )
+    device = _Device()
+    await _apply(db_session, row, device)
+    assert device.writes == [2]
+    assert await _status(db_session, row) == "applied"
+
+
+async def test_a_guest_that_moved_is_the_same_object(db_session, scope) -> None:
+    """A guest's id is unique in the cluster: its node says nothing about the object."""
+    over = {"feature": "proxmox.vm.config", "target_id": "100"}
+    await _row(db_session, scope, 1, payload={"value": 1, "node": "pve1"}, **over)
+    newer = await _row(db_session, scope, 2, payload={"value": 2, "node": "pve2"}, **over)
+    with pytest.raises(HTTPException) as refused:
+        await AdapterStagingService(db_session)._refuse_out_of_order(newer)
+    assert refused.value.status_code == 409
 
 
 async def test_the_same_vendor_site_is_the_same_object(db_session, scope) -> None:

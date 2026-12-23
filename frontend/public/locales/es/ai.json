@@ -31,17 +31,21 @@
     "suggestions": {
       "offlineDevices": "Listar todos los dispositivos sin conexión",
       "activeAlerts": "Mostrar alertas activas",
-      "vlansOnSite": "¿Qué VLAN están configuradas en site-1?",
-      "switchHealth": "Comprobar el estado de switch-core-01"
+      "vlansOnSite": "¿Qué VLAN están configuradas en cada sitio?",
+      "switchHealth": "¿Qué switches necesitan atención?"
     },
     "status": {
       "thinking": "Pensando…",
-      "sendFailed": "No se pudo enviar el mensaje"
+      "sendFailed": "No se pudo enviar el mensaje",
+      "providerHint": "Es posible que este proveedor no esté configurado. Elige otro o pregunta a un administrador."
     },
     "input": {
       "placeholder": "Pregunta sobre tu red…",
       "hint": "Pulsa Enter para enviar",
-      "send": "Enviar"
+      "send": "Enviar",
+      "needsPermission": "Requiere el permiso ai.chat.",
+      "noProvider": "No hay ningún proveedor de IA habilitado.",
+      "setUpProvider": "Configura uno"
     },
     "deleteDialog": {
       "title": "¿Eliminar conversación?",

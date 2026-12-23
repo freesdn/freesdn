@@ -96,7 +96,8 @@ async def _fabric_active_calls_handler(ctx: Any) -> Any:
             # site-limited principal can't originate/read against a sibling-site PBX.
             accessible_site_ids=getattr(ctx, "accessible_site_ids", None),
         )
-        calls = await svc.get_pbx_active_calls(pbx_id)
+        # An unread list is a failed read, never "0 calls" (E187).
+        calls = await svc.get_pbx_active_calls(pbx_id, with_ami_names=True)
     except Exception:  # noqa: BLE001
         return OperationResult.fail("voip.pbx.active_calls failed", "READ_ERROR")
     return OperationResult.ok(output={"count": len(calls), "calls": calls})

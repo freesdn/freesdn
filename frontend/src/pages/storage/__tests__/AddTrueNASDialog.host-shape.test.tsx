@@ -8,12 +8,15 @@
 import type { AxiosResponse } from 'axios';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 import { AddHypervisorDialog } from '@/pages/hypervisor/components/dialogs/AddHypervisorDialog';
 import { AddTrueNASDialog } from '../AddTrueNASDialog';
+
+// Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
 
 const MESSAGE = 'Enter a host name or IP address only, without https:// or a port.';
 const oldAdapter = api.defaults.adapter;

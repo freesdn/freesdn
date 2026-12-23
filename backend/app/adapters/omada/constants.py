@@ -116,6 +116,11 @@ OMADA_ERROR_SWITCH_QOS_RULE_NOT_FOUND: Final[int] = -40005
 #: 6.x refuses to export or delete an automatic backup while their schedule is off
 #: ("Backup Schedule is disabled."; lab 6.3.0.111, 2026-12-16): a refusal, nothing done.
 OMADA_ERROR_AUTO_BACKUP_OFF: Final[int] = -30313
+#: "Invalid Destination Type." (lab 5.15.24.18, 2026-12-21).
+OMADA_ERROR_ACL_DESTINATION_TYPE: Final[int] = -33601
+#: "This interface applies to the Omada Pro only. Please do not use it for non-Pro
+#: controllers or sites." (lab 5.15.24.18, 2026-12-21, its OUI profiles).
+OMADA_ERROR_PRO_ONLY: Final[int] = -44119
 #: Refusals of the 6.3 WireGuard and RADIUS forms (lab 6.3.0.111, 2026-12-16), each
 #: answered before anything is made: a name the site has (-33006; RADIUS -34004), a
 #: RADIUS profile with no server (-34011), a listen port in use (-43204), a public key
@@ -125,12 +130,18 @@ OMADA_ERROR_AUTO_BACKUP_OFF: Final[int] = -30313
 #: allowed addresses that overlap another peer's (-43209); a gateway setting on a site
 #: with no adopted gateway (-33001);
 #: a URL filter rule whose source the site does not hold (-33603) or that it does not hold
-#: (-33605).
+#: (-33605); a gateway ACL's source or destination type (-33600, -33601: 5.15 takes only
+#: networks in a LAN to LAN rule), its protocols (-33608) or a missing end (-33609), read
+#: from the lab 5.15.24.18 controller's own error table.
 OMADA_ERROR_KNOWN_REFUSALS: Final[tuple[int, ...]] = (
     -33001,
     -33006,
+    -33600,
+    OMADA_ERROR_ACL_DESTINATION_TYPE,
     -33603,
     -33605,
+    -33608,
+    -33609,
     -34004,
     -34011,
     -43204,
@@ -209,13 +220,21 @@ DEVICE_STATUS_MAP: Final[dict[int, str]] = {
     4: "provisioning",
     5: "online",  # Omada "upgrading" → treat as online (still reachable)
     14: "online",  # Omada v5+ "connected/running"
+    20: "adopting",  # pending: the controller lists it and waits for its adoption
+    21: "adopting",  # pending, over wireless
+    22: "adopting",
+    23: "adopting",  # over wireless
+    24: "adoption_failed",
+    25: "adoption_failed",  # over wireless
+    26: "adopting",  # managed by another controller: pending here
+    27: "adopting",  # the same, over wireless
 }
 
 # statusCategory is a simpler/more reliable indicator on newer firmware
 DEVICE_STATUS_CATEGORY_MAP: Final[dict[int, str]] = {
     0: "offline",
     1: "online",
-    2: "degraded",
+    2: "adopting",  # "pending": FreeSDN has no word of its own for it (E583)
 }
 
 # Omada device-type → API endpoint prefix (for type-specific endpoints)

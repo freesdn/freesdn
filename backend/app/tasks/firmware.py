@@ -49,7 +49,7 @@ def run_firmware_upgrade(self, job_id: str) -> dict[str, Any]:
             except Exception as e:
                 await session.rollback()
                 logger.error("Firmware upgrade job %s failed: %s", job_id, e)
-                return {"success": False, "error": reply_text(str(e))}
+                return {"success": False, "error": reply_text(e)}
 
     return asyncio.run(_run())
 
@@ -193,6 +193,6 @@ def refresh_device_firmware_status(self) -> dict[str, Any]:
             except Exception as e:
                 await session.rollback()
                 logger.error("Firmware status refresh failed: %s", e)
-                return {"error": reply_text(str(e))}
+                return {"error": reply_text(e)}
 
     return asyncio.run(_run())

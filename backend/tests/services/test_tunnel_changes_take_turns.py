@@ -94,10 +94,10 @@ def gateways(monkeypatch: pytest.MonkeyPatch) -> _Gateways:
     g = _Gateways()
     # Plain functions, so the service binds itself as their first argument.
     monkeypatch.setattr(
-        VPNOrchestrationService, "_remove_from_gateways", lambda svc, t: g.remove(svc, t)
+        VPNOrchestrationService, "_remove_from_gateways", lambda svc, t, **_kw: g.remove(svc, t)
     )
     monkeypatch.setattr(
-        VPNOrchestrationService, "_reprovision_tunnel", lambda svc, t: g.push(svc, t)
+        VPNOrchestrationService, "_reprovision_tunnel", lambda svc, t, **_kw: g.push(svc, t)
     )
     return g
 
@@ -297,7 +297,7 @@ async def test_a_teardown_waits_for_the_first_push_of_a_tunnel_just_committed(
     hold, holding = asyncio.Event(), asyncio.Event()
     made: list[object] = []
 
-    async def _push(_svc: object, tunnel: SiteToSiteTunnel) -> bool:
+    async def _push(_svc: object, tunnel: SiteToSiteTunnel, **_kw: object) -> bool:
         made.append(tunnel.id)
         log.append("create: pushing")
         holding.set()
@@ -305,7 +305,7 @@ async def test_a_teardown_waits_for_the_first_push_of_a_tunnel_just_committed(
         log.append("create: pushed")
         return True
 
-    async def _remove(_svc: object, _tunnel: object) -> bool:
+    async def _remove(_svc: object, _tunnel: object, **_kw: object) -> bool:
         log.append("teardown: removed")
         return True
 

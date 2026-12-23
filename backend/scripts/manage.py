@@ -5,18 +5,21 @@
 Secure CLI tool for superuser account operations. Requires direct
 server/container access — no HTTP endpoints exposed.
 
-Usage (inside Docker container):
-    docker compose exec api python scripts/manage.py unlock-user --email user@example.com
-    docker compose exec api python scripts/manage.py reset-password --email user@example.com
-    docker compose exec api python scripts/manage.py create-user --email user@example.com --username user
-    docker compose exec api python scripts/manage.py list-users
-    docker compose exec api python scripts/manage.py disable-user --email user@example.com
-    docker compose exec api python scripts/manage.py enable-user --email user@example.com
+Usage, in the folder with docker-compose.yml. <tier> is the installed one, lite, pro or
+max; an installation with a plain .env file leaves the --env-file option out:
+    docker compose --env-file .env.<tier> exec api python scripts/manage.py <command>
+
+Commands:
+    unlock-user --email user@example.com
+    reset-password --email user@example.com
+    create-user --email user@example.com --username user
+    list-users
+    disable-user --email user@example.com
+    enable-user --email user@example.com
 """
 
 import argparse
 import getpass
-import json
 import os
 import re
 import sys
@@ -26,6 +29,11 @@ from datetime import UTC, datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sqlalchemy import create_engine, text
+
+_PASSWORD_NOTE = (
+    "Note: a password on the command line stays in the shell history, and the process list "
+    "shows it. Leave --password out to type it at a prompt."
+)
 
 
 def _get_sync_url() -> str:
@@ -41,99 +49,147 @@ def _get_engine():
     return create_engine(_get_sync_url())
 
 
-def _audit_log(engine, action: str, target_email: str, details: str = ""):
-    """Write an audit record for management operations."""
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "INSERT INTO audit.audit_logs "
-                "(id, action, resource_type, resource_id, actor_type, actor_name, "
-                "ip_address, status, timestamp, metadata) "
-                "VALUES (gen_random_uuid(), :action, 'user', :email, 'system', 'manage.py', "
-                "'127.0.0.1', 'success', NOW(), :meta)"
-            ),
-            {"action": action, "email": target_email, "meta": json.dumps({"details": details})},
+async def _record(db, action: str, user, details: str) -> None:
+    """Write the operation's audit row in the operation's own transaction, through
+    AuditService, which signs it into the log's chain. The database refuses a plain
+    INSERT, and that refusal rolled the operation back after it had been reported as
+    done (E555). Raises when the row cannot be written."""
+    from app.services.audit import AuditService
+
+    await AuditService(db).log(
+        action=action,
+        resource_type="user",
+        resource_id=user.id,
+        resource_name=user.email,
+        organization_id=user.organization_id,
+        actor_type="system",
+        actor_name="manage.py",
+        ip_address="127.0.0.1",
+        extra_metadata={"details": details},
+        strict=True,
+    )
+
+
+def _change_user(email: str, action: str, decide) -> None:
+    """Change one account, with its audit row in the same transaction, and report success
+    only once the saved account says so.
+
+    ``decide(user)`` returns the new column values, the audit detail and the success
+    message, or None when there is nothing to do.
+    """
+    import asyncio
+
+    asyncio.run(_change_user_async(email, action, decide))
+
+
+async def _change_user_async(email: str, action: str, decide) -> None:
+    from sqlalchemy import func, select, update
+
+    from app.db.session import async_session_factory
+    from app.models.api_keys import revoke_user_api_keys
+    from app.models.core import User, UserSession
+
+    async with async_session_factory() as db:
+        # Found as the sign-in finds it: whatever the case, and never a deleted account,
+        # which keeps its address when a new one has the same.
+        same_email = func.lower(User.email) == email.lower()
+        user = await db.scalar(
+            select(User)
+            .where(same_email, User.deleted_at.is_(None))
+            .order_by((User.email == email).desc(), User.created_at.asc())
+            .limit(1)
         )
+        if user is None:
+            deleted = await db.scalar(select(User.id).where(same_email).limit(1))
+            if deleted is None:
+                print(f"Error: No user found with email '{email}'")
+            else:
+                print(
+                    f"Error: The account with email '{email}' was deleted. Nothing was "
+                    "changed; create a new one with create-user."
+                )
+            sys.exit(1)
+        decision = decide(user)
+        if decision is None:
+            return
+        values, details, message = decision
+        if "hashed_password" in values or "is_active" in values:
+            # As the page does: whoever had the old password, or was signed in when the
+            # account was switched, is signed out. A new password ends the API keys too.
+            # Read again, for the prompt may have taken minutes.
+            await db.refresh(user, with_for_update=True)
+            values["token_version"] = user.token_version + 1
+            if "hashed_password" in values:
+                await revoke_user_api_keys(db, user.id)
+            await db.execute(
+                update(UserSession)
+                .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+                .values(revoked_at=datetime.now(UTC), is_revoked=True)
+            )
+        for field, value in values.items():
+            setattr(user, field, value)
+        await db.flush()
+        await _record(db, action, user, details)
+        await db.commit()
+        user_id = user.id
+
+    async with async_session_factory() as db:
+        saved = await db.get(User, user_id)
+        if saved is None or any(getattr(saved, f) != v for f, v in values.items()):
+            print("Error: the change was not saved.", file=sys.stderr)
+            sys.exit(1)
+    print(message)
 
 
 def cmd_unlock_user(args):
     """Unlock a locked user account."""
-    engine = _get_engine()
-    try:
-        with engine.begin() as conn:
-            result = conn.execute(
-                text("SELECT id, username, email, failed_login_attempts, locked_until FROM core.users WHERE email = :email"),
-                {"email": args.email},
-            )
-            row = result.fetchone()
-            if not row:
-                print(f"Error: No user found with email '{args.email}'")
-                sys.exit(1)
 
-            uid, username, email, attempts, locked_until = row
-            print(f"User: {username} ({email})")
-            print(f"  Failed attempts: {attempts}")
-            print(f"  Locked until:    {locked_until or 'Not locked'}")
+    def decide(user):
+        attempts, locked_until = user.failed_login_attempts, user.locked_until
+        print(f"User: {user.username} ({user.email})")
+        print(f"  Failed attempts: {attempts}")
+        print(f"  Locked until:    {locked_until or 'Not locked'}")
+        if attempts == 0 and locked_until is None:
+            print("Account is not locked. Nothing to do.")
+            return None
+        return (
+            {"failed_login_attempts": 0, "locked_until": None},
+            f"Unlocked by CLI (was: {attempts} attempts, locked_until={locked_until})",
+            "Account unlocked successfully.",
+        )
 
-            if attempts == 0 and locked_until is None:
-                print("Account is not locked. Nothing to do.")
-                return
-
-            conn.execute(
-                text("UPDATE core.users SET failed_login_attempts = 0, locked_until = NULL WHERE id = :id"),
-                {"id": uid},
-            )
-            print("Account unlocked successfully.")
-            _audit_log(engine, "manage.unlock_user", email, f"Unlocked by CLI (was: {attempts} attempts, locked_until={locked_until})")
-    finally:
-        engine.dispose()
+    _change_user(args.email, "manage.unlock_user", decide)
 
 
 def cmd_reset_password(args):
     """Reset a user's password."""
     from app.core.security import get_password_hash
 
-    engine = _get_engine()
-    try:
-        with engine.begin() as conn:
-            result = conn.execute(
-                text("SELECT id, username, email FROM core.users WHERE email = :email"),
-                {"email": args.email},
-            )
-            row = result.fetchone()
-            if not row:
-                print(f"Error: No user found with email '{args.email}'")
+    def decide(user):
+        print(f"User: {user.username} ({user.email})")
+        if args.password:
+            password = args.password
+        else:
+            password = getpass.getpass("New password: ")
+            confirm = getpass.getpass("Confirm password: ")
+            if password != confirm:
+                print("Error: Passwords do not match")
                 sys.exit(1)
+        if not password:
+            print("Error: Password cannot be empty")
+            sys.exit(1)
+        return (
+            {
+                "hashed_password": get_password_hash(password),
+                "failed_login_attempts": 0,
+                "locked_until": None,
+            },
+            "Password reset by CLI",
+            "Password reset successfully. Account also unlocked. Its sessions and API keys "
+            "have ended.",
+        )
 
-            uid, username, email = row
-            print(f"User: {username} ({email})")
-
-            if args.password:
-                password = args.password
-            else:
-                password = getpass.getpass("New password: ")
-                confirm = getpass.getpass("Confirm password: ")
-                if password != confirm:
-                    print("Error: Passwords do not match")
-                    sys.exit(1)
-
-            if not password:
-                print("Error: Password cannot be empty")
-                sys.exit(1)
-
-            hashed = get_password_hash(password)
-            conn.execute(
-                text(
-                    "UPDATE core.users SET hashed_password = :pw, "
-                    "failed_login_attempts = 0, locked_until = NULL "
-                    "WHERE id = :id"
-                ),
-                {"pw": hashed, "id": uid},
-            )
-            print("Password reset successfully. Account also unlocked.")
-            _audit_log(engine, "manage.reset_password", email, "Password reset by CLI")
-    finally:
-        engine.dispose()
+    _change_user(args.email, "manage.reset_password", decide)
 
 
 def cmd_create_user(args):
@@ -148,19 +204,12 @@ def cmd_create_user(args):
     import asyncio
 
     asyncio.run(_create_user_async(args))
-    engine = _get_engine()
-    try:
-        _audit_log(
-            engine, "manage.create_user", args.email, f"Created by CLI (role={args.role})"
-        )
-    finally:
-        engine.dispose()
 
 
 async def _create_user_async(args) -> None:
     from uuid import uuid4
 
-    from sqlalchemy import or_, select
+    from sqlalchemy import func, or_, select
 
     from app.core.security import get_password_hash
     from app.db.session import async_session_factory
@@ -188,9 +237,15 @@ async def _create_user_async(args) -> None:
     async with async_session_factory() as db:
         dupe = (
             await db.execute(
-                select(User).where(
-                    or_(User.email == args.email, User.username == args.username)
+                select(User)
+                .where(
+                    User.deleted_at.is_(None),
+                    or_(
+                        func.lower(User.email) == args.email.lower(),
+                        User.username == args.username,
+                    ),
                 )
+                .limit(1)
             )
         ).scalar_one_or_none()
         if dupe is not None:
@@ -238,6 +293,8 @@ async def _create_user_async(args) -> None:
             organization_id=org.id,
         )
         db.add(user)
+        await db.flush()
+        await _record(db, "manage.create_user", user, f"Created by CLI (role={role.value})")
         await db.commit()
         print(
             f"Created user: {user.email} (username={user.username}, "
@@ -252,7 +309,9 @@ def cmd_list_users(args):
         with engine.connect() as conn:
             result = conn.execute(
                 text(
-                    "SELECT username, email, is_active, role, "
+                    "SELECT username, "
+                    "email || CASE WHEN deleted_at IS NULL THEN '' ELSE ' (deleted)' END, "
+                    "is_active, role, "
                     "failed_login_attempts, locked_until, last_login "
                     "FROM core.users ORDER BY username"
                 )
@@ -282,62 +341,38 @@ def cmd_list_users(args):
         engine.dispose()
 
 
+def _set_active(args, active: bool, word: str) -> None:
+    from app.core.organization_access import NO_SIGN_IN_LOCK
+
+    def decide(user):
+        if user.is_active == active:
+            state = "active" if active else "disabled"
+            print(f"User {user.username} ({user.email}) is already {state}.")
+            return None
+        return (
+            {"is_active": active, **(NO_SIGN_IN_LOCK if active else {})},
+            f"{word.capitalize()} by CLI",
+            f"User {user.username} ({user.email}) has been {word}.",
+        )
+
+    _change_user(args.email, f"manage.{word[:-1]}_user", decide)
+
+
 def cmd_disable_user(args):
     """Disable a user account."""
-    engine = _get_engine()
-    try:
-        with engine.begin() as conn:
-            result = conn.execute(
-                text("SELECT id, username, email, is_active FROM core.users WHERE email = :email"),
-                {"email": args.email},
-            )
-            row = result.fetchone()
-            if not row:
-                print(f"Error: No user found with email '{args.email}'")
-                sys.exit(1)
-
-            uid, username, email, is_active = row
-            if not is_active:
-                print(f"User {username} ({email}) is already disabled.")
-                return
-
-            conn.execute(text("UPDATE core.users SET is_active = false WHERE id = :id"), {"id": uid})
-            print(f"User {username} ({email}) has been disabled.")
-            _audit_log(engine, "manage.disable_user", email, "Disabled by CLI")
-    finally:
-        engine.dispose()
+    _set_active(args, False, "disabled")
 
 
 def cmd_enable_user(args):
     """Enable a disabled user account."""
-    engine = _get_engine()
-    try:
-        with engine.begin() as conn:
-            result = conn.execute(
-                text("SELECT id, username, email, is_active FROM core.users WHERE email = :email"),
-                {"email": args.email},
-            )
-            row = result.fetchone()
-            if not row:
-                print(f"Error: No user found with email '{args.email}'")
-                sys.exit(1)
-
-            uid, username, email, is_active = row
-            if is_active:
-                print(f"User {username} ({email}) is already active.")
-                return
-
-            conn.execute(text("UPDATE core.users SET is_active = true WHERE id = :id"), {"id": uid})
-            print(f"User {username} ({email}) has been enabled.")
-            _audit_log(engine, "manage.enable_user", email, "Enabled by CLI")
-    finally:
-        engine.dispose()
+    _set_active(args, True, "enabled")
 
 
 def main():
     parser = argparse.ArgumentParser(
         prog="manage.py",
-        description="FreeSDN Account Management CLI — requires server/container access",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -349,7 +384,9 @@ def main():
     # reset-password
     p_reset = subparsers.add_parser("reset-password", help="Reset a user's password")
     p_reset.add_argument("--email", required=True, help="User email address")
-    p_reset.add_argument("--password", default=None, help="New password (omit for interactive prompt)")
+    p_reset.add_argument(
+        "--password", default=None, help="New password; better left out and typed at the prompt"
+    )
     p_reset.set_defaults(func=cmd_reset_password)
 
     # create-user
@@ -357,7 +394,7 @@ def main():
     p_create.add_argument("--email", required=True, help="User email address")
     p_create.add_argument("--username", required=True, help="Login username")
     p_create.add_argument(
-        "--password", default=None, help="Password (omit for interactive prompt)"
+        "--password", default=None, help="Password; better left out and typed at the prompt"
     )
     p_create.add_argument(
         "--role", default="super_admin",
@@ -385,6 +422,8 @@ def main():
     p_enable.set_defaults(func=cmd_enable_user)
 
     args = parser.parse_args()
+    if getattr(args, "password", None):
+        print(_PASSWORD_NOTE, file=sys.stderr)
     args.func(args)
 
 

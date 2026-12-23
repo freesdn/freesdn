@@ -30,7 +30,9 @@ async def collect_backup_age(adapter: ProxmoxAdapter, threshold_hours: int) -> B
             raise ConnectionError("Proxmox guest inventory has no valid guest identity") from exc
         if vmid <= 0 or not isinstance(row.get("node"), str) or not row["node"]:
             raise ConnectionError("Proxmox guest inventory has no valid guest identity")
-        guests[vmid] = row
+        # A template is no guest to back up; listed, it reads as one never backed up.
+        if not row.get("template"):
+            guests[vmid] = row
 
     failures: list[BackupReadFailure] = []
     semaphore = asyncio.Semaphore(8)

@@ -34,6 +34,32 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+def dhcp_scopes(servers: Any, interfaces: Any, vlans: Any) -> list[dict[str, Any]]:
+    """``GET /services/dhcp_servers``, one server per interface, as the scope rows the drift
+    checks read: the interface, the ``names`` it goes by (its device and, for a VLAN,
+    ``vlan<tag>``, the distribution engine's name), on or off, and its range."""
+    devices = {_text(row.get("id")): _text(row.get("if")) for row in _rows(interfaces)}
+    tags = {
+        _text(row.get("vlanif")) or f"{row.get('if')}.{row.get('tag')}": row.get("tag")
+        for row in _rows(vlans)
+    }
+    rows = []
+    for server in _rows(servers):
+        interface = _text(server.get("id"))
+        device = devices.get(interface, "")
+        names = [interface, device, f"vlan{tags[device]}" if device in tags else ""]
+        rows.append(
+            {
+                "interface": interface,
+                "names": [name for name in names if name],
+                "enabled": server.get("enable") is True,
+                "range_start": _text(server.get("range_from")),
+                "range_end": _text(server.get("range_to")),
+            }
+        )
+    return rows
+
+
 def dhcp_leases(leases: Any, interfaces: Any) -> dict[str, Any]:
     """``GET /status/dhcp_server/leases`` in the lease shape OPNsense's adapter sends
     (``{"leases": [...], "count": n}``, ``ip_address``, ``mac_address``, ``status``...).

@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 
 from app.db.base import LogBase
 from app.db.session import CelerySessionLocal, get_logdb_celery_factory
@@ -140,6 +140,61 @@ def test_a_breaching_series_opens_one_alert_not_one_per_run(metric):
         analytics_tasks.check_metric_thresholds.run()
 
     assert len(_alerts(metric)) == 1
+
+
+def _acknowledge(metric) -> None:
+    async def _go() -> None:
+        async with CelerySessionLocal() as db:
+            await db.execute(
+                update(AnalyticsAlert)
+                .where(AnalyticsAlert.metric_name == metric["name"])
+                .values(status="acknowledged", acknowledged_at=datetime.now(UTC))
+            )
+            await db.commit()
+
+    asyncio.run(_go())
+
+
+def test_an_acknowledged_alert_is_over_once_its_series_recovered(metric):
+    """E137: it kept its series from opening another alert for three days after the
+    acknowledgement, also when the metric had recovered and breached again."""
+    hot = uuid4()
+    _reading(metric, hot, 95.0, timedelta(minutes=40))
+    analytics_tasks.check_metric_thresholds.run()
+    _acknowledge(metric)
+    _reading(metric, hot, 30.0, timedelta(minutes=10))
+    analytics_tasks.check_metric_thresholds.run()
+    (over,) = _alerts(metric)
+    assert over.status == "resolved" and over.resolved_at is not None
+
+    _reading(metric, hot, 97.0, timedelta(seconds=1))
+    analytics_tasks.check_metric_thresholds.run()
+
+    assert sorted(a.status for a in _alerts(metric)) == ["active", "resolved"]
+
+
+def test_an_acknowledged_alert_outlasts_a_short_dip(metric):
+    """A value going to and fro over its threshold keeps its one alert."""
+    hot = uuid4()
+    _reading(metric, hot, 95.0, timedelta(minutes=12))
+    analytics_tasks.check_metric_thresholds.run()
+    _acknowledge(metric)
+    _reading(metric, hot, 30.0, timedelta(minutes=2))
+
+    analytics_tasks.check_metric_thresholds.run()
+
+    assert [a.status for a in _alerts(metric)] == ["acknowledged"]
+
+
+def test_a_series_that_went_silent_has_not_recovered(metric):
+    hot = uuid4()
+    _reading(metric, hot, 95.0, timedelta(minutes=40))
+    analytics_tasks.check_metric_thresholds.run()
+    _acknowledge(metric)
+
+    analytics_tasks.check_metric_thresholds.run()
+
+    assert [a.status for a in _alerts(metric)] == ["acknowledged"]
 
 
 def test_a_series_with_no_recent_reading_is_not_checked(metric):

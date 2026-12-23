@@ -342,6 +342,12 @@ class BackupResponse(BaseSchema):
     # the UI can render an "Undo restore #X" action. NULL on
     # user-created backups.
     rollback_for_restore_job_id: UUID | None = None
+    secrets_left_out: dict[str, int] | None = Field(
+        None,
+        description="Records in a full backup without their secret, because it could not be "
+        "opened, counted by kind; {} when none is. null for a configuration backup, which "
+        "holds no secrets, and for a backup from before 27.01.",
+    )
 
 
 class BackupListResponse(BaseSchema):
@@ -505,6 +511,8 @@ class RestoreRequest(BaseSchema):
     target_site_id: UUID | None = None
     target_device_ids: list[UUID] | None = Field(None, max_length=1000)
     restore_devices: bool = True
+    # Accepted for older callers. No archive holds VLANs or SSIDs, so there is nothing
+    # for these two to leave out.
     restore_vlans: bool = True
     restore_ssids: bool = True
     restore_users: bool = False
@@ -521,6 +529,21 @@ class RestoreRequest(BaseSchema):
     # Required to restore a Full (.fsdnvault) backup — the operator passphrase the
     # archive was sealed under. Ignored for a config snapshot (.fsdn).
     passphrase: str | None = Field(None, max_length=512)
+
+    @field_validator("target_site_id", "target_device_ids")
+    @classmethod
+    def _reject_target(cls, v: UUID | list[UUID] | None) -> UUID | list[UUID] | None:
+        """Refuse a limit the restore does not apply (E458).
+
+        Both were accepted and ignored: a caller who named one site or one device got
+        everything in the archive restored, with overwrite on over the live records.
+        """
+        if v is not None:
+            raise ValueError(
+                "A restore cannot be limited to a site or to single devices, or moved to "
+                "another site. Omit this field, or restore a backup made of that site."
+            )
+        return v
 
     @field_validator("contributors")
     @classmethod

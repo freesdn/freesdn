@@ -81,6 +81,22 @@ async def test_a_graphql_sync_updates_the_row_it_made_before() -> None:
     assert known.members == ["7912", "7913"] and known.ring_time == 35
 
 
+async def test_the_description_follows_the_pbx() -> None:
+    """E439: the sync filled only the name, so the edit form started blank."""
+    known = _row("7961")
+    known.description = "old"
+    svc = _service([known])
+
+    await svc._upsert_ring_group_rows(
+        uuid4(), [dict(GRAPHQL_ROW), {**GRAPHQL_ROW, "groupNumber": 7962}]
+    )
+    (made,) = svc.db.added
+    assert (known.description, made.description) == ("front desk", "front desk")
+
+    await svc._upsert_ring_group_rows(uuid4(), [{**GRAPHQL_ROW, "description": ""}])
+    assert (known.description, known.name) == (None, "Ring Group 7961")
+
+
 async def test_the_web_grid_names_still_read() -> None:
     svc = _service([])
 

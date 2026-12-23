@@ -12,6 +12,7 @@ import { keepCount, keepFieldBad, PRUNE_KEEP_MAX } from '@/lib/pruneKeep';
 import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle, XCircle, ChevronDown, ChevronRight, Scissors, Eye, Loader2, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -65,6 +66,8 @@ function formatAge(hours: number | null | undefined, t: TFunction): string {
 
 export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
   const { t } = useTranslation('hypervisor');
+  // The server's own rule for a prune (adapter_proxmox_backup.py).
+  const mayWrite = useMayWrite('hypervisor:write');
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const thresholdOptions = buildThresholdOptions(t);
@@ -125,8 +128,14 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
     keep_yearly: toKeep(keepYearly),
   });
 
+  // What the confirmation names: the values the prune deletes by, and the guests it covers.
+  const keepText = Object.entries(keepValues())
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => `${t(`BackupAgeTab.prune.${key.replace(/_(\w)/, (_m, c: string) => c.toUpperCase())}`)}: ${value}`)
+    .join(', ');
+
   // Fetch storage pools for the selected prune node
-  const { data: storageResp } = useQuery({
+  const { data: storageResp, isLoading: storageLoading, isError: storageError, refetch: refetchStorage } = useQuery({
     queryKey: ['hypervisor', 'storage', controllerId, pruneNode],
     queryFn: () => hypervisorApi.getStorage(controllerId, pruneNode),
     enabled: !!controllerId && !!pruneNode && pruneExpanded,
@@ -340,7 +349,7 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
                 <Label className="text-xs">{t('BackupAgeTab.prune.storage')}</Label>
                 <Select value={pruneStorage} onValueChange={(v) => { setPruneStorage(v); setPrunePreview(null); }}>
                   <SelectTrigger aria-label={t('BackupAgeTab.prune.storage')} className="h-8">
-                    <SelectValue placeholder={t('BackupAgeTab.prune.selectStorage')} />
+                    <SelectValue placeholder={t(storageLoading ? 'BackupAgeTab.prune.loadingStorage' : 'BackupAgeTab.prune.selectStorage')} />
                   </SelectTrigger>
                   <SelectContent>
                     {storagePools.map((s: any) => (
@@ -348,8 +357,17 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
                     ))}
                   </SelectContent>
                 </Select>
+                {storageResp && storagePools.length === 0 && (
+                  <p className="mt-1 text-xs text-muted-foreground">{t('BackupAgeTab.prune.noStorage')}</p>
+                )}
               </div>
             </div>
+            {storageError && (
+              <p role="alert" className="text-xs text-destructive">
+                {t('BackupAgeTab.errors.loadStorage')}
+                <button type="button" onClick={() => void refetchStorage()} className="ml-2 underline">{t('BackupAgeTab.actions.retry')}</button>
+              </p>
+            )}
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div>
@@ -410,7 +428,7 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
                 onClick={() => setPruneConfirmOpen(true)}
                 // A keep value of 0 (or anything not above 0) is "not set" and is not sent, so only a value above 0
                 // counts: "0" in every field used to enable this and stage a prune with no keep values at all.
-                disabled={!pruneNode || !pruneStorage || pruneNowMutation.isPending || anyKeepBad || !Object.values(keepValues()).some((v) => v !== undefined)}
+                disabled={!mayWrite || !pruneNode || !pruneStorage || pruneNowMutation.isPending || anyKeepBad || !Object.values(keepValues()).some((v) => v !== undefined)}
               >
                 {pruneNowMutation.isPending ? (
                   <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
@@ -423,7 +441,10 @@ export function BackupAgeTab({ controllerId, nodes }: BackupAgeTabProps) {
                 open={pruneConfirmOpen}
                 onOpenChange={setPruneConfirmOpen}
                 title={t('BackupAgeTab.dialog.title')}
-                description={t('BackupAgeTab.dialog.description', { storage: pruneStorage, node: pruneNode })}
+                description={t('BackupAgeTab.dialog.description', {
+                  storage: pruneStorage, node: pruneNode, keep: keepText,
+                  guests: pruneVmid ? `VMID ${pruneVmid}` : t('BackupAgeTab.dialog.allGuests'),
+                })}
                 confirmationText={pruneStorage || 'PRUNE'}
                 confirmLabel={t('BackupAgeTab.dialog.confirmLabel')}
                 isPending={pruneNowMutation.isPending}

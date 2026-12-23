@@ -10,6 +10,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useTranslation } from 'react-i18next';
 import { Activity, Globe, Pencil, Pin, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -17,6 +18,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useGatewayReadNotice, useGatewayTableEmpty } from './useGatewayNotSupported';
 import { flagOn } from '@/lib/vendorFlag';
+import { vendorWord } from './vendorWords';
 import { deviceTime, deviceTimeOrder } from '@/lib/zonedTime';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
 
@@ -72,6 +74,8 @@ export function GatewayDhcpTab({
   onDeleteStatic,
 }: GatewayDhcpTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const readNotice = useGatewayReadNotice();
   const tableEmpty = useGatewayTableEmpty();
 
@@ -82,7 +86,7 @@ export function GatewayDhcpTab({
     { id: 'interface', header: t('GatewayDhcpTab.leases.columns.interface'), accessorFn: (r: any) => r.interface_name || r.interface || '-' },
     { id: 'status', header: t('GatewayDhcpTab.leases.columns.status'), cell: (r: any) => {
       const active = r.status === 'active' || r.binding_state === 'active';
-      return <Badge variant={active ? 'default' : 'secondary'}>{r.status || r.binding_state || t('GatewayDhcpTab.leases.unknownStatus')}</Badge>;
+      return <Badge variant={active ? 'default' : 'secondary'}>{vendorWord(t, 'lease', r.status || r.binding_state) || t('GatewayDhcpTab.leases.unknownStatus')}</Badge>;
     }},
     // OPNsense 26.x sends a lease end as a UTC ISO time (_lease_end), OpenWrt as epoch seconds: shown as a date.
     { id: 'ends', header: t('GatewayDhcpTab.leases.columns.expires'), accessorFn: (r: any) => deviceTimeOrder(r.ends || r.expires), cell: (r: any) => deviceTime(r.ends || r.expires) },
@@ -93,13 +97,14 @@ export function GatewayDhcpTab({
     { id: 'ip', header: t('GatewayDhcpTab.static.columns.ip'), accessorFn: (r: any) => r.ip_address || r.ipaddr || r.ip || '-' },
     { id: 'hostname', header: t('GatewayDhcpTab.static.columns.hostname'), accessorFn: (r: any) => r.hostname || '-' },
     { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayDhcpTab.static.columns.description'), accessorFn: (r: any) => r.description || '-' },
-    { id: 'interface', header: t('GatewayDhcpTab.static.columns.interface'), accessorFn: (r: any) => r.interface_name || r.interface || '-' },
+    // pfSense names it by the DHCP server that holds the mapping (`parent_id`).
+    { id: 'interface', header: t('GatewayDhcpTab.static.columns.interface'), accessorFn: (r: any) => r.interface_name || r.interface || r.parent_id || '-' },
     { id: 'actions', header: '', cell: (r: any) => {
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditStatic(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteStatic(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditStatic(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteStatic(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -121,7 +126,7 @@ export function GatewayDhcpTab({
               <CardTitle>{t('GatewayDhcpTab.static.title')}</CardTitle>
               <CardDescription>{t('GatewayDhcpTab.static.description')}</CardDescription>
             </div>
-            <Button size="sm" onClick={onAddStatic}>
+            <Button disabled={!mayWrite} size="sm" onClick={onAddStatic}>
               <Plus className="h-4 w-4 mr-1" /> {t('GatewayDhcpTab.static.addMapping')}
             </Button>
           </div>
@@ -330,6 +335,9 @@ export function GatewayDhcpTab({
         {dhcpRelayLoading ? (
           <CardContent><div className="flex items-center gap-2 text-muted-foreground"><RefreshCw className="h-4 w-4 animate-spin" /> {t('GatewayDhcpTab.relay.loading')}</div></CardContent>
         ) : (() => {
+          // An unread relay is not a disabled one.
+          const notice = dhcpRelayData?.data?.dhcp_relay ? undefined : readNotice('dhcp-relay');
+          if (notice) return <CardContent>{notice}</CardContent>;
           const relay = dhcpRelayData?.data?.dhcp_relay || {};
           const relayEnabled = flagOn(relay.enabled);
           const destinations = Array.isArray(relay.destinations) ? relay.destinations : [];

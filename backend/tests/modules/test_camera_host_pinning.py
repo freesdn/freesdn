@@ -95,6 +95,8 @@ async def test_nvr_sync_discovers_at_the_checked_address(dns) -> None:
         port=80,
         username="admin",
         password_encrypted=encrypt_credential("stored-secret"),
+        vendor="Hikvision",
+        device_type="hikvision",
     )
 
     class _Result:

@@ -25,6 +25,7 @@ and never sends it.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -79,8 +80,38 @@ def _agent(
         offline_threshold_seconds=threshold,
         offline_notified_at=notified_at,
         notification_channels=channels if channels is not None else {"email": ["ops@x.test"]},
+        connected_at=None,
         disconnected_at=None,
     )
+
+
+class _Valkey:
+    """The alert's claim, and an API that has been up for a day."""
+
+    def __init__(self) -> None:
+        self.keys: dict[str, Any] = {}
+
+    def get(self, key: str) -> Any:
+        if key == "api:uptime":
+            now = datetime.now(UTC)
+            since = now - timedelta(days=1)
+            return json.dumps({"since": since.isoformat(), "seen": now.isoformat()})
+        return self.keys.get(key)
+
+    def set(
+        self, key: str, value: Any, *, nx: bool = False, ex: Any = None, get: bool = False
+    ) -> Any:
+        before = self.keys.get(key)
+        if nx and before is not None:
+            return None
+        self.keys[key] = value
+        return before if get else True
+
+    def delete(self, key: str) -> int:
+        return int(self.keys.pop(key, None) is not None)
+
+    def close(self) -> None:
+        return None
 
 
 @pytest.fixture
@@ -103,6 +134,11 @@ def wired(monkeypatch: pytest.MonkeyPatch):
         inline_calls.append((a, k))
 
     monkeypatch.setattr(helpers, "dispatch_notifications", _inline)
+
+    from app.core import redis_client
+
+    valkey = _Valkey()
+    monkeypatch.setattr(redis_client, "get_sync_redis", lambda *_a, **_k: valkey)
 
     def _apply_async(*, args: list[Any], **_k: Any) -> Any:
         log.append("enqueue")

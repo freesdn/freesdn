@@ -23,7 +23,7 @@
       "utility": "Utility"
     },
     "sort": {
-      "downloads": "Most downloaded",
+      "downloads": "Most installed here",
       "rating": "Highest rated",
       "newest": "Newest",
       "name": "Name a-z"
@@ -46,6 +46,11 @@
       "description": "Try adjusting your search or category filter"
     },
     "card": {
+      "disabled": "Installed, disabled",
+      "notRunning": "Installed, not running",
+      "enableToUpdate": "Version {{version}} is available. Enable the plugin first, on the Plugins page of the settings.",
+      "installCount": "Installed {{count}} times on this FreeSDN",
+      "installCount_one": "Installed once on this FreeSDN",
       "verifiedTooltip": "Verified plugin",
       "byAuthor": "by {{author}}",
       "installed": "Installed",
@@ -64,6 +69,8 @@
     }
   },
   "PluginDetailPage": {
+    "disabledWithVersion": "Installed ({{version}}), disabled",
+    "notRunningWithVersion": "Installed ({{version}}), not running",
     "loading": "Loading plugin…",
     "notFound": "Plugin not found",
     "backToMarketplace": "Back to marketplace",
@@ -87,6 +94,7 @@
     "versionHistory": "Version history",
     "noChangelog": "No changelog available",
     "reviews": "Reviews",
+    "noReviews": "No reviews yet. Reviews stay on this FreeSDN; only its users see them.",
     "writeReview": "Write a review",
     "reviewPlaceholder": "Share your experience with this plugin…",
     "submitReview": "Submit review",

@@ -180,7 +180,13 @@ async def test_ai_get_device_health_reads_the_device_columns(db_session):
     db_session.add(dev)
     await db_session.flush()
     db_session.add(
-        DeviceHealth(device_id=dev.id, organization_id=org.id, site_id=site.id, health_score=88)
+        DeviceHealth(
+            device_id=dev.id,
+            organization_id=org.id,
+            site_id=site.id,
+            health_score=88,
+            health_status="healthy",  # a score without a reading is not told
+        )
     )
     await db_session.flush()
 

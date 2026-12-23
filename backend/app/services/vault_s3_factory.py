@@ -177,11 +177,9 @@ async def prepare_s3_download(
             if pin is None:
                 pin = await resolve_storage_host(cast(str, parsed.hostname), allow_private=False)
                 await checked()
+            # ``hostname`` stays the operator's, for TLS and the SigV4 Host. Plain HTTP
+            # sent the address there, as the upload did (E575).
             result["endpoint_host"] = pin
-            # Retain the original HTTP custom-endpoint Host behavior. HTTPS
-            # carries the original hostname for both TLS and SigV4 Host.
-            if parsed.scheme == "http":
-                result["hostname"] = pin
             _live(result)
             if time.monotonic() - started >= _SECONDS:
                 raise ValueError(_ERROR)

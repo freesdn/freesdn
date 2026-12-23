@@ -11,10 +11,12 @@
 import { CheckCircle, ChevronDown, ChevronRight, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { gatewayRuleVendorId, isAutomaticGatewayRow, isReadOnlyGatewayRow } from './gatewayRuleId';
 import { useGatewayTableEmpty } from './useGatewayNotSupported';
 import { flagOn } from '@/lib/vendorFlag';
@@ -23,6 +25,8 @@ import { filledColumns } from '@/lib/filledColumns';
 
 export interface GatewayRulesTabProps {
   rules: any[];
+  /** How many rules the gateway holds, by its own count; more than `rules` when the read stopped at its limit. */
+  total?: number;
   rulesLoading: boolean;
   /** Gateway vendor id (e.g. 'pfsense'); picks the id a rule is deleted by. */
   vendor?: string;
@@ -35,6 +39,7 @@ export interface GatewayRulesTabProps {
 
 export function GatewayRulesTab({
   rules,
+  total,
   rulesLoading,
   vendor,
   vendorLabel,
@@ -43,6 +48,8 @@ export function GatewayRulesTab({
   onDeleteRule,
 }: GatewayRulesTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const tableEmpty = useGatewayTableEmpty();
   // OPNsense lists its rules in the order it checks them (automatic rules
   // first, then each group by sequence): keep that order and show the numbers.
@@ -100,9 +107,9 @@ export function GatewayRulesTab({
       return (
         <div className="flex items-center justify-end gap-1">
           {onEditRule && (
-            <Button aria-label={t('common:editNamed', { name })} title={t('common:editNamed', { name })} variant="ghost" size="sm" onClick={() => onEditRule(r, vid)}><Pencil className="h-3.5 w-3.5" /></Button>
+            <Button disabled={!mayWrite} aria-label={t('common:editNamed', { name })} title={t('common:editNamed', { name })} variant="ghost" size="sm" onClick={() => onEditRule(r, vid)}><Pencil className="h-3.5 w-3.5" /></Button>
           )}
-          <Button aria-label={t('common:deleteNamed', { name })} title={t('common:deleteNamed', { name })} variant="ghost" size="sm" onClick={() => onDeleteRule(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          <Button disabled={!mayWrite} aria-label={t('common:deleteNamed', { name })} title={t('common:deleteNamed', { name })} variant="ghost" size="sm" onClick={() => onDeleteRule(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       );
     }},
@@ -120,10 +127,11 @@ export function GatewayRulesTab({
               {ordered && <span className="mt-1 block">{t('GatewayRulesTab.orderNote')}</span>}
             </CardDescription>
           </div>
-          <Button size="sm" onClick={onAddRule}>
+          <Button disabled={!mayWrite} size="sm" onClick={onAddRule}>
             <Plus className="h-4 w-4 mr-1" /> {t('GatewayRulesTab.pushRule')}
           </Button>
         </div>
+        {!rulesLoading && <ListCapNote shown={rules.length} total={total} />}
       </CardHeader>
       <DataTable data={own} emptyState={tableEmpty('firewall-rules')} columns={filledColumns(own, ruleColumns, { gateway: (r: any) => r.gateway })} isLoading={rulesLoading} searchable searchPlaceholder={t('GatewayRulesTab.searchPlaceholder')} embedded />
       {automatic.length > 0 && (

@@ -72,10 +72,7 @@ class GatewayOpnsenseIdsService(GatewayServiceBase):
     async def get_settings(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            settings = await client.get_ids_settings()
-        finally:
-            await client.close()  # Item 14
+        settings = await client.get_ids_settings()
         return {
             "controller_id": controller_id,
             "settings": settings,
@@ -85,10 +82,7 @@ class GatewayOpnsenseIdsService(GatewayServiceBase):
     async def list_rules(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            rules = await client.get_ids_rules()
-        finally:
-            await client.close()  # Item 14
+        rules = await client.get_ids_rules()
         return {
             "controller_id": controller_id,
             "items": search_rows(rules),
@@ -98,10 +92,7 @@ class GatewayOpnsenseIdsService(GatewayServiceBase):
     async def list_alerts(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            alerts = await client.get_ids_alerts()
-        finally:
-            await client.close()  # Item 14
+        alerts = await client.get_ids_alerts()
         return {
             "controller_id": controller_id,
             "items": search_rows(alerts),
@@ -122,61 +113,57 @@ class GatewayOpnsenseIdsService(GatewayServiceBase):
         async def _apply(c: Any) -> Any:
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
-            try:
-                payload = c.payload or {}
-                target_id = c.target_id
+            payload = c.payload or {}
+            target_id = c.target_id
 
-                method_name = _APPLY.get((c.feature, c.operation))
-                if method_name is None:
+            method_name = _APPLY.get((c.feature, c.operation))
+            if method_name is None:
+                raise HTTPException(
+                    400,
+                    detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
+                )
+            method = getattr(client, method_name, None)
+            if method is None:
+                raise HTTPException(
+                    501,
+                    detail=(
+                        f"OPNsense adapter has no method {method_name!r}; missing implementation"
+                    ),
+                )
+
+            # Dispatch by feature/operation. Each call gets force=True
+            # so the read-only gate lets the write through: the
+            # operator already passed force=true at the apply
+            # endpoint, which is the high-level dual-gate.
+            if c.feature == "opnsense.ids.settings":
+                # Settings update takes the full payload as the body.
+                return await method(payload, force=True)
+            if c.feature == "opnsense.ids.rule_enable":
+                if not target_id:
                     raise HTTPException(
                         400,
-                        detail=(f"no applier for feature={c.feature!r} operation={c.operation!r}"),
+                        detail="opnsense.ids.rule_enable requires target_id (rule SID)",
                     )
-                method = getattr(client, method_name, None)
-                if method is None:
+                # re-validate the SID at apply-time. The
+                # endpoint validates at stage-time, but a malicious
+                # apply could craft a row with a tampered SID.
+                validate_id(str(target_id), label="ids_sid")
+                return await method(target_id, True, force=True)
+            if c.feature == "opnsense.ids.rule_disable":
+                if not target_id:
                     raise HTTPException(
-                        501,
-                        detail=(
-                            f"OPNsense adapter has no method {method_name!r}; "
-                            "missing implementation"
-                        ),
+                        400,
+                        detail="opnsense.ids.rule_disable requires target_id (rule SID)",
                     )
-
-                # Dispatch by feature/operation. Each call gets force=True
-                # so the read-only gate lets the write through — the
-                # operator already passed force=true at the apply
-                # endpoint, which is the high-level dual-gate.
-                if c.feature == "opnsense.ids.settings":
-                    # Settings update takes the full payload as the body.
-                    return await method(payload, force=True)
-                if c.feature == "opnsense.ids.rule_enable":
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail="opnsense.ids.rule_enable requires target_id (rule SID)",
-                        )
-                    # re-validate the SID at apply-time. The
-                    # endpoint validates at stage-time, but a malicious
-                    # apply could craft a row with a tampered SID.
-                    validate_id(str(target_id), label="ids_sid")
-                    return await method(target_id, True, force=True)
-                if c.feature == "opnsense.ids.rule_disable":
-                    if not target_id:
-                        raise HTTPException(
-                            400,
-                            detail="opnsense.ids.rule_disable requires target_id (rule SID)",
-                        )
-                    # same re-validation as rule_enable.
-                    validate_id(str(target_id), label="ids_sid")
-                    return await method(target_id, False, force=True)
-                if c.feature == "opnsense.ids.alert_drop":
-                    # No payload, no target — just drop the log.
-                    return await method(force=True)
-                if c.feature == "opnsense.ids.apply":
-                    # No payload, no target — just commit.
-                    return await method(force=True)
-                raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
-            finally:
-                await client.close()  # Item 14
+                # same re-validation as rule_enable.
+                validate_id(str(target_id), label="ids_sid")
+                return await method(target_id, False, force=True)
+            if c.feature == "opnsense.ids.alert_drop":
+                # No payload, no target: just drop the log.
+                return await method(force=True)
+            if c.feature == "opnsense.ids.apply":
+                # No payload, no target: just commit.
+                return await method(force=True)
+            raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
 
         return _apply

@@ -449,8 +449,8 @@ async def test_an_export_is_refused_before_its_response_starts(monkeypatch) -> N
     camera = SimpleNamespace(id=uuid4(), channel_id=1, name="Door")
     monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())
     monkeypatch.setattr(api, "_get_adapter_for_camera", AsyncMock(return_value=(adapter, 1)))
-    audit = MagicMock()
-    monkeypatch.setattr(api, "AuditService", audit)
+    record = AsyncMock()
+    monkeypatch.setattr(api, "record_before_handing_out", record)
     user = SimpleNamespace(
         id=uuid4(), email="a@example.com", organization_id=uuid4(), has_min_role=lambda _r: True
     )
@@ -464,5 +464,5 @@ async def test_an_export_is_refused_before_its_response_starts(monkeypatch) -> N
         _iso(start), _iso(start + timedelta(seconds=30))
     )
     adapter.stream_clip_watermarked.assert_not_called()
-    audit.assert_not_called()  # nothing exported, nothing logged as exported
+    record.assert_not_called()  # nothing exported, nothing logged as exported
     adapter.disconnect.assert_awaited()

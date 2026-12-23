@@ -15,7 +15,8 @@ NOTE on auth: TrueNAS supports two auth modes:
 
 This adapter accepts both via the BaseAdapter ``password`` slot. If
 ``api_key`` is provided in the kwargs dict, the client uses Bearer
-auth; otherwise it falls back to HTTP Basic with username + password.
+auth; otherwise it sends a password that has the form of a key as one first,
+and with HTTP Basic and the username when the box answers 401 or it has not.
 """
 
 from __future__ import annotations
@@ -138,6 +139,8 @@ UPLOAD_PATH = "/_upload"
 # may be busy; cap the wait so a stuck job surfaces as a timeout, not a hang.
 JOB_POLL_INTERVAL_SEC = 1.0
 JOB_POLL_TIMEOUT_SEC = 120.0
+# How long a started scrub's job is watched for a refusal; it runs on for hours.
+SCRUB_REFUSAL_WAIT_SEC = 3.0
 # The /_upload multipart POST streams the whole blob, so it needs a MUCH longer
 # ceiling than the 30s WS read timeout — a multi-MB blob over a slow link can
 # legitimately take minutes. Independent so a slow upload doesn't trip the WS

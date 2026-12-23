@@ -19,6 +19,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from sqlalchemy import select
+
+from app.adapters.base import AdapterResult
+from app.models.security_audit import AuditLogRecord
 from app.models.staging import AdapterPendingChange
 from app.services import device_writes
 from app.services.automation import ActionType, AutomationService
@@ -157,6 +161,38 @@ async def test_a_camera_reboot_the_camera_took_is_read_from_the_audit(
     answered = (await _history(db_session, run.id)).actions_executed[-1]
     assert answered["success"] is True
     assert answered["output"] == {"recorded_in": "audit"}
+
+
+async def test_a_reboot_whose_answer_was_lost_is_on_record_and_stays_unknown(
+    db_session,
+    world,  # noqa: F811
+    rule,  # noqa: F811
+    mode,  # noqa: F811
+) -> None:
+    """E397: a restart that may have been made left no trace. It is no answer of the device
+    either: a stopped run does not read it as one."""
+    rule.adapter.reboot_device.return_value = AdapterResult.fail(
+        "no answer", error_code="OUTCOME_UNKNOWN"
+    )
+    run = await _stopped_in_first_action(db_session, world)
+    await _made_for(
+        run,
+        rule.engine._execute_action(
+            _camera_action(rule, ActionType.CAMERA_REBOOT),
+            rule.context,
+        ),
+    )
+
+    await _recover(world)
+
+    [record] = (
+        await db_session.execute(
+            select(AuditLogRecord).where(AuditLogRecord.action == "device_action:reboot_device")
+        )
+    ).scalars()
+    assert record.new_state["result"]["error_code"] == "OUTCOME_UNKNOWN"
+    answered = (await _history(db_session, run.id)).actions_executed[-1]
+    assert answered["error"].startswith("outcome unknown")
 
 
 async def test_a_write_still_applying_stays_unknown(db_session, world) -> None:  # noqa: F811

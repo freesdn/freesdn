@@ -13,9 +13,9 @@
     "stats": {
       "activeAlerts": "Active alerts",
       "critical": "Critical",
-      "firingRules": "Firing rules",
       "openIncidents": "Open incidents",
-      "failedSecurity": "Failed security"
+      "failedSecurity": "Failed security",
+      "firingAlerts": "Firing alerts"
     },
     "errors": {
       "partialLoad": "Some data failed to load. Results may be incomplete."
@@ -32,7 +32,7 @@
       "low": "Low",
       "info": "Info",
       "statusPlaceholder": "Status",
-      "allStatus": "All status",
+      "allStatus": "All statuses",
       "active": "Active",
       "resolved": "Resolved"
     },
@@ -70,7 +70,7 @@
     },
     "engineCard": {
       "title": "Alert Rules Engine",
-      "description": "Configure rules, notification channels (Email, Slack, SMS, Webhook), and severity thresholds",
+      "description": "Configure alert rules and the channels they notify (email, Slack, SMS, webhook)",
       "activeRules": "{{count}} active rules",
       "activeRules_one": "{{count}} active rule"
     },
@@ -104,7 +104,7 @@
     "incidentDetail": {
       "eventCount": "Event count",
       "affectedDevices": "Affected devices",
-      "assignedTo": "Assigned To",
+      "assignedTo": "Assigned to",
       "resolved": "Resolved",
       "rootCause": "Root cause",
       "resolutionNotes": "Resolution notes",
@@ -112,7 +112,9 @@
       "linkedEvents": "Linked events",
       "noLinkedEvents": "No linked events.",
       "unknownEventType": "unknown",
-      "pattern": "pattern: {{pattern}}"
+      "pattern": "pattern: {{pattern}}",
+      "linkedEventsFailed": "The linked events could not be loaded.",
+      "anotherUser": "Another user"
     },
     "securityDetail": {
       "eventType": "Event type",
@@ -129,7 +131,17 @@
     "toast": {
       "errorTitle": "Error",
       "operationFailed": "Operation failed",
-      "securityReviewUnavailable": "Security event review isn't available yet"
+      "securityReviewUnavailable": "Security event review isn't available yet",
+      "evaluatedTitle": "Rules evaluated",
+      "rulesChecked_one": "{{count}} rule checked",
+      "rulesChecked_other": "{{count}} rules checked",
+      "alertsFired_one": "{{count}} alert fired",
+      "alertsFired_other": "{{count}} alerts fired",
+      "correlatedTitle": "Correlation finished",
+      "incidentsCreated_one": "{{count}} incident created",
+      "incidentsCreated_other": "{{count}} incidents created",
+      "incidentsUpdated_one": "{{count}} updated",
+      "incidentsUpdated_other": "{{count}} updated"
     },
     "status": {
       "firing": "Firing",

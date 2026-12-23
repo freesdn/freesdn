@@ -13,6 +13,7 @@
       "inactive": "Inactiva"
     },
     "stats": {
+      "unknownDevices": "{{count}} sin estado conocido",
       "sites": "Sitios",
       "users": "Usuarios",
       "controllers": "Controladores",
@@ -28,7 +29,8 @@
     },
     "sitesTab": {
       "emptyTitle": "Sin sitios",
-      "emptyDescription": "Esta organización aún no tiene sitios."
+      "emptyDescription": "Esta organización aún no tiene sitios.",
+      "loadFailed": "No se pudieron leer los sitios."
     },
     "usersTab": {
       "title": "Gestión de usuarios",
@@ -39,11 +41,17 @@
       "title": "Configuración de la organización",
       "description": "Configura la facturación, los límites del plan, los proveedores de SSO y la habilitación de módulos para esta organización.",
       "action": "Ir a Configuración",
-      "statusSuperAdminOnly": "Solo un superadministrador puede desactivar o reactivar una organización, porque al desactivarla se cierra la sesión de todos sus miembros."
+      "statusSuperAdminOnly": "Solo un superadministrador puede desactivar o reactivar una organización, porque al desactivarla se cierra la sesión de todos sus miembros.",
+      "deactivate": {
+        "title": "¿Desactivar \"{{name}}\"?",
+        "description": "Se cierra la sesión de sus miembros, que no podrán iniciar sesión hasta que vuelva a estar activa. Los superadministradores no se ven afectados.",
+        "confirm": "Desactivar"
+      }
     },
     "backToOrganizations": "Volver a Organizaciones",
     "error": {
-      "loadFailed": "No se pudo cargar la organización"
+      "loadFailed": "No se pudo cargar la organización",
+      "refreshFailed": "La última actualización falló. Esto es lo que se leyó antes."
     },
     "header": {
       "siteCount_one": "{{count}} sitio",
@@ -69,9 +77,9 @@
       "clearFilters": "Limpiar filtros"
     },
     "statusOptions": {
-      "active": "Activo",
+      "active": "Activa",
       "trial": "Prueba",
-      "suspended": "Suspendido"
+      "suspended": "Inactiva"
     },
     "actions": {
       "actionsFor": "Acciones para {{name}}",

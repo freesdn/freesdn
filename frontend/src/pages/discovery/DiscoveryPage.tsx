@@ -57,11 +57,11 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
-  controllersApi,
-  sitesApi,
+  sitePickerQuery,
   discoveryApi,
   agentsApi,
   type ScanRequest,
@@ -72,13 +72,15 @@ import {
   type AgentSummary,
   getApiErrorMessage,
 } from '@/lib/api';
+import { everyController } from '@/lib/api/everyRow';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { useWebSocketStore } from '@/stores';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { textMatches } from '@/lib/search';
 import { PageHeader } from '@/components/layout';
-import { EmptyState } from '@/components/ui/empty-state';
+import { useMayWrite, useMayWriteAt, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { EmptyState, ErrorState, FailedRead } from '@/components/ui/empty-state';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { TypeBadge, typeTone } from '@/components/ui/type-badge';
 import { useSiteStore } from '@/stores/siteStore';
@@ -94,10 +96,13 @@ import {
   ScanHistoryPanel,
 } from '@/components/discovery';
 import type { DiscoveredDevice } from '@/components/discovery/DiscoveredDeviceCard';
+import { SCAN_HISTORY_KEY } from '@/components/discovery/useScanHistory';
+import { deviceTypeText } from '@/components/discovery/driverText';
 import { AgentDiscoveriesTab } from '@/components/discovery/AgentDiscoveriesTab';
 import { TopologyDiscoveryTab } from '@/components/discovery/TopologyDiscoveryTab';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
+import { wholeList } from '@/lib/api/readAllPages';
 import { useViewPreference } from '@/hooks/useViewPreference';
 
 // ─────────────────────────────────────────────────────────────────────
@@ -180,6 +185,10 @@ export default function DiscoveryPage() {
   const { t } = useTranslation(['discovery', 'controllers']);
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  // The server's own rules (discovery.py): an operator scans, adopting what a scan found takes more.
+  const mayScan = useMayWrite('discovery:run');
+  const mayAdopt = useMayWrite('discovery:write');
+  const mayWriteAt = useMayWriteAt();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   // Active tab · URL-driven
@@ -195,6 +204,8 @@ export default function DiscoveryPage() {
   const [probeServices, setProbeServices] = useState(true);
   const [resolveHostnames, setResolveHostnames] = useState(true);
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
+  // The site the running or finished scan was started for: the wizard may pick another one than the header's.
+  const [scanSiteId, setScanSiteId] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgressType | null>(null);
   const [scanResults, setScanResults] = useState<ScanResults | null>(null);
   const [isScanning, setIsScanning] = useState(false);
@@ -244,18 +255,14 @@ export default function DiscoveryPage() {
   const [agentTaskId, setAgentTaskId] = useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
 
-  // ── Stats (accumulated) ──
-  const [totalScans, setTotalScans] = useState(0);
-
   // ── Data fetching ──
-  const { data: sitesData, isError: isErrorSites } = useQuery({
-    queryKey: ['sites', { siteId: selectedSiteId }],
-    queryFn: async () => {
-      const response = await sitesApi.getAll();
-      return response.data;
-    },
-  });
+  const { data: sitesData, isError: isErrorSites } = useQuery(sitePickerQuery);
   const sites: SiteItem[] = useMemo(() => sitesData?.items ?? [], [sitesData?.items]);
+  const writableSites = useWritableSites(sites);
+  // What a scan found is added to the site it was started for.
+  const adoptSiteId = scanSiteId ?? selectedSiteId ?? '';
+  const adoptSiteName = sites.find((s) => s.id === adoptSiteId)?.name;
+  const mayAdoptFound = mayWriteAt('discovery:write', adoptSiteId);
 
   const {
     data: controllersData,
@@ -264,10 +271,7 @@ export default function DiscoveryPage() {
     refetch: refetchControllers,
   } = useQuery({
     queryKey: ['controllers', { siteId: selectedSiteId }],
-    queryFn: async () => {
-      const response = await controllersApi.getAll(selectedSiteId ?? undefined);
-      return response.data;
-    },
+    queryFn: () => everyController<ControllerItem>(selectedSiteId ?? undefined),
   });
   const controllers: ControllerItem[] = controllersData?.items || [];
 
@@ -284,7 +288,7 @@ export default function DiscoveryPage() {
   // requires a real, online RemoteAgent UUID (it 422s on a missing/unknown id
   // and 400s if the agent isn't online), so we list online agents, scoped to
   // the selected site when one is active, and let the operator pick one.
-  const { data: agentsData, isLoading: agentsLoading } = useQuery({
+  const agentsQuery = useQuery({
     queryKey: ['discovery-online-agents', { siteId: selectedSiteId }],
     queryFn: async () => {
       const params: { status: string; per_page: number; site_id?: string } = {
@@ -292,11 +296,11 @@ export default function DiscoveryPage() {
         per_page: 200,
       };
       if (selectedSiteId) params.site_id = selectedSiteId;
-      const response = await agentsApi.list(params);
-      return response.data;
+      return (await wholeList<AgentSummary>(200, (_offset, page) => agentsApi.list({ ...params, page }))).data;
     },
     refetchInterval: 30000,
   });
+  const { data: agentsData, isLoading: agentsLoading } = agentsQuery;
   const onlineAgents: AgentSummary[] = useMemo(() => agentsData?.items ?? [], [agentsData?.items]);
 
   // Keep the selected agent valid: clear the selection if the chosen agent
@@ -366,7 +370,7 @@ export default function DiscoveryPage() {
             scan_id: d.scan_id,
             status: d.status,
             current_phase: d.phase,
-            progress: d.progress_pct ?? prev?.progress ?? 0,
+            progress_pct: d.progress_pct ?? prev?.progress_pct ?? 0,
             discovered_hosts: d.discovered,
             total_hosts: d.total,
             devices_found: d.discovered,
@@ -390,12 +394,12 @@ export default function DiscoveryPage() {
             clearInterval(progressPollRef.current!);
             progressPollRef.current = null;
             setIsScanning(false);
+            queryClient.invalidateQueries({ queryKey: SCAN_HISTORY_KEY });
 
             const resultsRes = await discoveryApi.getScanResults(scanId);
             setScanResults(resultsRes.data);
 
             if (p.status === 'completed') {
-              setTotalScans((prev) => prev + 1);
               toast({
                 title: t('DiscoveryPage.toast.scanComplete.title'),
                 description: t('DiscoveryPage.toast.scanComplete.description', {
@@ -409,7 +413,7 @@ export default function DiscoveryPage() {
         }
       }, 1500);
     },
-    [toast, t],
+    [queryClient, toast, t],
   );
 
   useEffect(() => {
@@ -424,11 +428,13 @@ export default function DiscoveryPage() {
       const response = await discoveryApi.startScan(request);
       return response.data;
     },
-    onSuccess: (data) => {
+    onSuccess: (data, request) => {
       setActiveScanId(data.scan_id);
+      setScanSiteId(request.site_id || selectedSiteId);
       setIsScanning(true);
       setScanResults(null);
       startProgressPolling(data.scan_id);
+      queryClient.invalidateQueries({ queryKey: SCAN_HISTORY_KEY });
       toast({ title: t('DiscoveryPage.toast.scanStarted.title'), description: data.message });
     },
     onError: (err: any) => {
@@ -488,7 +494,8 @@ export default function DiscoveryPage() {
       const response = await discoveryApi.startAgentScan({
         agent_id: data.agentId,
         targets: data.targets,
-        scan_type: 'deep',
+        // A name the agent does not know (this said 'deep') runs as a quick ping scan there.
+        scan_type: 'full',
       });
       return response.data;
     },
@@ -496,7 +503,8 @@ export default function DiscoveryPage() {
       setAgentTaskId(data.task_id);
       toast({
         title: t('DiscoveryPage.toast.agentScanStarted.title'),
-        description: t('DiscoveryPage.toast.agentScanStarted.description'),
+        // It names the agent, and says when an older agent does a quick scan instead.
+        description: data.message || t('DiscoveryPage.toast.agentScanStarted.description'),
       });
     },
     onError: (err: any) => {
@@ -516,7 +524,7 @@ export default function DiscoveryPage() {
   // the in-progress UI, toast success/failure, and invalidate the device list
   // (discovered hosts land in inventory via the agent report path).
   const AGENT_TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
-  const { data: agentScanTask } = useQuery({
+  const agentScanQuery = useQuery({
     queryKey: ['discovery', 'agent-scan', agentTaskId],
     queryFn: async () => {
       const res = await discoveryApi.getAgentScanStatus(agentTaskId!);
@@ -529,6 +537,7 @@ export default function DiscoveryPage() {
       return 1500;
     },
   });
+  const agentScanTask = agentScanQuery.data;
 
   // Fire once when the agent scan reaches a terminal state: clear the spinner,
   // surface success/failure, and refresh the inventory lists.
@@ -537,7 +546,7 @@ export default function DiscoveryPage() {
     if (agentScanTask.status === 'completed') {
       toast({
         title: t('DiscoveryPage.toast.agentScanComplete.title'),
-        description: t('DiscoveryPage.toast.agentScanComplete.description'),
+        description: [t('DiscoveryPage.toast.agentScanComplete.description'), agentScanTask.result?.note].filter(Boolean).join('. '),
       });
       queryClient.invalidateQueries({ queryKey: ['devices'] });
       queryClient.invalidateQueries({ queryKey: ['discovered-hosts'] });
@@ -564,7 +573,7 @@ export default function DiscoveryPage() {
         ip_address: d.ip,
         name: d.hostname || d.ip,
         mac_address: d.mac,
-        site_id: selectedSiteId ?? sites[0]?.id ?? '',
+        site_id: adoptSiteId,
         device_type: d.device_type || 'unknown',
       }));
       const res = await discoveryApi.bulkAdoptDevices(requests);
@@ -663,7 +672,8 @@ export default function DiscoveryPage() {
     (siteId: string) => {
       const site = sites.find((s) => s.id === siteId);
       if (site?.subnets?.length) {
-        setScanTargets(site.subnets.map((s) => s.cidr).join('\n'));
+        // A one-line field: it drops line breaks.
+        setScanTargets(site.subnets.map((s) => s.cidr).join(', '));
       }
     },
     [sites],
@@ -708,16 +718,6 @@ export default function DiscoveryPage() {
       textMatches(d.mac, q)
     );
   });
-
-  // Stats
-  const stats = {
-    totalScans: totalScans,
-    devicesFound: scanResults?.total_discovered ?? 0,
-    adopted: componentDevices.filter((d) => d.is_adopted).length,
-    activeScans: isScanning ? 1 : 0,
-    pending: componentDevices.filter((d) => d.status === 'new').length,
-    failed: 0,
-  };
 
   // Reset controller status
   useEffect(() => {
@@ -769,6 +769,8 @@ export default function DiscoveryPage() {
         }
       />
 
+      <ViewOnlyNote show={!mayScan && !mayAdopt} />
+
       {hasQueryError && (
         <Card className="border-destructive">
           <CardContent noOffset className="p-4 flex items-center gap-3">
@@ -779,14 +781,7 @@ export default function DiscoveryPage() {
       )}
 
       {/* Discovery Stats */}
-      <DiscoveryStats
-        totalScans={stats.totalScans}
-        devicesFound={stats.devicesFound}
-        devicesAdopted={stats.adopted}
-        activeScans={stats.activeScans}
-        pendingDevices={stats.pending}
-        failedScans={stats.failed}
-      />
+      <DiscoveryStats />
 
       {/* Tabs: Network Scan / Controller Discovery / Agent Scan */}
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as DiscoveryTab)}>
@@ -820,7 +815,7 @@ export default function DiscoveryPage() {
           {/* Quick scan bar OR Wizard */}
           {wizardOpen ? (
             <ScanWizard
-              sites={sites}
+              sites={writableSites}
               controllers={controllers}
               onStartScan={handleWizardScan}
               onStartControllerScan={handleWizardControllerScan}
@@ -868,7 +863,7 @@ export default function DiscoveryPage() {
                     <Button
                       onClick={handleQuickScan}
                       className="gap-2"
-                      disabled={startScanMutation.isPending}
+                      disabled={!mayScan || startScanMutation.isPending}
                     >
                       {startScanMutation.isPending ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -878,7 +873,7 @@ export default function DiscoveryPage() {
                       {t('DiscoveryPage.networkScan.scan')}
                     </Button>
                   ) : (
-                    <Button disabled={cancelScanMutation.isPending}
+                    <Button disabled={!mayScan || cancelScanMutation.isPending}
                       variant="destructive"
                       onClick={() => cancelScanMutation.mutate()}
                       className="gap-2"
@@ -890,6 +885,7 @@ export default function DiscoveryPage() {
 
                   <Button
                     variant="outline"
+                    disabled={!mayScan}
                     onClick={() => setWizardOpen(true)}
                     className="gap-2"
                   >
@@ -915,7 +911,7 @@ export default function DiscoveryPage() {
                   </label>
                   <span className="text-muted-foreground">
                     {t('DiscoveryPage.networkScan.ports')}{' '}
-                    <code className="text-xs bg-muted px-1 py-0.5 rounded">{scanPorts}</code>
+                    <code className="text-xs bg-muted px-1 py-0.5 rounded break-all">{scanPorts}</code>
                   </span>
                 </div>
               </CardContent>
@@ -928,7 +924,7 @@ export default function DiscoveryPage() {
               progress={{
                 scan_id: activeScanId || '',
                 status: scanProgress.status,
-                progress: scanProgress.progress ?? scanProgress.phase_progress ?? 0,
+                progress: scanProgress.progress_pct ?? 0,
                 total_hosts: scanProgress.total_hosts,
                 scanned_hosts: scanProgress.scanned_hosts,
                 devices_found: scanProgress.devices_found ?? scanProgress.discovered_hosts ?? 0,
@@ -967,17 +963,22 @@ export default function DiscoveryPage() {
               <Card>
                 <CardHeader className="pb-4">
                   <div className="flex items-center justify-between flex-wrap gap-3">
-                    <CardTitle>
-                      {t('DiscoveryPage.results.devicesTitle', { count: filteredDevices.length })}
-                    </CardTitle>
-                    <div className="flex items-center gap-2">
+                    <div className="space-y-1">
+                      <CardTitle>
+                        {t('DiscoveryPage.results.devicesTitle', { count: filteredDevices.length })}
+                      </CardTitle>
+                      {adoptSiteName && (
+                        <CardDescription>{t('DiscoveryPage.results.adoptsTo', { site: adoptSiteName })}</CardDescription>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
                       {/* Search */}
                       <SearchBar
                         value={searchQuery}
                         resultCount={filteredDevices.length}
                         onChange={setSearchQuery}
                         placeholder={t('DiscoveryPage.results.searchPlaceholder')}
-                        className="w-56"
+                        className="w-full sm:w-56"
                       />
 
                       {/* Selection mode toggle */}
@@ -985,6 +986,7 @@ export default function DiscoveryPage() {
                         aria-pressed={selectionMode}
                         size="sm"
                         variant={selectionMode ? 'default' : 'outline'}
+                        disabled={!mayAdoptFound}
                         onClick={() => {
                           setSelectionMode(!selectionMode);
                           setSelectedDevices(new Set());
@@ -1030,7 +1032,7 @@ export default function DiscoveryPage() {
                       <Button
                         size="sm"
                         onClick={handleBulkAdopt}
-                        disabled={bulkAdoptMutation.isPending}
+                        disabled={!mayAdoptFound || bulkAdoptMutation.isPending}
                         className="gap-1.5"
                       >
                         {bulkAdoptMutation.isPending ? (
@@ -1075,6 +1077,7 @@ export default function DiscoveryPage() {
                         <DiscoveredDeviceCard
                           key={`${device.ip}-${idx}`}
                           device={device}
+                          siteId={adoptSiteId}
                           onViewDetails={handleViewDetails}
                           onAdopt={handleAdoptClick}
                           selectionMode={selectionMode}
@@ -1226,7 +1229,7 @@ export default function DiscoveryPage() {
 
                 <Button
                   onClick={handleControllerDiscover}
-                  disabled={controllerDiscoveryStatus === 'running'}
+                  disabled={!mayScan || controllerDiscoveryStatus === 'running'}
                   className="gap-2"
                 >
                   {controllerDiscoveryStatus === 'running' ? (
@@ -1290,26 +1293,26 @@ export default function DiscoveryPage() {
                 </div>
               ) : (
                 <div className="rounded-md border">
-                  <table className="w-full">
-                    <thead>
-                      <tr className="border-b bg-muted/50">
-                        <th className="py-3 px-4 text-left font-medium">{t('DiscoveryPage.controllersTable.columns.name')}</th>
-                        <th className="py-3 px-4 text-left font-medium">{t('DiscoveryPage.controllersTable.columns.type')}</th>
-                        <th className="py-3 px-4 text-left font-medium">{t('DiscoveryPage.controllersTable.columns.host')}</th>
-                        <th className="py-3 px-4 text-left font-medium">{t('DiscoveryPage.controllersTable.columns.status')}</th>
-                        <th className="py-3 px-4 text-left font-medium">{t('DiscoveryPage.controllersTable.columns.lastSync')}</th>
-                        <th className="py-3 px-4 text-right font-medium">{t('DiscoveryPage.controllersTable.columns.actions')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{t('DiscoveryPage.controllersTable.columns.name')}</TableHead>
+                        <TableHead>{t('DiscoveryPage.controllersTable.columns.type')}</TableHead>
+                        <TableHead>{t('DiscoveryPage.controllersTable.columns.host')}</TableHead>
+                        <TableHead>{t('DiscoveryPage.controllersTable.columns.status')}</TableHead>
+                        <TableHead>{t('DiscoveryPage.controllersTable.columns.lastSync')}</TableHead>
+                        <TableHead className="text-right">{t('DiscoveryPage.controllersTable.columns.actions')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
                       {filteredControllers.map((controller) => (
-                        <tr key={controller.id} className="border-b hover:bg-muted/30">
-                          <td className="py-3 px-4 font-medium">{controller.name}</td>
-                          <td className="py-3 px-4">
+                        <TableRow key={controller.id}>
+                          <TableCell className="font-medium">{controller.name}</TableCell>
+                          <TableCell>
                             <TypeBadge type={controller.controller_type} size="sm" />
-                          </td>
-                          <td className="py-3 px-4 text-muted-foreground">{controller.host}</td>
-                          <td className="py-3 px-4">
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">{controller.host}</TableCell>
+                          <TableCell>
                             {/* The API reports connected / disconnected / error /
                                 syncing / unreachable / unknown. This cell tested
                                 for 'online', so every healthy controller was grey. */}
@@ -1318,26 +1321,26 @@ export default function DiscoveryPage() {
                                 defaultValue: controller.status,
                               })}
                             </StatusBadge>
-                          </td>
-                          <td className="py-3 px-4 text-muted-foreground">
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">
                             {controller.last_sync
                               ? formatDateTime(new Date(controller.last_sync))
                               : t('DiscoveryPage.controllersTable.never')}
-                          </td>
-                          <td className="py-3 px-4 text-right">
+                          </TableCell>
+                          <TableCell className="text-right">
                             <Button aria-label={t('DiscoveryPage.controllerDiscovery.startDiscovery')}
                               size="sm"
                               variant="ghost"
                               onClick={() => discoverControllerMutation.mutate(controller.id)}
-                              disabled={controllerDiscoveryStatus === 'running'}
+                              disabled={!mayScan || controllerDiscoveryStatus === 'running'}
                             >
                               <Radar className="h-4 w-4" />
                             </Button>
-                          </td>
-                        </tr>
+                          </TableCell>
+                        </TableRow>
                       ))}
-                    </tbody>
-                  </table>
+                    </TableBody>
+                  </Table>
                 </div>
               )}
             </CardContent>
@@ -1371,12 +1374,14 @@ export default function DiscoveryPage() {
                       <div className="flex-1 min-w-0">
                         <p title={driver.name} className="font-medium text-sm truncate">{driver.name}</p>
                         <p className="text-xs text-muted-foreground">
-                          {driver.device_types?.join(', ')}
+                          {driver.device_types?.map((type) => deviceTypeText(t, type)).join(', ')}
                         </p>
                       </div>
-                      <Badge variant="outline" className="text-xs shrink-0">
-                        {driver.version || 'v1'}
-                      </Badge>
+                      {driver.version && (
+                        <Badge variant="outline" className="text-xs shrink-0">
+                          v{driver.version}
+                        </Badge>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1402,6 +1407,8 @@ export default function DiscoveryPage() {
             <CardContent className="space-y-4">
               {agentsLoading ? (
                 <Skeleton className="h-10 w-full" />
+              ) : agentsQuery.isError && !agentsData ? (
+                <ErrorState variant="compact" error={agentsQuery.error} onRetry={() => void agentsQuery.refetch()} />
               ) : onlineAgents.length === 0 ? (
                 <EmptyState
                   icon={Bot}
@@ -1453,6 +1460,7 @@ export default function DiscoveryPage() {
                     <Button
                       className="gap-2"
                       disabled={
+                        !mayScan ||
                         agentScanMutation.isPending ||
                         !agentScanTarget.trim() ||
                         !selectedAgentId
@@ -1478,10 +1486,14 @@ export default function DiscoveryPage() {
 
               {agentTaskId && (
                 <div className="p-4 rounded-lg bg-muted/50 space-y-2">
-                  <div className="flex items-center gap-2 text-sm">
-                    <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                    <span className="font-medium">{t('DiscoveryPage.agentScan.inProgress')}</span>
-                  </div>
+                  {agentScanQuery.isError && !agentScanTask ? (
+                    <FailedRead read={agentScanQuery} />
+                  ) : (
+                    <div className="flex items-center gap-2 text-sm">
+                      <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                      <span className="font-medium">{t('DiscoveryPage.agentScan.inProgress')}</span>
+                    </div>
+                  )}
                   <p className="text-xs text-muted-foreground font-mono">
                     {t('DiscoveryPage.agentScan.taskId', { id: agentTaskId })}
                   </p>
@@ -1549,7 +1561,7 @@ export default function DiscoveryPage() {
         open={adoptOpen}
         onOpenChange={setAdoptOpen}
         drivers={drivers}
-        siteId={selectedSiteId ?? sites[0]?.id ?? ''}
+        siteId={adoptSiteId}
         onAdopted={() => {
           toast({
             title: t('DiscoveryPage.toast.deviceAdopted.title'),
@@ -1562,6 +1574,7 @@ export default function DiscoveryPage() {
       {/* Device Details Dialog */}
       <DeviceDetailsDialog
         device={selectedDevice}
+        siteId={adoptSiteId}
         open={detailsOpen}
         onOpenChange={setDetailsOpen}
         onAdopt={(d: DiscoveredDevice) => {

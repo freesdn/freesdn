@@ -1337,33 +1337,34 @@ async def test_a_backup_too_large_to_restore_fails_instead_of_completing(
 
 
 @pytest.mark.asyncio
-async def test_a_vault_that_cannot_open_a_secret_names_it_in_the_refusal(
-    clean_registry, mock_session
-):
-    """Gate 01 follow-up: the refusal names the module, the record and the settings
-    path of the secret this instance cannot open, so the operator knows what to enter
-    again; it never carries the value."""
-    from app.services.backup import BackupRecoveryError
-    from app.services.backup_contributors.vault_settings import VaultSecretUnreadable
+async def test_a_vault_that_cannot_open_a_secret_names_its_record(clean_registry, mock_session):
+    """Gate 01 follow-up: the operator reads which record needs its secret again, never the
+    value. The backup was refused; it is made without that secret now (E614). Its row, which
+    every active user reads, counts them; only who makes the backup gets the names."""
 
-    rid = uuid4()
-
-    class _Unreadable(_FakeContributor):
+    class _Lacking(_FakeContributor):
         async def collect(self, session, organization_id, options):
-            raise VaultSecretUnreadable(rid, ["settings", "web_password"])
+            payload = await super().collect(session, organization_id, options)
+            payload.metadata.update(
+                secrets_opened=["phones"], secrets_left_out={"phones": ["Front desk", "Lobby"]}
+            )
+            return payload
 
     clean_registry.register(_FakeContributor(contributor_id="core", collect_data={}))
-    clean_registry.register(_Unreadable(contributor_id="voip", collect_data={}))
+    clean_registry.register(_Lacking(contributor_id="voip", collect_data={}))
     svc = _make_service(mock_session)
-    with pytest.raises(BackupRecoveryError) as caught:
-        await svc._assemble_backup_archive(
-            backup_id=uuid4(), organization_id=uuid4(), options={"include_secrets": True}
-        )
-    text = str(caught.value)
-    assert "in voip" in text
-    assert f"settings.web_password of record {rid}" in text
-    assert "enter that secret again" in text
+    archive = await svc._assemble_backup_archive(
+        backup_id=uuid4(), organization_id=uuid4(), options={"include_secrets": True}
+    )
+    assert archive.manifest.omitted_contributors == []
+    [entry] = [e for e in archive.manifest.contributors if e.id == "voip"]
+    assert entry.metadata["secrets_left_out"] == {"phones": ["Front desk", "Lobby"]}
+    assert "secrets_opened" not in entry.metadata
+    assert svc.secrets_left_out == {"phones": 2}
+    [text] = svc.collect_warnings
+    assert text.startswith("2 phone(s)") and "Enter it again" in text
+    assert "Front desk" not in text and "Front desk, Lobby" in svc.notes_by_name
     # It reaches the operator whole (12-19 review: hidden as a possible credential).
     from app.core.url_secrets import reply_text
 
-    assert reply_text(caught.value) == text
+    assert reply_text(text) == text

@@ -5,8 +5,9 @@
 A ``Connection`` is an operator-authored wire in the universal interconnect:
 *source event → conditions → step chain*. ``ConnectionRun`` is the per-firing
 audit record. Both are org-scoped (fail-closed multi-tenancy); the Connection's
-``created_by`` is the authoring operator whose RBAC permissions the engine
-enforces for every step (a plugin can never author a Connection).
+``created_by`` is the operator whose RBAC permissions and site grants the engine enforces
+for every step (a plugin can never author a Connection). Somebody else's save moves it to
+them.
 """
 
 from __future__ import annotations

@@ -32,6 +32,7 @@ the case from the controller it records.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from typing import Any
 
@@ -39,7 +40,11 @@ import pytest
 
 from app.adapters.apply_context import apply_window
 from app.adapters.omada import client as omada_client
-from app.adapters.omada.exceptions import OmadaApiError, OmadaNotFoundError
+from app.adapters.omada.exceptions import (
+    OmadaApiError,
+    OmadaNotFoundError,
+    OmadaProOnlyError,
+)
 from tests.adapters._cassette_adapter import cassette_adapter, require_lab_write_target
 from tests.fixtures_harness import REDACTED, use_cassette
 
@@ -58,14 +63,27 @@ _current = {"folder": "omada"}
 
 
 @pytest.fixture(autouse=True, params=sorted(_FOLDERS))
-def _lab_controller(request: pytest.FixtureRequest) -> Iterator[None]:
+def _lab_controller(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
     _current["folder"] = _FOLDERS[request.param]
+    if os.environ.get("FREESDN_RECORD_FIXTURES") != "1":
+        # The client's 60 requests a minute spare a real controller; a replay has none.
+        async def at_once(self: object, timeout: float | None = None) -> bool:
+            return True
+
+        monkeypatch.setattr(omada_client.TokenBucketRateLimiter, "acquire", at_once)
     yield
     _current["folder"] = "omada"
 
 
 def _cassette(name: str) -> str:
     return f"{_current['folder']}/{name}"
+
+
+def _on_5() -> bool:
+    """The lab's 5.15.24.18 (VM 1060)."""
+    return _current["folder"] == _FOLDERS["v5"]
 
 
 def _before_6_3() -> bool:
@@ -232,7 +250,9 @@ async def test_snmp_and_remote_logging_writes_on_a_real_controller() -> None:
             if _before_6_3():
                 with pytest.raises(OmadaApiError, match="no contact"):
                     await client.update_snmp_config(site, {"contact": SNMP_CONTACT})
-            if snmp[key] == value:  # left by an interrupted recording
+            # 5.15 reads no auth mode either while v3 is off: it has no harmless value to
+            # change, so only the refusal above and remote logging are recorded there.
+            if not _on_5() and snmp[key] == value:  # left by an interrupted recording
                 await client.update_snmp_config(site, {key: home})
                 snmp = await client.get_snmp_config(site, fresh=True)
             log = await client._remote_log(site, fresh=True)
@@ -241,11 +261,12 @@ async def test_snmp_and_remote_logging_writes_on_a_real_controller() -> None:
                 await client.update_syslog_config(site, {"port": 514})
                 log = await client._remote_log(site, fresh=True)
 
-            await client.update_snmp_config(site, {key: value})
-            changed = await client.get_snmp_config(site, fresh=True)
-            assert changed == {**snmp, key: value}
-            await client.update_snmp_config(site, {key: snmp[key]})
-            assert await client.get_snmp_config(site, fresh=True) == snmp
+            if not _on_5():
+                await client.update_snmp_config(site, {key: value})
+                changed = await client.get_snmp_config(site, fresh=True)
+                assert changed == {**snmp, key: value}
+                await client.update_snmp_config(site, {key: snmp[key]})
+                assert await client.get_snmp_config(site, fresh=True) == snmp
 
             await client.update_syslog_config(site, {"port": REMOTE_LOG_PORT})
             assert await client._remote_log(site, fresh=True) == {**log, "port": REMOTE_LOG_PORT}
@@ -302,6 +323,13 @@ async def test_mail_server_write_on_a_real_controller() -> None:
             assert before["smtpEnable"] is False, "the lab keeps mail off"
             assert "password" not in before, "no mail login on the lab"
 
+            if _on_5():
+                # 5.15 answers "Success" and drops it while mail is off; it is not
+                # reported as done.
+                with pytest.raises(OmadaApiError, match="did not keep: sslEnable"):
+                    await client.update_controller_smtp_config({"sslEnable": True})
+                assert await client._controller_section("mailServer", fresh=True) == before
+                return
             await client.update_controller_smtp_config({"sslEnable": not before["sslEnable"]})
             changed = await client._controller_section("mailServer", fresh=True)
             assert changed == {**before, "sslEnable": not before["sslEnable"]}
@@ -943,6 +971,15 @@ async def test_oui_profile_writes_on_a_real_controller() -> None:
             client = adapter._client
             site = await adapter._ensure_site_id()
             name = "fsdn-rec-oui"
+            if _on_5():
+                # 5.15 has OUI profiles on Omada Pro only (-44119).
+                with pytest.raises(OmadaProOnlyError, match="Omada Pro only"):
+                    await client.list_oui_profiles(site)
+                with pytest.raises(OmadaProOnlyError, match="Omada Pro only"):
+                    await client.create_oui_profile(
+                        site, {"name": name, "ouiCombine": [{"oui": "02-AA-BB"}]}
+                    )
+                return
             for left in await client.list_oui_profiles(site):
                 if str(left.get("name", "")).startswith(name):
                     await client.delete_oui_profile(site, left["id"])
@@ -1038,10 +1075,11 @@ async def test_static_route_writes_on_a_real_controller() -> None:
                 {"name": name, "destinations": ["10.77.0.0/16"], "nextHopIp": "192.0.2.1"},
             )
             to_wan = {"routeType": 1, "interfaceId": wan["portUuids"][0], "metric": 3}
-            if _before_6_3():
+            if _before_6_3() and not _on_5():
                 # 6.2.14.11 refuses an interface route (-39031 "Invalid IP address", with
                 # or without a next hop; 1059 has no gateway adopted): the refusal leaves
-                # the route as it was, and its metric is changed instead.
+                # the route as it was, and its metric is changed instead. 5.15.24.18 takes
+                # it without a next hop.
                 with pytest.raises(OmadaApiError, match="Invalid IP address"):
                     await client.update_static_route(site, made["id"], to_wan)
                 await client.update_static_route(site, made["id"], {"metric": 3})
@@ -1050,7 +1088,7 @@ async def test_static_route_writes_on_a_real_controller() -> None:
                 await client.update_static_route(site, made["id"], to_wan)
                 kept = (1, "", 3)
             (row,) = [r for r in await client.get_static_routes(site) if r["id"] == made["id"]]
-            assert (row["routeType"], row["nextHopIp"], row["metric"]) == kept
+            assert (row["routeType"], row.get("nextHopIp") or "", row["metric"]) == kept
 
             await client.delete_static_route(site, made["id"])
             assert len(await client.get_static_routes(site)) == before
@@ -1087,18 +1125,23 @@ async def test_gateway_acl_writes_on_a_real_controller() -> None:
                 },
             )
 
-            made = await client.create_firewall_rule(
-                site,
-                {
-                    "name": name,
-                    "policy": 0,
-                    "sourceType": 0,
-                    "sourceIds": [networks[0]["id"]],
-                    "destinationType": 1,
-                    "destinationIds": [group["id"]],
-                    "direction": {"lanToLan": True},
-                },
-            )
+            rule = {
+                "name": name,
+                "policy": 0,
+                "sourceType": 0,
+                "sourceIds": [networks[0]["id"]],
+                "destinationType": 1,
+                "destinationIds": [group["id"]],
+                "direction": {"lanToLan": True},
+            }
+            if _on_5():
+                # 5.15 takes only networks in a LAN to LAN rule (-33601): nothing is made,
+                # and the rule goes out to the WAN instead.
+                with pytest.raises(OmadaApiError, match="takes only networks"):
+                    await client.create_firewall_rule(site, rule)
+                assert len(await client.get_firewall_rules(site)) == before
+                rule["direction"] = {"lanToWan": True}
+            made = await client.create_firewall_rule(site, rule)
             await client.update_firewall_rule(site, made["id"], {"policy": 1, "protocols": [6]})
             (row,) = [r for r in await client.get_firewall_rules(site) if r["id"] == made["id"]]
             assert (row["policy"], row["protocols"]) == (1, [6])

@@ -34,6 +34,16 @@ export const enterpriseApi = {
   deleteSiteGroup: (id: string) =>
     api.delete(`/enterprise/site-groups/${id}`),
 
+  listSiteGroupSites: (id: string) =>
+    api.get<{ id: string; name: string }[]>(`/enterprise/site-groups/${id}/sites`),
+
+  /** A site is in one group at most: this takes it out of any other. */
+  addSiteToGroup: (id: string, siteId: string) =>
+    api.put<{ id: string; name: string }>(`/enterprise/site-groups/${id}/sites/${siteId}`),
+
+  removeSiteFromGroup: (id: string, siteId: string) =>
+    api.delete(`/enterprise/site-groups/${id}/sites/${siteId}`),
+
   // Device Groups
   listDeviceGroups: (params?: { site_id?: string }) =>
     api.get<DeviceGroup[]>('/enterprise/device-groups', { params }),
@@ -65,7 +75,7 @@ export const enterpriseApi = {
     api.put(`/enterprise/devices/${deviceId}/tags`, { tags }),
 
   // Config Templates
-  listTemplates: (params?: { scope?: string; scope_id?: string; device_type?: string }) =>
+  listTemplates: (params?: { scope?: string; scope_id?: string; device_type?: string; limit?: number }) =>
     api.get<ConfigTemplate[]>('/enterprise/templates', { params }),
 
   createTemplate: (data: {
@@ -155,7 +165,8 @@ export const enterpriseApi = {
     confirm?: boolean;
   }) => api.post<BulkOperation>('/enterprise/bulk-operations', data),
 
-  listBulkOperations: (params?: { status?: string }) =>
+  /** Newest first; `limit` defaults to 50 and is at most 200. */
+  listBulkOperations: (params?: { status?: string; limit?: number }) =>
     api.get<BulkOperation[]>('/enterprise/bulk-operations', { params }),
 
   getBulkOperation: (jobId: string) =>

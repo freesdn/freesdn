@@ -27,7 +27,9 @@ def test_external_input_rejects_dtd_entities_and_malformed_xml(payload):
     with pytest.raises(UnsafeXML):
         parse_untrusted_xml(payload, max_bytes=4096)
     assert _parse_xml(payload) is None
-    assert OPNsenseAdapter._parse_legacy_rules(payload) == []
+    # Refused, and not taken for a firewall without rules (E217).
+    with pytest.raises(UnsafeXML):
+        OPNsenseAdapter._parse_legacy_rules(payload)
     with pytest.raises(SSOCallbackError):
         SSOService._parse_saml_attributes(payload)
 
@@ -43,7 +45,8 @@ def test_missing_protective_dependency_never_calls_stdlib_parser(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", unavailable)
     with patch("xml.etree.ElementTree.fromstring") as unsafe_parser:
         assert _parse_xml("<root/>") is None
-        assert OPNsenseAdapter._parse_legacy_rules("<opnsense/>") == []
+        with pytest.raises(UnsafeXML):
+            OPNsenseAdapter._parse_legacy_rules("<opnsense/>")
         with pytest.raises(SSOCallbackError):
             SSOService._parse_saml_attributes("<root/>")
         unsafe_parser.assert_not_called()

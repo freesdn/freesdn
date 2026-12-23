@@ -27,7 +27,7 @@ from app.adapters.base import AdapterResult
 from app.adapters.opnsense.adapter import OPNsenseAdapter
 from app.adapters.wireguard_link import wireguard_public_key
 from app.core.crypto import is_encrypted
-from app.services import adapter_factory
+from app.services import adapter_factory, adapter_opnsense_firewall
 from app.services.vpn_key_exchange import VPNKeyExchangeService
 from app.services.vpn_orchestration import push_payload
 
@@ -80,6 +80,9 @@ def _stand_in_db_has_no_ledger(monkeypatch):
     # Nor does another tunnel's write hold the gateway: read on a real database
     # (tests/services/test_change_groups.py).
     monkeypatch.setattr(VPNOrchestrationService, "gateways_held_by_others", _free)
+    # Nor do staged firewall rules wait there: read on a real database
+    # (tests/services/test_vpn_writes_wait_for_tunnel_hold.py).
+    monkeypatch.setattr(adapter_opnsense_firewall, "why_rules_wait", _still)
     # Its one gateway answers every device read: the other side is told apart on a real
     # database (tests/api/test_refused_deletes_keep_the_record.py).
     monkeypatch.setattr(VPNOrchestrationService, "other_side_identity", _elsewhere)
@@ -193,6 +196,34 @@ async def test_generated_keys_reach_opnsense_as_a_working_pair(
     assert staged["feature"] == "vpn.s2s.wireguard"
     assert server["privkey"] not in repr(staged["payload"])
     assert server["privkey"] not in repr(answer)
+
+
+async def test_a_push_asks_the_gateway_which_staged_rules_run_already(
+    service: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E503: a staged rule that a restart of the firewall had loaded still counted as
+    waiting for a tunnel's push, which was refused for good."""
+    asked: list[Any] = []
+
+    async def _waits(_db: Any, _record: Any, _feature: str, client: Any) -> None:
+        asked.append(client)
+
+    monkeypatch.setattr(adapter_opnsense_firewall, "why_rules_wait", _waits)
+    await service.generate_s2s_wireguard_config(
+        tunnel_id=service.tunnel.id,
+        org_id=service.tunnel.organization_id,
+        site_a_endpoint="198.51.100.1",
+        site_b_endpoint="198.51.100.2",
+    )
+    adapter, api = _opnsense()
+    _gateway(service, adapter, monkeypatch)
+
+    answer = await service.push_config_to_gateway(
+        service.tunnel.id, service.tunnel.organization_id, "a"
+    )
+
+    assert answer["success"], answer
+    assert asked and all(client is api for client in asked)
 
 
 async def test_a_gateway_that_cannot_take_a_tunnel_says_so(

@@ -41,19 +41,62 @@ export function TierBadge({ tier }: { tier: string }) {
   );
 }
 
+/** An operation without a staged change to sign off: it takes effect when the step runs. */
+export function LiveActionBadge() {
+  const { t } = useTranslation('fabric');
+  return (
+    <Badge variant="warning" className="text-[10px]">
+      <Zap className="mr-0.5 h-2.5 w-2.5" /> {t('FabricPage.flow.actsAtOnce')}
+    </Badge>
+  );
+}
+
 export interface DraftStepLike {
   operation_id: string;
 }
 
-/** Intersect the upstream producer's media-types with what an op accepts. */
+/** "Any binary", a wildcard on either side (the server's MEDIA_BLOB). */
+const ANY_FILE = 'blob';
+const JSON_MEDIA = 'application/json';
+/** JSON travels as the chain's data (`{{trigger...}}`, `{{steps...}}`); only the other types are files. */
+const filesOf = (media: string[] | undefined) => (media ?? []).filter((m) => m !== JSON_MEDIA);
+
+/** What an operation is handed: a file it accepts, or the chain's data only (the server's `media_compatible`). */
 export function handoff(
-  upstreamProduces: string[] | undefined,
+  upstreamFiles: string[] | undefined,
   accepts: string[] | undefined,
 ): { kind: 'artifact' | 'data'; media: string | null } {
-  const up = upstreamProduces ?? [];
-  const acc = accepts ?? [];
-  const match = up.find((m) => acc.includes(m));
+  const up = filesOf(upstreamFiles);
+  const acc = filesOf(accepts);
+  const match =
+    up.find((m) => acc.includes(m)) ??
+    (acc.includes(ANY_FILE) ? up[0] : acc.length > 0 ? up.find((m) => m === ANY_FILE) : undefined);
   return match ? { kind: 'artifact', media: match } : { kind: 'data', media: null };
+}
+
+/**
+ * Whether an operation can work with what reaches it. One that takes JSON needs no file: "send notification" and "call
+ * a webhook" say they accept JSON, and the server's list for an event leaves them out because no event produces it.
+ */
+export function fitsStep(upstreamFiles: string[], accepts: string[] | undefined): boolean {
+  return (
+    !accepts?.length || accepts.includes(JSON_MEDIA) || handoff(upstreamFiles, accepts).kind === 'artifact'
+  );
+}
+
+/** The file that reaches a step: the last one made before it. A step that makes none passes on the one before. */
+export function filesBefore(
+  index: number,
+  event: FabricEvent | null,
+  steps: DraftStepLike[],
+  resolveOp: (id: string) => FabricOperation | FabricSuggestedTarget | null,
+): string[] {
+  let files = filesOf(event?.produces);
+  for (const s of steps.slice(0, index)) {
+    const made = filesOf(resolveOp(s.operation_id)?.produces);
+    if (made.length > 0) files = made;
+  }
+  return files;
 }
 
 // ── custom nodes ────────────────────────────────────────────────────────────
@@ -125,6 +168,7 @@ function OpNodeView({ data }: NodeProps) {
             <ShieldAlert className="mr-0.5 h-2.5 w-2.5" /> {t('FabricPage.flow.staged')}
           </Badge>
         )}
+        {op?.live_action && <LiveActionBadge />}
         {!d.allowed && <Lock className="h-3 w-3 text-destructive" />}
       </div>
       <code className="block truncate text-xs font-medium" title={d.opId}>
@@ -202,10 +246,9 @@ export function FabricFlowCanvas({
       selectable: false,
     });
 
-    let upstreamProduces = event?.produces ?? [];
     steps.forEach((s, i) => {
       const op = resolveOp(s.operation_id);
-      const flow = handoff(upstreamProduces, op?.accepts);
+      const flow = handoff(filesBefore(i, event, steps, resolveOp), op?.accepts);
       ns.push({
         id: `op-${i}`,
         type: 'op',
@@ -231,7 +274,6 @@ export function FabricFlowCanvas({
         markerEnd: { type: MarkerType.ArrowClosed },
         style: flow.kind === 'artifact' ? { stroke: 'hsl(var(--info))' } : undefined,
       });
-      upstreamProduces = op?.produces ?? [];
     });
 
     // trailing "add step" affordance
@@ -356,6 +398,7 @@ export function TargetPicker({ targets, value, onPick }: TargetPickerProps) {
                       {tr('FabricPage.flow.staged')}
                     </Badge>
                   )}
+                  {t.live_action && <LiveActionBadge />}
                   {!t.allowed && <Lock className="ml-auto h-3 w-3 text-destructive" />}
                 </div>
                 <span title={t.title} className="truncate text-[10px] text-muted-foreground">{t.title}</span>
@@ -383,22 +426,24 @@ export interface PermissionSummaryProps {
 
 export function PermissionSummary({ steps, resolveOp, isAllowed }: PermissionSummaryProps) {
   const { t } = useTranslation('fabric');
-  const { perms, anyWrite, anyBlocked } = useMemo(() => {
+  const { perms, anyWrite, anyLive, anyBlocked } = useMemo(() => {
     const map = new Map<string, boolean>(); // permission → allowed
     let write = false;
+    let live = false;
     let blocked = false;
     for (const s of steps) {
       if (!s.operation_id) continue;
       const op = resolveOp(s.operation_id);
       if (op?.write) write = true;
+      if (op?.live_action) live = true;
       const ok = isAllowed(s.operation_id);
       if (!ok) blocked = true;
       if (op?.permission) map.set(op.permission, (map.get(op.permission) ?? true) && ok);
     }
-    return { perms: [...map.entries()], anyWrite: write, anyBlocked: blocked };
+    return { perms: [...map.entries()], anyWrite: write, anyLive: live, anyBlocked: blocked };
   }, [steps, resolveOp, isAllowed]);
 
-  if (perms.length === 0 && !anyWrite) return null;
+  if (perms.length === 0 && !anyWrite && !anyLive) return null;
 
   return (
     <div className="rounded-md border border-border bg-muted/30 p-2.5 text-xs">
@@ -415,6 +460,7 @@ export function PermissionSummary({ steps, resolveOp, isAllowed }: PermissionSum
             <ShieldAlert className="mr-1 h-2.5 w-2.5" /> {t('FabricPage.flow.writesStage')}
           </Badge>
         )}
+        {anyLive && <LiveActionBadge />}
       </div>
       {anyBlocked && (
         <div className="mt-1.5 text-destructive">

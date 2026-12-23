@@ -149,7 +149,12 @@ class TestDefaults:
         s = _make_settings()
         assert s.ENABLE_METRICS is True
         assert s.ENABLE_DOCS is True
-        assert s.ENABLE_PROFILING is False
+
+    @pytest.mark.parametrize("name", ["ENABLE_PROFILING", "RATE_LIMIT_DEFAULT", "RATE_LIMIT_AUTH"])
+    def test_a_removed_setting_left_in_the_env_file_changes_nothing(self, monkeypatch, name):
+        """E558: nothing read these three. An install that still sets one starts as before."""
+        monkeypatch.setenv(name, "1")
+        assert not hasattr(_make_settings(), name)
 
 
 class TestDebugIsDevelopmentOnly:

@@ -12,6 +12,9 @@ import { renderWithProviders } from '@/test-utils/render';
 import TailscaleSetupWizard from '../TailscaleSetupWizard';
 import { controlServerProblem, controlServerValue } from '../controlServer';
 
+// Typing two addresses takes longer than the usual five seconds on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 vi.mock('@/lib/api/vpn', () => ({
   vpnApi: {
     tailscale: {

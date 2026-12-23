@@ -585,6 +585,68 @@ async def test_readback_covers_more_than_job_presence(system, changed):
     assert (await rows(c))[0].provider_task["status"] == "unknown"
 
 
+@pytest.mark.parametrize(
+    "own", [{"enabled": 1, "mode": "stop", "compress": "lzo"}, {"enabled": "0"}, {}]
+)
+async def test_an_update_keeps_the_settings_it_leaves_out(system, own):
+    """The cause of E572 in a backup job: a new time alone switched the job off, and made it a
+    zstd snapshot. A job without a mode of its own (the node's default) stays without one."""
+    c = system
+    job = {
+        "id": "nightly",
+        "type": "vzdump",
+        "node": "pve1",
+        "storage": "local",
+        "schedule": "01:00",
+        "vmid": "101",
+        **own,
+    }
+    c.state.jobs = [dict(job)]
+    sent = {"node": "pve1", "storage": "local", "schedule": "03:00", "vmid": "101"}
+    request = BackupJobReviewRequest(action="update", job_id="nightly", settings=sent)
+    async with c.sessions() as db:
+        review = await jobs.HypervisorBackupJobService(db, c.user).review(c.controller, request)
+    desired = review["snapshot"]["desired"]
+    assert desired["enabled"] == int(own.get("enabled", 1))
+    assert (desired.get("mode"), desired.get("compress")) == (own.get("mode"), own.get("compress"))
+    body = BackupJobOperationRequest(
+        action="update",
+        job_id="nightly",
+        settings=sent,
+        request_id=c.request,
+        expected_digest=review["expected_digest"],
+        force=True,
+        confirmed=True,
+    )
+    assert (await submit(c, body)).status == "applied"
+    wire = parse_qs(c.state.writes[0].content.decode())
+    assert {k: v[0] for k, v in wire.items()} == sent
+    assert c.state.jobs == [{**job, "schedule": "03:00"}]
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "succeeded"
+
+
+async def test_a_new_job_still_gets_the_defaults(system):
+    c = system
+    request = BackupJobReviewRequest(
+        action="create",
+        job_id="nightly",
+        settings={"node": "pve1", "storage": "local", "schedule": "03:00", "vmid": "101"},
+    )
+    async with c.sessions() as db:
+        review = await jobs.HypervisorBackupJobService(db, c.user).review(c.controller, request)
+    body = BackupJobOperationRequest(
+        **request.model_dump(),
+        request_id=c.request,
+        expected_digest=review["expected_digest"],
+        force=True,
+        confirmed=True,
+    )
+    assert (await submit(c, body)).status == "applied"
+    wire = parse_qs(c.state.writes[0].content.decode())
+    assert (wire["enabled"], wire["mode"], wire["compress"]) == (["0"], ["snapshot"], ["zstd"])
+
+
 async def test_request_id_conflicts_on_different_settings(system):
     c = system
     body = await reviewed(c)
@@ -748,3 +810,39 @@ async def test_backup_storage_listed_in_another_order_is_the_same_storage(system
     c.state.config["nodes"] = "pve2,pve1"
     receipt = await submit(c, body)
     assert receipt.status == "applied" and len(c.state.writes) == 1
+
+
+def _nightly(retention):
+    return {
+        "id": "nightly",
+        "node": "pve1",
+        "storage": "local",
+        "schedule": "01:00",
+        "vmid": "101",
+        "enabled": 1,
+        "prune-backups": retention,
+    }
+
+
+@pytest.mark.parametrize("action", ["update", "delete"])
+async def test_a_job_with_retention_can_be_changed(system, action):
+    """E147: Proxmox lists the counts as text, and every job that had any was refused as
+    malformed: it could be neither changed nor deleted."""
+    c = system
+    c.state.jobs = [_nightly({"keep-last": "3", "keep-weekly": "2"})]
+    receipt = await submit(c, await reviewed(c, action))
+    assert receipt.status == "applied"
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "succeeded"
+    if action == "update":
+        assert c.state.jobs[0]["prune-backups"] == {"keep-last": "3", "keep-weekly": "2"}
+
+
+@pytest.mark.parametrize("count", ["three", "-1", "", " 3", "1.5", -1, 1.5, None, ["3"]])
+async def test_a_retention_that_is_no_count_stays_refused(system, count):
+    """E147: only digits are read as a count."""
+    c = system
+    c.state.jobs = [_nightly({"keep-last": count})]
+    with pytest.raises(HTTPException) as refused:
+        await reviewed(c, "update")
+    assert refused.value.status_code == 502 and not c.state.writes

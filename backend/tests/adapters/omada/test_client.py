@@ -145,19 +145,16 @@ class TestOmadaApiClient:
         assert client._request.await_count == 2
 
     @pytest.mark.asyncio
-    async def test_trigger_firmware_upgrade_uses_compatibility_paths(self):
+    async def test_trigger_firmware_upgrade_asks_the_address_there_is(self):
+        """E571: neither of the two addresses tried before exists in 5.15, 6.2 or 6.3."""
         client, _ = _make_client()
-        client._request_with_fallback = AsyncMock(return_value={"jobId": "fw-1"})
+        client._request = AsyncMock(return_value={"jobId": "fw-1"})
 
         payload = await client.trigger_firmware_upgrade("site-1", "AA:BB:CC:DD:EE:FF")
 
         assert payload == {"jobId": "fw-1"}
-        client._request_with_fallback.assert_awaited_once_with(
-            "POST",
-            [
-                "/sites/site-1/cmd/devices/AA:BB:CC:DD:EE:FF/upgrade",
-                "/sites/site-1/devices/AA:BB:CC:DD:EE:FF/firmware/upgrade",
-            ],
+        client._request.assert_awaited_once_with(
+            "POST", "/sites/site-1/cmd/devices/AA:BB:CC:DD:EE:FF/onlineUpgrade"
         )
 
 

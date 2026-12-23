@@ -60,11 +60,11 @@ async def test_a_limb_reaches_the_controller_inside_the_approved_apply(monkeypat
     from app.modules.gateway.services import reconciliation_service as rs
 
     adapter = _adapter()
-    controller = SimpleNamespace(id=uuid4(), deleted_at=None, controller_type="unifi")
+    controller = SimpleNamespace(id=uuid4(), name="UniFi", deleted_at=None, controller_type="unifi")
     monkeypatch.setattr(adapter_factory, "build_adapter_for_controller", lambda _c: adapter)
     monkeypatch.setattr(rs, "controller_scope", AsyncMock(return_value=(uuid4(), uuid4())))
     service = rs.ReconciliationService(SimpleNamespace(get=AsyncMock(return_value=controller)))
-    vlan = SimpleNamespace(vlan_id=30, name="guests", purpose="corporate")
+    vlan = SimpleNamespace(vlan_id=30, name="guests", purpose="corporate", site_id=uuid4())
 
     member = await service._controller_limb_member("limb-1", controller.id, vlan, uuid4())
     assert await member.preflight() is None

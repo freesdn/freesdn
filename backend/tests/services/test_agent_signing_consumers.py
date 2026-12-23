@@ -231,6 +231,9 @@ async def test_enrollment_pin_and_credential_commit_together(consumers, kind, ro
     async with AsyncSession(f.engine) as db, db.begin():
         await db.execute(update(User).where(User.id == f.user).values(role=role))
     result = await enroll(f, await lifecycle_probes.headers(f, kind))
+    if kind == "key":  # only a signed-in session registers an agent (E504)
+        assert result.status_code == 403 and await enrollment_rows(f) == ([], [])
+        return
     assert result.status_code == 200
     body = result.json()
     ids, pins = await enrollment_rows(f)
@@ -240,6 +243,10 @@ async def test_enrollment_pin_and_credential_commit_together(consumers, kind, ro
     assert pin["installation_id"] == f.command.installation_id and pin["identity_epoch"] == 1
     assert pin["public_key_sha256"] == body["release_key_sha256"] == hashlib.sha256((f.root/".public-key.pem").read_bytes()).hexdigest()
     assert body["agent_key"] not in str(pin)
+    # What to do next: a command the agent has. Nothing of it takes a key by hand.
+    assert body["agent_key"] not in body["instructions"] and "FREESDN_" not in body["instructions"]
+    assert "\n  freesdn-agent register --server http" in body["instructions"]
+    assert f" --site-id {f.site}\n" in body["instructions"]
 
 
 @pytest.mark.parametrize("kind", ["jwt", "key"])
@@ -263,7 +270,8 @@ async def test_untrusted_enrollment_never_commits_an_agent_credential(consumers,
         assert response.status_code == 503
     before = await lifecycle_probes.snapshot(f)
     result = await enroll(f, await lifecycle_probes.headers(f, kind))
-    assert result.status_code == 503 and "agent_key" not in result.text
+    assert result.status_code == (403 if kind == "key" else 503)
+    assert "agent_key" not in result.text
     assert await enrollment_rows(f) == ([], []) and await lifecycle_probes.snapshot(f) == before
 
 
@@ -277,15 +285,17 @@ async def test_late_actual_pin_insert_error_rolls_back_new_agent(consumers, kind
         await db.execute(text("""CREATE TRIGGER zz_owned_pin_failure BEFORE INSERT ON agents.agent_signing_enrollments
             FOR EACH ROW EXECUTE FUNCTION agents.owned_pin_failure()"""))
     result = await enroll(f, await lifecycle_probes.headers(f, kind))
-    assert result.status_code == 500 and "agent_key" not in result.text
+    assert result.status_code == (403 if kind == "key" else 500)
+    assert "agent_key" not in result.text
     assert await enrollment_rows(f) == ([], [])
 
 
 @pytest.mark.parametrize("mutation", ["fingerprint", "installation", "epoch", "delete", "truncate"])
 async def test_existing_pin_cannot_be_rewritten_or_removed_independently(consumers, mutation):
     f = consumers
-    headers = await initialize(f)
-    assert (await enroll(f, headers)).status_code == 200
+    await initialize(f)
+    # Only a signed-in session registers an agent (E504).
+    assert (await enroll(f, await lifecycle_probes.headers(f, "jwt"))).status_code == 200
     before = await enrollment_rows(f)
     async with AsyncSession(f.engine) as db:
         with pytest.raises(DBAPIError):
@@ -318,8 +328,9 @@ async def test_empty_schema_round_trip_and_no_legacy_agent_pin_backfill(consumer
 
 async def test_downgrade_with_a_retained_pin_refuses_and_preserves_rows(consumers):
     f = consumers
-    headers = await initialize(f)
-    assert (await enroll(f, headers)).status_code == 200
+    await initialize(f)
+    # Only a signed-in session registers an agent (E504).
+    assert (await enroll(f, await lifecycle_probes.headers(f, "jwt"))).status_code == 200
     before = await enrollment_rows(f)
     result = await asyncio.to_thread(run_alembic, f.engine.url, "downgrade", "023_agent_signing_identity", expect_success=False)
     assert result.returncode != 0 and "Enrollment downgrade refused" in result.stderr

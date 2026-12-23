@@ -76,6 +76,7 @@ describe('MikroTikSystemTab', () => {
     const secondary = await screen.findByLabelText(/Secondary NTP server/i);
     await user.type(primary, '0.pool.ntp.org');
     await user.type(secondary, '1.pool.ntp.org');
+    await user.click(screen.getByRole('checkbox', { name: /Replace all of the router's time servers/ }));
 
     await user.click(screen.getByRole('button', { name: /Stage change/i }));
 

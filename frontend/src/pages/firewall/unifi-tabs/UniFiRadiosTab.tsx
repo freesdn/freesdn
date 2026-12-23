@@ -14,6 +14,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, RadioTower, RefreshCw } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -130,6 +131,8 @@ export function UniFiRadiosTab({
   isActive,
 }: UniFiRadiosTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_radios.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [form, setForm] = useState<RadioForm>(BLANK);
@@ -345,7 +348,7 @@ export function UniFiRadiosTab({
             <Button
               size="sm"
               onClick={() => setConfirm({ ...form })}
-              disabled={!canStage}
+              disabled={!mayWrite || !canStage}
             >
               <RadioTower className="h-4 w-4 mr-1" />{' '}
               {t('UniFiRadiosTab.actions.stageUpdate')}

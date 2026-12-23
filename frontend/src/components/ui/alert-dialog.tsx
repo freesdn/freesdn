@@ -7,7 +7,22 @@ import { useDialogBehaviour } from '@/hooks/useDialogBehaviour';
 import { cn } from '../../lib/utils';
 import { buttonVariants } from './button';
 
-const AlertDialog = AlertDialogPrimitive.Root;
+const PendingContext = React.createContext(false);
+
+/**
+ * `pending`: the request this dialog asked about runs. For a dialog that stays open until its answer: Cancel, Escape
+ * and a click outside do nothing meanwhile, and the focus stays in the dialog. Closed, it would look cancelled
+ * although the server goes on.
+ */
+const AlertDialog = ({
+  pending = false,
+  onOpenChange,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Root> & { pending?: boolean }) => (
+  <PendingContext.Provider value={pending}>
+    <AlertDialogPrimitive.Root onOpenChange={(open) => { if (open || !pending) onOpenChange?.(open); }} {...props} />
+  </PendingContext.Provider>
+);
 
 const AlertDialogTrigger = AlertDialogPrimitive.Trigger;
 
@@ -34,11 +49,25 @@ const AlertDialogContent = React.forwardRef<
 >(({ className, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
   // Opened from a row menu: focus goes back to the menu button, not the page body.
   const behaviour = useDialogBehaviour({ onOpenAutoFocus, onCloseAutoFocus }, { keepTyped: false });
+  const pending = React.useContext(PendingContext);
+  const box = React.useRef<HTMLDivElement | null>(null);
+  const setBox = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      box.current = node;
+      if (typeof ref === 'function') ref(node);
+      else if (ref) ref.current = node;
+    },
+    [ref],
+  );
+  // The pressed button is disabled now and loses the focus to the page: Shift+Tab then reached the buttons behind.
+  React.useEffect(() => {
+    if (pending) box.current?.focus({ preventScroll: true });
+  }, [pending]);
   return (
   <AlertDialogPortal>
     <AlertDialogOverlay />
     <AlertDialogPrimitive.Content
-      ref={ref}
+      ref={setBox}
       className={cn(
         // Same frame as Dialog: a margin at phone width instead of touching
         // both screen edges, and scrollable rather than cut off when tall.
@@ -124,9 +153,10 @@ AlertDialogAction.displayName = AlertDialogPrimitive.Action.displayName;
 const AlertDialogCancel = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Cancel>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Cancel>
->(({ className, ...props }, ref) => (
+>(({ className, disabled, ...props }, ref) => (
   <AlertDialogPrimitive.Cancel
     ref={ref}
+    disabled={React.useContext(PendingContext) || disabled}
     className={cn(
       buttonVariants({ variant: 'outline' }),
       'mt-2 sm:mt-0',

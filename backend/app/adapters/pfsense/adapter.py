@@ -15,9 +15,10 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any, ClassVar
 
+from app.adapters import dhcp_scope_notes
 from app.adapters.apply_context import undoing_own_writes
 from app.adapters.base import (
     OUTCOME_UNKNOWN,
@@ -58,6 +59,8 @@ from app.adapters.wireguard_link import (
     tunnel_side,
 )
 from app.core.redaction import redact_secrets
+from app.core.tls_errors import failure_name
+from app.core.url_secrets import exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +212,7 @@ def _failure(exc: BaseException, message: str | None = None) -> AdapterResult:
     elif isinstance(exc, PfSenseAPIError) and exc.status_code in (404, 409):
         # Nothing, or several objects, matched the row: 404 / 409, not 502.
         code = "NOT_FOUND" if exc.status_code == 404 else "CONFLICT"
-    return AdapterResult.fail(str(exc) if message is None else message, error_code=code)
+    return AdapterResult.fail(exception_text(exc) if message is None else message, error_code=code)
 
 
 def _row(ref: Any, table: str) -> Any:
@@ -500,7 +503,7 @@ class PfSenseAdapter(BaseAdapter):
         except AdapterAuthenticationError as exc:
             return _failure(exc)
         except Exception as exc:
-            return AdapterResult.fail(f"Connection failed: {exc}")
+            return AdapterResult.fail(f"Connection failed: {exception_text(exc)}")
 
     async def discover_devices(self) -> list[DiscoveredDevice]:
         try:
@@ -544,7 +547,7 @@ class PfSenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("pfSense get_device_status failed")
-            return _failure(exc, type(exc).__name__)
+            return _failure(exc, failure_name(exc))
 
     async def get_device_info(self, device_id: str) -> AdapterResult:
         try:
@@ -559,7 +562,7 @@ class PfSenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("pfSense get_device_info failed")
-            return _failure(exc, type(exc).__name__)
+            return _failure(exc, failure_name(exc))
 
     # ═══════════════════════════════════════════════════════════════════════
     # Firewall (rules are addressed by their ``tracker``)
@@ -804,6 +807,20 @@ class PfSenseAdapter(BaseAdapter):
         except Exception as exc:
             return _failure(exc)
 
+    async def get_dhcp_scopes(self) -> AdapterResult:
+        """Every DHCP server as a scope row (``gateway_reads.dhcp_scopes``). Without it the
+        base adapter answered NOT_SUPPORTED, and neither the drift checks nor the import
+        scan saw DHCP on a pfSense."""
+        try:
+            rows = gateway_reads.dhcp_scopes(
+                await self._api.get_dhcp_servers(),
+                await self._interfaces(),
+                await self._api.get_vlans(),
+            )
+            return AdapterResult.ok(data={"scopes": rows, "count": len(rows)})
+        except Exception as exc:
+            return _failure(exc)
+
     async def get_dhcp_static_mappings(self, interface: str | None = None) -> AdapterResult:
         try:
             return AdapterResult.ok(data=await self._api.get_dhcp_static_mappings(interface))
@@ -946,7 +963,7 @@ class PfSenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("pfSense get_vpn_status failed")
-            return _failure(exc, type(exc).__name__)
+            return _failure(exc, failure_name(exc))
 
     # ═══════════════════════════════════════════════════════════════════════
     # Interfaces / Gateway
@@ -959,7 +976,7 @@ class PfSenseAdapter(BaseAdapter):
             return AdapterResult.ok(data={"interfaces": data, "statistics": stats})
         except Exception as exc:
             logger.exception("pfSense get_interfaces failed")
-            return _failure(exc, type(exc).__name__)
+            return _failure(exc, failure_name(exc))
 
     async def _gateway_health(self) -> dict[str, Any]:
         status = await self._api.get_gateway_status()
@@ -992,7 +1009,7 @@ class PfSenseAdapter(BaseAdapter):
             return AdapterResult.fail("Gateway status is unavailable")
         except Exception as exc:
             logger.exception("pfSense health_check failed")
-            return _failure(exc, type(exc).__name__)
+            return _failure(exc, failure_name(exc))
         status = status if isinstance(status, dict) else {}
         info = info if isinstance(info, dict) else {}
         return AdapterResult.ok(
@@ -1076,7 +1093,7 @@ class PfSenseAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.exception("pfSense get_system_info failed")
-            return _failure(exc, type(exc).__name__)
+            return _failure(exc, failure_name(exc))
 
     # ═══════════════════════════════════════════════════════════════════════
     # VLAN Devices (drift detection)
@@ -1392,7 +1409,9 @@ class PfSenseAdapter(BaseAdapter):
         try:
             side = tunnel_side(config)
         except TunnelSideError as exc:
-            return AdapterResult.fail(f"{exc}, so nothing was pushed", error_code="INVALID_CONFIG")
+            return AdapterResult.fail(
+                f"{exception_text(exc)}, so nothing was pushed", error_code="INVALID_CONFIG"
+            )
         force = self._direct_write_force
         replaced: list[str] = []
         replace_done = False  # the earlier side, if any, is gone in full
@@ -1466,6 +1485,8 @@ class PfSenseAdapter(BaseAdapter):
                         await self._remove_made_side(device, side, force)
                     made = False
                 except _RemovedAnotherRow as wrong:
+                    # Its own words, not exception_text: it is raised while the peer's
+                    # failure is handled, and must not be named for that one's cause.
                     mistaken = f"; {wrong}"
                 except Exception:  # noqa: BLE001 - the side stays half made: said below
                     pass
@@ -1476,9 +1497,9 @@ class PfSenseAdapter(BaseAdapter):
             return _failure(exc)
         except Exception as exc:
             logger.exception("pfSense %s: WireGuard tunnel push failed", self.host)
-            failure = f"pfSense did not take the tunnel ({type(exc).__name__})"
+            failure = f"pfSense did not take the tunnel ({failure_name(exc)})"
             if isinstance(exc, _RemovedAnotherRow):
-                mistaken = f"; {exc}"
+                mistaken = f"; {exception_text(exc)}"
             lost = push_unsettled(exc, made=made) or bool(mistaken)
             applied = True
             if replaced and (apply_sent or lost):
@@ -1637,7 +1658,7 @@ class PfSenseAdapter(BaseAdapter):
                     )
                     return AdapterResult.fail(
                         "pfSense's WireGuard running state could not be read "
-                        f"({type(exc).__name__}); nothing was applied. Check the gateway",
+                        f"({failure_name(exc)}); nothing was applied. Check the gateway",
                         error_code="VPN_RUNNING_STATE_UNCLEAR",
                     )
                 if running is None:
@@ -1653,10 +1674,10 @@ class PfSenseAdapter(BaseAdapter):
             return _failure(exc)
         except Exception as exc:
             logger.exception("pfSense %s: WireGuard tunnel removal failed", self.host)
-            failure = f"pfSense did not remove the tunnel ({type(exc).__name__})"
+            failure = f"pfSense did not remove the tunnel ({failure_name(exc)})"
             if isinstance(exc, _RemovedAnotherRow):
                 return AdapterResult.fail(
-                    f"{failure}; {exc}"
+                    f"{failure}; {exception_text(exc)}"
                     + (removal_unsettled("pfSense", removed) if removed else ""),
                     error_code=OUTCOME_UNKNOWN,
                 )
@@ -1701,9 +1722,9 @@ class PfSenseAdapter(BaseAdapter):
             return _failure(exc)
         except Exception as exc:
             logger.warning("pfSense %s: %s failed (%s)", self.host, what, type(exc).__name__)
-            text = str(exc)
+            text = exception_text(exc)
             if not text or (secret and secret in text):
-                text = type(exc).__name__
+                text = failure_name(exc)
             return _failure(exc, f"pfSense did not {what}: {text}")
         return answer, settings.get("enable") is not True
 
@@ -1893,9 +1914,9 @@ class PfSenseAdapter(BaseAdapter):
             return _failure(exc)
         except Exception as exc:
             logger.warning("pfSense %s: %s failed (%s)", self.host, what, type(exc).__name__)
-            text = str(exc)
+            text = exception_text(exc)
             if not text or (secret and secret in text):
-                text = type(exc).__name__
+                text = failure_name(exc)
             return _failure(exc, f"pfSense did not {what}: {text}")
 
     async def create_openvpn_instance(self, instance: dict[str, Any]) -> AdapterResult:
@@ -1923,7 +1944,9 @@ class PfSenseAdapter(BaseAdapter):
         try:
             caref = await self._openvpn_caref(str(body["certref"]))
         except ValueError as exc:
-            return AdapterResult.fail(f"{exc}; nothing was written", error_code="INVALID_CONFIG")
+            return AdapterResult.fail(
+                f"{exception_text(exc)}; nothing was written", error_code="INVALID_CONFIG"
+            )
         except Exception as exc:
             return _failure(exc, "The firewall's certificates could not be read")
         defaults = _OVPN_SERVER if role == "server" else _OVPN_CLIENT
@@ -1982,7 +2005,7 @@ class PfSenseAdapter(BaseAdapter):
                 body["caref"] = await self._openvpn_caref(str(body["certref"]))
             except ValueError as exc:
                 return AdapterResult.fail(
-                    f"{exc}; nothing was changed", error_code="INVALID_CONFIG"
+                    f"{exception_text(exc)}; nothing was changed", error_code="INVALID_CONFIG"
                 )
             except Exception as exc:
                 return _failure(exc, "The firewall's certificates could not be read")
@@ -2194,6 +2217,66 @@ class PfSenseAdapter(BaseAdapter):
                 return str(iface["id"])
         return None
 
+    async def _already_routed(
+        self, vlan: dict[str, Any], vlan_id: int, address: str, prefix: int
+    ) -> tuple[str, AdapterResult | None]:
+        """The id of ``vlan``'s interface when it carries ``address/prefix`` (E214: any
+        VLAN with the tag was reported as already there, one no interface was assigned to
+        included, and the VLAN had no gateway). ``("", None)``: FreeSDN's own VLAN
+        without an interface (a create whose assignment failed), to be finished.
+        Otherwise the refusal; nothing was changed."""
+        real_if = self._vlanif(vlan, vlan_id)
+        iface = next((i for i in await self._interfaces() if str(i.get("if", "")) == real_if), None)
+        if iface is None:
+            if str(vlan.get("descr") or "").startswith(_MANAGED_TAG):
+                return "", None
+            has = "is not assigned to an interface"
+        else:
+            have = str(iface.get("ipaddr") or "")
+            if have == address and str(iface.get("subnet") or prefix) == str(prefix):
+                return str(iface.get("id") or ""), None
+            size = f"/{iface['subnet']}" if have and iface.get("subnet") else ""
+            has = f"is interface {iface.get('id')} with {f'{have}{size}' if have else 'no address'}"
+        return "", AdapterResult.fail(
+            f"VLAN {vlan_id} on {vlan.get('if')} is there already and {has}, not "
+            f"{address}/{prefix}; nothing was changed. Give it that address on the pfSense "
+            "(Interfaces > Assignments), or remove it, and try again.",
+            error_code="VLAN_EXISTS",
+        )
+
+    async def _load_saved(self, iface: str, vlan_id: int) -> AdapterResult | None:
+        """Apply ``iface`` when it is saved and waits for that: an apply that failed before
+        left the address in the configuration only, and the retry said the VLAN was there
+        with nothing on the interface. pfSense applies every waiting interface at once, so
+        with changes to others waiting nothing is applied; that refusal is returned."""
+        waiting = await self._api.pending_interfaces()
+        if iface not in waiting:
+            return None
+        if others := [name for name in waiting if name != iface]:
+            return AdapterResult.fail(
+                f"VLAN {vlan_id} is saved on interface {iface} and not applied yet, and so are "
+                f"changes to {', '.join(others)}, which FreeSDN would put into effect with it. "
+                "Nothing was applied: apply them on the pfSense (Interfaces), then try again.",
+                error_code="CONFLICT",
+            )
+        await self._api.apply_interface_changes(force=self._direct_write_force)
+        return None
+
+    async def _others_wait(self, own: str | None, change: str) -> AdapterResult | None:
+        """The refusal of a ``change`` while changes to other interfaces than ``own`` are
+        saved and not applied: pfSense applies every waiting interface at once, so this
+        change's apply put somebody's half-made ones into effect (E642). Asked before
+        anything is written."""
+        others = [name for name in await self._api.pending_interfaces() if name != own]
+        if not others:
+            return None
+        return AdapterResult.fail(
+            f"Changes to {', '.join(others)} are saved on the pfSense and not applied yet, and "
+            f"{change} would put them into effect with it. Nothing was changed: apply them on "
+            "the pfSense (Interfaces), then try again.",
+            error_code="CONFLICT",
+        )
+
     async def _resolve_parent_interface(self) -> str:
         """The NIC new VLANs ride on: LAN's, else the first non-WAN one.
 
@@ -2266,6 +2349,9 @@ class PfSenseAdapter(BaseAdapter):
           2. Assign it as a logical interface (OPTx), with its static IPv4
              address when one is given
           3. Apply the interface changes
+
+        A VLAN already there with an address asked for is taken for it only when its
+        interface carries that address (``_already_routed``, E214).
         """
         if not 1 <= vlan_id <= 4094:
             return AdapterResult.fail(
@@ -2288,14 +2374,6 @@ class PfSenseAdapter(BaseAdapter):
                     validate_id(configured, label="interface")
                 parent = parent_if or configured or await self._resolve_parent_interface()
 
-                # Check for duplicate (now under lock — safe).
-                existing = [v for v in await self._vlans_with_tag(vlan_id) if v.get("if") == parent]
-                if existing:
-                    return AdapterResult.ok(
-                        data={"vlan_id": vlan_id, "existing": existing[0], "already_existed": True},
-                        message=f"VLAN {vlan_id} already exists",
-                    )
-
                 prefix: int | None = None
                 if gateway_ip and subnet:
                     try:
@@ -2308,24 +2386,53 @@ class PfSenseAdapter(BaseAdapter):
                             error_code="INVALID_SUBNET",
                         )
 
+                # Check for duplicate (now under lock: safe).
+                existing = [v for v in await self._vlans_with_tag(vlan_id) if v.get("if") == parent]
+                if existing:
+                    iface = ""
+                    if prefix is not None:
+                        iface, refusal = await self._already_routed(
+                            existing[0], vlan_id, gateway_ip, prefix
+                        )
+                        if iface:
+                            refusal = await self._load_saved(iface, vlan_id)
+                        if refusal is not None:
+                            return refusal
+                    if iface or prefix is None:
+                        return AdapterResult.ok(
+                            data={
+                                "vlan_id": vlan_id,
+                                "existing": existing[0],
+                                "already_existed": True,
+                            },
+                            message=f"VLAN {vlan_id} already exists",
+                        )
+
+                if refusal := await self._others_wait(None, f"creating VLAN {vlan_id}"):
+                    return refusal
                 descr = _interface_descr(name, vlan_id)
 
                 # 1. Create the VLAN. Threads ``self._direct_write_force`` so
                 # the client's ADAPTER_READ_ONLY gate decides.
-                vlan_descr = description or name or descr
-                if vlan_descr.startswith(_MANAGED_TAG):
-                    # A distribution's VLAN carries a mark of this create's own. Its
-                    # undo checks the VLAN by its description, and the same VLAN made
-                    # again after a removal by hand (by hand or by a later
-                    # distribution: same parent, tag, description and assignment) was
-                    # otherwise the same to every check, and was removed (gate 10
-                    # piece 8, tracked High). Only a copy of the mark is taken for it.
-                    vlan_descr = f"{vlan_descr} #{_made_mark()}"
-                vlan_result = await self._api.add_vlan(
-                    {"if": parent, "tag": vlan_id, "descr": vlan_descr},
-                    force=self._direct_write_force,
-                )
-                made = True
+                if existing:
+                    # FreeSDN's own, left without its interface: only steps 2 and 3.
+                    vlan_result: Any = existing[0]
+                    vlan_descr = str(existing[0].get("descr") or "")
+                else:
+                    vlan_descr = description or name or descr
+                    if vlan_descr.startswith(_MANAGED_TAG):
+                        # A distribution's VLAN carries a mark of this create's own. Its
+                        # undo checks the VLAN by its description, and the same VLAN made
+                        # again after a removal by hand (by hand or by a later
+                        # distribution: same parent, tag, description and assignment) was
+                        # otherwise the same to every check, and was removed (gate 10
+                        # piece 8, tracked High). Only a copy of the mark is taken for it.
+                        vlan_descr = f"{vlan_descr} #{_made_mark()}"
+                    vlan_result = await self._api.add_vlan(
+                        {"if": parent, "tag": vlan_id, "descr": vlan_descr},
+                        force=self._direct_write_force,
+                    )
+                    made = True
                 vlan_if = (
                     str(vlan_result["vlanif"])
                     if isinstance(vlan_result, dict) and vlan_result.get("vlanif")
@@ -2346,6 +2453,7 @@ class PfSenseAdapter(BaseAdapter):
                 iface_result = await self._api.assign_interface(
                     assignment, force=self._direct_write_force
                 )
+                made = True
 
                 # 3. Apply
                 await self._api.apply_interface_changes(force=self._direct_write_force)
@@ -2371,11 +2479,11 @@ class PfSenseAdapter(BaseAdapter):
                 if made and not isinstance(exc, AdapterReadOnlyError):
                     # The VLAN exists; its assignment or apply did not finish.
                     return AdapterResult.fail(
-                        f"Failed to create VLAN {vlan_id}: {exc}; the VLAN was made on "
-                        f"{parent}, so part of it is on this pfSense: check it",
+                        f"Failed to create VLAN {vlan_id}: {exception_text(exc)}; the VLAN was "
+                        f"made on {parent}, so part of it is on this pfSense: check it",
                         error_code=OUTCOME_UNKNOWN,
                     )
-                return _failure(exc, f"Failed to create VLAN {vlan_id}: {exc}")
+                return _failure(exc, f"Failed to create VLAN {vlan_id}: {exception_text(exc)}")
 
     async def delete_vlan_interface(
         self,
@@ -2488,6 +2596,8 @@ class PfSenseAdapter(BaseAdapter):
                         error_code="CONFLICT",
                     )
                 if assigned:
+                    if refusal := await self._others_wait(assigned, f"deleting VLAN {vlan_id}"):
+                        return refusal
                     await self._api.delete_interface(assigned, force=self._direct_write_force)
                     await self._api.apply_interface_changes(force=self._direct_write_force)
                     if assigned_as is not None:
@@ -2496,6 +2606,8 @@ class PfSenseAdapter(BaseAdapter):
                     {"if": vlan.get("if"), "tag": vlan_id}, force=self._direct_write_force
                 )
             elif iface_id:
+                if refusal := await self._others_wait(iface_id, f"deleting {iface_id}"):
+                    return refusal
                 await self._api.delete_interface(iface_id, force=self._direct_write_force)
                 await self._api.apply_interface_changes(force=self._direct_write_force)
 
@@ -2504,7 +2616,7 @@ class PfSenseAdapter(BaseAdapter):
                 message=f"VLAN {vlan_id} interface deleted",
             )
         except Exception as exc:
-            failed = _failure(exc, f"Failed to delete VLAN {vlan_id}: {exc}")
+            failed = _failure(exc, f"Failed to delete VLAN {vlan_id}: {exception_text(exc)}")
             if removed_assignment:
                 failed.data = {"assignment_removed": removed_assignment}
             return failed
@@ -2521,8 +2633,8 @@ class PfSenseAdapter(BaseAdapter):
         subnet: str = "",
         dns_servers: list[str] | None = None,
         ntp_servers: list[str] | None = None,
-        domain_name: str = "",
-        lease_time: int = 86400,
+        domain_name: str | None = None,
+        lease_time: int | None = None,
     ) -> AdapterResult:
         """
         Create/enable a DHCP scope on pfSense.
@@ -2531,7 +2643,9 @@ class PfSenseAdapter(BaseAdapter):
         interface id (``lan``, ``opt1``) or ``vlanN``. pfSense keeps one DHCP
         server per interface: it is updated when it exists and created
         otherwise; the client then applies DHCP. The subnet comes from the
-        interface's own address.
+        interface's own address. DNS servers, a domain or a lease time not given (None)
+        are left as the server has them. A new one gets a lease of a day, and pfSense's
+        defaults for the others. An empty list or name clears them.
         """
         try:
             iface, real_if, vlan_descr = await self._resolve_dhcp_target(interface)
@@ -2544,16 +2658,14 @@ class PfSenseAdapter(BaseAdapter):
                 "enable": True,
                 "range_from": range_start,
                 "range_to": range_end,
-                "defaultleasetime": lease_time,
-                "maxleasetime": lease_time * 2,
             }
             if gateway:
                 config["gateway"] = gateway
-            if dns_servers:
+            if dns_servers is not None:
                 config["dnsserver"] = dns_servers
             if ntp_servers:
                 config["ntpserver"] = ntp_servers
-            if domain_name:
+            if domain_name is not None:
                 config["domain"] = domain_name
 
             servers = await self._api.get_dhcp_servers()
@@ -2566,6 +2678,19 @@ class PfSenseAdapter(BaseAdapter):
                 None,
             )
             exists = current is not None
+            if lease_time or not exists:
+                config["defaultleasetime"] = lease_time or 86400
+                config["maxleasetime"] = (lease_time or 86400) * 2
+            asked = dhcp_scope_notes.asked_for(
+                range_start,
+                range_end,
+                dns_servers=dns_servers,
+                domain_name=domain_name,
+                lease_time=lease_time,
+                own=[gateway],
+            )
+            held = self._dhcp_server_values(current or {}, [gateway])
+            differs = dhcp_scope_notes.differing(held, asked)
             # A server that already hands out addresses is the firewall's: the update
             # replaced its range and options, and undoing the distribution then
             # switched it off. The same range again changes nothing; another range is
@@ -2576,14 +2701,31 @@ class PfSenseAdapter(BaseAdapter):
                     range_end,
                 )
                 if same:
+                    # Other DNS servers, another domain or lease time than asked for: the
+                    # step said "already" and no more (E527). pfSense does not say who
+                    # made its server, so it is left and that is said.
+                    other = dhcp_scope_notes.otherwise_text(held, asked, differs)
+                    left = (
+                        [f"The router's own DHCP scope on {iface} was left as it is: {other}"]
+                        if other
+                        else []
+                    )
                     return AdapterResult.ok(
                         data={
                             "interface": iface,
                             "range": f"{range_start}-{range_end}",
                             "already_existed": True,
+                            **dhcp_scope_notes.cleared(
+                                held,
+                                asked,
+                                dns_servers=dns_servers,
+                                domain_name=domain_name,
+                                lease_time=lease_time,
+                            ),
+                            **dhcp_scope_notes.noted(left),
                         },
                         message=f"DHCP on {iface} already hands out {range_start}-{range_end}; "
-                        "nothing changed",
+                        + (left[0] if left else "nothing changed"),
                     )
                 return AdapterResult.fail(
                     f"pfSense already serves DHCP on {iface} "
@@ -2609,11 +2751,37 @@ class PfSenseAdapter(BaseAdapter):
                     "vlan_descr": vlan_descr,
                     "range": f"{range_start}-{range_end}",
                     "result": result,
+                    **dhcp_scope_notes.cleared(
+                        asked,
+                        asked,
+                        dns_servers=dns_servers,
+                        domain_name=domain_name,
+                        lease_time=lease_time,
+                    ),
                 },
                 message=f"DHCP scope created on {iface}",
             )
         except Exception as exc:
-            return _failure(exc, f"Failed to create DHCP scope on {interface}: {exc}")
+            return _failure(
+                exc, f"Failed to create DHCP scope on {interface}: {exception_text(exc)}"
+            )
+
+    @staticmethod
+    def _dhcp_server_values(server: dict[str, Any], own: Collection[str]) -> dict[str, str]:
+        """What a pfSense DHCP server hands out besides its range (``dhcp_scope_notes``);
+        a field it does not name is left out."""
+        held = {}
+        if "defaultleasetime" in server:
+            lease = server["defaultleasetime"]
+            held["lease time"] = f"{lease} s" if lease else dhcp_scope_notes.ROUTERS_OWN
+        if "dnsserver" in server:
+            servers = server["dnsserver"]
+            held["DNS servers"] = dhcp_scope_notes.dns_text(
+                [str(s) for s in servers] if isinstance(servers, list) else [], own
+            )
+        if "domain" in server:
+            held["domain"] = str(server["domain"] or "") or dhcp_scope_notes.ROUTERS_OWN
+        return held
 
     async def _disable_dhcp_server(self, iface: str) -> Any:
         return await self._api.update_dhcp_server(
@@ -2653,9 +2821,13 @@ class PfSenseAdapter(BaseAdapter):
         except PfSenseAPIError as exc:
             if exc.status_code == 404:
                 return AdapterResult.ok(message=f"No DHCP scope on {interface} — already absent")
-            return _failure(exc, f"Failed to delete DHCP scope on {interface}: {exc}")
+            return _failure(
+                exc, f"Failed to delete DHCP scope on {interface}: {exception_text(exc)}"
+            )
         except Exception as exc:
-            return _failure(exc, f"Failed to delete DHCP scope on {interface}: {exc}")
+            return _failure(
+                exc, f"Failed to delete DHCP scope on {interface}: {exception_text(exc)}"
+            )
 
     async def _real_interface(self, iface: str) -> str | None:
         """The real interface (``igb0.40``) an interface id (``opt4``) is assigned to."""
@@ -2854,7 +3026,7 @@ class PfSenseAdapter(BaseAdapter):
                 message=f"Renamed VLAN {tag} to {name}",
             )
         except Exception as exc:
-            return _failure(exc, f"Failed to rename VLAN {tag}: {exc}")
+            return _failure(exc, f"Failed to rename VLAN {tag}: {exception_text(exc)}")
 
     async def suppress_dhcp(self, vlan_id: int) -> AdapterResult:
         """
@@ -2879,6 +3051,10 @@ class PfSenseAdapter(BaseAdapter):
                 return AdapterResult.ok(
                     message=f"No DHCP server for VLAN {vlan_id} — already suppressed",
                 )
-            return _failure(exc, f"Failed to suppress DHCP for VLAN {vlan_id}: {exc}")
+            return _failure(
+                exc, f"Failed to suppress DHCP for VLAN {vlan_id}: {exception_text(exc)}"
+            )
         except Exception as exc:
-            return _failure(exc, f"Failed to suppress DHCP for VLAN {vlan_id}: {exc}")
+            return _failure(
+                exc, f"Failed to suppress DHCP for VLAN {vlan_id}: {exception_text(exc)}"
+            )

@@ -70,15 +70,25 @@
     "empty": {
       "title": "未找到日志",
       "description": "未找到符合所选筛选条件的日志。请尝试调整时间范围或移除筛选条件。"
+    },
+    "export": {
+      "failed": "导出失败",
+      "cutTitle": "导出不完整",
+      "cut": "文件包含 {{total}} 条结果中最新的 {{shown}} 条。请缩小时间范围或筛选条件以导出其余部分。"
     }
   },
   "CollectorPage": {
     "status": {
       "running": "运行中",
-      "stopped": "已停止"
+      "stopped": "已停止",
+      "unknown": "未知",
+      "notListening": "已开启，但未在监听",
+      "refused": "已拒绝 {{n}} 个数据包",
+      "refused_one": "已拒绝 {{n}} 个数据包"
     },
     "toast": {
-      "operationFailed": "操作失败"
+      "operationFailed": "操作失败",
+      "saved": "采集器设置已保存"
     },
     "header": {
       "title": "网络采集器",
@@ -91,23 +101,33 @@
       "close": "关闭"
     },
     "errors": {
-      "partialLoad": "部分数据加载失败，结果可能不完整。"
+      "partialLoad": "部分数据加载失败，结果可能不完整。",
+      "nothingAllowed": "接收器已开启，但尚未允许任何来源，因此所有数据包都会被拒绝。请在“配置”的“允许的来源”中添加您的设备。",
+      "noPermission": "您需要管理采集器的权限才能查看其接收器和设置。"
     },
     "services": {
       "snmpTrap": "SNMP Trap 接收器",
       "syslog": "Syslog 接收器",
-      "netflow": "NetFlow 接收器"
+      "netflow": "NetFlow 接收器",
+      "hint": "只有部署中运行了采集器服务（Compose 配置文件“collector”）时，才能收到其他设备的消息。"
     },
     "config": {
+      "communityStored": "已保存",
+      "communityNone": "无",
+      "communityNoneHelp": "未保存团体名：接受带有任何团体名的 Trap。",
       "title": "采集器配置",
-      "description": "端口号和保留设置",
+      "description": "端口、保留时间以及允许发送的设备",
       "snmpTrap": "SNMP Trap",
       "syslog": "Syslog",
       "netflow": "NetFlow",
       "port": "端口",
       "community": "团体名",
       "logRetention": "日志保留天数",
-      "flowRetention": "流数据保留天数"
+      "flowRetention": "流数据保留天数",
+      "communityHelp": "已保存的团体名不会显示。留空可保留它。",
+      "portHelp": "在此更改的端口也必须由部署发布：请将 COLLECTOR_SNMP_PORT、COLLECTOR_SYSLOG_PORT 或 COLLECTOR_NETFLOW_PORT 设为相同的数字。",
+      "allowedSources": "允许的来源",
+      "allowedSourcesHelp": "每行一个地址或网段（CIDR）。仅接受这些地址。留空：不接受任何来源。"
     },
     "stats": {
       "events24h": "事件（24 小时）",
@@ -126,8 +146,8 @@
       "message": "消息"
     },
     "empty": {
-      "title": "尚未采集到任何事件",
-      "description": "请在上方启用采集器服务，并配置设备以发送 SNMP traps、syslog 消息或 NetFlow 数据。"
+      "title": "过去一小时内没有事件",
+      "description": "如果一直没有消息：请开启上方的接收器，将设备加入允许的来源，并让设备将消息发送到 FreeSDN。"
     },
     "sourceTypes": {
       "syslog": "Syslog",

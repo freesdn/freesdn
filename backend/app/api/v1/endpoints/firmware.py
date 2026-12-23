@@ -274,7 +274,7 @@ async def cache_firmware(
     try:
         fw = await svc.cache_firmware(session, firmware_id)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=reply_text(str(exc))) from exc
+        raise HTTPException(status_code=422, detail=reply_text(exc)) from exc
     except (TimeoutError, OSError) as exc:
         raise HTTPException(status_code=502, detail="Firmware download failed") from exc
     except Exception as exc:

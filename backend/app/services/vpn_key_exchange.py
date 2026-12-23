@@ -118,6 +118,29 @@ class VPNKeyExchangeService:
         # push of the same tunnel waits for the new keys, and they for it).
         tunnel = await self._load_tunnel(tunnel_id, org_id, for_update=True)
 
+        template_id = getattr(tunnel, "template_id", None)
+        if template_id is not None:
+            template = (
+                await self.db.execute(
+                    select(VPNTunnelTemplate).where(
+                        VPNTunnelTemplate.id == template_id,
+                        VPNTunnelTemplate.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if template is not None and str(template.vpn_type).lower() != "wireguard":
+                # The keys would replace its config, and the next push would make a
+                # WireGuard tunnel of it.
+                raise HTTPException(
+                    422,
+                    detail=(
+                        f"This tunnel's template is {template.vpn_type}, and only a WireGuard "
+                        "tunnel has keys to generate. Nothing was changed"
+                    ),
+                )
+            if template is not None and mtu is None:
+                mtu = template.mtu
+
         # The networks behind each side: the site's subnets unless given. A side
         # with none is refused before anything changes. It used to get 0.0.0.0/0,
         # which a gateway that routes a peer's allowed IPs (OPNsense) turns into a
@@ -175,6 +198,9 @@ class VPNKeyExchangeService:
         tunnel.config_b = config_b
         tunnel.status = "provisioning"
         tunnel.error_message = None
+        # The gateways still run the old keys. Without this, enable found the tunnel on
+        # its gateways and pushed nothing, and the new keys stayed in FreeSDN.
+        tunnel.provisioned_at = None
 
         await self.db.flush()
 
@@ -210,6 +236,8 @@ class VPNKeyExchangeService:
         tunnel_id: UUID,
         org_id: UUID,
         side: str,
+        *,
+        confirmed: bool = False,
     ) -> dict:
         """
         Push WireGuard config to the gateway device for one side of the tunnel.
@@ -218,6 +246,8 @@ class VPNKeyExchangeService:
             tunnel_id: The S2S tunnel UUID.
             org_id: Organization UUID for tenant scoping.
             side: Which side to push — ``"a"`` or ``"b"``.
+            confirmed: The operator accepts that the push may cut FreeSDN off from a
+                router it reaches through the tunnel (asked with a 409 otherwise).
 
         Returns:
             Dict with ``success``, ``message``, and ``device_id``.
@@ -394,7 +424,19 @@ class VPNKeyExchangeService:
                 "device_id": str(device_id),
             }
 
+        from app.services.adapter_preflight_common import ConfirmationRequiredError
         from app.services.vpn_orchestration import side_sites
+
+        try:
+            await orchestration.ask_before_cutting_off(tunnel, confirmed=confirmed, push=True)
+        except ConfirmationRequiredError:
+            raise
+        except HTTPException as exc:
+            return {
+                "success": False,
+                "message": reply_text(exc.detail),
+                "device_id": str(device_id),
+            }
 
         sites = side_sites(device, ctrl)
 
@@ -408,9 +450,12 @@ class VPNKeyExchangeService:
                 return AdapterResult.fail(moved)
             if await orchestration.other_side_left_on(tunnel, side, identity):
                 return AdapterResult.fail(f"{OTHER_SIDE_LEFT_HERE}; nothing was pushed")
+            cut = await orchestration.cut_off_by(adapter, ctrl, str(tunnel_id), confirmed=confirmed)
+            if cut:
+                return AdapterResult.fail(cut)
             # Under the device's turn: another tunnel's write there, unsettled since
             # the check above, would go live with this push.
-            held = await orchestration.held_when_written(tunnel, device, ctrl, identity)
+            held = await orchestration.held_when_written(tunnel, device, ctrl, identity, adapter)
             if held:
                 return AdapterResult.fail(f"{held}; nothing was pushed")
             async with adapter:

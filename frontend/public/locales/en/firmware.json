@@ -92,7 +92,8 @@
     "status": {
       "upToDate": "Up to date",
       "critical": "Critical",
-      "updateAvailable": "Update available"
+      "updateAvailable": "Update available",
+      "unknown": "Unknown"
     },
     "grouped": {
       "deviceCount": "{{count}} devices",
@@ -118,6 +119,7 @@
       "releaseNotes": "Release notes"
     },
     "jobs": {
+      "newestOnly": "Jobs shown: the newest {{shown}} of {{total}}",
       "status": "Status",
       "version": "Version",
       "devices": "Devices",
@@ -132,7 +134,8 @@
       "completed": "Completed ({{count}})",
       "inProgress": "In progress ({{count}})",
       "failed": "Failed ({{count}})",
-      "pending": "Pending",
+      "pending": "Pending ({{count}})",
+      "notRun": "Not run ({{count}})",
       "perDeviceHint": "Per-device details available when the job is running or completed. Click on the job to refresh.",
       "startedAt": "Started: {{time}}",
       "completedAt": "Completed: {{time}}",
@@ -188,7 +191,9 @@
       "releaseTypes": {
         "stable": "Stable",
         "beta": "Beta",
-        "rc": "Release candidate"
+        "rc": "Release candidate",
+        "hotfix": "Hotfix",
+        "nightly": "Nightly"
       }
     },
     "scheduleDialog": {

@@ -8,7 +8,7 @@
     "newDataset": "Nuevo dataset",
     "newPool": "Nuevo pool",
     "noFreeDisks": "Ningún disco está libre para un pool nuevo",
-    "noPoolYet": "Cree primero un pool"
+    "noPoolYet": "Crea primero un pool"
   },
   "errors": {
     "loadAppliances": "No se pudieron cargar los dispositivos de almacenamiento.",
@@ -20,13 +20,16 @@
   },
   "health": {
     "ok": "Correcto",
-    "warning": "Degradado",
-    "error": "Falla"
+    "warning": "Requiere atención",
+    "error": "Falla",
+    "poolsOk": "Pools correctos"
   },
   "writes": {
-    "needWs": "Los cambios necesitan la API WebSocket JSON-RPC (TrueNAS SCALE 25.04 o posterior). Este dispositivo respondió con la API REST anterior."
+    "needWs": "Los cambios necesitan la API WebSocket JSON-RPC (TrueNAS SCALE 25.04 o posterior). Este dispositivo respondió con la API REST anterior.",
+    "needPermission": "Los cambios aquí necesitan el permiso storage.write, que tienen los administradores de sitio y superiores."
   },
   "stats": {
+    "readFailed": "no se pudo leer",
     "pools": "Pools",
     "poolsHealthy": "{{healthy}}/{{total}} correctos",
     "disks": "Discos",
@@ -34,11 +37,12 @@
     "disksRaw": "{{raw}} sin formato",
     "dataProtection": "Protección de datos",
     "dataProtectionSummary": "{{snap}} instantánea · {{repl}} replicación · {{cloud}} nube",
-    "dataProtectionNone": "sin tareas de instantánea ni de replicación",
+    "dataProtectionNone": "sin tareas informadas",
     "alerts": "Alertas",
     "alertsCritical": "{{n}} críticas",
     "alertsActive": "activas",
-    "alertsClear": "sin alertas"
+    "alertsClear": "ninguna informada",
+    "notRead": "no se lee con la API REST anterior"
   },
   "capacity": {
     "used": "usado",
@@ -66,8 +70,11 @@
     "disksItemName": "discos"
   },
   "services": {
+    "readFailed": "FreeSDN no pudo leer los servicios de este dispositivo.",
     "running": "en ejecución",
-    "stopped": "detenido"
+    "stopped": "detenido",
+    "unknown": "desconocido",
+    "notRead": "FreeSDN no lee los servicios con la API REST anterior."
   },
   "disks": {
     "device": "Dispositivo",
@@ -93,13 +100,13 @@
     "snapshotAction": "Instantánea"
   },
   "snapshots": {
-    "truncated": "Se muestran las {{shown}} más recientes de {{total}}. Busca las anteriores en el dispositivo.",
+    "truncated": "Se muestran {{shown}} de {{total}}. Busca las demás en el dispositivo.",
     "empty": "Todavía no hay instantáneas. Crea una desde la tabla de datasets.",
     "snapshot": "Instantánea",
     "dataset": "Dataset",
-    "referenced": "Referenciado",
     "created": "Creada",
-    "deleteAction": "Eliminar"
+    "deleteAction": "Eliminar",
+    "used": "Usado"
   },
   "pool": {
     "usedFree": "<strong>{{used}}</strong> usado · {{free}} libre",
@@ -118,11 +125,14 @@
     "scrubRunning": "Ya hay un scrub en curso",
     "scrubbing": "Ejecutando scrub…",
     "scrub": "Scrub",
-    "dataset": "Dataset"
+    "dataset": "Dataset",
+    "resilverState": "Reconstrucción: {{state}}",
+    "resilverRunning": "Hay una reconstrucción en curso"
   },
   "validation": {
     "required": "{{label}} es obligatorio",
-    "zfsName": "{{label}} puede usar letras, números y . _ - :"
+    "zfsName": "{{label}} puede usar letras, números y . _ - :",
+    "datasetPath": "Usa letras, números y . _ - : en cada nombre, con \"/\" entre los nombres y sin \"/\" al principio ni al final, con un máximo de {{max}} nombres."
   },
   "stage": {
     "staged": "Cambio preparado",
@@ -145,10 +155,9 @@
   },
   "datasetDialog": {
     "title": "Crear un dataset",
-    "description": "Un nuevo dataset ZFS. Indica una ruta dentro del pool, como backups o media/photos, no una ruta /mnt.",
+    "description": "Un nuevo dataset ZFS. Indica una ruta dentro del pool, como backups, no una ruta /mnt. Para media/photos, media debe existir antes: solo se crea el último nombre.",
     "submit": "Preparar dataset",
     "staged": "Dataset {{dataset}} preparado para revisión.",
-    "nameLabel": "Nombre del dataset",
     "pathLabel": "Ruta del dataset",
     "namePlaceholder": "nombre",
     "createdAs": "Se crea como <mono>{{dataset}}</mono>",
@@ -204,7 +213,7 @@
   },
   "poolDialog": {
     "title": "Crear un pool",
-    "description": "Un pool ZFS con discos que TrueNAS indica como no usados. Esto prepara la solicitud para que la aplique; TrueNAS crea el pool al aplicarla.",
+    "description": "Un pool ZFS con discos que TrueNAS indica como no usados. Esto prepara la solicitud para que la apliques; TrueNAS crea el pool al aplicarla.",
     "submit": "Preparar pool",
     "staged": "Pool {{pool}} preparado para revisión.",
     "nameLabel": "Nombre del pool",
@@ -233,10 +242,19 @@
     "nameErrors": {
       "required": "El nombre del pool es obligatorio",
       "tooLong": "Un nombre de pool tiene como máximo 50 caracteres",
-      "characters": "Empiece con una letra; después solo letras, números y _ . : -",
+      "characters": "Empieza con una letra; después solo letras, números y _ . : -",
       "reserved": "ZFS reserva este nombre (mirror, raidz, draid, spare, log, c seguida de un dígito, boot-pool)"
     },
     "unconfirmed": "TrueNAS no indicó qué discos no se usan, así que estos son los discos que ningún pool de esta página nombra, entre ellos los de arranque. Al aplicar el cambio, TrueNAS rechaza un disco en uso y no se escribe nada.",
     "exportedPool": "Contiene el pool exportado {{pool}}; crear un pool lo destruiría"
+  },
+  "zfsStatus": {
+    "avail": "De reserva, listo",
+    "inuse": "De reserva, en uso",
+    "faulted": "Con fallo",
+    "unavail": "No disponible",
+    "suspended": "Suspendido",
+    "removed": "Extraído",
+    "emergency": "Emergencia"
   }
 }

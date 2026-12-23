@@ -7,13 +7,13 @@
       "auditLogs": "审计日志"
     },
     "actions": {
-      "export": "导出"
+      "export": "导出审计日志"
     },
     "export": {
       "successTitle": "导出完成",
-      "successDescription": "审计日志导出已下载。",
+      "successDescription": "审计日志已下载。操作筛选器会应用于导出内容，搜索和站点则不会。",
       "truncatedTitle": "导出已截断",
-      "truncatedDescription": "已导出 {{total}} 行匹配结果中的前 {{limit}} 行。请缩小日期范围以导出其余部分。",
+      "truncatedDescription": "已导出 {{total}} 行匹配结果中的前 {{limit}} 行。请在“审计日志”选项卡中选择一种操作，以减少导出的行数。",
       "errorTitle": "导出失败",
       "errorDescription": "无法导出审计日志。"
     },
@@ -24,7 +24,9 @@
       "totalEvents": "事件总数",
       "critical": "严重",
       "highSeverity": "高严重性",
-      "unreviewed": "未审查"
+      "failed": "失败",
+      "amongShown_one": "在显示的 {{count}} 个事件中",
+      "amongShown_other": "在显示的 {{count}} 个事件中"
     },
     "severity": {
       "all": "全部严重性",
@@ -46,11 +48,10 @@
       "severityPlaceholder": "严重性",
       "emptyTitle": "无安全事件",
       "emptyDescription": "尚未记录任何安全事件。",
-      "unreviewed": "未审查",
-      "reviewed": "已审查",
-      "pendingReview": "待审查",
       "eventFrom": "来自 {{source}} 的事件",
-      "unknownSource": "未知"
+      "unknownSource": "未知",
+      "failed": "失败",
+      "succeeded": "成功"
     },
     "audit": {
       "searchPlaceholder": "搜索审计日志…",

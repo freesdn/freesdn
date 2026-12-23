@@ -12,6 +12,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Clock, Plus, Trash2, Pause, Play, RefreshCw, History, CheckCircle2, XCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -50,6 +51,7 @@ import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
+import { FailedRead } from '@/components/ui/empty-state';
 
 interface Props {
   siteId?: string;
@@ -113,7 +115,7 @@ function HistoryDialog({
   onOpenChange: (o: boolean) => void;
 }) {
   const { t } = useTranslation('common');
-  const { data: runs = [], isLoading } = useQuery({
+  const runsQuery = useQuery({
     queryKey: ['schedule-runs', schedule?.id],
     queryFn: async () => {
       if (!schedule) return [];
@@ -122,6 +124,7 @@ function HistoryDialog({
     },
     enabled: !!schedule && open,
   });
+  const { data: runs = [], isLoading } = runsQuery;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -134,6 +137,8 @@ function HistoryDialog({
         <div className="max-h-[400px] overflow-y-auto">
           {isLoading ? (
             <div className="text-sm text-muted-foreground p-4">{t('AgentSchedulesPanel.loading')}</div>
+          ) : runsQuery.isError && !runsQuery.data ? (
+            <FailedRead read={runsQuery} />
           ) : runs.length === 0 ? (
             <div className="text-sm text-muted-foreground p-4">
               {t('AgentSchedulesPanel.history.empty')}
@@ -221,6 +226,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
     enabled: !!siteId,
   });
 
+  const mayWrite = useMayWrite('discovery:write');
   const createMutation = useMutation({
     mutationFn: async (data: FormState) => {
       if (!siteId) throw new Error(t('AgentSchedulesPanel.errors.siteRequired'));
@@ -327,7 +333,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
             </Button>
             <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
               <DialogTrigger asChild>
-                <Button size="sm">
+                <Button size="sm" disabled={!mayWrite}>
                   <Plus className="h-4 w-4 mr-1" />
                   {t('AgentSchedulesPanel.actions.newSchedule')}
                 </Button>
@@ -502,7 +508,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                     ) : null}
                   </TableCell>
                   <TableCell className="font-mono text-xs">{s.cron}</TableCell>
-                  <TableCell>{s.scan_type}</TableCell>
+                  <TableCell>{scanTypes.find((type) => type.value === s.scan_type)?.label ?? s.scan_type}</TableCell>
                   <TableCell className="text-xs">
                     {(s.targets || []).join(', ') || '-'}
                   </TableCell>
@@ -525,7 +531,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                     >
                       <History className="h-4 w-4" />
                     </Button>
-                    <Button disabled={toggleMutation.isPending}
+                    <Button disabled={!mayWrite || toggleMutation.isPending}
                       variant="ghost"
                       size="icon"
                       onClick={() => toggleMutation.mutate(s)}
@@ -541,6 +547,7 @@ export function AgentSchedulesPanel({ siteId }: Props) {
                     <Button
                       variant="ghost"
                       size="icon"
+                      disabled={!mayWrite}
                       title={t('AgentSchedulesPanel.actions.delete')}
                       aria-label={t('AgentSchedulesPanel.actions.delete')}
                       onClick={async () => {

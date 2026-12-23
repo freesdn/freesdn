@@ -66,28 +66,32 @@ export function nearestInstant(ms: number, segs: Seg[]): number | null {
   return best;
 }
 
+/** The most recordings one timeline read returns; the server asks the recorder for no more. */
+export const TIMELINE_LIMIT = 500;
+
 /**
  * Live recording segments for a camera around the playhead. Window is anchored
  * 75% behind / 25% ahead of the playhead (matching RecordingTimeline) and bucketed
  * to the hour so the queryKey doesn't churn every tick. `loaded` distinguishes
  * "still fetching" from "genuinely no footage" so callers don't flash a false
- * empty state.
+ * empty state. `from`/`to` are the times that were asked for (null until then):
+ * outside them an absent segment means "not read", not "no footage".
  */
 export function useCameraSegments(
   cameraId: string | undefined,
   playbackTime: Date,
   windowHours: number,
-): { segments: Seg[]; supported: boolean; loaded: boolean } {
+): { segments: Seg[]; supported: boolean; loaded: boolean; from: number | null; to: number | null } {
   const playMs = playbackTime.getTime();
   const hourBucket = Math.floor(playMs / 3_600_000);
   const { data, isSuccess } = useQuery({
     queryKey: ['playback-segments', cameraId, windowHours, hourBucket],
     queryFn: async () => {
       const winMs = windowHours * 3_600_000;
-      const start = new Date(playMs - winMs * 0.75).toISOString();
-      const end = new Date(Math.min(Date.now(), playMs + winMs * 0.25)).toISOString();
-      const res = await camerasApi.getCameraTimeline(cameraId as string, start, end);
-      return res.data;
+      const from = playMs - winMs * 0.75;
+      const to = Math.min(Date.now(), playMs + winMs * 0.25);
+      const res = await camerasApi.getCameraTimeline(cameraId as string, new Date(from).toISOString(), new Date(to).toISOString());
+      return { ...res.data, from, to };
     },
     enabled: !!cameraId,
     refetchInterval: 60_000,
@@ -97,5 +101,7 @@ export function useCameraSegments(
     segments: toSegs(data),
     supported: data ? data.supported !== false : true,
     loaded: isSuccess,
+    from: data?.from ?? null,
+    to: data?.to ?? null,
   };
 }

@@ -18,6 +18,7 @@ import {
   Loader2,
   ExternalLink,
   AlertCircle,
+  Info,
   RefreshCw,
 } from 'lucide-react';
 
@@ -166,18 +167,18 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
   };
 
   const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState(config.base_url ?? 'http://localhost:11434');
-  const [defaultModel, setDefaultModel] = useState(config.default_model ?? '');
+  // What was typed but not saved. The Enabled switch saves on its own and must not lose it.
+  const [edits, setEdits] = useState<{ baseUrl?: string; defaultModel?: string }>({});
+  const baseUrl = edits.baseUrl ?? config.base_url ?? '';
+  const defaultModel = edits.defaultModel ?? config.default_model ?? '';
   const [isEnabled, setIsEnabled] = useState(config.is_enabled);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [testLoading, setTestLoading] = useState(false);
 
-  // Sync local state when server data changes (e.g. after mutation invalidation)
+  // Follow the server (e.g. after mutation invalidation)
   useEffect(() => {
     setIsEnabled(config.is_enabled);
-    setBaseUrl(config.base_url ?? 'http://localhost:11434');
-    setDefaultModel(config.default_model ?? '');
-  }, [config.is_enabled, config.base_url, config.default_model]);
+  }, [config.is_enabled]);
 
   // Which models a key may call is a property of the account, not of this
   // build, so ask the provider rather than trusting PROVIDER_META. The
@@ -209,8 +210,8 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
       is_enabled: boolean;
     }>) =>
       api.put(`/ai/providers/${config.provider}`, data).then((r) => r.data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['ai-providers'] });
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['ai-providers'] });
       // A new key means a different entitlement set, so the cached list is
       // stale the moment the key is saved.
       queryClient.invalidateQueries({ queryKey: ['ai-provider-models', config.provider] });
@@ -227,8 +228,13 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
       default_model: defaultModel || undefined,
     };
     if (meta.needsApiKey && apiKey) data.api_key = apiKey;
-    if (meta.needsBaseUrl) data.base_url = baseUrl;
-    updateMutation.mutate(data as Parameters<typeof updateMutation.mutate>[0]);
+    if (meta.needsBaseUrl) data.base_url = baseUrl.trim();
+    updateMutation.mutate(data as Parameters<typeof updateMutation.mutate>[0], {
+      onSuccess: () => {
+        setEdits({});
+        setApiKey('');
+      },
+    });
   };
 
   const handleToggle = (enabled: boolean) => {
@@ -321,10 +327,14 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
             <Input
               id={`${config.provider}-url`}
               type="url"
-              placeholder="http://localhost:11434"
+              placeholder="http://192.168.1.50:11434"
               value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
+              onChange={(e) => setEdits((prev) => ({ ...prev, baseUrl: e.target.value }))}
+              aria-describedby={`${config.provider}-url-hint`}
             />
+            <p id={`${config.provider}-url-hint`} className="text-xs text-muted-foreground">
+              {t('AISettingsPage.fields.baseUrlHint')}
+            </p>
           </div>
         )}
 
@@ -347,7 +357,7 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
               {t('AISettingsPage.models.refresh')}
             </Button>
           </div>
-          <Select value={defaultModel} onValueChange={setDefaultModel}>
+          <Select value={defaultModel} onValueChange={(v) => setEdits((prev) => ({ ...prev, defaultModel: v }))}>
             <SelectTrigger id={`${config.provider}-model`}>
               <SelectValue placeholder={t('AISettingsPage.fields.defaultModelPlaceholder')} />
             </SelectTrigger>
@@ -363,8 +373,8 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
             {modelsQuery.isFetching
               ? t('AISettingsPage.models.loading')
               : modelsQuery.data?.source === 'live'
-                ? t('AISettingsPage.models.live', { count: modelsQuery.data.models.length })
-                : t('AISettingsPage.models.fallbackHint')}
+                ? t(meta.needsApiKey ? 'AISettingsPage.models.live' : 'AISettingsPage.models.liveLocal', { count: modelsQuery.data.models.length })
+                : t(meta.needsApiKey ? 'AISettingsPage.models.fallbackHint' : 'AISettingsPage.models.fallbackHintLocal')}
           </p>
         </div>
 
@@ -393,7 +403,7 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
         {updateMutation.isError && (
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
-            <AlertDescription>{t('AISettingsPage.errors.saveFailed')}</AlertDescription>
+            <AlertDescription>{getApiErrorMessage(updateMutation.error, t('AISettingsPage.errors.saveFailed'))}</AlertDescription>
           </Alert>
         )}
 
@@ -401,7 +411,7 @@ function ProviderCard({ config }: { config: ProviderConfig }) {
         <div className="flex gap-2 pt-1">
           <Button
             onClick={handleSave}
-            disabled={updateMutation.isPending}
+            disabled={updateMutation.isPending || (meta.needsBaseUrl && !baseUrl.trim())}
             size="sm"
           >
             {updateMutation.isPending && (
@@ -722,6 +732,12 @@ export default function AISettingsPage({ embedded }: { embedded?: boolean } = {}
           description={t('AISettingsPage.header.subtitle')}
         />
       )}
+
+      {/* The API does not report this server setting, so the page can only say that it is needed. */}
+      <Alert className="max-w-2xl">
+        <Info className="h-4 w-4" />
+        <AlertDescription>{t('AISettingsPage.serverSwitch')}</AlertDescription>
+      </Alert>
 
       {isLoading && (
         <div className="grid gap-4 md:grid-cols-1 lg:grid-cols-1 xl:grid-cols-1 max-w-2xl">

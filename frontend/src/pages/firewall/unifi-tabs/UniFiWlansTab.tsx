@@ -12,6 +12,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, Power, RefreshCw, Wifi } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -88,6 +89,8 @@ export function UniFiWlansTab({
 }: UniFiWlansTabProps) {
   const queryClient = useQueryClient();
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_wlans.py).
+  const mayWrite = useMayWrite('network:write');
   const { toast } = useToast();
   const [confirm, setConfirm] = useState<WlanOp | null>(null);
   const [manualWlanId, setManualWlanId] = useState('');
@@ -209,11 +212,9 @@ export function UniFiWlansTab({
                   psk: manualPsk,
                 })
               }
-              disabled={
-                !manualWlanId.trim() ||
+              disabled={!mayWrite || !manualWlanId.trim() ||
                 manualPsk.length < 8 ||
-                manualPsk.length > 63
-              }
+                manualPsk.length > 63}
             >
               <KeyRound className="h-4 w-4 mr-1" /> {t('UniFiWlansTab.actions.stagePsk')}
             </Button>
@@ -230,7 +231,7 @@ export function UniFiWlansTab({
                   enabled: true,
                 })
               }
-              disabled={!manualWlanId.trim()}
+              disabled={!mayWrite || !manualWlanId.trim()}
             >
               <Power className="h-4 w-4 mr-1" /> {t('UniFiWlansTab.actions.stageEnable')}
             </Button>
@@ -245,7 +246,7 @@ export function UniFiWlansTab({
                   enabled: false,
                 })
               }
-              disabled={!manualWlanId.trim()}
+              disabled={!mayWrite || !manualWlanId.trim()}
             >
               <Power className="h-4 w-4 mr-1" /> {t('UniFiWlansTab.actions.stageDisable')}
             </Button>
@@ -299,7 +300,7 @@ export function UniFiWlansTab({
                           enabled: !w.enabled,
                         })
                       }
-                      disabled={stageMut.isPending}
+                      disabled={!mayWrite || stageMut.isPending}
                     >
                       <Power className="h-4 w-4 mr-1" />
                       {w.enabled

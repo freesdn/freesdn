@@ -277,3 +277,27 @@ def test_the_two_routes_bounded_in_this_pass_stay_bounded() -> None:
         "app/api/v1/endpoints/alert_rules.py",
     ):
         assert rel not in found, f"{rel} regressed: {found.get(rel)}"
+
+
+def _calls(function: ast.AST, method: str) -> bool:
+    return any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == method
+        for node in ast.walk(function)
+    )
+
+
+def test_every_page_of_a_query_has_an_order() -> None:
+    """Without one PostgreSQL may give a row on two pages, or on none (E703). The query
+    builder's caller sets it there (``QueryBuilder.order_by``)."""
+    unordered = [
+        f"{path.relative_to(_APP).as_posix()}: {function.name}"
+        for path in _APP.rglob("*.py")
+        if ".offset(" in (source := path.read_text(encoding="utf-8"))
+        for function in ast.walk(ast.parse(source))
+        if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
+        and _calls(function, "offset")
+        and not _calls(function, "order_by")
+    ]
+    assert unordered == ["core/query.py: execute"]

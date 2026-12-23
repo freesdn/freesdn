@@ -23,10 +23,17 @@ from app.core.dependencies import (
     is_unscoped_org_admin,
     require_permissions,
 )
+from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.ai.models import AIConversation, AIMessage, AIProviderConfig, OrgLLMPolicy
-from app.modules.ai.service import AIChatService, _decrypt, _encrypt
+from app.modules.ai.service import (
+    AIChatService,
+    AIProviderNotReadyError,
+    _decrypt,
+    _encrypt,
+    in_order,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -392,6 +399,8 @@ async def chat(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="AI usage budget exceeded"
         )
+    except AIProviderNotReadyError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(e)) from e
     except ValueError as e:
         logger.error("AI chat validation error: %s", e, exc_info=True)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid chat request")
@@ -459,6 +468,7 @@ async def get_conversation(
         .where(AIMessage.conversation_id == conversation_id)
         .order_by(AIMessage.created_at.asc())
     )
+    stored = in_order(list(msg_result.scalars().all()))
     messages = [
         {
             "id": str(m.id),
@@ -469,7 +479,7 @@ async def get_conversation(
             "tool_name": m.tool_name,
             "created_at": m.created_at.isoformat(),
         }
-        for m in msg_result.scalars().all()
+        for m in stored
     ]
 
     return ConversationDetail(
@@ -671,22 +681,27 @@ async def test_provider(
         )
     )
     config = result.scalar_one_or_none()
-    if not config or not config.api_key_encrypted:
+    # Ollama has no key, so its test always answered "not configured" (E428).
+    if not config or (provider_id != "ollama" and not config.api_key_encrypted):
         return {"success": False, "error": "Provider not configured"}
 
-    api_key = _decrypt(config.api_key_encrypted)
+    api_key = _decrypt(config.api_key_encrypted or "")
     try:
         # H1: use `async with` so we never leak the httpx client even on
-        # a failed/timed-out test.
+        # a failed/timed-out test. The configured base URL is the one tested.
         if provider_id == "openai":
-            from app.modules.ai.providers.openai import OpenAIProvider
+            from app.modules.ai.providers.openai import OPENAI_API_BASE, OpenAIProvider
 
-            async with OpenAIProvider(api_key=api_key) as p:
+            async with OpenAIProvider(
+                api_key=api_key, base_url=config.base_url or OPENAI_API_BASE
+            ) as p:
                 ok = await p.test_connection()
         elif provider_id == "anthropic":
-            from app.modules.ai.providers.anthropic import AnthropicProvider
+            from app.modules.ai.providers.anthropic import ANTHROPIC_API_BASE, AnthropicProvider
 
-            async with AnthropicProvider(api_key=api_key) as p:
+            async with AnthropicProvider(
+                api_key=api_key, base_url=config.base_url or ANTHROPIC_API_BASE
+            ) as p:
                 ok = await p.test_connection()
         elif provider_id == "ollama":
             from app.modules.ai.providers.ollama import OllamaProvider
@@ -700,7 +715,7 @@ async def test_provider(
         logger.error("AI provider connection test failed: %s", e, exc_info=True)
         return {
             "success": False,
-            "error": reply_text(f"Connection test failed ({type(e).__name__})"),
+            "error": reply_text(f"Connection test failed ({failure_name(e)})"),
         }
 
 
@@ -764,9 +779,12 @@ async def list_provider_models(
                 models = await p.fetch_models()
                 static = p.list_models()
         elif provider_id == "anthropic":
-            from app.modules.ai.providers.anthropic import AnthropicProvider
+            from app.modules.ai.providers.anthropic import ANTHROPIC_API_BASE, AnthropicProvider
 
-            async with AnthropicProvider(api_key=_decrypt(config.api_key_encrypted)) as p:
+            async with AnthropicProvider(
+                api_key=_decrypt(config.api_key_encrypted),
+                base_url=(config.base_url or ANTHROPIC_API_BASE),
+            ) as p:
                 models = await p.fetch_models()
                 static = p.list_models()
         else:
@@ -778,7 +796,7 @@ async def list_provider_models(
                 static = p.list_models()
     except Exception as e:
         logger.error("AI provider model listing failed: %s", e, exc_info=True)
-        return reply_text(_fallback(f"Listing failed ({type(e).__name__})"))
+        return reply_text(_fallback(f"Listing failed ({failure_name(e)})"))
 
     if not models:
         return _fallback("Provider returned no models")

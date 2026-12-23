@@ -14,8 +14,9 @@ import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useParams, useNavigate, Navigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { sitesApi, devicesApi, vpnApi, agentsApi, controllersApi, getApiErrorMessage } from '@/lib/api';
+import { sitesApi, devicesApi, vpnApi, agentsApi, getApiErrorMessage } from '@/lib/api';
 import type { SiteVPNConfig, SiteVPNConfigList, AgentSummary, BrainVPNDiscovery, BrainVPNServer, VPNPreflightResult, VPNDeviceReachability } from '@/lib/api/types';
+import { everyController } from '@/lib/api/everyRow';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -56,6 +57,8 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
+import { useMayWrite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useAuthStore } from '@/stores/authStore';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -106,9 +109,13 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { z } from 'zod';
 import { DataTable, DataTableColumn } from '@/components/ui/data-table';
 import { useToast } from '@/hooks/use-toast';
-import { useConfirm } from '@/hooks';
+import { DATE_FORMATS, TIME_FORMATS, useConfirm } from '@/hooks';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
+import { ErrorState, FailedRead } from '@/components/ui/empty-state';
+import { ListCapNote } from '@/components/ui/list-cap-note';
+import { AgentRegisterCommands } from '@/components/agent/AgentRegisterCommands';
 import { cn } from '@/lib/utils';
+import { deviceCounts } from '@/lib/deviceCounts';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { vendorLabel } from '@/components/ui/type-badge';
@@ -139,6 +146,7 @@ interface Site {
   controller_count: number;
   device_count: number;
   online_device_count: number;
+  unknown_device_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -306,6 +314,16 @@ const AGENT_STATUS_COLORS: Record<string, string> = {
 const VALID_TABS = new Set(['overview', 'network', 'vpn', 'agent', 'devices', 'settings']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Whether the server lets this account change a site: it asks the role, organization admin or site admin, and an
+ * "admin" level at the site (sites.py).
+ */
+function useMayChangeSite(siteId?: string): boolean {
+  const siteAllows = useSiteAllows('admin', siteId);
+  const role = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin || s.user.role === 'site_admin');
+  return role && siteAllows;
+}
+
 export default function SiteDetailPage() {
   const { siteId, tab } = useParams<{ siteId: string; tab?: string }>();
   const navigate = useNavigate();
@@ -315,8 +333,19 @@ export default function SiteDetailPage() {
 
   const validSiteId = !!(siteId && UUID_RE.test(siteId));
   const activeTab = tab && VALID_TABS.has(tab) ? tab : 'overview';
+  const mayChangeSite = useMayChangeSite(siteId);
+  // The other tabs change more than the site: its VPN (vpn.py) and its agents (agents.py).
+  const mayWriteVpn = useMayWrite('vpn:write', siteId);
+  const mayWriteAgents = useMayWrite('agent:write', siteId);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
+  // What was typed in the settings form. Kept here because the form is unmounted while another tab is open.
+  const [settingsDraft, setSettingsDraft] = useState<SiteSettingsDraft>({});
+  useEffect(() => {
+    // Another site in the same page: its settings are not these.
+    setEditMode(false);
+    setSettingsDraft({});
+  }, [siteId]);
 
   const setActiveTab = useCallback((value: string) => {
     navigate(
@@ -337,17 +366,25 @@ export default function SiteDetailPage() {
   });
 
   // ── Fetch devices for this site ───────────────────────────
-  const { data: devices = [], isLoading: devicesLoading } = useQuery<Device[]>({
+  const { data: devicePage, isLoading: devicesLoading, error: devicesError, refetch: refetchDevices } = useQuery<{ items: Device[]; total: number }>({
     queryKey: ['site-devices', siteId],
     queryFn: async () => {
       const r = await devicesApi.getAll({ site_id: siteId, per_page: 100 });
-      return r.data.items ?? r.data ?? [];
+      const items: Device[] = r.data.items ?? r.data ?? [];
+      return { items, total: r.data.total ?? items.length };
     },
     enabled: !!siteId,
     refetchInterval: 30_000,
   });
 
   // ── Fetch VPN config for this site ────────────────────────
+  // Devices per status, the read of the Devices page: the site's own reply has only a total and an online count.
+  const { data: deviceStats } = useQuery<{ by_status?: Record<string, number> }>({
+    queryKey: ['device-stats', { siteId }],
+    queryFn: async () => (await devicesApi.getStats(siteId)).data,
+    enabled: !!siteId,
+  });
+
   const { data: vpnConfig, isLoading: vpnLoading, isError: vpnError } = useQuery<SiteVPNConfig | null>({
     queryKey: ['site-vpn', siteId],
     queryFn: async () => {
@@ -368,7 +405,7 @@ export default function SiteDetailPage() {
   });
 
   // ── Fetch agents for this site ────────────────────────────
-  const { data: agents = [], isLoading: agentsLoading } = useQuery<AgentSummary[]>({
+  const { data: agentList, isLoading: agentsLoading, error: agentsReadError, refetch: refetchAgents } = useQuery<AgentSummary[]>({
     queryKey: ['site-agents', siteId],
     queryFn: async () => {
       const r = await agentsApi.getForSite(siteId!);
@@ -377,14 +414,18 @@ export default function SiteDetailPage() {
     enabled: !!siteId,
     refetchInterval: 15_000,
   });
+  const agents = agentList ?? [];
+  // A list read before the failure is still shown; without one the read failed, and "no agents" would be a guess.
+  const agentsError = agentList ? null : agentsReadError;
 
   // ── Update mutation ───────────────────────────────────────
   const updateMutation = useMutation({
     mutationFn: (data: Record<string, unknown>) => sitesApi.update(siteId!, data),
-    onSuccess: () => {
+    onSuccess: (_res, data) => {
+      // Shown at once; the read below brings the rest.
+      queryClient.setQueryData<Site>(['site', siteId], (old) => old && ({ ...old, ...data }));
       queryClient.invalidateQueries({ queryKey: ['site', siteId] });
       queryClient.invalidateQueries({ queryKey: ['sites'] });
-      setEditMode(false);
       toast({ title: t('SiteDetailPage.toasts.siteUpdated') });
     },
     onError: (err: any) => {
@@ -445,8 +486,9 @@ export default function SiteDetailPage() {
     },
     {
       id: 'lastSeen', header: t('SiteDetailPage.deviceTable.lastSeen'),
-      accessorFn: (d: Device) => d.last_seen ?? d.updated_at,
-      cell: (d: Device) => <span className="text-xs text-muted-foreground">{formatRelative(d.last_seen ?? d.updated_at, t)}</span>,
+      // Not `updated_at`: that is the last change of the record, not of the device.
+      accessorFn: (d: Device) => d.last_seen,
+      cell: (d: Device) => <span className="text-xs text-muted-foreground">{formatRelative(d.last_seen, t)}</span>,
     },
   ], [t]);
 
@@ -495,8 +537,12 @@ export default function SiteDetailPage() {
     );
   }
 
-  const offlineCount = site.device_count - site.online_device_count;
-  const healthPct = site.device_count > 0 ? Math.round((site.online_device_count / site.device_count) * 100) : 0;
+  // A device that only a scan found is "unknown": nobody asked it, so it is neither online nor offline and does not count
+  // in the health.
+  const { unknown: unknownCount, notOnline: notOnlineCount, known: knownCount, health } = deviceCounts({
+    ...site, unknown_device_count: site.unknown_device_count ?? deviceStats?.by_status?.unknown,
+  });
+  const healthPct = Math.round((health ?? 0) * 100);
   const location = [site.address, site.city, site.country].filter(Boolean).join(', ');
   const onlineAgent = agents.find(a => a.status === 'online');
   const vpnConnected = vpnConfig?.status === 'connected';
@@ -532,14 +578,20 @@ export default function SiteDetailPage() {
               )}
               {onlineAgent && (
                 <Badge variant="outline" className="gap-1 text-xs border-info/30 bg-info/10 text-info">
-                  <Bot className="h-3 w-3" /> Agent
+                  <Bot className="h-3 w-3" /> {t('SiteDetailPage.tabs.agent')}
                 </Badge>
               )}
-              <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
+              {/* Reads this site's data again; it does not sync any controller. */}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes(siteId) })}
+                disabled={isFetching}
+              >
                 <RefreshCw className={cn('mr-2 h-4 w-4', isFetching && 'animate-spin')} />
-                {t('SiteDetailPage.actions.sync')}
+                {t('common:refresh')}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => { setActiveTab('settings'); setEditMode(true); }}>
+              <Button variant="outline" size="sm" disabled={!mayChangeSite} onClick={() => { setActiveTab('settings'); setEditMode(true); }}>
                 <Edit className="mr-2 h-4 w-4" /> {t('SiteDetailPage.actions.edit')}
               </Button>
               <DropdownMenu>
@@ -551,7 +603,7 @@ export default function SiteDetailPage() {
                     <Eye className="mr-2 h-4 w-4" /> {t('SiteDetailPage.actions.viewAllDevices')}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteOpen(true)}>
+                  <DropdownMenuItem className="text-destructive focus:text-destructive" disabled={!mayChangeSite} onClick={() => setDeleteOpen(true)}>
                     <Trash2 className="mr-2 h-4 w-4" /> {t('SiteDetailPage.actions.deleteSite')}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -560,6 +612,7 @@ export default function SiteDetailPage() {
           }
         />
 
+        <ViewOnlyNote show={!mayChangeSite && !mayWriteVpn && !mayWriteAgents} />
 
         {/* ---- Quick Stats ---- */}
         <StatsGrid
@@ -570,12 +623,13 @@ export default function SiteDetailPage() {
             { title: t('SiteDetailPage.stats.online'), value: site.online_device_count, icon: Activity, variant: 'success' },
             {
               title: t('SiteDetailPage.stats.health'),
-              value: site.device_count > 0 ? `${formatPercent(healthPct)}` : '-',
+              value: knownCount > 0 ? `${formatPercent(healthPct)}` : '-',
               icon: Shield,
-              variant: healthPct >= 90 ? 'success' : healthPct >= 70 ? 'warning' : 'destructive',
-              description: site.device_count > 0 && offlineCount > 0
-                ? t('SiteDetailPage.stats.devicesOffline', { count: offlineCount })
-                : undefined,
+              variant: knownCount === 0 ? 'default' : healthPct >= 90 ? 'success' : healthPct >= 70 ? 'warning' : 'destructive',
+              description: [
+                notOnlineCount > 0 && t('SiteDetailPage.stats.devicesNotOnline', { count: notOnlineCount }),
+                unknownCount > 0 && t('SiteDetailPage.stats.devicesUnknown', { count: unknownCount }),
+              ].filter(Boolean).join(' · ') || undefined,
             },
           ]}
         />
@@ -719,7 +773,9 @@ export default function SiteDetailPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {agentsLoading ? <Skeleton className="h-16" /> : agents.length > 0 ? (
+                  {agentsLoading ? <Skeleton className="h-16" /> : agentsError ? (
+                    <p className="text-sm text-muted-foreground py-4 text-center" role="alert">{t('common:StatsGrid.unavailable')}</p>
+                  ) : agents.length > 0 ? (
                     <div className="space-y-3">
                       {agents.slice(0, 2).map(agent => (
                         <div key={agent.id} className="flex items-center justify-between">
@@ -765,8 +821,8 @@ export default function SiteDetailPage() {
                       <div className="flex justify-between text-sm mb-2">
                         <span className="text-muted-foreground">{t('SiteDetailPage.overview.devicesOnlineRatio', { count: site.device_count, online: site.online_device_count, total: site.device_count })}</span>
                         <span className={cn('font-medium',
-                          healthPct >= 90 ? 'text-success' : healthPct >= 70 ? 'text-warning' : 'text-destructive',
-                        )}>{formatPercent(healthPct)}</span>
+                          knownCount === 0 ? 'text-muted-foreground' : healthPct >= 90 ? 'text-success' : healthPct >= 70 ? 'text-warning' : 'text-destructive',
+                        )}>{knownCount > 0 ? formatPercent(healthPct) : '-'}</span>
                       </div>
                       <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted">
                         <div className={cn('h-full rounded-full transition-all duration-500',
@@ -780,9 +836,15 @@ export default function SiteDetailPage() {
                         <div className="text-xs text-muted-foreground">{t('SiteDetailPage.stats.online')}</div>
                       </div>
                       <div className="text-center">
-                        <div className="text-lg font-bold text-destructive tabular-nums">{offlineCount}</div>
-                        <div className="text-xs text-muted-foreground">{t('SiteDetailPage.stats.offline')}</div>
+                        <div className={cn('text-lg font-bold tabular-nums', notOnlineCount > 0 ? 'text-warning' : 'text-muted-foreground')}>{notOnlineCount}</div>
+                        <div className="text-xs text-muted-foreground">{t('SiteDetailPage.stats.notOnline')}</div>
                       </div>
+                      {unknownCount > 0 && (
+                        <div className="text-center">
+                          <div className="text-lg font-bold text-muted-foreground tabular-nums">{unknownCount}</div>
+                          <div className="text-xs text-muted-foreground">{t('SiteDetailPage.stats.unknown')}</div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </CardContent>
@@ -796,7 +858,7 @@ export default function SiteDetailPage() {
             <SiteNetworkTab
               site={site}
               siteId={siteId!}
-              onUpdate={(data) => updateMutation.mutate(data)}
+              onUpdate={(data) => updateMutation.mutateAsync(data)}
               isPending={updateMutation.isPending}
               agents={agents}
               toast={toast}
@@ -823,6 +885,8 @@ export default function SiteDetailPage() {
               siteName={site.name}
               agents={agents}
               agentsLoading={agentsLoading}
+              agentsError={agentsError}
+              onRetryAgents={() => refetchAgents()}
               toast={toast}
             />
             <AgentSchedulesPanel siteId={siteId} />
@@ -848,10 +912,15 @@ export default function SiteDetailPage() {
                   <div className="space-y-3 py-4">
                     {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}
                   </div>
+                ) : devicesError && !devicePage ? (
+                  <ErrorState error={devicesError} onRetry={() => refetchDevices()} />
                 ) : (
-                  <DataTable embedded columns={deviceColumns} data={devices} getRowId={(d) => d.id}
-                    itemName={t('SiteDetailPage.devices.itemName')} onRowClick={(d) => navigate(`/devices/${d.id}`)}
-                    rowHref={(d) => `/devices/${d.id}`} />
+                  <>
+                    <ListCapNote shown={devicePage?.items.length ?? 0} total={devicePage?.total} className="mb-3" />
+                    <DataTable embedded columns={deviceColumns} data={devicePage?.items ?? []} getRowId={(d) => d.id}
+                      itemName={t('SiteDetailPage.devices.itemName')} onRowClick={(d) => navigate(`/devices/${d.id}`)}
+                      rowHref={(d) => `/devices/${d.id}`} />
+                  </>
                 )}
               </CardContent>
             </Card>
@@ -861,7 +930,11 @@ export default function SiteDetailPage() {
           {/* --- Settings Tab --- */}
           <TabsContent value="settings" className="space-y-6">
             <SiteSettingsForm site={site} editMode={editMode} setEditMode={setEditMode}
-              onSave={(data) => updateMutation.mutate(data)} isPending={updateMutation.isPending} />
+              draft={settingsDraft} setDraft={setSettingsDraft}
+              onSave={(data) => updateMutation.mutate(data, {
+                onSuccess: () => { setEditMode(false); setSettingsDraft({}); },
+              })}
+              isPending={updateMutation.isPending} />
           </TabsContent>
         </Tabs>
 
@@ -896,12 +969,16 @@ export default function SiteDetailPage() {
 
 function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
   site: Site; siteId: string;
-  onUpdate: (data: Record<string, unknown>) => void;
+  /** Rejects when the server refuses the change (the page has already shown why). */
+  onUpdate: (data: Record<string, unknown>) => Promise<unknown>;
   isPending: boolean;
   agents: AgentSummary[];
   toast: ReturnType<typeof useToast>['toast'];
 }) {
   const { t } = useTranslation('sites');
+  const mayChangeSite = useMayChangeSite(siteId);
+  // The scan is a task for the agent (agents.py).
+  const mayScan = useMayWrite('agent:write', siteId);
   const confirmAction = useConfirm();
   const [showAddSubnet, setShowAddSubnet] = useState(false);
   const [editGateway, setEditGateway] = useState(false);
@@ -942,16 +1019,20 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
   const subnetDefaults: SubnetFormValues = { cidr: '', name: '', vlan_id: '', description: '' };
 
   const handleRemoveSubnet = (idx: number) => {
-    onUpdate({ subnets: site.subnets.filter((_, i) => i !== idx) });
+    onUpdate({ subnets: site.subnets.filter((_, i) => i !== idx) }).catch(() => {});
   };
 
-  const handleSaveGateway = () => {
+  const handleSaveGateway = async () => {
     const ip = gatewayIp.trim();
     if (ip && !IP_RE.test(ip)) {
       toast({ title: t('SiteDetailPage.network.invalidIpTitle'), description: t('SiteDetailPage.network.invalidIpDesc'), variant: 'destructive' });
       return;
     }
-    onUpdate({ gateway_ip: ip || null });
+    try {
+      await onUpdate({ gateway_ip: ip || null });
+    } catch {
+      return; // refused: the typed address stays in the field
+    }
     setEditGateway(false);
   };
 
@@ -989,7 +1070,7 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
               <Signal className="h-4 w-4 text-primary" /> {t('SiteDetailPage.network.siteGateway')}
             </CardTitle>
             {!editGateway && (
-              <Button variant="outline" size="sm" onClick={() => setEditGateway(true)}>
+              <Button variant="outline" size="sm" disabled={!mayChangeSite} onClick={() => setEditGateway(true)}>
                 <Edit className="mr-2 h-4 w-4" /> {t('SiteDetailPage.actions.edit')}
               </Button>
             )}
@@ -1022,19 +1103,19 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
       {/* Subnets */}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-base flex items-center gap-2">
               <Network className="h-4 w-4 text-primary" /> {t('SiteDetailPage.network.subnets')}
               <Badge variant="secondary" className="tabular-nums">{site.subnets.length}</Badge>
             </CardTitle>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               {onlineAgent && site.subnets.length > 0 && (
-                <Button variant="outline" size="sm" onClick={() => scanMutation.mutate()} disabled={scanMutation.isPending}>
+                <Button variant="outline" size="sm" onClick={() => scanMutation.mutate()} disabled={!mayScan || scanMutation.isPending}>
                   <Search className={cn('mr-2 h-4 w-4', scanMutation.isPending && 'animate-spin')} />
                   {t('SiteDetailPage.network.scanAllSubnets')}
                 </Button>
               )}
-              <Button size="sm" onClick={() => setShowAddSubnet(true)}>
+              <Button size="sm" disabled={!mayChangeSite} onClick={() => setShowAddSubnet(true)}>
                 <Plus className="mr-2 h-4 w-4" /> {t('SiteDetailPage.network.addSubnet')}
               </Button>
             </div>
@@ -1046,7 +1127,7 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
               <Network className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
               <p className="text-sm font-medium">{t('SiteDetailPage.network.emptyTitle')}</p>
               <p className="text-xs text-muted-foreground mt-1">{t('SiteDetailPage.network.emptyDesc')}</p>
-              <Button variant="outline" size="sm" className="mt-4" onClick={() => setShowAddSubnet(true)}>
+              <Button variant="outline" size="sm" className="mt-4" disabled={!mayChangeSite} onClick={() => setShowAddSubnet(true)}>
                 <Plus className="mr-2 h-4 w-4" /> {t('SiteDetailPage.network.addFirstSubnet')}
               </Button>
             </div>
@@ -1069,6 +1150,7 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
                   </div>
                   <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive/80 hover:text-destructive"
                     aria-label={t('SiteDetailPage.network.removeSubnetAction')}
+                    disabled={!mayChangeSite}
                     onClick={async () => {
                       const ok = await confirmAction({
                         title: t('SiteDetailPage.network.confirmRemoveSubnet'),
@@ -1105,8 +1187,8 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
             vlan_id: values.vlan_id ? parseInt(values.vlan_id, 10) : null,
             description: values.description.trim(),
           };
-          // onUpdate is sync (parent owns the mutation); close on success.
-          onUpdate({ subnets: [...site.subnets, entry] });
+          // A refusal rejects: the dialog stays open and shows the reason.
+          await onUpdate({ subnets: [...site.subnets, entry] });
           setShowAddSubnet(false);
         }}
       >
@@ -1182,6 +1264,24 @@ function SiteNetworkTab({ site, siteId, onUpdate, isPending, agents, toast }: {
 
 const BRAIN_TYPES = new Set(['opnsense', 'pfsense', 'mikrotik', 'openwrt']);
 
+/**
+ * The plain text fields of the VPN form, with their label. Emptied, they go out as null ("clear it"); leaving them out
+ * means "keep it". No secret and no column that needs a value belongs here.
+ */
+const CLEARABLE_VPN_FIELDS = {
+  health_check_ip: 'healthCheckIp',
+  tailscale_node: 'form.tailscaleNode',
+  tailscale_hostname: 'form.tailscaleHostname',
+  wireguard_interface: 'form.interface',
+  vpn_endpoint: 'endpoint',
+  openvpn_config_path: 'form.configPath',
+  netbird_peer_id: 'form.peerId',
+  netbird_group: 'form.group',
+  zerotier_network_id: 'form.zerotierNetworkId',
+} as const;
+type ClearableVpnField = keyof typeof CLEARABLE_VPN_FIELDS;
+type SiteVPNPatch = Omit<Partial<SiteVPNConfig>, ClearableVpnField> & { [K in ClearableVpnField]?: string | null };
+
 function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
   siteId: string;
   vpnConfig: SiteVPNConfig | null | undefined;
@@ -1190,6 +1290,8 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
   toast: ReturnType<typeof useToast>['toast'];
 }) {
   const { t } = useTranslation('sites');
+  // The server's own rule for every change on this tab (vpn.py). Testing and discovering are reads.
+  const mayWriteVpn = useMayWrite('vpn:write', siteId);
   const confirmAction = useConfirm();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
@@ -1238,7 +1340,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
   // Fetch brain-capable controllers at this site
   const { data: controllersRes } = useQuery({
     queryKey: ['site-controllers', siteId],
-    queryFn: () => controllersApi.getAll(siteId),
+    queryFn: async () => ({ data: await everyController<{ id: string; controller_type: string; name?: string }>(siteId) }),
   });
   const brainControllers = useMemo(() => {
     type CtrlItem = { id: string; controller_type: string; name?: string; [k: string]: unknown };
@@ -1249,32 +1351,44 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      const payload: Partial<SiteVPNConfig> = {
+      const payload: SiteVPNPatch = {
         vpn_type: form.vpn_type,
         enabled: form.enabled,
-        health_check_ip: form.health_check_ip || undefined,
+        health_check_ip: form.health_check_ip || null,
         remote_subnets: form.remote_subnets ? form.remote_subnets.split(',').map(s => s.trim()).filter(Boolean) : [],
         local_subnets: form.local_subnets ? form.local_subnets.split(',').map(s => s.trim()).filter(Boolean) : [],
       };
       if (form.vpn_type === 'tailscale') {
-        payload.tailscale_node = form.tailscale_node || undefined;
-        payload.tailscale_hostname = form.tailscale_hostname || undefined;
+        payload.tailscale_node = form.tailscale_node || null;
+        payload.tailscale_hostname = form.tailscale_hostname || null;
       } else if (form.vpn_type === 'wireguard') {
-        payload.wireguard_interface = form.wireguard_interface || undefined;
-        payload.vpn_endpoint = form.vpn_endpoint || undefined;
+        payload.wireguard_interface = form.wireguard_interface || null;
+        payload.vpn_endpoint = form.vpn_endpoint || null;
       } else if (form.vpn_type === 'openvpn') {
-        payload.openvpn_config_path = form.openvpn_config_path || undefined;
+        payload.openvpn_config_path = form.openvpn_config_path || null;
       } else if (form.vpn_type === 'netbird') {
-        payload.netbird_peer_id = form.netbird_peer_id || undefined;
-        payload.netbird_group = form.netbird_group || undefined;
+        payload.netbird_peer_id = form.netbird_peer_id || null;
+        payload.netbird_group = form.netbird_group || null;
       } else if (form.vpn_type === 'zerotier') {
-        payload.zerotier_network_id = form.zerotier_network_id || undefined;
+        payload.zerotier_network_id = form.zerotier_network_id || null;
       }
-      return vpnApi.updateSiteConfig(siteId, payload);
+      const { data } = await vpnApi.updateSiteConfig(siteId, payload as Partial<SiteVPNConfig>);
+      // The server answers with the stored configuration: a field it was asked to clear and still holds was not cleared.
+      return (Object.keys(CLEARABLE_VPN_FIELDS) as ClearableVpnField[]).filter((f) => payload[f] === null && data?.[f]);
     },
-    onSuccess: () => {
+    onSuccess: (kept) => {
       queryClient.invalidateQueries({ queryKey: ['site-vpn', siteId] });
-      toast({ title: t('SiteDetailPage.vpn.toasts.saved') });
+      if (kept.length > 0) {
+        toast({
+          title: t('SiteDetailPage.vpn.toasts.notClearedTitle'),
+          description: t('SiteDetailPage.vpn.toasts.notClearedDesc', {
+            fields: kept.map((f) => t(`SiteDetailPage.vpn.${CLEARABLE_VPN_FIELDS[f]}`)).join(', '),
+          }),
+          variant: 'destructive',
+        });
+      } else {
+        toast({ title: t('SiteDetailPage.vpn.toasts.saved') });
+      }
       setEditing(false);
     },
     onError: (err: any) => {
@@ -1282,13 +1396,21 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
     },
   });
 
+  // A test saves what it finds, so the server asks for "write" at the site next to vpn:read.
+  const mayTest = useMayWrite('vpn:read', siteId, 'write');
   const testMutation = useMutation({
     mutationFn: () => vpnApi.testSiteVPN(siteId),
     onSuccess: (res) => {
       // Backend POST /vpn/sites/{id}/test returns `vpn_connected` (not `reachable`).
-      const data = res.data as { vpn_connected?: boolean; latency_ms?: number; error?: string };
-      if (data?.vpn_connected) {
-        toast({ title: t('SiteDetailPage.vpn.toasts.testPassed'), description: t('SiteDetailPage.vpn.toasts.latency', { ms: data.latency_ms ?? '?' }) });
+      // `checked: false`: there was nothing to look at, so `vpn_connected` says nothing. Servers before 27.01 send neither.
+      const data = res.data as { checked?: boolean; vpn_connected?: boolean; latency_ms?: number | null; error?: string | null };
+      if (data?.checked === false) {
+        toast({ title: t('SiteDetailPage.vpn.toasts.testNotChecked'), description: data.error || t('SiteDetailPage.vpn.toasts.testNotCheckedDesc') });
+      } else if (data?.vpn_connected) {
+        toast({
+          title: t('SiteDetailPage.vpn.toasts.testPassed'),
+          description: data.latency_ms != null ? t('SiteDetailPage.vpn.toasts.latency', { ms: data.latency_ms }) : undefined,
+        });
       } else {
         toast({ title: t('SiteDetailPage.vpn.toasts.testFailed'), description: data?.error || t('SiteDetailPage.vpn.toasts.siteNotReachable'), variant: 'destructive' });
       }
@@ -1368,7 +1490,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
 
   // ── Multi-VPN Per Site ──────────────────────────────
   const [showAddConfig, setShowAddConfig] = useState(false);
-  const [addConfigForm, setAddConfigForm] = useState({ vpn_type: 'tailscale', enabled: true, auto_connect: false });
+  const [addConfigForm, setAddConfigForm] = useState({ vpn_type: 'tailscale', enabled: true });
 
   const { data: multiConfigs } = useQuery<SiteVPNConfigList>({
     queryKey: ['siteVpnConfigs', siteId],
@@ -1386,7 +1508,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
       queryClient.invalidateQueries({ queryKey: ['site-vpn', siteId] });
       toast({ title: t('SiteDetailPage.vpn.toasts.configAdded') });
       setShowAddConfig(false);
-      setAddConfigForm({ vpn_type: 'tailscale', enabled: true, auto_connect: false });
+      setAddConfigForm({ vpn_type: 'tailscale', enabled: true });
     },
     onError: (err: any) => {
       toast({ title: t('SiteDetailPage.common.error'), description: getApiErrorMessage(err, t('SiteDetailPage.vpn.toasts.createConfigFailed')), variant: 'destructive' });
@@ -1430,12 +1552,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
 
   // ── Device Reachability · manual fetch only ──────────────
   const [reachabilityOpen, setReachabilityOpen] = useState(false);
-  const {
-    data: reachabilityData,
-    isLoading: reachabilityLoading,
-    isFetching: reachabilityFetching,
-    refetch: refetchReachability,
-  } = useQuery<{ site_id: string; devices: VPNDeviceReachability[] }>({
+  const reachabilityQuery = useQuery<{ site_id: string; devices: VPNDeviceReachability[] }>({
     queryKey: ['vpnReachability', siteId],
     queryFn: async () => {
       const r = await vpnApi.getSiteReachability(siteId);
@@ -1443,6 +1560,12 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
     },
     enabled: false,
   });
+  const {
+    data: reachabilityData,
+    isLoading: reachabilityLoading,
+    isFetching: reachabilityFetching,
+    refetch: refetchReachability,
+  } = reachabilityQuery;
 
   if (vpnLoading) return <Skeleton className="h-64" />;
 
@@ -1468,6 +1591,18 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
           <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-border bg-muted">
             <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
             <span className="text-sm text-muted-foreground">{t('SiteDetailPage.vpn.preflight.checking')}</span>
+          </div>
+        ) : preflightData?.skipped && preflightData.error ? (
+          // A tunnel whose state nothing on the server can see: skipped with the reason, which is not "no VPN".
+          <div className="flex items-start gap-2 px-4 py-2.5 rounded-lg border border-border bg-muted">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+            <div className="min-w-0">
+              <p className="text-sm text-muted-foreground">{t('SiteDetailPage.vpn.preflight.notChecked')}</p>
+              <p className="break-words text-xs text-muted-foreground">{preflightData.error}</p>
+            </div>
+            {preflightData.vpn_type && (
+              <Badge variant="outline" className="ml-auto text-xs border-border bg-muted text-muted-foreground">{vpnTypeLabel(preflightData.vpn_type)}</Badge>
+            )}
           </div>
         ) : preflightData?.skipped ? (
           <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-border bg-muted">
@@ -1517,7 +1652,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                 <Globe className="h-4 w-4 text-primary" /> {t('SiteDetailPage.vpn.configurations')}
                 <Badge variant="secondary" className="text-xs tabular-nums">{multiConfigs.total}</Badge>
               </CardTitle>
-              <Button variant="outline" size="sm" onClick={() => setShowAddConfig(true)}>
+              <Button variant="outline" size="sm" disabled={!mayWriteVpn} onClick={() => setShowAddConfig(true)}>
                 <Plus className="mr-1.5 h-3.5 w-3.5" /> {t('SiteDetailPage.vpn.addVpnConfig')}
               </Button>
             </div>
@@ -1563,7 +1698,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                         variant="ghost"
                         size="sm"
                         onClick={() => cfg.id && setPrimaryConfig.mutate(cfg.id)}
-                        disabled={setPrimaryConfig.isPending}
+                        disabled={!mayWriteVpn || setPrimaryConfig.isPending}
                       >
                         <Star className="mr-1 h-3.5 w-3.5" /> {t('SiteDetailPage.vpn.setPrimary')}
                       </Button>
@@ -1585,7 +1720,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                           if (!ok) return;
                           deleteSiteConfig.mutate(cfg.id);
                         }}
-                        disabled={deleteSiteConfig.isPending}
+                        disabled={!mayWriteVpn || deleteSiteConfig.isPending}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
@@ -1631,15 +1766,6 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                   />
                   {t('SiteDetailPage.vpn.enabled')}
                 </Label>
-                <Label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={addConfigForm.auto_connect}
-                    onChange={(e) => setAddConfigForm({ ...addConfigForm, auto_connect: e.target.checked })}
-                    className="rounded border-border"
-                  />
-                  {t('SiteDetailPage.vpn.autoConnect')}
-                </Label>
               </div>
               <div className="flex justify-end gap-2 pt-1">
                 <Button variant="outline" size="sm" onClick={() => setShowAddConfig(false)}>{t('SiteDetailPage.common.cancel')}</Button>
@@ -1648,7 +1774,9 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                   onClick={() => createSiteConfig.mutate({
                     vpn_type: addConfigForm.vpn_type,
                     enabled: addConfigForm.enabled,
-                    auto_connect: addConfigForm.auto_connect,
+                    // Not a choice: nothing reads it any more, and a server before 27.01 that is not told takes "on"
+                    // as leave to connect every connection of the organization that somebody disconnected.
+                    auto_connect: false,
                   })}
                   disabled={createSiteConfig.isPending}
                 >
@@ -1687,7 +1815,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <Button variant="outline" size="sm" onClick={() => handleSyncBrainSubnets(ctrl.id)}
-                      disabled={syncingController === ctrl.id}>
+                      disabled={!mayWriteVpn || syncingController === ctrl.id}>
                       {syncingController === ctrl.id
                         ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                         : <Network className="mr-1.5 h-3.5 w-3.5" />}
@@ -1722,7 +1850,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                         <p className="text-xs font-medium">{t('SiteDetailPage.vpn.brain.openvpnLabel', { description: srv.description })}</p>
                         <p className="text-xs text-muted-foreground">{t('SiteDetailPage.vpn.brain.protocolPort', { protocol: srv.protocol?.toUpperCase(), port: srv.port })}</p>
                       </div>
-                      <Button size="sm" variant="outline" disabled={importingServer === srv.id}
+                      <Button size="sm" variant="outline" disabled={!mayWriteVpn || importingServer === srv.id}
                         onClick={() => handleImportBrainVPN(brainDiscovery.controller_id, 'openvpn', srv)}>
                         {importingServer === srv.id ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Download className="mr-1.5 h-3 w-3" />} {t('SiteDetailPage.vpn.brain.import')}
                       </Button>
@@ -1734,7 +1862,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                         <p className="text-xs font-medium">{t('SiteDetailPage.vpn.brain.wireguardLabel', { name: srv.name })}</p>
                         <p className="text-xs text-muted-foreground">{t('SiteDetailPage.vpn.brain.port', { port: srv.listen_port })}</p>
                       </div>
-                      <Button size="sm" variant="outline" disabled={importingServer === srv.id}
+                      <Button size="sm" variant="outline" disabled={!mayWriteVpn || importingServer === srv.id}
                         onClick={() => handleImportBrainVPN(brainDiscovery.controller_id, 'wireguard', srv)}>
                         {importingServer === srv.id ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Download className="mr-1.5 h-3 w-3" />} {t('SiteDetailPage.vpn.brain.import')}
                       </Button>
@@ -1746,7 +1874,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                         <p className="text-xs font-medium">{t('SiteDetailPage.vpn.brain.ipsecLabel', { description: srv.description })}</p>
                         <p className="text-xs text-muted-foreground">{srv.remote_gateway}</p>
                       </div>
-                      <Button size="sm" variant="outline" disabled={importingServer === srv.id}
+                      <Button size="sm" variant="outline" disabled={!mayWriteVpn || importingServer === srv.id}
                         onClick={() => handleImportBrainVPN(brainDiscovery.controller_id, 'ipsec', srv)}>
                         {importingServer === srv.id ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Download className="mr-1.5 h-3 w-3" />} {t('SiteDetailPage.vpn.brain.import')}
                       </Button>
@@ -1774,21 +1902,21 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
             </div>
             <div className="flex flex-wrap gap-2">
               {configured && (
-                <Button variant="outline" size="sm" onClick={() => testMutation.mutate()} disabled={testMutation.isPending}>
+                <Button variant="outline" size="sm" onClick={() => testMutation.mutate()} disabled={!mayTest || testMutation.isPending}>
                   <Zap className={cn('mr-2 h-4 w-4', testMutation.isPending && 'animate-spin')} />
                   {t('SiteDetailPage.vpn.test')}
                 </Button>
               )}
-              <Button variant="outline" size="sm" onClick={() => setShowOvpnImport(true)}>
+              <Button variant="outline" size="sm" disabled={!mayWriteVpn} onClick={() => setShowOvpnImport(true)}>
                 <Upload className="mr-2 h-4 w-4" /> {t('SiteDetailPage.vpn.importOvpn')}
               </Button>
               {configured && (
-                <Button variant="outline" size="sm" onClick={() => setShowAddConfig(true)}>
+                <Button variant="outline" size="sm" disabled={!mayWriteVpn} onClick={() => setShowAddConfig(true)}>
                   <Plus className="mr-2 h-4 w-4" /> {t('SiteDetailPage.vpn.addVpn')}
                 </Button>
               )}
               {!editing && (
-                <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+                <Button variant="outline" size="sm" disabled={!mayWriteVpn} onClick={() => setEditing(true)}>
                   <Edit className="mr-2 h-4 w-4" /> {configured ? t('SiteDetailPage.actions.edit') : t('SiteDetailPage.vpn.setup')}
                 </Button>
               )}
@@ -1860,10 +1988,10 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                     <Router className="mr-2 h-4 w-4" /> {t('SiteDetailPage.vpn.connectViaBrain')}
                   </Button>
                 )}
-                <Button onClick={() => setEditing(true)}>
+                <Button disabled={!mayWriteVpn} onClick={() => setEditing(true)}>
                   <Globe className="mr-2 h-4 w-4" /> {t('SiteDetailPage.vpn.manualSetup')}
                 </Button>
-                <Button variant="outline" onClick={() => setShowOvpnImport(true)}>
+                <Button variant="outline" disabled={!mayWriteVpn} onClick={() => setShowOvpnImport(true)}>
                   <Upload className="mr-2 h-4 w-4" /> {t('SiteDetailPage.vpn.importOvpn')}
                 </Button>
               </div>
@@ -2160,7 +2288,7 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
               )}
 
               {reachabilityData?.devices && reachabilityData.devices.length > 0 ? (
-                <div className="rounded-lg border overflow-hidden">
+                <div className="rounded-lg border overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b bg-muted">
@@ -2181,11 +2309,11 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                           <td className="px-3 py-2 font-mono text-xs">{dev.ip ?? '-'}</td>
                           <td className="px-3 py-2 text-center">
                             {dev.reachable ? (
-                              <CheckCircle className="h-4 w-4 text-success inline-block" />
+                              <CheckCircle role="img" aria-label={t('SiteDetailPage.reachability.reachable')} className="h-4 w-4 text-success inline-block" />
                             ) : (
                               <TooltipProvider delayDuration={200}>
                                 <Tooltip>
-                                  <TooltipTrigger>
+                                  <TooltipTrigger aria-label={t('SiteDetailPage.reachability.unreachable')}>
                                     <XCircle className="h-4 w-4 text-destructive inline-block" />
                                   </TooltipTrigger>
                                   {dev.error && (
@@ -2207,6 +2335,8 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
                 <div className="text-center py-6 text-sm text-muted-foreground">
                   {t('SiteDetailPage.reachability.noDevices')}
                 </div>
+              ) : !reachabilityFetching && reachabilityQuery.isError ? (
+                <FailedRead read={reachabilityQuery} />
               ) : !reachabilityFetching ? (
                 <div className="text-center py-6 text-sm text-muted-foreground">
                   {t('SiteDetailPage.reachability.instruction')}
@@ -2225,13 +2355,20 @@ function SiteVPNTab({ siteId, vpnConfig, vpnLoading, vpnError, toast }: {
    Agent Tab · Agent management for this site
    ============================================================ */
 
-function SiteAgentTab({ siteId, siteName, agents, agentsLoading, toast }: {
+function SiteAgentTab({ siteId, siteName, agents, agentsLoading, agentsError, onRetryAgents, toast }: {
   siteId: string; siteName: string;
   agents: AgentSummary[];
   agentsLoading: boolean;
+  /** Why the list could not be read; null once there is one. */
+  agentsError: unknown;
+  onRetryAgents: () => void;
   toast: ReturnType<typeof useToast>['toast'];
 }) {
-  const { t } = useTranslation('sites');
+  const { t } = useTranslation(['sites', 'agents']);
+  // The server's own rules: agents.py for the approval, vpn.py for the WireGuard configuration.
+  const mayApprove = useMayWrite('agent:admin', siteId);
+  const mayRegister = useMayWrite('agent:create', siteId);
+  const mayWriteVpn = useMayWrite('vpn:write', siteId);
   const queryClient = useQueryClient();
   const { copy } = useCopyToClipboard();
   const copyWithToast = async (text: string, successTitle: string) => {
@@ -2249,42 +2386,30 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, toast }: {
   const [agentName, setAgentName] = useState('');
   const [withWireGuard, setWithWireGuard] = useState(false);
   const [wgForm, setWgForm] = useState({ server_public_key: '', server_endpoint: '', agent_address: '' });
-  const [regResult, setRegResult] = useState<{
-    agent_id: string; agent_key: string; websocket_url: string;
-    wg_config?: string; wg_server_peer?: string;
-  } | null>(null);
+  const [regResult, setRegResult] = useState<{ name: string; wg_config?: string; wg_server_peer?: string } | null>(null);
 
+  // The agent registers itself with the command shown next: an entry made here had an id and a key no agent can take.
+  // Only the optional WireGuard configuration is made on the server.
+  const wireGuardComplete = !!(wgForm.server_public_key && wgForm.server_endpoint && wgForm.agent_address);
   const registerMutation = useMutation({
-    mutationFn: async () => {
-      const r = await agentsApi.register({ site_id: siteId, name: agentName.trim() || `${siteName}-agent` } as any);
-      const data = r.data as any;
-      let wgData: { agent_config?: string; server_peer_block?: string } = {};
-
-      if (withWireGuard && wgForm.server_public_key && wgForm.server_endpoint && wgForm.agent_address) {
-        try {
-          const wgRes = await vpnApi.provisionAgentWireGuard({
+    mutationFn: async () =>
+      withWireGuard
+        ? (await vpnApi.provisionAgentWireGuard({
             site_id: siteId,
             server_public_key: wgForm.server_public_key,
             server_endpoint: wgForm.server_endpoint,
             agent_address: wgForm.agent_address,
-          });
-          wgData = wgRes.data;
-        } catch {
-          // WG provisioning is optional, don't fail registration
-        }
-      }
-      return { ...data, wg_config: wgData.agent_config, wg_server_peer: wgData.server_peer_block };
-    },
-    onSuccess: (data: any) => {
+          })).data
+        : null,
+    onSuccess: (wg) => {
       setRegResult({
-        agent_id: data.agent_id, agent_key: data.agent_key, websocket_url: data.websocket_url,
-        wg_config: data.wg_config, wg_server_peer: data.wg_server_peer,
+        name: agentName.trim() || `${siteName}-agent`,
+        wg_config: wg?.agent_config, wg_server_peer: wg?.server_peer_block,
       });
-      queryClient.invalidateQueries({ queryKey: ['site-agents', siteId] });
-      toast({ title: t('SiteDetailPage.agent.toasts.registered') });
+      if (wg) queryClient.invalidateQueries({ queryKey: ['siteVpnConfigs', siteId] });
     },
     onError: (err: any) => {
-      toast({ title: t('SiteDetailPage.common.error'), description: getApiErrorMessage(err, t('SiteDetailPage.agent.toasts.registerFailed')), variant: 'destructive' });
+      toast({ title: t('SiteDetailPage.common.error'), description: getApiErrorMessage(err, t('SiteDetailPage.agent.toasts.wireguardFailed')), variant: 'destructive' });
     },
   });
 
@@ -2314,20 +2439,22 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, toast }: {
               </CardTitle>
               <CardDescription>{t('SiteDetailPage.agent.siteAgentsDesc')}</CardDescription>
             </div>
-            <Button size="sm" onClick={() => { setShowRegister(true); setRegResult(null); setAgentName(''); }}>
+            <Button size="sm" disabled={!mayRegister} onClick={() => { setShowRegister(true); setRegResult(null); setAgentName(''); }}>
               <Plus className="mr-2 h-4 w-4" /> {t('SiteDetailPage.agent.registerAgent')}
             </Button>
           </div>
         </CardHeader>
         <CardContent>
-          {agents.length === 0 ? (
+          {agentsError ? (
+            <ErrorState error={agentsError} onRetry={onRetryAgents} />
+          ) : agents.length === 0 ? (
             <div className="text-center py-8">
               <Bot className="h-12 w-12 text-muted-foreground mx-auto mb-3" />
               <h3 className="text-lg font-semibold">{t('SiteDetailPage.agent.emptyTitle')}</h3>
               <p className="text-sm text-muted-foreground mt-1 max-w-md mx-auto">
                 {t('SiteDetailPage.agent.emptyDesc')}
               </p>
-              <Button className="mt-4" onClick={() => { setShowRegister(true); setRegResult(null); setAgentName(''); }}>
+              <Button className="mt-4" disabled={!mayRegister} onClick={() => { setShowRegister(true); setRegResult(null); setAgentName(''); }}>
                 <Download className="mr-2 h-4 w-4" /> {t('SiteDetailPage.agent.deployFirstAgent')}
               </Button>
             </div>
@@ -2359,7 +2486,7 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, toast }: {
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground mt-0.5">
-                        <span>{agent.agent_type}</span>
+                        <span>{t(`agents:AgentsPage.agentTypes.${agent.agent_type}`, { defaultValue: agent.agent_type })}</span>
                         {agent.last_ip && <span className="font-mono">{agent.last_ip}</span>}
                         {agent.last_heartbeat && <span>{t('SiteDetailPage.agent.lastSeen', { time: formatRelative(agent.last_heartbeat, t) })}</span>}
                       </div>
@@ -2367,7 +2494,7 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, toast }: {
                   </div>
                   <div className="flex items-center gap-2">
                     {!agent.is_approved && (
-                      <Button disabled={approveMutation.isPending} size="sm" variant="outline" onClick={() => approveMutation.mutate(agent.id)}>
+                      <Button disabled={!mayApprove || approveMutation.isPending} size="sm" variant="outline" onClick={() => approveMutation.mutate(agent.id)}>
                         <CheckCircle className="mr-2 h-4 w-4" /> {t('SiteDetailPage.agent.approve')}
                       </Button>
                     )}
@@ -2403,7 +2530,7 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, toast }: {
                 {/* WireGuard auto-provisioning toggle */}
                 <div className="flex items-center gap-2 pt-1">
                   <Label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={withWireGuard}
+                    <input type="checkbox" checked={withWireGuard} disabled={!mayWriteVpn}
                       onChange={(e) => setWithWireGuard(e.target.checked)}
                       className="rounded border-border" />
                     {t('SiteDetailPage.agent.registerDialog.generateWireguard')}
@@ -2440,54 +2567,16 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, toast }: {
               </div>
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => setShowRegister(false)}>{t('SiteDetailPage.common.cancel')}</Button>
-                <Button type="submit" disabled={registerMutation.isPending || netProblem('address', wgForm.agent_address)}>
+                <Button type="submit" disabled={registerMutation.isPending || (withWireGuard && !wireGuardComplete) || netProblem('address', wgForm.agent_address)}>
                   {registerMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
-                  {t('SiteDetailPage.agent.register')}
+                  {t('SiteDetailPage.agent.registerDialog.showCommand')}
                 </Button>
               </DialogFooter>
             </form>
           ) : (
             <div className="space-y-4 py-4 max-h-[70vh] overflow-y-auto">
-              <div className="rounded-lg bg-warning/10 border border-warning/30 p-4">
-                <p className="text-sm font-medium text-warning">
-                  {t('SiteDetailPage.agent.result.saveCredentials')}
-                </p>
-              </div>
+              <AgentRegisterCommands siteId={siteId} name={regResult.name} />
               <div className="space-y-3">
-                <div>
-                  <Label className="text-xs text-muted-foreground">{t('SiteDetailPage.agent.result.agentId')}</Label>
-                  <div className="flex items-center gap-2 mt-1">
-                    <code className="flex-1 text-xs bg-muted p-2 rounded font-mono break-all">{regResult.agent_id}</code>
-                    <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0"
-                      aria-label={t('SiteDetailPage.agent.result.copyField', { label: t('SiteDetailPage.agent.result.agentId') })}
-                      onClick={() => void copyWithToast(regResult.agent_id, t('SiteDetailPage.common.copied'))}>
-                      <Copy className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-                <div>
-                  <Label className="text-xs text-muted-foreground">{t('SiteDetailPage.agent.result.apiKey')}</Label>
-                  <div className="flex items-center gap-2 mt-1">
-                    <code className="flex-1 text-xs bg-muted p-2 rounded font-mono break-all">{regResult.agent_key}</code>
-                    <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0"
-                      aria-label={t('SiteDetailPage.agent.result.copyField', { label: t('SiteDetailPage.agent.result.apiKey') })}
-                      onClick={() => void copyWithToast(regResult.agent_key, t('SiteDetailPage.common.copied'))}>
-                      <Copy className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-                <div>
-                  <Label className="text-xs text-muted-foreground">{t('SiteDetailPage.agent.result.websocketUrl')}</Label>
-                  <div className="flex items-center gap-2 mt-1">
-                    <code className="flex-1 text-xs bg-muted p-2 rounded font-mono break-all">{regResult.websocket_url}</code>
-                    <Button size="icon" variant="ghost" className="h-8 w-8 shrink-0"
-                      aria-label={t('SiteDetailPage.agent.result.copyField', { label: t('SiteDetailPage.agent.result.websocketUrl') })}
-                      onClick={() => void copyWithToast(regResult.websocket_url, t('SiteDetailPage.common.copied'))}>
-                      <Copy className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-
                 {/* WireGuard config output */}
                 {regResult.wg_config && (
                   <div className="pt-2 border-t border-border">
@@ -2549,7 +2638,7 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, toast }: {
               </li>
               <li className="flex gap-3">
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary text-xs font-bold">4</span>
-                <span>{t('SiteDetailPage.agent.guide.step4')} <code className="text-xs bg-muted px-1.5 py-0.5 rounded">freesdn-agent --server URL --agent-id ID --agent-key KEY</code></span>
+                <span>{t('SiteDetailPage.agent.guide.step4')}</span>
               </li>
               <li className="flex gap-3">
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary text-xs font-bold">5</span>
@@ -2568,18 +2657,13 @@ function SiteAgentTab({ siteId, siteName, agents, agentsLoading, toast }: {
    Settings Form
    ============================================================ */
 
-function SiteSettingsForm({
-  site, editMode, setEditMode, onSave, isPending,
-}: {
-  site: Site; editMode: boolean; setEditMode: (v: boolean) => void;
-  onSave: (data: Record<string, unknown>) => void; isPending: boolean;
-}) {
-  const { t } = useTranslation('sites');
+/** The settings form's values as the server holds them. */
+function siteSettingsValues(site: Site) {
   // auto_adopt_known_vendors lives in site.settings, backend reads
   // it on every upsert_batch to decide whether to promote high-
   // confidence discoveries directly to managed devices.
-  const siteSettings = (site.settings || {}) as Record<string, unknown>;
-  const [form, setForm] = useState({
+  const s = (site.settings || {}) as Record<string, unknown>;
+  return {
     name: site.name,
     description: site.description ?? '',
     address: site.address ?? '',
@@ -2590,26 +2674,32 @@ function SiteSettingsForm({
     date_format: site.date_format,
     is_active: site.is_active,
     gateway_ip: site.gateway_ip ?? '',
-    auto_adopt_known_vendors: Boolean(siteSettings.auto_adopt_known_vendors),
-    auto_adopt_min_confidence: Number(siteSettings.auto_adopt_min_confidence ?? 0.7),
-  });
+    auto_adopt_known_vendors: Boolean(s.auto_adopt_known_vendors),
+    auto_adopt_min_confidence: Number(s.auto_adopt_min_confidence ?? 0.7),
+  };
+}
+type SiteSettingsValues = ReturnType<typeof siteSettingsValues>;
+type SiteSettingsDraft = Partial<SiteSettingsValues>;
+
+function SiteSettingsForm({
+  site, editMode, setEditMode, draft, setDraft, onSave, isPending,
+}: {
+  site: Site; editMode: boolean; setEditMode: (v: boolean) => void;
+  /** Only what differs from the server, so an untouched field follows it (a gateway saved on the Network tab). */
+  draft: SiteSettingsDraft; setDraft: (draft: SiteSettingsDraft) => void;
+  onSave: (data: Record<string, unknown>) => void; isPending: boolean;
+}) {
+  const { t } = useTranslation('sites');
+  const mayChangeSite = useMayChangeSite(site.id);
+  const stored = siteSettingsValues(site);
+  const form: SiteSettingsValues = { ...stored, ...draft };
+  const setForm = (next: SiteSettingsValues) => {
+    const changed = Object.entries(next).filter(([key, value]) => value !== stored[key as keyof SiteSettingsValues]);
+    setDraft(Object.fromEntries(changed) as SiteSettingsDraft);
+  };
 
   const handleCancel = () => {
-    const s = (site.settings || {}) as Record<string, unknown>;
-    setForm({
-      name: site.name,
-      description: site.description ?? '',
-      address: site.address ?? '',
-      city: site.city ?? '',
-      country: site.country ?? '',
-      timezone: site.timezone,
-      time_format: site.time_format,
-      date_format: site.date_format,
-      is_active: site.is_active,
-      gateway_ip: site.gateway_ip ?? '',
-      auto_adopt_known_vendors: Boolean(s.auto_adopt_known_vendors),
-      auto_adopt_min_confidence: Number(s.auto_adopt_min_confidence ?? 0.7),
-    });
+    setDraft({});
     setEditMode(false);
   };
 
@@ -2639,7 +2729,7 @@ function SiteSettingsForm({
             <Settings className="h-4 w-4 text-primary" /> {t('SiteDetailPage.settings.title')}
           </CardTitle>
           {!editMode && (
-            <Button variant="outline" size="sm" onClick={() => setEditMode(true)}>
+            <Button variant="outline" size="sm" disabled={!mayChangeSite} onClick={() => setEditMode(true)}>
               <Edit className="mr-2 h-4 w-4" /> {t('SiteDetailPage.actions.edit')}
             </Button>
           )}
@@ -2684,12 +2774,24 @@ function SiteSettingsForm({
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
                 <Label>{t('SiteDetailPage.fields.timeFormat')}</Label>
-                <Input aria-label={t('SiteDetailPage.fields.timeFormat')} value={form.time_format} onChange={(e) => setForm({ ...form, time_format: e.target.value })} disabled={!editMode} />
+                <Select value={form.time_format} onValueChange={(v) => setForm({ ...form, time_format: v })} disabled={!editMode}>
+                  <SelectTrigger aria-label={t('SiteDetailPage.fields.timeFormat')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {TIME_FORMATS.map((f) => <SelectItem key={f.code} value={f.code}>{f.code} ({f.example})</SelectItem>)}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="grid gap-2">
                 <Label>{t('SiteDetailPage.fields.dateFormat')}</Label>
-                <Input aria-label={t('SiteDetailPage.fields.dateFormat')} value={form.date_format} onChange={(e) => setForm({ ...form, date_format: e.target.value })} disabled={!editMode} />
+                <Select value={form.date_format} onValueChange={(v) => setForm({ ...form, date_format: v })} disabled={!editMode}>
+                  <SelectTrigger aria-label={t('SiteDetailPage.fields.dateFormat')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {DATE_FORMATS.map((f) => <SelectItem key={f.code} value={f.code}>{f.code} ({f.example})</SelectItem>)}
+                  </SelectContent>
+                </Select>
               </div>
+              {/* No page reads these two: every date goes through formatLocale(). */}
+              <p className="col-span-2 text-xs text-muted-foreground">{t('SiteDetailPage.settings.formatsHint')}</p>
             </div>
             {editMode && (
               <div className="flex items-center gap-2 pt-2">
@@ -2708,6 +2810,7 @@ function SiteSettingsForm({
                 the managed inventory, skipping the Adopt step. */}
             <div className="rounded border p-4 space-y-3 mt-2">
               <div className="font-medium text-sm">{t('SiteDetailPage.settings.autoAdopt.heading')}</div>
+              <p className="text-xs text-warning">{t('SiteDetailPage.settings.autoAdopt.noConfidence')}</p>
               <Label className="flex items-start gap-2 cursor-pointer">
                 <input
                   type="checkbox"

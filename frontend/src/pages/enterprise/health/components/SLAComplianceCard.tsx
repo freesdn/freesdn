@@ -22,20 +22,21 @@ export function SLAComplianceCard({ siteId }: SLAComplianceCardProps) {
     refetchInterval: 60_000,
   });
 
-  const compliance = data?.avg_compliance_percent ?? 0;
+  // Null while no policy has been evaluated (or measured): that is no 0%.
+  const compliance = data?.avg_compliance_percent ?? null;
   const activePolicies = data?.active_policies ?? 0;
   // "0.0%" red is misleading when there are no SLA policies at all,
   // a fresh tenant sees a panic-coloured card on its first login because
   // the average of zero policies is mathematically 0. Treat 0 policies
   // as "N/A" with muted styling instead.
   const hasPolicies = activePolicies > 0;
-  const complianceColor = !hasPolicies
+  const complianceColor = !hasPolicies || compliance === null
     ? 'text-muted-foreground'
     : compliance >= 95 ? 'text-success'
     : compliance >= 80 ? 'text-warning'
     : 'text-destructive';
 
-  const complianceBg = !hasPolicies
+  const complianceBg = !hasPolicies || compliance === null
     ? 'bg-muted/30'
     : compliance >= 95 ? 'bg-success/10'
     : compliance >= 80 ? 'bg-warning/10'
@@ -63,10 +64,14 @@ export function SLAComplianceCard({ siteId }: SLAComplianceCardProps) {
           <div className="space-y-4">
             <div className={cn('rounded-xl p-4 text-center', complianceBg)}>
               <span className={cn('text-4xl font-bold tabular-nums', complianceColor)}>
-                {hasPolicies ? `${formatDecimal(compliance, 1)}%` : t('SLAComplianceCard.notAvailable')}
+                {hasPolicies && compliance !== null ? `${formatDecimal(compliance, 1)}%` : t('SLAComplianceCard.notAvailable')}
               </span>
               <p className="text-xs text-muted-foreground mt-1">
-                {hasPolicies ? t('SLAComplianceCard.overallCompliance') : t('SLAComplianceCard.noPolicies')}
+                {!hasPolicies
+                  ? t('SLAComplianceCard.noPolicies')
+                  : compliance === null
+                    ? t('SLAComplianceCard.notEvaluated')
+                    : t('SLAComplianceCard.overallCompliance')}
               </p>
             </div>
 

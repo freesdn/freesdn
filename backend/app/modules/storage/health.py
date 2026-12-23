@@ -10,17 +10,80 @@ read and the emitted ``storage.*`` events agree on what "degraded" means.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
-# ZFS pool status classification.
+# ZFS pool status classification; every other word but ONLINE is a warning.
 _POOL_ERROR = {"FAULTED", "OFFLINE", "REMOVED", "UNAVAIL"}
-_POOL_WARN = {"DEGRADED"}
 
-_ORDER = {"ok": 0, "warning": 1, "error": 2}
+#: TrueNAS's alert levels from ERROR up. One set for the Storage page, ``storage.health``
+#: and the monitor's events: each had its own, none knew EMERGENCY (the highest), and an
+#: ALERT was critical on the page and sent no event.
+CRITICAL_ALERT_LEVELS = frozenset({"ERROR", "CRITICAL", "ALERT", "EMERGENCY"})
+
+_ORDER = {"ok": 0, "unknown": 1, "warning": 2, "error": 3}
+
+#: The reasons (``status_code``) that only say a rebuild, or the check after one, is under
+#: way. TrueNAS's py-libzfs calls a pool healthy for OK, RESILVERING and three notes about
+#: features, and unhealthy for every other reason, the other two here included. A scrub
+#: has no reason of its own: a pool that is unhealthy during one has another.
+_REBUILDING = frozenset({"RESILVERING", "REBUILDING", "REBUILD_SCRUB"})
 
 
 def _worse(a: str, b: str) -> str:
     return a if _ORDER.get(a, 0) >= _ORDER.get(b, 0) else b
+
+
+def pool_state(status: Any, healthy: Any = None) -> str:
+    """``ok``, ``warning`` or ``error`` for a pool's ZFS status word and TrueNAS's own
+    ``healthy`` flag (None: the vendor has none).
+
+    Only an ONLINE pool the appliance does not call unhealthy is ok: a word not listed
+    here (SUSPENDED, UNKNOWN) and an ONLINE pool with ``healthy`` false read as ok (E512).
+    """
+    word = str(status or "").upper()
+    if word in _POOL_ERROR:
+        return "error"
+    return "ok" if word == "ONLINE" and healthy is not False else "warning"
+
+
+def with_alerts_read(status: str, alerts: Any) -> tuple[str, str | None]:
+    """``status``, or ``unknown`` and why when the appliance did not give its alerts
+    (None) and nothing else is wrong: a failing disk shows there first, on a pool that is
+    still ONLINE. Such an appliance read as ok (E265)."""
+    if alerts is None and status == "ok":
+        return "unknown", (
+            "The appliance did not give its alerts, so FreeSDN cannot tell whether one is active"
+        )
+    return status, None
+
+
+def _being_rebuilt(pool: Any) -> bool:
+    """Whether an ONLINE pool reads as unhealthy for a rebuild that is under way. An
+    appliance that does not say why (``status_code``) is taken at its running resilver;
+    the other scan, a scrub, makes no pool unhealthy."""
+    if str(getattr(pool, "status", "") or "").upper() != "ONLINE":
+        return False
+    why = str(getattr(pool, "status_code", "") or "").upper()
+    if why:
+        return why in _REBUILDING
+    scan = getattr(pool, "scan", None)
+    return isinstance(scan, dict) and (
+        str(scan.get("function") or "").upper(),
+        str(scan.get("state") or "").upper(),
+    ) == ("RESILVER", "SCANNING")
+
+
+def is_critical_alert(alert: Any) -> bool:
+    return str((alert or {}).get("level", "")).upper() in CRITICAL_ALERT_LEVELS
+
+
+def _alert_id(alert: dict[str, Any]) -> str:
+    """What stays the same about an alert while it is active: its class and when it was
+    raised (its text where the appliance gives no time)."""
+    since = alert.get("at_ms")
+    text = f"{alert.get('klass')}|{since if since is not None else alert.get('message')}"
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def summarize_health(
@@ -32,12 +95,17 @@ def summarize_health(
 ) -> dict[str, Any]:
     """Roll up appliance health to a normalized dict.
 
-    Returns ``{status, pools[], degraded_pools[], over_capacity_pools[],
-    critical_alerts, max_temp_c}`` where ``status`` is ``ok|warning|error``.
+    Returns ``{status, status_reason, pools[], degraded_pools[], rebuilding_pools[],
+    over_capacity_pools[], critical_alerts, critical_alert_ids, max_temp_c}`` where
+    ``status`` is ``ok|unknown|warning|error``. ``rebuilding_pools`` are those of the
+    degraded ones that only a rebuild under way makes unhealthy. ``alerts`` None: the
+    appliance did not give them; there is no ``critical_alert_ids`` then, the count says
+    nothing, and an appliance with nothing else wrong is ``unknown`` (``status_reason``).
     """
     overall = "ok"
     pool_rows: list[dict[str, Any]] = []
     degraded: list[str] = []
+    rebuilding: list[str] = []
     over_cap: list[str] = []
 
     for p in pools or []:
@@ -48,32 +116,32 @@ def summarize_health(
         alloc = int(getattr(usage, "allocated", 0) or 0)
         cap = round(alloc / size * 100, 1) if size > 0 else 0.0
         pool_rows.append({"name": name, "status": st or None, "capacity_pct": cap})
-        if st in _POOL_ERROR:
+        state = pool_state(st, getattr(p, "healthy", None))
+        if state != "ok":
             if name:
                 degraded.append(name)
-            overall = _worse(overall, "error")
-        elif st in _POOL_WARN:
-            if name:
-                degraded.append(name)
-            overall = _worse(overall, "warning")
+                if _being_rebuilt(p):
+                    rebuilding.append(name)
+            overall = _worse(overall, state)
         if cap >= capacity_warn_pct and name:
             over_cap.append(name)
             overall = _worse(overall, "warning")
 
-    critical_alerts = sum(
-        1
-        for a in (alerts or [])
-        if str((a or {}).get("level", "")).upper() in ("CRITICAL", "ERROR")
-    )
-    if critical_alerts:
+    critical = [a for a in alerts or [] if is_critical_alert(a)]
+    if critical:
         overall = _worse(overall, "warning")
+
+    overall, why = with_alerts_read(overall, alerts)
 
     temps = [float(v) for v in (disk_temps or {}).values() if isinstance(v, (int, float))]
     return {
         "status": overall,
+        "status_reason": why,
         "pools": pool_rows,
         "degraded_pools": degraded,
+        "rebuilding_pools": rebuilding,
         "over_capacity_pools": over_cap,
-        "critical_alerts": critical_alerts,
+        "critical_alerts": len(critical),
+        **({} if alerts is None else {"critical_alert_ids": [_alert_id(a) for a in critical]}),
         "max_temp_c": max(temps) if temps else None,
     }

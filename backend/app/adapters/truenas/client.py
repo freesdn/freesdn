@@ -5,10 +5,12 @@
 Async ``httpx``-backed client for the TrueNAS v2.0 REST API. Backs
 the read-only adapter foundation.
 
-Auth modes supported (preferred order):
+Auth modes supported (in the WebSocket client's order):
 
-  1. ``api_key`` kwarg → ``Authorization: Bearer <key>``
-  2. ``username + password`` → HTTP Basic
+  1. ``api_key`` kwarg → ``Authorization: Bearer <key>``, and nothing else
+  2. ``password`` → the same when it has the form of an API key, as FreeSDN keeps
+     one there, and HTTP Basic with the user name when the box answers that with
+     401, once per connect; any other secret as HTTP Basic only
 
 Resilience: circuit breaker + bounded response body size + explicit
 error translation (auth / not-found / connection / timeout). No
@@ -26,6 +28,8 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
+from collections.abc import Generator
 from typing import Any
 
 import httpx
@@ -72,6 +76,24 @@ class TrueNASAPIError(AdapterError):
         self.errname = errname
 
 
+class _BearerAuth(httpx.Auth):
+    """A secret as an API key. In place of Basic, so a request never carries both."""
+
+    def __init__(self, key: str) -> None:
+        self._key = key
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
+        request.headers["Authorization"] = f"Bearer {self._key}"
+        yield request
+
+
+def _may_be_an_api_key(secret: str) -> bool:
+    """Whether a secret has the form of a key, ``<number>-<text>``, the only one a box with
+    this API takes. 24.04 and 24.10 write a key they refuse into their audit log as it is,
+    so a login password must not be tried as one."""
+    return re.fullmatch(r"[0-9]+-[!-~]+", secret) is not None
+
+
 class TrueNASClient:
     """Async HTTP client for the TrueNAS v2.0 REST API.
 
@@ -82,7 +104,7 @@ class TrueNASClient:
     username : str
         Login username, used for Basic auth when ``api_key`` is unset.
     password : str
-        Login password, used for Basic auth when ``api_key`` is unset.
+        The stored secret when ``api_key`` is unset: an API key, or a login password.
     api_key : str | None
         Preferred auth path — bearer token from Settings → API Keys.
         When set, ``username`` / ``password`` are ignored.
@@ -121,6 +143,8 @@ class TrueNASClient:
         self.base_url = f"https://{url_host(host)}:{tls_port}"
 
         self._client: httpx.AsyncClient | None = None
+        #: The login still to try when the box refuses the stored secret as a key.
+        self._password_auth: httpx.Auth | None = None
         self._breaker = CircuitBreaker(
             failure_threshold=BREAKER_FAILURE_THRESHOLD,
             reset_timeout=BREAKER_RESET_TIMEOUT_SEC,
@@ -137,6 +161,15 @@ class TrueNASClient:
         call so connection failures surface immediately at startup
         instead of being deferred to the first list_pools().
         """
+        # An explicit key is in the headers. Otherwise the secret is the controller's
+        # password, which for TrueNAS is usually an API key (E625). This is the one place
+        # that tells which: the callers hand on what is stored.
+        auth: httpx.Auth | None = None
+        self._password_auth = None
+        if not self.api_key:
+            auth = httpx.BasicAuth(self.username, self.password)
+            if _may_be_an_api_key(self.password):
+                auth, self._password_auth = _BearerAuth(self.password), auth
         self._client = build_async_client(
             base_url=self.base_url,
             verify=appliance_tls_context(self.verify_ssl, adapter_id="truenas"),
@@ -144,9 +177,7 @@ class TrueNASClient:
             timeout=httpx.Timeout(self.timeout, connect=DEFAULT_CONNECT_TIMEOUT),
             follow_redirects=False,
             headers=self._auth_headers(),
-            # TrueNAS Basic auth still respects ``auth=`` even when
-            # Bearer is used; we pass auth explicitly only when no key.
-            auth=None if self.api_key else (self.username, self.password),
+            auth=auth,
         )
         try:
             await self._probe_auth()
@@ -185,10 +216,16 @@ class TrueNASClient:
 
         Raises ``AdapterAuthenticationError`` on 401/403 so callers
         can surface "wrong API key" without conflating it with
-        "controller offline".
+        "controller offline". A stored secret the box does not know as a key
+        (401; 403 is a known key that may not) is tried as a password here, and
+        nowhere else: a login that is wrong is sent twice per connect, not in a loop.
         """
+        password_auth, self._password_auth = self._password_auth, None
         try:
             resp = await self._raw_get(EP_AUTH_CHECK)
+            if resp.status_code == 401 and password_auth is not None and self._client is not None:
+                self._client.auth = password_auth
+                resp = await self._raw_get(EP_AUTH_CHECK)
         except httpx.ConnectError as exc:
             raise AdapterConnectionError(
                 f"Cannot reach TrueNAS at {self.host}: {exc}",

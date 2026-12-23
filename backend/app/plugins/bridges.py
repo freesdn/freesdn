@@ -419,7 +419,7 @@ class PluginAIBridge:
                 # Tell the assistant plainly. A generic internal error would
                 # invite it to retry, which is the one thing that must not
                 # happen to a plugin already failing.
-                return {"error": reply_text(str(exc)), "retryable": False}
+                return {"error": reply_text(exc), "retryable": False}
             except TimeoutError:
                 logger.warning("Plugin tool %s timed out", prefixed_name)
                 return {"error": f"Plugin tool {prefixed_name} timed out"}

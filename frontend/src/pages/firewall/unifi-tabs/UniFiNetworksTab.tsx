@@ -15,6 +15,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Network, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -124,6 +125,8 @@ export function UniFiNetworksTab({
   isActive,
 }: UniFiNetworksTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_networks.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [form, setForm] = useState<CreateForm>(BLANK);
@@ -341,7 +344,7 @@ export function UniFiNetworksTab({
             <Button
               size="sm"
               onClick={() => setConfirm({ kind: 'create', form })}
-              disabled={!canStage}
+              disabled={!mayWrite || !canStage}
             >
               <Plus className="h-4 w-4 mr-1" />{' '}
               {t('UniFiNetworksTab.actions.stageVlanCreate')}
@@ -404,7 +407,7 @@ export function UniFiNetworksTab({
                 onClick={() =>
                   editing && setConfirm({ kind: 'update', form: editing })
                 }
-                disabled={!canUpdate}
+                disabled={!mayWrite || !canUpdate}
               >
                 <Pencil className="h-4 w-4 mr-1" />{' '}
                 {t('UniFiNetworksTab.actions.stageUpdate')}
@@ -457,7 +460,7 @@ export function UniFiNetworksTab({
                         subnet: '',
                       })
                     }
-                    disabled={stageMut.isPending}
+                    disabled={!mayWrite || stageMut.isPending}
                   >
                     <Pencil className="h-4 w-4" />
                   </Button>
@@ -471,7 +474,7 @@ export function UniFiNetworksTab({
                         label: n.name || n._id,
                       })
                     }
-                    disabled={stageMut.isPending}
+                    disabled={!mayWrite || stageMut.isPending}
                     className="text-destructive hover:bg-destructive/10"
                   >
                     <Trash2 className="h-4 w-4" />

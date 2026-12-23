@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters import AdapterError, get_adapter
 from app.adapters.validation import validate_id, validate_mac
 from app.core.crypto import decrypt_credential, is_encrypted
+from app.core.device_address import Address, live_address, split_address
 from app.core.device_slot import controller_slot_key
 from app.core.security_utils import resolve_and_pin_host, validate_target_host
 from app.core.site_access import assert_site_access_for_request
@@ -93,6 +94,17 @@ def _pool_settings_key(
         **{key: value for key, value in common_kwargs.items() if key != "client_secret"},
     }
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _reached(controller: Controller) -> Address:
+    """The port and SSL setting the controller's address is reached with: the pinned
+    host has lost the port of one stored as ``https://10.0.0.5:8443``."""
+    return live_address(
+        controller.controller_type or "",
+        controller.host or "",
+        controller.port,
+        controller.use_ssl,
+    )
 
 
 def _decrypt(value: str | None) -> str:
@@ -370,7 +382,7 @@ class GatewayServiceBase:
         # Fetch the gateway row (we just resolved it but didn't keep
         # the ORM object — re-fetch with tenant scope to be safe).
         gw = await self.db.get(GatewayConnection, gateway_id)
-        if gw is None or gw.org_id != organization_id:
+        if gw is None or gw.org_id != organization_id or gw.deleted_at is not None:
             raise HTTPException(404, detail="gateway not found")
         if gw.site_id is None:
             # A controller belongs to a site (core.controllers.site_id is NOT NULL):
@@ -379,7 +391,16 @@ class GatewayServiceBase:
             # CHR, 2026-12-09).
             raise HTTPException(409, detail=GATEWAY_WITHOUT_SITE)
 
-        from app.modules.firewall.paired_controller import paired_controller_fields
+        from app.modules.firewall.paired_controller import (
+            paired_controller_fields,
+            revive_paired_controller,
+        )
+
+        if existing is not None:
+            # Deleted, while its gateway was not: the same row is used again.
+            revive_paired_controller(existing, gw)
+            await self.db.flush()
+            return existing
 
         # A real row under the gateway's id, so the FK on adapter_pending_changes
         # resolves. It holds the password sealed, like every controller row (the
@@ -495,7 +516,7 @@ class GatewayServiceBase:
         if (getattr(controller, "connection_mode", None) or "local") == "cloud":
             return host  # cloud mode dials the vendor cloud URL, not host
         try:
-            pinned = resolve_and_pin_host(host, allow_private=True)
+            pinned = resolve_and_pin_host(split_address(host).host, allow_private=True)
         except ValueError:
             raise HTTPException(
                 400,
@@ -604,9 +625,10 @@ class GatewayServiceBase:
             }
         # Build the kwargs dict once — both the pool and the direct
         # ``get_adapter`` fallback below need the same arguments.
+        reached = _reached(controller)
         common_kwargs: dict[str, Any] = {
-            "port": controller.port,
-            "use_ssl": controller.use_ssl,
+            "port": reached.port,
+            "use_ssl": reached.use_ssl,
             "verify_ssl": controller.verify_ssl,
             "mode": controller.connection_mode or "local",
             **cloud_kwargs,
@@ -718,9 +740,10 @@ class GatewayServiceBase:
 
             return await shared_unifi_adapter(controller)
         effective_host = self._pin_controller_host(controller)
+        reached = _reached(controller)
         common_kwargs: dict[str, Any] = {
-            "port": controller.port,
-            "use_ssl": controller.use_ssl,
+            "port": reached.port,
+            "use_ssl": reached.use_ssl,
             "verify_ssl": controller.verify_ssl,
             "mode": controller.connection_mode or "local",
         }
@@ -855,8 +878,57 @@ class GatewayServiceBase:
         # current_user explicitly). No-op for super_admin/org_admin and in
         # system/background context where no request user is set.
         assert_site_access_for_request(site_id, detail="site not found", current_user=current_user)
-        omada_site_id = self._resolve_omada_site_id(ctrl, site) or ""
+        omada_site_id = await self._omada_site(
+            ctrl, client, site_id, self._resolve_omada_site_id(ctrl, site)
+        )
         return ctrl, client, omada_site_id
+
+    @staticmethod
+    async def _omada_site(
+        ctrl: Controller, client: Any, site_id: UUID | None, mapped: str | None
+    ) -> str:
+        """The Omada site to ask for a FreeSDN site: the mapped one, or the only one there is.
+
+        Without a mapping the request went out with an empty site in its path, and the
+        controller's answer read as a feature it does not have. A controller with one
+        site needs no mapping, for the FreeSDN site it belongs to: another FreeSDN site
+        would be shown, or would change, a site that is not its own.
+        """
+        if mapped:
+            return mapped
+        rows = await client.get_sites()
+        sites = [str(row.get("siteId") or row.get("id") or "") for row in rows]
+        if (
+            len(sites) == 1
+            and sites[0]
+            and sites[0] not in (ctrl.site_mappings or {})
+            and site_id in (None, ctrl.site_id)
+        ):
+            return sites[0]
+        raise HTTPException(
+            409,
+            detail=(
+                "This site is not mapped to a site of this Omada controller, so FreeSDN "
+                "cannot tell which of the controller's sites to use; nothing was sent. Add "
+                "it to the controller's site mapping "
+                f"(PUT /api/v1/controllers/{ctrl.id}/site-mappings) and try again."
+            ),
+        )
+
+    async def _omada_site_of_change(self, ctrl: Controller, client: Any, change: Any) -> str:
+        """:meth:`_omada_site` for a staged change.
+
+        A change staged without an Omada site (the site was not mapped yet, or the Fabric
+        executor staged it, which only knows the FreeSDN site) is mapped now.
+        """
+        mapped = change.omada_site_id
+        if mapped:
+            return str(mapped)
+        if change.site_id:
+            # freesdn:include-deleted -- only names the site for the mapping lookup.
+            site = await self.db.get(Site, change.site_id)
+            mapped = self._resolve_omada_site_id(ctrl, site)
+        return await self._omada_site(ctrl, client, change.site_id, mapped)
 
     def prepare_staged_change(
         self,

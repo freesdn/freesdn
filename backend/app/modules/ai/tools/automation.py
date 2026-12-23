@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.modules.ai.tools import AITool, register_tool
+from app.modules.ai.tools import AITool, register_tool, total_rows
 
 
 async def _list_automation_rules(
@@ -35,9 +35,9 @@ async def _list_automation_rules(
     )
     if status:
         q = q.where(AutomationRuleRecord.status == status)
-    q = q.limit(max(1, min(limit, 100)))
+    limit = max(1, min(limit, 100))
 
-    result = await db.execute(q)
+    result = await db.execute(q.limit(limit))
     rules = result.scalars().all()
     return {
         "rules": [
@@ -53,7 +53,7 @@ async def _list_automation_rules(
             }
             for r in rules
         ],
-        "total": len(rules),
+        "total": await total_rows(db, q, len(rules), limit),
     }
 
 
@@ -82,9 +82,11 @@ async def _get_execution_history(
             q = q.where(AutomationExecutionRecord.rule_id == UUID(rule_id))
         except ValueError:
             return {"error": f"Invalid rule_id: {rule_id}"}
-    q = q.order_by(AutomationExecutionRecord.triggered_at.desc()).limit(min(limit, 50))
+    limit = min(limit, 50)
 
-    result = await db.execute(q)
+    result = await db.execute(
+        q.order_by(AutomationExecutionRecord.triggered_at.desc()).limit(limit)
+    )
     execs = result.scalars().all()
     return {
         "executions": [
@@ -97,7 +99,7 @@ async def _get_execution_history(
             }
             for e in execs
         ],
-        "total": len(execs),
+        "total": await total_rows(db, q, len(execs), limit),
     }
 
 

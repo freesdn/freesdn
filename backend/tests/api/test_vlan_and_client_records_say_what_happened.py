@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2024-2026 FreeSDN
+"""What the network pages keep and claim after a write (SORT E245, E248)."""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+
+from app.adapters.base import AdapterResult
+from app.models.devices import Device, DeviceClient
+from app.modules.network.models import Network
+from tests.api.test_refused_deletes_keep_the_record import mode, site  # noqa: F401
+
+LAN_FORM: dict[str, Any] = {
+    "gateway": "10.0.50.1",
+    "subnet_mask": "255.255.255.0",
+    "dhcp_enabled": True,
+    "dhcp_start": "10.0.50.100",
+    "dhcp_end": "10.0.50.200",
+}
+
+
+class _Omada:
+    """A controller that takes every write; what each one carried."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+
+    async def __aenter__(self) -> _Omada:
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> bool:
+        return False
+
+    async def create_vlan(self, vlan_id: int, name: str, **kwargs: Any) -> AdapterResult:
+        self.calls.append(("create_vlan", vlan_id, name, kwargs))
+        return AdapterResult.ok({"id": f"net-{vlan_id}"})
+
+    async def update_vlan(self, vlan_id: str, config: dict[str, Any]) -> AdapterResult:
+        self.calls.append(("update_vlan", vlan_id, config))
+        return AdapterResult.ok({"id": vlan_id})
+
+    async def block_client(self, mac: str) -> AdapterResult:
+        self.calls.append(("block_client", mac))
+        return AdapterResult.ok({})
+
+    async def unblock_client(self, mac: str) -> AdapterResult:
+        self.calls.append(("unblock_client", mac))
+        return AdapterResult.ok({})
+
+
+@pytest.fixture
+def omada(site, monkeypatch: pytest.MonkeyPatch) -> _Omada:  # noqa: F811
+    fake = _Omada()
+
+    async def _adapter(_ctrl: Any) -> _Omada:
+        return fake
+
+    monkeypatch.setattr(site.net, "_get_adapter_for_controller", _adapter)
+    return fake
+
+
+async def _create(site, db_session, vlan_id: int, **fields: Any) -> Any:  # noqa: F811
+    body = site.net.VlanCreate(vlan_id=vlan_id, name="cameras", site_id=str(site.site.id), **fields)
+    return await site.net.create_vlan(body, session=db_session, _user=site.user)
+
+
+async def _edit(site, db_session, vlan: str, **fields: Any) -> Any:  # noqa: F811
+    return await site.net.update_vlan(
+        vlan, site.net.VlanUpdate(**fields), session=db_session, _user=site.user
+    )
+
+
+async def test_a_vlan_whose_dhcp_was_not_sent_is_not_called_synced(
+    db_session,
+    site,  # noqa: F811
+    mode,  # noqa: F811
+    omada,
+) -> None:
+    """E248: the form's gateway and DHCP range never went to the controller, and the
+    answer said the controller has it all. The VLAN itself was made there, so it stays
+    one that FreeSDN may edit and delete."""
+    created = await _create(site, db_session, 50, **LAN_FORM)
+
+    assert ("create_vlan", 50, "cameras", {"description": None}) in omada.calls
+    assert created.controller_synced is False
+    for name in ("gateway", "subnet mask", "DHCP server", "DHCP range"):
+        assert name in created.controller_warning
+    assert created.controller_warning_code is None
+    row = await db_session.get(Network, UUID(created.id))
+    assert row.network_metadata == {"freesdn_created": True}
+
+    # The page sends the whole form with every edit: nothing new stayed behind.
+    renamed = await _edit(site, db_session, created.id, name="cams", description="", **LAN_FORM)
+    assert renamed.controller_synced is True and renamed.controller_warning is None
+
+    moved = await _edit(site, db_session, created.id, name="cams", gateway="10.0.50.254")
+    assert moved.controller_synced is False
+    assert "gateway" in moved.controller_warning and "DHCP" not in moved.controller_warning
+
+
+async def test_a_vlan_that_was_sent_whole_is_synced(
+    db_session,
+    site,  # noqa: F811
+    mode,  # noqa: F811
+    omada,
+) -> None:
+    """The page sends empty fields as "": they are no settings that stayed behind."""
+    empty = {"gateway": "", "subnet_mask": "", "dhcp_start": "", "dhcp_end": ""}
+
+    created = await _create(site, db_session, 51, dhcp_enabled=False, **empty)
+    renamed = await _edit(site, db_session, created.id, name="c", dhcp_enabled=False, **empty)
+
+    assert created.controller_synced is True and created.controller_warning is None
+    assert renamed.controller_synced is True and renamed.controller_warning is None
+
+
+@pytest_asyncio.fixture
+async def client_row(db_session, site) -> DeviceClient:  # noqa: F811
+    device = Device(
+        name="sw",
+        site_id=site.site.id,
+        controller_id=site.ctrl.id,
+        device_type="switch",
+        mac_address="AA:BB:CC:00:00:01",
+        status="online",
+    )
+    db_session.add(device)
+    await db_session.flush()
+    row = DeviceClient(
+        id=uuid4(),
+        device_id=device.id,
+        mac_address="02:00:00:00:00:09",
+        client_metadata={"vendor": "acme"},
+    )
+    db_session.add(row)
+    await db_session.commit()
+    return row
+
+
+async def test_a_blocked_client_is_stored_as_blocked(
+    db_session,
+    site,  # noqa: F811
+    mode,  # noqa: F811
+    omada,
+    client_row,
+) -> None:
+    """E245: the flag was written into the dict the row already held, which is no change
+    to the database. The controller blocked the client and the page said it is not."""
+
+    async def _stored() -> Any:
+        return (
+            await db_session.execute(
+                select(DeviceClient.client_metadata).where(DeviceClient.id == client_row.id)
+            )
+        ).scalar_one()
+
+    # As a request finds it: loaded from the database, not made by this session.
+    await db_session.refresh(client_row)
+    await site.net.block_client(str(client_row.id), session=db_session, _user=site.user)
+    assert await _stored() == {"vendor": "acme", "blocked": True}
+
+    await db_session.refresh(client_row)
+    await site.net.unblock_client(str(client_row.id), session=db_session, _user=site.user)
+    assert await _stored() == {"vendor": "acme", "blocked": False}
+    assert [c[0] for c in omada.calls] == ["block_client", "unblock_client"]

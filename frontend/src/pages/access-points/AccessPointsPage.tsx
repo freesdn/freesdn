@@ -38,7 +38,9 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { PageHeader, PageToolbar } from '@/components/layout';
-import { EmptyState, ErrorState, NoResultsState } from '@/components/ui/empty-state';
+import { useMayWrite, useMayWriteAt, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { EmptyState, ErrorState, InlineErrorBanner, NoResultsState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -99,15 +101,17 @@ import type {
   APClient,
 } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { readControllerWrite } from '@/lib/api/controllerSync';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useConfigValueFormatter } from '@/lib/format-value';
 import { formatSpan } from '@/lib/duration';
-import { formatBytes as formatByteSize } from '@/lib/bytes';
+
 import { vendorLabel } from '@/components/ui/type-badge';
 import { useRememberedState } from '@/hooks/useRememberedState';
-import { formatPercent } from '@/lib/number';
+import { formatMeasure, formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
+import { readAllPages } from '@/lib/api/readAllPages';
 
 // ─── Helper Functions ────────────────────────────────────────────────────────
 
@@ -116,9 +120,11 @@ const formatUptime = (seconds: number) => {
   return formatSpan(seconds);
 };
 
-const formatBytes = (bytes: number) => {
-  if (!bytes) return '0 B';
-  return formatByteSize(bytes, { fixed: true });
+/** A client's link rate, which the controller reports in kbps; "-" when it reports none. */
+const formatLinkRate = (kbps: number | null | undefined) => {
+  if (kbps != null && kbps >= 1_000_000) return formatMeasure(kbps / 1_000_000, 'Gbps');
+  if (kbps != null && kbps >= 1000) return formatMeasure(kbps / 1000, 'Mbps');
+  return formatMeasure(kbps, 'kbps');
 };
 
 const getStatusColor = (status: string) => {
@@ -188,19 +194,15 @@ const getBandLabel = (band: string) => {
   }
 };
 
-const getChannelWidthLabel = (width: number, _band?: string) => {
-  // Omada uses internal codes: 0=20MHz, 1=40MHz, 2=20/40MHz, 3=80MHz, 4=20/40MHz(2.4G), 5=160MHz, 6=80/160MHz
-  const widthMap: Record<number, string> = {
-    0: '20 MHz',
-    1: '40 MHz',
-    2: '20/40 MHz',
-    3: '80 MHz',
-    4: '20/40 MHz',
-    5: '160 MHz',
-    6: '80/160 MHz',
-    7: '320 MHz',
-  };
-  return widthMap[width] || `${width}`;
+/** Omada's own codes for a channel width; the controller picks within a range. */
+const OMADA_WIDTHS: Record<number, string> = {
+  2: '20', 3: '40', 4: '20/40', 5: '80', 6: '20/40/80', 7: '160', 8: '20/40/80/160', 9: '240', 10: '320',
+};
+
+/** Below 20 it is not a width but a code of the Omada controller. */
+const getChannelWidthLabel = (width: number | null | undefined) => {
+  const mhz = width == null ? undefined : width < 20 ? OMADA_WIDTHS[width] : width;
+  return mhz === undefined ? '-' : `${mhz} MHz`;
 };
 
 const getSecurityLabel = (security: number) => {
@@ -243,9 +245,14 @@ export default function AccessPointsPage() {
   const formatValue = useConfigValueFormatter();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  // The server's own rules (access_points.py): firmware has a permission of its own.
+  const mayWrite = useMayWrite('network:write');
+  const mayUpgrade = useMayWrite('firmware:upgrade');
+  // A row goes by its own site; forgetting one removes a record, which takes an "admin" level there.
+  const mayWriteAt = useMayWriteAt();
   const { deviceId: deviceIdFromUrl, tab: tabFromUrl } = useParams<{ deviceId?: string; tab?: string }>();
   const navigate = useNavigate();
-  const [selectedAP, setSelectedAP] = useState<AccessPointSummary | null>(null);
+  const [openedAP, setSelectedAP] = useState<AccessPointSummary | null>(null);
   const [activeTab, setActiveTab] = useState(tabFromUrl || 'overview');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
@@ -263,16 +270,18 @@ export default function AccessPointsPage() {
 
   const switchTab = useCallback((tab: string) => {
     setActiveTab(tab);
-    if (selectedAP) {
-      navigate(`/access-points/${selectedAP.id}/${tab}`, { replace: true });
+    if (openedAP) {
+      navigate(`/access-points/${openedAP.id}/${tab}`, { replace: true });
     }
-  }, [selectedAP, navigate]);
+  }, [openedAP, navigate]);
 
   // Dialogs
   const [renameDialogOpen, setRenameDialogOpen] = useState(false);
   const [renameName, setRenameName] = useState('');
   const [radioDialogOpen, setRadioDialogOpen] = useState(false);
   const [editingRadio, setEditingRadio] = useState<APRadio | null>(null);
+  // The radio as it was when its dialog opened: only what differs is sent.
+  const [radioWas, setRadioWas] = useState<APRadio | null>(null);
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{ action: string; apId: string; apName: string } | null>(null);
   // The detail Refresh only invalidated its queries: nothing on screen moved
@@ -291,12 +300,14 @@ export default function AccessPointsPage() {
     refetch: refetchAPs,
   } = useQuery({
     queryKey: ['access-points', { siteId: selectedSiteId }],
-    queryFn: async () => {
-      const response = await accessPointsApi.listAccessPoints({ ...(selectedSiteId ? { site_id: selectedSiteId } : {}), per_page: 200 });
-      return response.data.items;
-    },
+    queryFn: () => readAllPages(200, (page) =>
+      accessPointsApi.listAccessPoints({ ...(selectedSiteId ? { site_id: selectedSiteId } : {}), page, per_page: 200 })),
     staleTime: 30000,
   });
+
+  // The opened access point as the list has it now, so a rename or a status change shows here too.
+  const selectedAP = (openedAP && accessPoints?.find((ap) => ap.id === openedAP.id)) || openedAP;
+  usePageSite(selectedAP?.site_id);
 
   // Resolve /:deviceId from URL once AP list loads
   useEffect(() => {
@@ -317,6 +328,9 @@ export default function AccessPointsPage() {
 
   const {
     data: apDetail,
+    isLoading: detailLoading,
+    error: detailError,
+    refetch: refetchDetail,
   } = useQuery({
     queryKey: ['access-point-detail', selectedAP?.id],
     queryFn: async () => {
@@ -331,6 +345,8 @@ export default function AccessPointsPage() {
   const {
     data: apClients,
     isLoading: clientsLoading,
+    error: clientsError,
+    refetch: refetchClients,
   } = useQuery({
     queryKey: ['access-point-clients', selectedAP?.id],
     queryFn: async () => {
@@ -399,9 +415,13 @@ export default function AccessPointsPage() {
     toast({ title: t('AccessPointsPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AccessPointsPage.toast.operationFailed')), variant: "destructive" });
   };
 
+  const toastDone = (key: string, apId: string) =>
+    toast({ title: t(`AccessPointsPage.toast.${key}`, { name: accessPoints?.find((ap) => ap.id === apId)?.name ?? openedAP?.name ?? '' }) });
+
   const rebootMutation = useMutation({
     mutationFn: (apId: string) => accessPointsApi.reboot(apId),
-    onSuccess: () => {
+    onSuccess: (_res, apId) => {
+      toastDone('rebootSent', apId);
       queryClient.invalidateQueries({ queryKey: ['access-points'] });
       queryClient.invalidateQueries({ queryKey: ['access-point-detail'] });
     },
@@ -410,6 +430,7 @@ export default function AccessPointsPage() {
 
   const locateMutation = useMutation({
     mutationFn: (apId: string) => accessPointsApi.locate(apId),
+    onSuccess: (_res, apId) => toastDone('locateSent', apId),
     onError: mutationErrorHandler,
   });
 
@@ -434,7 +455,16 @@ export default function AccessPointsPage() {
   const renameMutation = useMutation({
     mutationFn: ({ apId, name }: { apId: string; name: string }) =>
       accessPointsApi.rename(apId, name),
-    onSuccess: () => {
+    onSuccess: (res, { name }) => {
+      // FreeSDN keeps the new name even when the controller did not take it, and says so in the answer.
+      const warning = readControllerWrite(res);
+      toast(warning === null
+        ? { title: t('AccessPointsPage.toast.renamed', { name }) }
+        : {
+            title: t('AccessPointsPage.toast.renamedLocalTitle'),
+            description: t('AccessPointsPage.toast.renamedLocal', { warning: warning || t('AccessPointsPage.common.unknownLower') }),
+            variant: 'destructive',
+          });
       queryClient.invalidateQueries({ queryKey: ['access-points'] });
       queryClient.invalidateQueries({ queryKey: ['access-point-detail'] });
       setRenameDialogOpen(false);
@@ -444,7 +474,8 @@ export default function AccessPointsPage() {
 
   const upgradeMutation = useMutation({
     mutationFn: (apId: string) => accessPointsApi.upgrade(apId),
-    onSuccess: () => {
+    onSuccess: (_res, apId) => {
+      toastDone('upgradeSent', apId);
       queryClient.invalidateQueries({ queryKey: ['access-points'] });
     },
     onError: mutationErrorHandler,
@@ -452,7 +483,8 @@ export default function AccessPointsPage() {
 
   const adoptMutation = useMutation({
     mutationFn: (apId: string) => accessPointsApi.adopt(apId),
-    onSuccess: () => {
+    onSuccess: (_res, apId) => {
+      toastDone('adoptSent', apId);
       queryClient.invalidateQueries({ queryKey: ['access-points'] });
     },
     onError: mutationErrorHandler,
@@ -460,7 +492,8 @@ export default function AccessPointsPage() {
 
   const forgetMutation = useMutation({
     mutationFn: (apId: string) => accessPointsApi.forget(apId),
-    onSuccess: () => {
+    onSuccess: (_res, apId) => {
+      toastDone('forgotten', apId);
       queryClient.invalidateQueries({ queryKey: ['access-points'] });
       selectAP(null);
     },
@@ -470,22 +503,14 @@ export default function AccessPointsPage() {
   const updateRadioMutation = useMutation({
     mutationFn: ({ apId, band, data }: { apId: string; band: string; data: Partial<APRadio> }) =>
       accessPointsApi.updateRadio(apId, band, data),
-    onSuccess: () => {
+    onSuccess: (_res, { apId }) => {
+      toastDone('radioSent', apId);
       queryClient.invalidateQueries({ queryKey: ['access-point-detail'] });
       setRadioDialogOpen(false);
     },
     onError: mutationErrorHandler,
   });
 
-  const radioSettingsMutation = useMutation({
-    mutationFn: (data: Record<string, any>) => controllersApi.updateRadioSettings(controllerId!, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['wifi-radio-settings', controllerId] });
-      toast({ title: t('AccessPointsPage.toast.radioSettingsUpdated'), description: t('AccessPointsPage.toast.radioSettingsUpdatedDesc') });
-    },
-    onError: mutationErrorHandler,
-  });
-  // radioSettingsMutation is used in the Radio Settings tab for fast roaming toggles
 
   // ── Filters ──────────────────────────────────────────────────────────────
 
@@ -580,9 +605,23 @@ export default function AccessPointsPage() {
 
   if (selectedAP) {
     const detail = apDetail as AccessPointDetail | null;
-    const radios = detail?.radios || selectedAP.radios || [];
+    const radios = (detail?.radios?.length ? detail.radios : selectedAP.radios) ?? [];
+    // Values only the detail read has: a placeholder while it runs, "-" after it failed, never 0 or "Disabled".
+    const live = (value: React.ReactNode) => (detail ? value : detailLoading ? <Skeleton className="h-4 w-12" /> : '-');
+    const channelText = (channel: number | null) => (channel === 0 ? t('AccessPointsPage.common.auto') : channel ?? '-');
+    const txPowerText = (dbm: number | null) => (dbm == null ? '-' : `${dbm} dBm`);
     const ssids = detail?.ssid_overrides || [];
     const clients = Array.isArray(apClients) ? apClients : [];
+    const radioChanges: Partial<APRadio> = {};
+    if (editingRadio && radioWas) {
+      if (editingRadio.channel !== radioWas.channel) radioChanges.channel = editingRadio.channel;
+      if (editingRadio.tx_power !== radioWas.tx_power) radioChanges.tx_power = editingRadio.tx_power;
+    }
+    // The channel in use can be one the list lacks (channel 3 on 2.4 GHz): without it the field was blank.
+    const listedChannels = RADIO_CHANNELS[getCanonicalBand(editingRadio?.band ?? '')] ?? [];
+    const radioChannels = radioWas?.channel && !listedChannels.includes(radioWas.channel)
+      ? [...listedChannels, radioWas.channel].sort((a, b) => a - b)
+      : listedChannels;
 
     return (
       <div className="space-y-6">
@@ -590,7 +629,11 @@ export default function AccessPointsPage() {
         <PageHeader
           icon={Wifi}
           title={selectedAP.name}
-          description={`${vendorLabel(selectedAP.vendor)} ${selectedAP.model} • ${selectedAP.mac_address} • ${selectedAP.ip_address}`}
+          description={[
+            [vendorLabel(selectedAP.vendor), selectedAP.model].filter(Boolean).join(' '),
+            selectedAP.mac_address,
+            selectedAP.ip_address,
+          ].filter(Boolean).join(' • ')}
           breadcrumbs={
             <button
               type="button"
@@ -630,29 +673,30 @@ export default function AccessPointsPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => {
+                  <DropdownMenuItem disabled={!mayWrite} onClick={() => {
                     setRenameName(selectedAP.name);
                     setRenameDialogOpen(true);
                   }}>
                     <Edit className="mr-2 h-4 w-4" />
                     {t('AccessPointsPage.actions.rename')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem disabled={locateMutation.isPending} onClick={() => locateMutation.mutate(selectedAP.id)}>
+                  <DropdownMenuItem disabled={!mayWrite || locateMutation.isPending} onClick={() => locateMutation.mutate(selectedAP.id)}>
                     <Locate className="mr-2 h-4 w-4" />
                     {t('AccessPointsPage.actions.locateFlashLed')}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => openConfirmDialog('reboot', selectedAP.id, selectedAP.name)}>
+                  <DropdownMenuItem disabled={!mayWrite} onClick={() => openConfirmDialog('reboot', selectedAP.id, selectedAP.name)}>
                     <RotateCw className="mr-2 h-4 w-4" />
                     {t('AccessPointsPage.actions.reboot')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => openConfirmDialog('upgrade', selectedAP.id, selectedAP.name)}>
+                  <DropdownMenuItem disabled={!mayUpgrade} onClick={() => openConfirmDialog('upgrade', selectedAP.id, selectedAP.name)}>
                     <ArrowUpCircle className="mr-2 h-4 w-4" />
                     {t('AccessPointsPage.actions.upgradeFirmware')}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     className="text-destructive"
+                    disabled={!mayWriteAt('network:write', selectedAP.site_id, 'admin')}
                     onClick={() => openConfirmDialog('forget', selectedAP.id, selectedAP.name)}
                   >
                     <Trash2 className="mr-2 h-4 w-4" />
@@ -664,6 +708,14 @@ export default function AccessPointsPage() {
           }
         />
 
+        <ViewOnlyNote show={!mayWrite && !mayUpgrade} />
+
+        {detailError && (
+          <InlineErrorBanner onRetry={() => void refetchDetail()}>
+            {t('AccessPointsPage.detail.readFailed', { reason: getApiErrorMessage(detailError) })}
+          </InlineErrorBanner>
+        )}
+
         {/* Summary Cards */}
         <div className="grid gap-4 md:grid-cols-5">
           <Card>
@@ -673,7 +725,7 @@ export default function AccessPointsPage() {
             <CardContent>
               <div className="flex items-center gap-2">
                 <Users className="h-5 w-5 text-info" />
-                <span className="text-2xl font-bold">{detail?.clients ?? selectedAP.clients ?? 0}</span>
+                <span className="text-2xl font-bold">{detail?.clients ?? selectedAP.clients ?? '-'}</span>
               </div>
             </CardContent>
           </Card>
@@ -685,12 +737,12 @@ export default function AccessPointsPage() {
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-sm">
                   <span>{t('AccessPointsPage.summary.cpu')}</span>
-                  <span className="font-medium">{formatPercent(detail?.cpu_usage ?? 0)}</span>
+                  <span className="font-medium">{live(formatPercent(detail?.cpu_usage))}</span>
                 </div>
                 <Progress value={detail?.cpu_usage ?? 0} className="h-1.5" />
                 <div className="flex items-center justify-between text-sm">
                   <span>{t('AccessPointsPage.summary.mem')}</span>
-                  <span className="font-medium">{formatPercent(detail?.memory_usage ?? 0)}</span>
+                  <span className="font-medium">{live(formatPercent(detail?.memory_usage))}</span>
                 </div>
                 <Progress value={detail?.memory_usage ?? 0} className="h-1.5" />
               </div>
@@ -703,7 +755,7 @@ export default function AccessPointsPage() {
             <CardContent>
               <div className="flex items-center gap-2">
                 <Clock className="h-5 w-5 text-muted-foreground" />
-                <span className="text-xl font-bold">{formatUptime(detail?.uptime ?? 0)}</span>
+                <span className="text-xl font-bold">{live(formatUptime(detail?.uptime ?? 0))}</span>
               </div>
             </CardContent>
           </Card>
@@ -729,11 +781,16 @@ export default function AccessPointsPage() {
             <CardContent>
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-sm">{t('AccessPointsPage.summary.led')}</span>
+                  <span className="text-sm">
+                    {t('AccessPointsPage.summary.led')}
+                    {detail && detail.led_enabled == null && (
+                      <span className="ml-1 text-xs text-muted-foreground">({t('AccessPointsPage.common.unknownLower')})</span>
+                    )}
+                  </span>
                   <Switch aria-label={t('AccessPointsPage.summary.led')}
                     checked={detail?.led_enabled ?? false}
                     onCheckedChange={(checked) => ledMutation.mutate({ apId: selectedAP.id, enabled: checked })}
-                    disabled={ledMutation.isPending}
+                    disabled={!mayWrite || !detail || ledMutation.isPending}
                   />
                 </div>
                 <div className="flex items-center justify-between">
@@ -741,7 +798,7 @@ export default function AccessPointsPage() {
                   <Switch aria-label={t('AccessPointsPage.summary.mesh')}
                     checked={detail?.mesh_enabled ?? false}
                     onCheckedChange={(checked) => meshMutation.mutate({ apId: selectedAP.id, enabled: checked })}
-                    disabled={meshMutation.isPending}
+                    disabled={!mayWrite || !detail || meshMutation.isPending}
                   />
                 </div>
               </div>
@@ -773,13 +830,13 @@ export default function AccessPointsPage() {
                 <CardContent>
                   <dl className="grid grid-cols-2 gap-y-3 text-sm">
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.model')}</dt>
-                    <dd className="font-medium">{selectedAP.model}</dd>
+                    <dd className="font-medium">{selectedAP.model || '-'}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.vendor')}</dt>
-                    <dd className="font-medium">{vendorLabel(selectedAP.vendor)}</dd>
+                    <dd className="font-medium">{vendorLabel(selectedAP.vendor) || '-'}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.macAddress')}</dt>
                     <dd className="font-mono text-xs">{selectedAP.mac_address}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.ipAddress')}</dt>
-                    <dd className="font-mono text-xs">{selectedAP.ip_address}</dd>
+                    <dd className="font-mono text-xs">{selectedAP.ip_address || '-'}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.serialNumber')}</dt>
                     <dd className="font-mono text-xs">{(detail as AccessPointDetail)?.serial_number || '-'}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.firmware')}</dt>
@@ -787,7 +844,7 @@ export default function AccessPointsPage() {
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.site')}</dt>
                     <dd className="font-medium">{selectedAP.site_name || '-'}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.overview.mesh')}</dt>
-                    <dd>{detail?.mesh_enabled ? <Badge variant="default">{t('AccessPointsPage.common.enabled')}</Badge> : <Badge variant="outline">{t('AccessPointsPage.common.disabled')}</Badge>}</dd>
+                    <dd>{live(detail?.mesh_enabled ? <Badge variant="default">{t('AccessPointsPage.common.enabled')}</Badge> : <Badge variant="outline">{t('AccessPointsPage.common.disabled')}</Badge>)}</dd>
                   </dl>
                 </CardContent>
               </Card>
@@ -810,21 +867,21 @@ export default function AccessPointsPage() {
                               <span className="font-semibold">{getBandLabel(radio.band)}</span>
                             </div>
                             <Badge variant="outline" className="text-xs">
-                              {t('AccessPointsPage.common.ch')} {radio.channel === 0 ? t('AccessPointsPage.common.auto') : radio.channel}
+                              {t('AccessPointsPage.common.ch')} {channelText(radio.channel)}
                             </Badge>
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-sm">
                             <div>
                               <span className="text-muted-foreground">{t('AccessPointsPage.radio.width')}</span>
-                              <p className="font-medium">{getChannelWidthLabel(radio.channel_width, radio.band)}</p>
+                              <p className="font-medium">{getChannelWidthLabel(radio.channel_width)}</p>
                             </div>
                             <div>
                               <span className="text-muted-foreground">{t('AccessPointsPage.radio.txPower')}</span>
-                              <p className="font-medium">{radio.tx_power} dBm</p>
+                              <p className="font-medium">{txPowerText(radio.tx_power)}</p>
                             </div>
                             <div>
                               <span className="text-muted-foreground">{t('AccessPointsPage.radio.clients')}</span>
-                              <p className="font-medium">{radio.clients}</p>
+                              <p className="font-medium">{radio.clients ?? '-'}</p>
                             </div>
                           </div>
                         </div>
@@ -842,7 +899,9 @@ export default function AccessPointsPage() {
                 <CardDescription>{t('AccessPointsPage.ssids.overridesCardDescription')}</CardDescription>
               </CardHeader>
               <CardContent>
-                {ssids.length === 0 ? (
+                {!detail ? (
+                  <div className="text-muted-foreground text-sm">{live(null)}</div>
+                ) : ssids.length === 0 ? (
                   <p className="text-muted-foreground text-sm">{t('AccessPointsPage.ssids.noneConfigured')}</p>
                 ) : (
                   <div className="grid gap-3 md:grid-cols-3">
@@ -891,15 +950,17 @@ export default function AccessPointsPage() {
                       <div>
                         <CardTitle className="text-lg">{t('AccessPointsPage.radio.bandRadio', { band: getBandLabel(radio.band) })}</CardTitle>
                         <CardDescription>
-                          {t('AccessPointsPage.radio.channel')} {radio.channel === 0 ? t('AccessPointsPage.common.auto') : radio.channel} • {getChannelWidthLabel(radio.channel_width, radio.band)} • {radio.tx_power} dBm
+                          {t('AccessPointsPage.radio.channel')} {channelText(radio.channel)} • {getChannelWidthLabel(radio.channel_width)} • {txPowerText(radio.tx_power)}
                         </CardDescription>
                       </div>
                     </div>
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={!mayWrite}
                       onClick={() => {
                         setEditingRadio(radio);
+                        setRadioWas(radio);
                         setRadioDialogOpen(true);
                       }}
                     >
@@ -911,19 +972,19 @@ export default function AccessPointsPage() {
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                       <div className="rounded-lg border p-3 text-center">
                         <p className="text-sm text-muted-foreground">{t('AccessPointsPage.radio.channel')}</p>
-                        <p className="text-2xl font-bold">{radio.channel === 0 ? t('AccessPointsPage.common.auto') : radio.channel}</p>
+                        <p className="text-2xl font-bold">{channelText(radio.channel)}</p>
                       </div>
                       <div className="rounded-lg border p-3 text-center">
                         <p className="text-sm text-muted-foreground">{t('AccessPointsPage.radio.width')}</p>
-                        <p className="text-lg font-bold">{getChannelWidthLabel(radio.channel_width, radio.band)}</p>
+                        <p className="text-lg font-bold">{getChannelWidthLabel(radio.channel_width)}</p>
                       </div>
                       <div className="rounded-lg border p-3 text-center">
                         <p className="text-sm text-muted-foreground">{t('AccessPointsPage.radio.txPower')}</p>
-                        <p className="text-2xl font-bold">{radio.tx_power}<span className="text-sm text-muted-foreground ml-1">dBm</span></p>
+                        <p className="text-2xl font-bold">{radio.tx_power ?? '-'}{radio.tx_power != null && <span className="text-sm text-muted-foreground ml-1">dBm</span>}</p>
                       </div>
                       <div className="rounded-lg border p-3 text-center">
                         <p className="text-sm text-muted-foreground">{t('AccessPointsPage.radio.clients')}</p>
-                        <p className="text-2xl font-bold">{radio.clients}</p>
+                        <p className="text-2xl font-bold">{radio.clients ?? '-'}</p>
                       </div>
                     </div>
                   </CardContent>
@@ -942,7 +1003,9 @@ export default function AccessPointsPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                {ssids.length === 0 ? (
+                {!detail ? (
+                  <div className="flex justify-center py-8 text-muted-foreground">{live(null)}</div>
+                ) : ssids.length === 0 ? (
                   <div className="py-8 text-center text-muted-foreground">
                     <Wifi className="mx-auto h-12 w-12 mb-4 opacity-30" />
                     <p>{t('AccessPointsPage.ssids.noneForAp')}</p>
@@ -1014,6 +1077,8 @@ export default function AccessPointsPage() {
               <CardContent>
                 {clientsLoading ? (
                   <div className="py-8 text-center text-muted-foreground">{t('AccessPointsPage.clients.loading')}</div>
+                ) : clientsError ? (
+                  <ErrorState error={clientsError} onRetry={() => void refetchClients()} variant="compact" />
                 ) : clients.length === 0 ? (
                   <EmptyState
                     icon={Users}
@@ -1048,10 +1113,10 @@ export default function AccessPointsPage() {
                           <TableCell className="font-mono text-xs">{client.ip_address || '-'}</TableCell>
                           <TableCell>{client.ssid || '-'}</TableCell>
                           <TableCell>
-                            <Badge variant="outline" className="text-xs">{getBandLabel(client.band)}</Badge>
+                            {client.band ? <Badge variant="outline" className="text-xs">{getBandLabel(client.band)}</Badge> : '-'}
                           </TableCell>
                           <TableCell>
-                            <div className="flex items-center gap-1">
+                            {client.signal == null ? '-' : <div className="flex items-center gap-1">
                               <Signal className="h-3 w-3" />
                               <span className={`text-sm ${
                                 client.signal > -50 ? 'text-success' :
@@ -1059,11 +1124,11 @@ export default function AccessPointsPage() {
                               }`}>
                                 {client.signal} dBm
                               </span>
-                            </div>
+                            </div>}
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
-                            <div>↓ {formatBytes(client.rx_rate)}/s</div>
-                            <div>↑ {formatBytes(client.tx_rate)}/s</div>
+                            <div>↓ {formatLinkRate(client.rx_rate)}</div>
+                            <div>↑ {formatLinkRate(client.tx_rate)}</div>
                           </TableCell>
                           <TableCell className="text-sm">{formatUptime(client.uptime)}</TableCell>
                         </TableRow>
@@ -1087,7 +1152,7 @@ export default function AccessPointsPage() {
                 <CardContent>
                   <dl className="grid grid-cols-2 gap-y-3 text-sm">
                     <dt className="text-muted-foreground">{t('AccessPointsPage.config.vlanEnabled')}</dt>
-                    <dd>{detail?.lan_port_vlan_enabled ? <Badge variant="default">{t('AccessPointsPage.common.yes')}</Badge> : <Badge variant="outline">{t('AccessPointsPage.common.no')}</Badge>}</dd>
+                    <dd>{live(detail?.lan_port_vlan_enabled ? <Badge variant="default">{t('AccessPointsPage.common.yes')}</Badge> : <Badge variant="outline">{t('AccessPointsPage.common.no')}</Badge>)}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.config.vlanId')}</dt>
                     <dd className="font-medium">{detail?.lan_port_vlan_id ?? '-'}</dd>
                     <dt className="text-muted-foreground">{t('AccessPointsPage.config.poe')}</dt>
@@ -1140,10 +1205,10 @@ export default function AccessPointsPage() {
                           {t('AccessPointsPage.config.updateAvailable')}
                         </Badge>
                       ) : (
-                        <Badge variant="outline" className="text-xs">
-                          <CheckCircle className="mr-1 h-3 w-3" />
-                          {t('AccessPointsPage.config.upToDate')}
-                        </Badge>
+                        // Not "up to date": the server also answers false when it never read an update state.
+                        <span className="text-muted-foreground">
+                          {selectedAP.update_available == null ? t('AccessPointsPage.common.unknown') : t('AccessPointsPage.config.noUpdateReported')}
+                        </span>
                       )}
                     </dd>
                   </dl>
@@ -1152,6 +1217,7 @@ export default function AccessPointsPage() {
                       variant="outline"
                       size="sm"
                       className="mt-3"
+                      disabled={!mayUpgrade}
                       onClick={() => openConfirmDialog('upgrade', selectedAP.id, selectedAP.name)}
                     >
                       <ArrowUpCircle className="mr-2 h-4 w-4" />
@@ -1168,11 +1234,11 @@ export default function AccessPointsPage() {
                 </CardHeader>
                 <CardContent>
                   <div className="grid grid-cols-2 gap-2">
-                    <Button variant="outline" size="sm" onClick={() => locateMutation.mutate(selectedAP.id)} disabled={locateMutation.isPending}>
+                    <Button variant="outline" size="sm" onClick={() => locateMutation.mutate(selectedAP.id)} disabled={!mayWrite || locateMutation.isPending}>
                       <Locate className="mr-2 h-4 w-4" />
                       {t('AccessPointsPage.actions.locate')}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => openConfirmDialog('reboot', selectedAP.id, selectedAP.name)}>
+                    <Button variant="outline" size="sm" disabled={!mayWrite} onClick={() => openConfirmDialog('reboot', selectedAP.id, selectedAP.name)}>
                       <RotateCw className="mr-2 h-4 w-4" />
                       {t('AccessPointsPage.actions.reboot')}
                     </Button>
@@ -1180,12 +1246,12 @@ export default function AccessPointsPage() {
                       variant="outline"
                       size="sm"
                       onClick={() => ledMutation.mutate({ apId: selectedAP.id, enabled: !(detail?.led_enabled ?? false) })}
-                      disabled={ledMutation.isPending}
+                      disabled={!mayWrite || ledMutation.isPending}
                     >
                       {detail?.led_enabled ? <LightbulbOff className="mr-2 h-4 w-4" /> : <Lightbulb className="mr-2 h-4 w-4" />}
                       {detail?.led_enabled ? t('AccessPointsPage.actions.ledOff') : t('AccessPointsPage.actions.ledOn')}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={() => adoptMutation.mutate(selectedAP.id)} disabled={adoptMutation.isPending}>
+                    <Button variant="outline" size="sm" onClick={() => adoptMutation.mutate(selectedAP.id)} disabled={!mayWrite || adoptMutation.isPending}>
                       <CheckCircle className="mr-2 h-4 w-4" />
                       {t('AccessPointsPage.actions.reAdopt')}
                     </Button>
@@ -1484,7 +1550,11 @@ export default function AccessPointsPage() {
                                 rogue.classification === 'rogue' ? 'destructive' :
                                 rogue.classification === 'neighbor' ? 'secondary' : 'outline'
                               }>
-                                {rogue.classification || t('AccessPointsPage.common.unknownLower')}
+                                {['rogue', 'neighbor', 'known'].includes(rogue.classification)
+                                  ? t(`AccessPointsPage.rogueAps.classification.${rogue.classification}`)
+                                  : !rogue.classification || rogue.classification === 'unknown'
+                                    ? t('AccessPointsPage.common.unknownLower')
+                                    : rogue.classification}
                               </Badge>
                             </TableCell>
                             <TableCell className="font-mono text-xs">{rogue.mac_address}</TableCell>
@@ -1584,74 +1654,6 @@ export default function AccessPointsPage() {
                   );
                 })}
               </div>
-
-              {/* Fast Roaming Settings */}
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="text-base flex items-center gap-2">
-                    <Wifi className="h-4 w-4" />
-                    {t('AccessPointsPage.radioSettings.fastRoamingTitle')}
-                  </CardTitle>
-                  <CardDescription>
-                    {t('AccessPointsPage.radioSettings.fastRoamingDescription')}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-4">
-                    {/* 802.11r - Fast BSS Transition */}
-                    <div className="flex items-center justify-between py-2 border-b">
-                      <div className="space-y-0.5">
-                        <div className="text-sm font-medium">{t('AccessPointsPage.radioSettings.dot11rTitle')}</div>
-                        <div className="text-xs text-muted-foreground">{t('AccessPointsPage.radioSettings.dot11rDescription')}</div>
-                      </div>
-                      <Switch aria-label={t('AccessPointsPage.radioSettings.dot11rTitle')}
-                        checked={radioSettings.fast_roaming_enabled ?? radioSettings.dot11r ?? false}
-                        onCheckedChange={(checked: boolean) =>
-                          radioSettingsMutation.mutate({ fast_roaming_enabled: checked, dot11r: checked })
-                        }
-                        disabled={radioSettingsMutation.isPending}
-                      />
-                    </div>
-
-                    {/* 802.11k - Radio Resource Management */}
-                    <div className="flex items-center justify-between py-2 border-b">
-                      <div className="space-y-0.5">
-                        <div className="text-sm font-medium">{t('AccessPointsPage.radioSettings.dot11kTitle')}</div>
-                        <div className="text-xs text-muted-foreground">{t('AccessPointsPage.radioSettings.dot11kDescription')}</div>
-                      </div>
-                      <Switch aria-label={t('AccessPointsPage.radioSettings.dot11kTitle')}
-                        checked={radioSettings.dot11k ?? radioSettings.rrm_enabled ?? false}
-                        onCheckedChange={(checked: boolean) =>
-                          radioSettingsMutation.mutate({ dot11k: checked, rrm_enabled: checked })
-                        }
-                        disabled={radioSettingsMutation.isPending}
-                      />
-                    </div>
-
-                    {/* 802.11v - BSS Transition Management */}
-                    <div className="flex items-center justify-between py-2">
-                      <div className="space-y-0.5">
-                        <div className="text-sm font-medium">{t('AccessPointsPage.radioSettings.dot11vTitle')}</div>
-                        <div className="text-xs text-muted-foreground">{t('AccessPointsPage.radioSettings.dot11vDescription')}</div>
-                      </div>
-                      <Switch aria-label={t('AccessPointsPage.radioSettings.dot11vTitle')}
-                        checked={radioSettings.dot11v ?? radioSettings.bss_transition ?? false}
-                        onCheckedChange={(checked: boolean) =>
-                          radioSettingsMutation.mutate({ dot11v: checked, bss_transition: checked })
-                        }
-                        disabled={radioSettingsMutation.isPending}
-                      />
-                    </div>
-
-                    {radioSettingsMutation.isPending && (
-                      <div className="flex items-center gap-2 text-xs text-muted-foreground pt-2">
-                        <RefreshCw className="h-3 w-3 animate-spin" />
-                        {t('AccessPointsPage.radioSettings.applyingChanges')}
-                      </div>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
               </>
             )}
           </TabsContent>
@@ -1698,7 +1700,7 @@ export default function AccessPointsPage() {
                     updateRadioMutation.mutate({
                       apId: selectedAP.id,
                       band: getCanonicalBand(editingRadio.band),
-                      data: { channel: editingRadio.channel, tx_power: editingRadio.tx_power },
+                      data: radioChanges,
                     });
                   } }}>
             {editingRadio && (
@@ -1706,15 +1708,15 @@ export default function AccessPointsPage() {
                 <div>
                   <Label>{t('AccessPointsPage.radio.channel')}</Label>
                   <Select
-                    value={String(editingRadio.channel)}
+                    value={editingRadio.channel == null ? '' : String(editingRadio.channel)}
                     onValueChange={(v) => setEditingRadio({ ...editingRadio, channel: parseInt(v) })}
                   >
                     <SelectTrigger aria-label={t('AccessPointsPage.radio.channel')}>
-                      <SelectValue />
+                      <SelectValue placeholder="-" />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="0">{t('AccessPointsPage.common.auto')}</SelectItem>
-                      {(RADIO_CHANNELS[getCanonicalBand(editingRadio.band)] ?? []).map(ch => (
+                      {radioChannels.map(ch => (
                         <SelectItem key={ch} value={String(ch)}>{t('AccessPointsPage.radioDialog.channelOption', { ch })}</SelectItem>
                       ))}
                     </SelectContent>
@@ -1735,7 +1737,7 @@ export default function AccessPointsPage() {
               <Button type="button" variant="outline" onClick={() => setRadioDialogOpen(false)}>{t('AccessPointsPage.common.cancel')}</Button>
               <Button
                 type="submit"
-                disabled={updateRadioMutation.isPending}
+                disabled={updateRadioMutation.isPending || Object.keys(radioChanges).length === 0}
               >
                 {updateRadioMutation.isPending ? t('AccessPointsPage.common.applying') : t('AccessPointsPage.common.apply')}
               </Button>
@@ -1831,7 +1833,7 @@ export default function AccessPointsPage() {
         <div className="flex gap-1">
           {ap.radios.map((r) => (
             <Badge key={r.band} variant="outline" className="text-[10px] gap-1 whitespace-nowrap">
-              <BandIcon band={r.band} />{r.band} {t('AccessPointsPage.common.ch')} {r.channel === 0 ? t('AccessPointsPage.common.auto') : r.channel}
+              <BandIcon band={r.band} />{getBandLabel(r.band)} {t('AccessPointsPage.common.ch')} {r.channel === 0 ? t('AccessPointsPage.common.auto') : r.channel ?? '-'}
             </Badge>
           ))}
         </div>
@@ -1867,21 +1869,21 @@ export default function AccessPointsPage() {
               <Eye className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.viewDetails')}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={locateMutation.isPending} onClick={() => locateMutation.mutate(ap.id)}>
+            <DropdownMenuItem disabled={!mayWriteAt('network:write', ap.site_id) || locateMutation.isPending} onClick={() => locateMutation.mutate(ap.id)}>
               <Locate className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.locate')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => openConfirmDialog('reboot', ap.id, ap.name)}>
+            <DropdownMenuItem disabled={!mayWriteAt('network:write', ap.site_id)} onClick={() => openConfirmDialog('reboot', ap.id, ap.name)}>
               <RotateCw className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.reboot')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => openConfirmDialog('upgrade', ap.id, ap.name)}>
+            <DropdownMenuItem disabled={!mayUpgrade} onClick={() => openConfirmDialog('upgrade', ap.id, ap.name)}>
               <ArrowUpCircle className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.upgrade')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem className="text-destructive" onClick={() => openConfirmDialog('forget', ap.id, ap.name)}>
+            <DropdownMenuItem className="text-destructive" disabled={!mayWriteAt('network:write', ap.site_id, 'admin')} onClick={() => openConfirmDialog('forget', ap.id, ap.name)}>
               <Trash2 className="mr-2 h-4 w-4" />
               {t('AccessPointsPage.actions.forget')}
             </DropdownMenuItem>
@@ -1902,6 +1904,8 @@ export default function AccessPointsPage() {
         refreshing={apLoading}
         secondaryActions={[{ label: t('AccessPointsPage.header.export'), icon: Download, onClick: handleExport }]}
       />
+
+      <ViewOnlyNote show={!mayWrite && !mayUpgrade} />
 
       <StatsGrid
         columns={4}
@@ -2000,6 +2004,8 @@ export default function AccessPointsPage() {
         skeletonRows={6}
         emptyState={searchQuery ? (
           <NoResultsState searchQuery={searchQuery} onClear={() => setSearchQuery('')} />
+        ) : siteFilter !== 'all' || statusFilter !== 'all' ? (
+          <NoResultsState onClear={() => { setSiteFilter('all'); setStatusFilter('all'); }} />
         ) : (
           <EmptyState
             icon={Wifi}

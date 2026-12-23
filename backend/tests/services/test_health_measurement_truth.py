@@ -131,6 +131,7 @@ async def test_periodic_job_does_not_fabricate_components(db_session, monkeypatc
 
     _, site, _ = await fixture(db_session)
     dev = await device(db_session, site, score=100, status="healthy")
+    dev.lifecycle_state = "managed"  # only a managed device is scored
     health = (await db_session.execute(select(DeviceHealth).where(
         DeviceHealth.device_id == dev.id))).scalar_one()
     health.firmware_score = health.error_score = health.drift_score = 100

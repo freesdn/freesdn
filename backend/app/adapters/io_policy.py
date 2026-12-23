@@ -32,8 +32,11 @@ vendor-specific delays; they ask this module *whether* to go round again.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import random
 import time
+from collections.abc import Iterator
 from enum import StrEnum
 
 import httpx
@@ -125,6 +128,44 @@ class Deadline:
     def allows(self, delay: float, *, then_needs: float = 1.0) -> bool:
         """Is there room to sleep ``delay`` and still make a meaningful attempt?"""
         return self.remaining() > delay + then_needs
+
+
+_time_limit: contextvars.ContextVar[Deadline | None] = contextvars.ContextVar(
+    "device_work_time_limit", default=None
+)
+
+
+def start_time_limit(seconds: float) -> None:
+    """From now on the device work of this request or task is over after ``seconds``, however
+    many requests to devices it makes: a client that keeps to it (Omada's) cuts the one it
+    is waiting for. A controller that took requests and answered none held a change of 48
+    ports for 23 minutes, 30 seconds a port."""
+    _time_limit.set(Deadline(seconds))
+
+
+def time_left() -> float | None:
+    """The seconds of the time limit that are left; None without one."""
+    limit = _time_limit.get()
+    return None if limit is None else limit.remaining()
+
+
+@contextlib.contextmanager
+def time_limit(seconds: float) -> Iterator[None]:
+    """:func:`start_time_limit` for what is done inside; one that ends sooner still counts."""
+    left = time_left()
+    token = _time_limit.set(Deadline(seconds if left is None else min(seconds, left)))
+    try:
+        yield
+    finally:
+        _time_limit.reset(token)
+
+
+@contextlib.contextmanager
+def leaving_time(seconds: float) -> Iterator[None]:
+    """Inside, the time limit ends ``seconds`` sooner: for what has to be done after it."""
+    left = time_left()
+    with contextlib.nullcontext() if left is None else time_limit(left - seconds):
+        yield
 
 
 #: Adapters report a failed read as ``AdapterResult.fail(type(exc).__name__)``.

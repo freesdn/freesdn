@@ -21,10 +21,12 @@ import { api } from '@/lib/api/client';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { ToastProvider } from '@/components/ui/toast';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { useAuthStore, type User } from '@/stores/authStore';
 import StoragePage from '../StoragePage';
 import { AddTrueNASDialog } from '../AddTrueNASDialog';
 
 const oldAdapter = api.defaults.adapter;
+const oldAuth = useAuthStore.getState();
 
 function i18nFor(lng: string): I18n {
   const resources: Record<string, Record<string, unknown>> = {};
@@ -68,12 +70,15 @@ function renderIn(lng: string, node: ReactNode) {
 }
 
 beforeEach(() => {
+  // The write buttons need storage.write.
+  useAuthStore.setState({ user: { id: 'u', permissions: ['storage.write'] } as unknown as User });
   api.defaults.adapter = demoAxiosAdapter;
 });
 
 afterEach(() => {
   cleanup();
   api.defaults.adapter = oldAdapter;
+  useAuthStore.setState(oldAuth);
 });
 
 const ENGLISH = ['Sharing & Services', 'Sharing and services', 'Data protection', 'No scrub history', 'New dataset'];

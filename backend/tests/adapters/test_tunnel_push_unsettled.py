@@ -591,6 +591,8 @@ async def test_a_pfsense_vlan_made_and_not_assigned_is_unsettled(monkeypatch) ->
     fake = MagicMock()
     fake.get_vlans = AsyncMock(return_value=[])
     fake.get_interfaces = AsyncMock(return_value=[])
+    # No other interface's change waits to be applied.
+    fake.pending_interfaces = AsyncMock(return_value=[])
     fake.add_vlan = AsyncMock(return_value={"vlanif": "igb1.30"})
     fake.assign_interface = AsyncMock(side_effect=_refused())
     adapter._api = fake  # type: ignore[assignment]

@@ -22,14 +22,23 @@
       "kept": "Kept"
     },
     "toast": {
+      "driftCheckIncomplete": "Drift check incomplete",
+      "driftCheckUnread_one": "{{count}} item could not be compared. The Drift tab lists it with the reason.",
+      "driftCheckUnread_other": "{{count}} items could not be compared. The Drift tab lists them with the reasons.",
+      "vlanSavedTitle": "VLAN saved in FreeSDN",
+      "vlanSavedBody": "Nothing was sent to a gateway. To put the change on the gateways, distribute the VLAN.",
+      "templateRangeFailedTitle": "VLAN created without its DHCP range",
+      "templateRangeFailedBody": "{{vlan}} is in FreeSDN, but the range was not saved: {{reason}} Set it with Edit on the VLANs tab.",
+      "templateRangeFailedNoReason": "the server gave no reason.",
       "error": "Error",
       "importComplete": {
         "title": "Import complete",
-        "description": "VLANs imported from brain device"
+        "description": "VLANs read from the brain: {{created}} created, {{updated}} updated, {{unchanged}} unchanged."
       },
       "importFailed": {
         "title": "Import failed",
-        "description": "Could not read from brain"
+        "description": "Could not read from brain",
+        "nothingImported": "Nothing was imported: {{reasons}}"
       },
       "distributionComplete": {
         "title": "Distribution complete",
@@ -37,7 +46,8 @@
       },
       "distributionFailed": {
         "title": "Distribution failed",
-        "description": "Could not push to limbs"
+        "description": "Could not push to limbs",
+        "nothingSent": "Nothing was sent to the limbs: {{reasons}}"
       },
       "createVlanFailed": "Failed to create VLAN",
       "deleteVlanFailed": "Failed to delete VLAN",
@@ -49,11 +59,11 @@
       "triggerDriftCheckFailed": "Failed to trigger drift check",
       "retryDistributionFailed": "Failed to retry distribution",
       "rollbackDistributionFailed": "Failed to rollback distribution",
-      "rollbackStarted": "Rollback started",
       "rollbackFailed": "The rollback could not start",
       "distributionDone": "Distribution finished",
       "distributionStepFailed": "A step failed. The Distribution tab lists each step.",
-      "driftCheckNone": "Drift check finished: no new drift",
+      "driftCheckNone": "Drift check finished: no new drift events",
+      "driftCheckNoneNote": "This is also the answer when a device could not be read or the site has no role map.",
       "driftCheckFound_one": "Drift check finished: {{count}} new drift event",
       "driftCheckFound_other": "Drift check finished: {{count}} new drift events",
       "distributionPartial": {
@@ -63,7 +73,37 @@
         "noReason": "no reason given",
         "retry": "Retry failed devices",
         "unresolved_one": "{{count}} write's answer was lost, so its limb may have the VLAN: check that limb and discard its pending change before retrying it.",
-        "unresolved_other": "{{count}} writes' answers were lost, so their limbs may have the VLAN: check those limbs and discard their pending changes before retrying them."
+        "unresolved_other": "{{count}} writes' answers were lost, so their limbs may have the VLAN: check those limbs and discard their pending changes before retrying them.",
+        "withErrors": "{{distributed}} VLAN writes landed, with these problems: {{reasons}}"
+      },
+      "importPartial": {
+        "title": "Import incomplete",
+        "description": "{{created}} created, {{updated}} updated, {{unchanged}} unchanged. Problems: {{reasons}}"
+      },
+      "driftResolved": {
+        "reapply": {
+          "title": "Event marked as fixed",
+          "description": "FreeSDN has not changed the device yet. If this event is about a VLAN, a new distribution of it is requested: check on the Distribution tab that it ran."
+        },
+        "accept": {
+          "title": "Device state accepted",
+          "description": "Nothing was sent to the device."
+        },
+        "ignore": {
+          "title": "Event ignored",
+          "description": "Nothing was sent to the device."
+        }
+      },
+      "templateApplied": {
+        "leftOut": "The VLAN does not have these DHCP options of the template: {{options}}.",
+        "noRange": "It has DHCP on and no address range yet: set one with Edit on the VLANs tab first.",
+        "title": "VLAN created in FreeSDN",
+        "description": "{{vlan}} at {{site}}. To put it on the devices, distribute it from the VLANs tab."
+      },
+      "rollbackRunFailed": "Rollback failed",
+      "rollbackFinished": {
+        "title": "Rollback finished",
+        "description": "Its steps list what was removed and what was left in place."
       }
     },
     "tabs": {
@@ -116,6 +156,7 @@
       "state": "State"
     },
     "vlanActions": {
+      "edit": "Edit",
       "distribute": "Distribute",
       "retract": "Retract",
       "delete": "Delete",
@@ -130,6 +171,8 @@
     },
     "distColumns": {
       "resource": "Resource",
+      "vlan": "VLAN",
+      "site": "Site",
       "action": "Action",
       "status": "Status",
       "started": "Started",
@@ -153,7 +196,9 @@
       "keptTitle": "Left in place",
       "keptDescription": "The rollback did not remove these, for the reason under each.",
       "notLoaded": "Saved on the gateway but not loaded: it is not running until the gateway reloads.",
-      "carriedNote": "From the run this retries: {{note}}"
+      "carriedNote": "From the run this retries: {{note}}",
+      "noSteps": "No steps recorded for this run.",
+      "deletedVlan": "Deleted VLAN"
     },
     "driftColumns": {
       "severity": "Severity",
@@ -169,17 +214,23 @@
       "ignore": "Ignore"
     },
     "drift": {
+      "notCheckedTitle": "Not compared in this check",
+      "notCheckedBody": "FreeSDN could not compare these. No drift event here does not mean there is no drift.",
+      "notCheckedVlan": "VLANs",
+      "notCheckedDhcpScope": "DHCP scopes",
+      "notCheckedDnsRecord": "DNS records",
+      "notCheckedDhcp": "DHCP servers on other gateways",
       "severityPlaceholder": "Severity",
       "resolutionPlaceholder": "Resolution",
       "allSeverity": "All severity",
-      "allStatus": "All status",
+      "allStatus": "All statuses",
       "runDriftCheck": "Run drift check",
       "selectSiteHint": "Select a site from the header filter to run a drift check."
     },
     "templateColumns": {
       "name": "Name",
       "vlanId": "VLAN ID",
-      "subnetTemplate": "Subnet template",
+      "subnetTemplate": "Subnet",
       "purpose": "Purpose",
       "dhcp": "DHCP"
     },
@@ -188,7 +239,8 @@
       "deleteConfirm": "Delete this VLAN template? This action cannot be undone.",
       "deleteTitle": "Delete VLAN template \"{{name}}\"?",
       "deleteBody": "VLANs already created from this template are kept, and nothing is changed on any device.",
-      "deleteAction": "Delete template"
+      "deleteAction": "Delete template",
+      "apply": "Apply to a site"
     },
     "templates": {
       "createTemplate": "Create template"
@@ -227,6 +279,7 @@
       "ipAddress": "IP address",
       "macAddress": "MAC address",
       "hostname": "Hostname",
+      "gateway": "Gateway",
       "interface": "Interface",
       "status": "Status"
     },
@@ -240,7 +293,14 @@
       "totalVlans": "Total VLANs",
       "aligned": "Aligned",
       "missing": "Missing",
-      "extra": "Extra"
+      "modified": "Modified",
+      "extra": "Extra",
+      "unread": "Not read",
+      "unreadNote_one": "{{count}} device could not be read. The score leaves it out.",
+      "unreadNote_other": "{{count}} devices could not be read. The score leaves them out.",
+      "nothingComparedNote": "No VLAN was compared with a device, so there is no score.",
+      "noRoleMapTitle": "This site has no role map yet",
+      "noRoleMapDescription": "FreeSDN does not know which gateway is the brain here and which devices are the limbs, so there is nothing to compare. The import wizard assigns the roles."
     },
     "alignmentTable": {
       "vlan": "VLAN",
@@ -250,6 +310,9 @@
       "status": "Status"
     },
     "createVlanDialog": {
+      "editTitle": "Edit VLAN {{vlanId}} \"{{name}}\"",
+      "editDescription": "Saving changes FreeSDN's own record. What is on your gateways stays as it is until you distribute the VLAN again.",
+      "editFixed": "The site and the VLAN ID cannot be changed. For another one, create a new VLAN.",
       "title": "Create canonical VLAN",
       "description": "Define a new VLAN to distribute across your brain/limb topology.",
       "submitLabel": "Create VLAN",
@@ -271,6 +334,7 @@
       "dhcpRangeEndPlaceholder": "e.g. 10.30.0.254"
     },
     "createTemplateDialog": {
+      "rangeNote": "A template holds no DHCP address range. You give it when you apply the template to a site.",
       "title": "Create VLAN template",
       "description": "Templates can be applied to any site to quickly create canonical VLANs.",
       "submitLabel": "Create template",
@@ -279,8 +343,8 @@
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "Optional description",
       "vlanId": "VLAN ID",
-      "subnetTemplate": "Subnet template",
-      "subnetTemplatePlaceholder": "e.g. 10.{site}.30.0/24",
+      "subnetTemplate": "Subnet",
+      "subnetTemplatePlaceholder": "e.g. 10.0.30.0/24",
       "purpose": "Purpose",
       "enableDhcp": "Enable DHCP"
     },
@@ -318,7 +382,8 @@
         "auto_fixed": "Auto-fixed",
         "manually_fixed": "Manually fixed",
         "accepted": "Accepted",
-        "ignored": "Ignored"
+        "ignored": "Ignored",
+        "obsolete": "No longer applies"
       },
       "action": {
         "create": "Create",
@@ -354,6 +419,17 @@
       "leaseStatus": {
         "active": "Active",
         "expired": "Expired"
+      },
+      "alignmentRole": {
+        "brain": "Brain",
+        "limb": "Limb"
+      },
+      "alignmentStatus": {
+        "aligned": "Aligned",
+        "missing": "Missing",
+        "extra": "Extra",
+        "modified": "Modified",
+        "error": "Not read"
       }
     },
     "itemNames": {
@@ -366,6 +442,16 @@
       "vpnTunnels": "VPN tunnels",
       "interfaces": "interfaces",
       "dhcpLeases": "DHCP leases"
+    },
+    "list": {
+      "cut": "The list is cut at {{shown}} rows: there are {{total}} {{items}}. Search and sorting cover only the rows shown.",
+      "allGateways": "These are the rows from all {{gateways}} gateways together. The list does not say which gateway a row is on."
+    },
+    "applyTemplateDialog": {
+      "rangeHint": "Addresses from {{subnet}} that DHCP may hand out. Most gateways need a range before the VLAN can be distributed; you can also set it later with Edit.",
+      "title": "Apply to a site",
+      "description": "Creates VLAN {{vlanId}} in FreeSDN at the site. Nothing is sent to a device: distribute the VLAN from the VLANs tab.",
+      "submitLabel": "Create VLAN"
     }
   },
   "ImportWizardPage": {
@@ -420,14 +506,15 @@
       "title": "Assign device roles",
       "descriptionBefore": "Designate one device as the",
       "brain": "brain",
-      "descriptionMiddle": "(authoritative L3 gateway) and the rest as",
+      "descriptionMiddle": " (authoritative L3 gateway) and the rest as",
       "limbs": "limbs",
-      "descriptionAfter": "(L2 switches or secondary devices). The brain's configuration is canonical and will be distributed to limbs.",
+      "descriptionAfter": " (L2 switches or secondary devices). The brain's configuration is canonical and will be distributed to limbs.",
       "online": "Online",
       "offline": "Offline",
       "roleBrain": "Brain",
       "roleLimb": "Limb",
       "brainRequired": "You must assign at least one device as the brain.",
+      "oneBrain": "Only one device can be the brain. Set the others to limb.",
       "scanning": "Scanning…",
       "scanDevices": "Scan devices"
     },
@@ -436,21 +523,25 @@
       "description": "Pulling VLANs, interfaces, DHCP pools, and DNS records from the brain device…"
     },
     "reconcile": {
-      "conflictsTitle": "Conflicts detected ({{count}})",
-      "conflictsDescription": "These resources have conflicting configurations between brain and limb devices.",
-      "conflictItem": "{{type}} · VLAN {{tag}}",
+      "needsDistribute": "Importing a VLAN takes the permission to distribute VLANs, which your account does not have here. You can continue with every VLAN set to ignore.",
+      "duplicateTag": "VLAN {{tag}} is on the brain more than once",
+      "conflictsTitle": "Check before you apply ({{count}})",
+      "conflictsDescription": "What the scan could not read, and VLANs to check before you import them.",
       "discoveredVlansTitle": "Discovered VLANs",
-      "discoveredVlansDescription": "Choose an action for each discovered resource. \"Import\" creates a canonical VLAN and distributes it to all limbs.",
+      "discoveredVlansDescription": "Choose an action for each discovered VLAN. \"Import\" creates a canonical VLAN and distributes it to all limbs. \"Ignore\" leaves the devices and FreeSDN as they are.",
       "noVlans": "No VLANs discovered on the brain device.",
       "vlanLabel": "VLAN {{tag}}",
       "conflictBadge": "Conflict",
       "decisionImport": "Import",
-      "decisionAdoptBrain": "Adopt Brain",
-      "decisionAdoptLimb": "Adopt Limb",
-      "decisionKeepBoth": "Keep both",
       "decisionIgnore": "Ignore",
       "applying": "Applying…",
-      "applyVerify": "Apply & verify"
+      "applyVerify": "Apply & verify",
+      "scanError": "{{device}} was not read completely",
+      "doubleDhcp": "VLAN {{tag}} may have two DHCP servers",
+      "doubleDhcpDetail": "The brain serves DHCP on this VLAN, and a limb has the VLAN too: {{device}}. Check that the limb does not also hand out addresses.",
+      "unknownDevice": "A device",
+      "brainUnread": "The VLANs of {{device}} could not be read, so there is nothing to choose. Check that it answers, then start a new import.",
+      "noAddress": "No address on the brain"
     },
     "applying": {
       "title": "Applying configuration",
@@ -458,35 +549,41 @@
     },
     "complete": {
       "verifiedTitle": "Import verified",
-      "verifiedDescription": "All canonical VLANs have been successfully distributed and verified.",
+      "verifiedDescription": "The imported VLANs were distributed, and each was still on the brain when it was read back.",
       "mismatchTitle": "Import complete with mismatches",
       "mismatchDescription": "Some configurations could not be verified. Review the mismatches below.",
       "mismatchesTitle": "Mismatches ({{count}})",
       "distributionRecordsTitle": "Distribution records",
-      "distributionQueued_one": "{{count}} distribution queued.",
-      "distributionQueued_other": "{{count}} distributions queued.",
+      "distributionsRan_other": "{{count}} distributions ran.",
+      "distributionsRan_one": "{{count}} distribution ran.",
       "distributionViewDetails": "View details on the",
       "distributionTab": "Distribution tab",
-      "viewCanonicalVlans": "View canonical VLANs"
+      "viewCanonicalVlans": "View canonical VLANs",
+      "nothingTitle": "Nothing was imported",
+      "nothingDescription": "No VLAN was chosen for import. FreeSDN created no VLAN and sent nothing to a device.",
+      "nothingWithReasons": "FreeSDN created no VLAN and sent nothing to a device. The reasons are below.",
+      "brainNotReadBack": "Brain not read back"
     },
     "failed": {
       "cancelledTitle": "Import cancelled",
       "failedTitle": "Import failed",
       "cancelledDescription": "This import session was cancelled. No changes were made.",
       "failedDescription": "An error occurred during the import. Please try again.",
-      "retry": "Retry"
+      "retry": "Retry",
+      "cancelledRolesSaved": "This import session was cancelled. Nothing was imported or distributed. The device roles you assigned stay saved for this site."
     },
     "cancelDialog": {
       "title": "Cancel import?",
       "description": "This will cancel the current import session. No changes that haven't been applied will be saved. This action cannot be undone.",
       "continue": "Continue importing",
-      "cancelling": "Cancelling…"
+      "cancelling": "Cancelling…",
+      "rolesSaved": "The device roles you assigned stay saved for this site."
     }
   },
   "GatewayBulkPage": {
     "header": {
       "title": "Bulk Operations & Templates",
-      "description": "Stage bulk device, SSID, client and site-template operations. Nothing pushes to the controller until an operator explicitly applies with force=true."
+      "description": "Stage bulk device, SSID, client and site-template operations. Nothing is sent to the controller until you apply it on the Pending changes page."
     },
     "target": {
       "title": "Target",
@@ -507,9 +604,7 @@
     },
     "pending": {
       "title": "Pending bulk + template changes",
-      "description": "Staged in our database. Apply explicitly via the Pending Changes screen.",
-      "empty": "No pending bulk changes",
-      "loadError": "Could not load pending bulk changes"
+      "empty": "No pending bulk changes"
     },
     "templatesTable": {
       "empty": "No templates",
@@ -609,9 +704,7 @@
     },
     "pending": {
       "title": "Pending firewall changes",
-      "description": "Staged in our database. Apply explicitly via the Pending Changes screen.",
-      "empty": "No pending firewall changes",
-      "loadError": "Could not load pending firewall changes"
+      "empty": "No pending firewall changes"
     },
     "table": {
       "feature": "Feature",
@@ -661,7 +754,7 @@
     },
     "schedules": {
       "title": "Auto-upgrade schedules",
-      "description": "Schedule changes are staged. Apply from the Pending tab.",
+      "description": "Schedule changes are staged. Apply them on the Pending changes page.",
       "loadError": "Could not load schedules"
     },
     "history": {
@@ -670,9 +763,7 @@
     },
     "pending": {
       "title": "Pending firmware changes",
-      "description": "Staged in our database. They never touch the controller unless you apply with force=true AND OMADA_READ_ONLY is off in the environment.",
-      "emptyTitle": "No pending changes",
-      "emptyDescription": "Nothing waiting to be applied."
+      "empty": "No pending firmware changes"
     },
     "common": {
       "yes": "Yes",
@@ -758,15 +849,7 @@
     },
     "pending": {
       "title": "Pending hotspot changes",
-      "description": "Staged in our database. Apply explicitly via the Pending Changes screen.",
-      "empty": "No pending hotspot changes",
-      "columns": {
-        "feature": "Feature",
-        "operation": "Operation",
-        "target": "Target",
-        "created": "Created",
-        "status": "Status"
-      }
+      "empty": "No pending hotspot changes"
     }
   },
   "GatewayInsightsPage": {
@@ -865,16 +948,7 @@
     },
     "pending": {
       "title": "Pending profile changes",
-      "description": "Staged in our database. Apply explicitly via the Pending Changes screen.",
-      "empty": "No pending profile changes",
-      "loadError": "Could not load pending profile changes",
-      "columns": {
-        "feature": "Feature",
-        "operation": "Operation",
-        "target": "Target",
-        "created": "Created",
-        "status": "Status"
-      }
+      "empty": "No pending profile changes"
     }
   },
   "GatewayRoutingPage": {
@@ -902,9 +976,7 @@
     },
     "pending": {
       "title": "Pending routing changes",
-      "description": "Staged in our database. Apply explicitly via the Pending Changes screen.",
-      "empty": "No pending routing changes",
-      "loadError": "Could not load pending routing changes"
+      "empty": "No pending routing changes"
     },
     "loadError": "Could not load {{label}}",
     "table": {
@@ -961,16 +1033,7 @@
     },
     "pending": {
       "title": "Pending switch-advanced changes",
-      "description": "Staged in our database. Apply explicitly via the Pending Changes screen.",
-      "empty": "No pending switch-advanced changes",
-      "loadError": "Could not load pending switch-advanced changes",
-      "columns": {
-        "feature": "Feature",
-        "operation": "Operation",
-        "target": "Target",
-        "created": "Created",
-        "status": "Status"
-      }
+      "empty": "No pending switch-advanced changes"
     }
   },
   "GatewaySystemPage": {
@@ -1019,7 +1082,8 @@
       "download": "Download"
     },
     "adminsCard": {
-      "title": "Controller admins"
+      "title": "Controller admins",
+      "loadError": "Could not load the administrators."
     },
     "adminsTable": {
       "empty": "No admins",
@@ -1029,7 +1093,6 @@
     },
     "pendingCard": {
       "title": "Pending system changes",
-      "description": "Staged in our database. Apply explicitly via the Pending Changes screen.",
       "empty": "No pending system changes"
     },
     "pendingTable": {
@@ -1063,11 +1126,9 @@
     "activeConnections": "Active connections",
     "noActiveSessions": "No active sessions",
     "pendingChanges": "Pending VPN changes",
-    "pendingChangesDescription": "Staged in our database. Apply gated by OMADA_READ_ONLY + force=true.",
-    "noPendingChanges": "No pending changes",
+    "noPendingChanges": "No pending VPN changes",
     "configLoadError": "Could not load {{protocol}} configuration",
     "statusLoadError": "Could not load {{protocol}} active connections",
-    "pendingLoadError": "Could not load pending changes",
     "columns": {
       "nameId": "Name / ID",
       "detail": "Detail",
@@ -1084,6 +1145,18 @@
     },
     "summary": {
       "ipsec": "{{local}} ↔ {{remote}} via {{gateway}}"
+    }
+  },
+  "GatewayPendingCard": {
+    "description": "Staged in FreeSDN. Nothing is sent to the controller until you apply it on the Pending changes page.",
+    "open": "Open pending changes",
+    "loadError": "Could not load the pending changes.",
+    "columns": {
+      "feature": "Feature",
+      "operation": "Operation",
+      "target": "Target",
+      "created": "Created",
+      "status": "Status"
     }
   }
 }

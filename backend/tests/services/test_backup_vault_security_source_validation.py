@@ -27,16 +27,18 @@ from tests.services.test_backup_vault_security_roundtrip import (
 )
 from tests.services.test_backup_vault_security_roundtrip import vault_db as vault_db
 
+# "unreadable_live_seed" is refused as the only secret here (the wrong key). One of several
+# that cannot be opened is left out instead (E614, test_backup_secrets_left_out.py).
 INVALID_SOURCE_STATES = [
     "enabled_missing_seed", "invalid_live_seed", "unreadable_live_seed",
-    "unreadable_pending_seed", "pending_codes_without_seed",
+    "pending_codes_without_seed",
     "malformed_codes", "object_codes", "plaintext_code", "duplicate_codes",
     "too_many_codes", "high_cost_code", "high_memory_password",
     "high_time_password", "high_parallelism_password", "unsupported_hash_algorithm",
     "malformed_password_hash", "active_local_disabled_marker", "local_sso_marker",
     "negative_version", "exhausted_version", "negative_failed_attempts",
     "missing_provider_binding", "missing_external_subject", "foreign_provider",
-    "deleted_provider", "unreadable_provider_secret", "provider_protocol_mismatch",
+    "deleted_provider", "provider_protocol_mismatch",
 ]
 
 
@@ -54,7 +56,7 @@ def distinct_encoded_hashes(encoded, count):
 async def test_full_vault_refuses_invalid_security_before_storage(vault_db, tmp_path, monkeypatch, case):
     provider_case = case in {
         "missing_provider_binding", "missing_external_subject", "foreign_provider",
-        "deleted_provider", "unreadable_provider_secret", "provider_protocol_mismatch",
+        "deleted_provider", "provider_protocol_mismatch",
     }
     f = await source_fixture(vault_db, tmp_path, monkeypatch,
                              protocol="oidc" if provider_case else None)
@@ -65,9 +67,6 @@ async def test_full_vault_refuses_invalid_security_before_storage(vault_db, tmp_
         f.user.mfa_secret = encrypt_field("invalid seed containing spaces")
     elif case == "unreadable_live_seed":
         f.user.mfa_secret = "fernet:owned-invalid-ciphertext"
-    elif case == "unreadable_pending_seed":
-        f.user.mfa_pending_secret = "fernet:owned-invalid-ciphertext"
-        f.user.mfa_pending_backup_codes = json.dumps(codes)
     elif case == "pending_codes_without_seed":
         f.user.mfa_pending_secret = None
         f.user.mfa_pending_backup_codes = json.dumps(codes)
@@ -115,8 +114,6 @@ async def test_full_vault_refuses_invalid_security_before_storage(vault_db, tmp_
         f.provider.organization_id = foreign.id
     elif case == "deleted_provider":
         f.provider.deleted_at = datetime.now(UTC)
-    elif case == "unreadable_provider_secret":
-        f.provider.oidc_client_secret = "fernet:owned-invalid-ciphertext"
     else:
         assert case == "provider_protocol_mismatch"
         f.user.auth_provider = "ldap"
@@ -130,7 +127,20 @@ async def test_full_vault_refuses_invalid_security_before_storage(vault_db, tmp_
         return await real_save(self, *args, **kwargs)
 
     monkeypatch.setattr(LocalStorageBackend, "save", observe_real_save)
-    with pytest.raises(BackupRecoveryError, match="Full vault collection failed"):
+    if case == "unreadable_live_seed":
+        # One lost second factor stops no backup: the account is stored without it (E614).
+        row = await BackupService(f.db).create_backup(
+            name="Owned vault without a seed", organization_id=f.org.id,
+            include_devices=False, include_users=True, include_automation=False,
+            include_secrets=True, passphrase=f.phrase,
+            storage_location_id=f.storage.id, is_encrypted=True,
+        )
+        assert row.status == BackupStatus.COMPLETED and writes == [True]
+        assert row.secrets_left_out == {"users": 1}
+        assert "1 account(s) are stored as inactive" in row.error_message
+        assert f.user.username not in row.error_message
+        return
+    with pytest.raises(BackupRecoveryError, match="no archive was stored") as failed:
         await BackupService(f.db).create_backup(
             name="Owned invalid-security vault", organization_id=f.org.id,
             include_devices=False, include_users=True, include_automation=False,
@@ -143,6 +153,11 @@ async def test_full_vault_refuses_invalid_security_before_storage(vault_db, tmp_
     assert row.status == BackupStatus.FAILED and row.storage_path is None
     assert writes == [] and not list(tmp_path.rglob("*.fsdnvault"))
     assert row.error_message and f.user.hashed_password not in row.error_message
+    if case == "active_local_disabled_marker":
+        # Every active user reads the row; who it is stands in the reply (E342).
+        assert "no password" in row.error_message
+        assert f.user.username not in row.error_message
+        assert f.user.username in failed.value.reply
     assert f.seed not in row.error_message and f.provider_secret not in row.error_message
 
 

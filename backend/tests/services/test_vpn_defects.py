@@ -193,3 +193,57 @@ def test_the_stub_result_shape_is_what_the_check_expects() -> None:
     assert getattr(failed, "success", True) is False
     ok = AdapterResult.ok({})
     assert getattr(ok, "success", True) is not False
+
+
+# ── 5. certificates with a text dump in front ────────────────────
+
+
+def _pem(name: str, days: int) -> str:
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, name)])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=days))
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+async def test_a_client_certificate_with_a_text_dump_is_tracked() -> None:
+    """E324: easy-rsa writes the certificate's text before BEGIN. Only the CA was found,
+    so the client certificate ran out without a warning."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from uuid import uuid4
+
+    from app.services.vpn_cert_lifecycle import VPNCertLifecycleService
+
+    ovpn = (
+        "client\nremote vpn.example.net 1194\n"
+        f"<ca>\n{_pem('Office CA', 3650)}</ca>\n"
+        "<cert>\nCertificate:\n    Data:\n        Version: 3 (0x2)\n"
+        f"{_pem('branch-client', 12)}</cert>\n"
+    )
+    config = SimpleNamespace(
+        id=uuid4(), openvpn_config_content=ovpn, cert_metadata=None, cert_expires_at=None
+    )
+    rows = MagicMock()
+    rows.scalars.return_value.all.return_value = [config]
+    db = SimpleNamespace(execute=AsyncMock(return_value=rows), flush=AsyncMock())
+
+    out = await VPNCertLifecycleService(db).scan_certificates(uuid4())  # type: ignore[arg-type]
+
+    assert out["updated"] == 1
+    assert "branch-client" in config.cert_metadata["subject"]

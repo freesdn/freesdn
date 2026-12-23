@@ -20,8 +20,15 @@
     "toast": {
       "errorTitle": "Error",
       "operationFailed": "Operation failed",
-      "radioSettingsUpdated": "Radio settings updated",
-      "radioSettingsUpdatedDesc": "Changes may take a moment to apply to all APs."
+      "rebootSent": "Reboot sent to {{name}}",
+      "locateSent": "{{name}} is flashing its LED",
+      "upgradeSent": "Firmware upgrade sent to {{name}}",
+      "adoptSent": "Adoption sent to {{name}}",
+      "forgotten": "{{name}} was forgotten",
+      "radioSent": "Radio settings sent to {{name}}",
+      "renamed": "Renamed to {{name}}",
+      "renamedLocalTitle": "Renamed in FreeSDN only",
+      "renamedLocal": "The controller did not take the new name. Reason: {{warning}}"
     },
     "status": {
       "online": "Online",
@@ -78,7 +85,8 @@
     },
     "detail": {
       "back": "Back",
-      "refresh": "Refresh"
+      "refresh": "Refresh",
+      "readFailed": "The access point's details could not be read: {{reason}}"
     },
     "actions": {
       "rename": "Rename",
@@ -142,8 +150,8 @@
       "overridesTitle": "SSID overrides",
       "overridesCardDescription": "Per-AP SSID configuration overrides",
       "overridesTabDescription": "Per-AP SSID overrides allow customizing network names and settings for this specific access point",
-      "noneConfigured": "No SSID overrides configured",
-      "noneForAp": "No SSID overrides configured for this AP",
+      "noneConfigured": "No SSID overrides reported",
+      "noneForAp": "No SSID overrides reported for this AP",
       "colSsid": "SSID",
       "colGlobalName": "Global name",
       "colSecurity": "Security",
@@ -155,7 +163,7 @@
       "title": "Connected clients",
       "description": "Devices currently connected to this access point",
       "loading": "Loading clients…",
-      "emptyTitle": "No clients currently connected",
+      "emptyTitle": "No clients reported",
       "emptyDescription": "Devices currently connected to this access point will appear here.",
       "colName": "Name",
       "colMac": "MAC",
@@ -182,8 +190,8 @@
       "currentVersion": "Current version",
       "updateAvailableLabel": "Update available",
       "updateAvailable": "Update available",
-      "upToDate": "Up to date",
-      "quickActions": "Quick actions"
+      "quickActions": "Quick actions",
+      "noUpdateReported": "No update reported"
     },
     "rfHealth": {
       "noController": "No controller available for RF data.",
@@ -226,22 +234,18 @@
       "colSecurity": "Security",
       "colDetectedBy": "Detected By",
       "colLastSeen": "Last seen",
-      "hidden": "Hidden"
+      "hidden": "Hidden",
+      "classification": {
+        "rogue": "Rogue",
+        "neighbor": "Neighbor",
+        "known": "Known"
+      }
     },
     "radioSettings": {
       "noController": "No controller available for radio settings.",
       "loadError": "Failed to load radio settings. The controller may be unreachable or this feature may not be supported.",
       "noneTitle": "No radio settings",
-      "noneDescription": "Radio settings are not available for this controller.",
-      "fastRoamingTitle": "Fast roaming (802.11k/r/v)",
-      "fastRoamingDescription": "Enable seamless client handoff between access points. Recommended for VoIP, video, and mobile devices.",
-      "dot11rTitle": "802.11r (fast BSS transition)",
-      "dot11rDescription": "Pre-authenticates clients to neighboring APs for near-instant handoff (<50ms)",
-      "dot11kTitle": "802.11k (radio resource management)",
-      "dot11kDescription": "Provides clients with AP neighbor reports to speed up roaming decisions",
-      "dot11vTitle": "802.11v (BSS transition management)",
-      "dot11vDescription": "Allows APs to suggest better APs to clients for load balancing and roaming",
-      "applyingChanges": "Applying changes…"
+      "noneDescription": "Radio settings are not available for this controller."
     },
     "renameDialog": {
       "title": "Rename access point",

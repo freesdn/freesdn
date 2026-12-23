@@ -48,6 +48,7 @@ from .registry import (
 from .restore_helpers import (
     NullableFK,
     RejectGuard,
+    StoredLogin,
     restore_records,
 )
 from .rollback import (
@@ -78,6 +79,7 @@ __all__ = [
     # Restore primitives (shared by module contributors)
     "NullableFK",
     "RejectGuard",
+    "StoredLogin",
     "restore_records",
     # Manifest / archive format
     "BackupArchive",

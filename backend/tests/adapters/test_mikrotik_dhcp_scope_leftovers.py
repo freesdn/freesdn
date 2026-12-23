@@ -201,3 +201,21 @@ async def test_a_refused_update_of_a_pool_taken_up_changed_nothing() -> None:
     result = await _create(adapter)
 
     assert not result.success and result.error_code != OUTCOME_UNKNOWN, result
+
+
+@pytest.mark.parametrize(
+    ("seconds", "sent"), [(86400, "24h"), (5400, "90m"), (1800, "30m"), (90, "90s")]
+)
+async def test_the_lease_time_goes_out_as_it_was_asked(seconds: int, sent: str) -> None:
+    """Review of E121: it was cut to whole hours or minutes, so 90 minutes was 1h."""
+    adapter, api = _adapter(pools=[], networks=[])
+    result = await adapter.create_dhcp_scope(
+        "vlan3992",
+        "10.239.92.100",
+        "10.239.92.150",
+        gateway="10.239.92.1",
+        subnet="10.239.92.0/24",
+        lease_time=seconds,
+    )
+    assert result.success, result.error
+    assert api.add_dhcp_server.await_args.args[0]["lease-time"] == sent

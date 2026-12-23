@@ -69,6 +69,8 @@ async def test_shared_dispatch_leaves_commit_to_the_business_owner(monkeypatch, 
     service = SimpleNamespace(create_in_app=AsyncMock())
     monkeypatch.setattr(notification_helpers, "NotificationService", lambda _db: service)
     db = MagicMock()
+    # Nobody has saved notification preferences (E124).
+    db.execute = AsyncMock(return_value=MagicMock(**{"first.return_value": None}))
     result = await notification_helpers.dispatch_notifications(
         db,
         {"in_app": {"user_ids": [str(uuid4()) for _ in range(recipients)]}},

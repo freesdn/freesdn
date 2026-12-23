@@ -87,6 +87,8 @@ from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
+from app.core.url_secrets import exception_text
+
 if TYPE_CHECKING:  # pragma: no cover
     from app.plugins.schema import PluginSchedule
     from app.plugins.sdk import FreeSDNPlugin
@@ -547,7 +549,7 @@ class PluginScheduler:
             raise
         except Exception as exc:
             status = "error"
-            error = f"{type(exc).__name__}: {exc}"
+            error = f"{type(exc).__name__}: {exception_text(exc)}"
             logger.exception("Plugin %s schedule %s failed", key.plugin_id, sched.name)
         finally:
             self._running.discard(key.tuple())

@@ -96,6 +96,23 @@ describe('MikroTikInterfacesTab', () => {
     );
   });
 
+  it('shows the spanning tree mode RouterOS sends as protocol-mode', async () => {
+    mockEth.mockResolvedValue(emptyList);
+    mockAll.mockResolvedValue(emptyList);
+    mockBr.mockResolvedValue({
+      data: {
+        ...emptyList.data,
+        items: [{ '.id': '*2', name: 'bridge-lan', 'protocol-mode': 'rstp', mtu: 'auto' }],
+        total: 1,
+      },
+    });
+    renderWithProviders(
+      <MikroTikInterfacesTab controllerId="c1" isActive={true} gatewayName="edge-rtr-1" />,
+    );
+    const row = (await screen.findByText('bridge-lan')).closest('tr')!;
+    expect(row).toHaveTextContent('rstp');
+  });
+
   it('drops the global error banner, per-card ErrorState only', async () => {
     mockEth.mockRejectedValue(new Error('boom'));
     mockBr.mockResolvedValue(emptyList);

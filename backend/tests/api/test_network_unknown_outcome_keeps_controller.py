@@ -11,6 +11,7 @@ Real PostgreSQL; the session is rolled back after the 502 as ``get_session`` doe
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -162,6 +163,9 @@ class _SavedOnceThenGone:
         self.commits = 0
         self.rolled_back = 0
 
+    async def execute(self, _query: Any) -> Any:
+        return SimpleNamespace(scalar_one_or_none=uuid4)  # the site exists
+
     def add(self, _obj: Any) -> None:
         return None
 
@@ -189,6 +193,7 @@ async def test_a_vlan_create_whose_answer_was_lost_and_record_cannot_be_saved_is
         "controller_warning_code": ep.OUTCOME_UNKNOWN_CODE,
     }
     monkeypatch.setattr(ep, "_push_vlan_to_controller", AsyncMock(return_value=sync))
+    monkeypatch.setattr(ep, "_refuse_a_second_vlan", AsyncMock())
     session = _SavedOnceThenGone()
     user = CurrentUser(
         user=User(id=uuid4(), organization_id=uuid4(), role="org_admin"),
@@ -198,7 +203,7 @@ async def test_a_vlan_create_whose_answer_was_lost_and_record_cannot_be_saved_is
 
     with pytest.raises(HTTPException) as raised:
         await ep.create_vlan(
-            ep.VlanCreate(vlan_id=40, name="lost"),
+            ep.VlanCreate(vlan_id=40, name="lost", site_id=str(uuid4())),
             session=session,  # type: ignore[arg-type]
             _user=user,
         )

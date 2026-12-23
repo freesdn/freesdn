@@ -30,7 +30,9 @@ SECURITY_HEADERS = (
 async def test_actual_app_preheader_timeout_retains_standard_error_and_headers(
     tmp_path, request, request_id_kind, allowed_origin, https,
 ):
-    response, _, _ = fixture(tmp_path, size=127, verified=True, seconds=.2)
+    # authorize() must be entered before the deadline: with 0.2 s a stall of 0.3 s on a busy
+    # machine was enough to miss it.
+    response, _, _ = fixture(tmp_path, size=127, verified=True, seconds=1)
     entered = asyncio.Event()
 
     async def hold_authority():
@@ -53,7 +55,7 @@ async def test_actual_app_preheader_timeout_retains_standard_error_and_headers(
     if request_id_kind != 'absent':
         headers['X-Request-ID'] = 'owned-correlation-12' if request_id_kind == 'valid' else 'owned invalid request id'
     base = ('https' if https else 'http') + '://owned-app.test'
-    # The 0.2 s preparation deadline is shorter than a full collection late in a
+    # The preparation deadline is shorter than a full collection late in a
     # long suite (0.5-1.3 s on CI runners): a pause during the request let the
     # deadline fire before authorize() was entered. This test is about the
     # timeout contract, not collector timing, so the collector waits.

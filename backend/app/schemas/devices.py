@@ -7,6 +7,7 @@ FreeSDN - Device Pydantic Schemas
 Request/Response schemas for device entities.
 """
 
+import ipaddress
 import re
 from datetime import datetime
 from typing import Any
@@ -15,7 +16,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from app.models.devices import ConnectionType, DeviceStatus, DeviceType
+from app.models.devices import ConnectionType, DeviceStatus, DeviceType, known_device_type
+from app.schemas.discovery import _reject_unsafe_scan_ip
 
 _MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}$")
 _BARE_MAC_RE = re.compile(r"^[0-9A-Fa-f]{12}$")  # unseparated MAC like AABBCCDDEEFF
@@ -43,6 +45,18 @@ class TimestampSchema(BaseSchema):
 
     created_at: datetime
     updated_at: datetime
+
+
+def _stored_device_type(value: Any) -> Any:
+    """A stored device type as a type this version knows.
+
+    The column holds any string, and an adoption used to store what an agent called the
+    device (``printer``, ``iot_device``). One such row failed the whole device list
+    (E344), so a name no type answers to reads as ``other``.
+    """
+    if value is None:
+        return None
+    return known_device_type(value) or DeviceType.OTHER
 
 
 # ===========================================
@@ -149,8 +163,23 @@ class DeviceUpdate(BaseSchema):
     # (e.g. an agent-discovered device that needs creds to be fully
     # manageable). Validated against the caller's org in the endpoint.
     credential_id: UUID | None = None
+    ip_address: str | SkipJsonSchema[None] = Field(
+        None,
+        max_length=45,
+        json_schema_extra=_omit_patch_default,
+        description="The device's IP address, if it has another one now. Not for a device that "
+        "a controller or a module names the address of, and not an address that another device "
+        "of the site has.",
+    )
 
-    @field_validator("name", "is_active", "is_managed", mode="before")
+    @field_validator("ip_address")
+    @classmethod
+    def _is_an_address(cls, value: str) -> str:
+        address = ipaddress.ip_address(value.strip())
+        _reject_unsafe_scan_ip(address)
+        return str(address)
+
+    @field_validator("name", "is_active", "is_managed", "ip_address", mode="before")
     @classmethod
     def _reject_null_required_fields(cls, value: Any) -> Any:
         # Omitted fields keep their default and are excluded from a PATCH.
@@ -188,6 +217,8 @@ class DeviceResponse(DeviceBase, TimestampSchema):
     lifecycle_changed_at: datetime | None = None
     lifecycle_error: str | None = None
 
+    _read_stored_type = field_validator("device_type", mode="before")(_stored_device_type)
+
 
 class DeviceWithStats(DeviceResponse):
     """Device with detailed statistics."""
@@ -208,6 +239,8 @@ class DeviceSummary(BaseSchema):
     status: DeviceStatus
     ip_address: str | None
     mac_address: str | None
+
+    _read_stored_type = field_validator("device_type", mode="before")(_stored_device_type)
 
 
 # ===========================================

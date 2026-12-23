@@ -100,7 +100,7 @@ async def world(db_session):
 def _orchestrator(db_session, adapter: _Adapter) -> AdoptionOrchestrator:
     orch = AdoptionOrchestrator(ledger_session_factory=lambda: contextlib.nullcontext(db_session))
 
-    async def _get_adapter(*_a: Any) -> _Adapter:
+    async def _get_adapter(*_a: Any, **_k: Any) -> _Adapter:
         return adapter
 
     orch._get_adapter = _get_adapter  # type: ignore[method-assign]
@@ -204,7 +204,7 @@ async def test_apply_profile_merges_the_template_and_goes_through_staging(
     )
     adapter = _Adapter()
 
-    async def _get_adapter(*_a: Any) -> _Adapter:
+    async def _get_adapter(*_a: Any, **_k: Any) -> _Adapter:
         return adapter
 
     monkeypatch.setattr(AdoptionOrchestrator, "_get_adapter", _get_adapter)
@@ -227,7 +227,7 @@ async def test_apply_profile_needs_force_and_honours_read_only(
     profile = await _profile(db_session, world, template=None)
     adapter = _Adapter()
 
-    async def _get_adapter(*_a: Any) -> _Adapter:
+    async def _get_adapter(*_a: Any, **_k: Any) -> _Adapter:
         return adapter
 
     monkeypatch.setattr(AdoptionOrchestrator, "_get_adapter", _get_adapter)
@@ -249,7 +249,7 @@ async def test_apply_profile_no_longer_claims_an_unsupported_push(
     profile = await _profile(db_session, world, template=None)
     adapter = _Adapter(push_full_config=AdapterResult.fail("nope", error_code="NOT_SUPPORTED"))
 
-    async def _get_adapter(*_a: Any) -> _Adapter:
+    async def _get_adapter(*_a: Any, **_k: Any) -> _Adapter:
         return adapter
 
     monkeypatch.setattr(AdoptionOrchestrator, "_get_adapter", _get_adapter)
@@ -288,3 +288,33 @@ async def test_an_inactive_or_deleted_template_is_not_merged(db_session, world, 
     adapter.calls.clear()
     await _orchestrator(db_session, adapter)._step_provision(world.device, job, db_session)
     assert "dns" not in adapter.calls[0][1][1]
+
+
+@pytest.mark.parametrize("way", ["adoption", "apply profile"])
+async def test_a_device_without_a_mac_is_named_by_its_serial_number(
+    db_session, world, writable, monkeypatch, way: str
+) -> None:
+    """E626: it was named by the id FreeSDN stamped on it, which no controller lists."""
+    world.device.mac_address = None
+    world.device.serial_number = "SN-1"
+    world.device.external_id = f"switch:{uuid4()}"
+    await db_session.commit()
+    profile = await _profile(db_session, world, template=None)
+    adapter = _Adapter()
+
+    if way == "adoption":
+        job = _job(world)
+        job.profile_id = profile.id
+        await _orchestrator(db_session, adapter)._step_provision(world.device, job, db_session)
+    else:
+
+        async def _get_adapter(*_a: Any, **_k: Any) -> _Adapter:
+            return adapter
+
+        monkeypatch.setattr(AdoptionOrchestrator, "_get_adapter", _get_adapter)
+        await ProvisioningProfileService(db_session).apply_profile(
+            world.device, profile, force=True
+        )
+
+    [(name, args)] = adapter.calls
+    assert (name, args[0]) == ("push_full_config", "SN-1")

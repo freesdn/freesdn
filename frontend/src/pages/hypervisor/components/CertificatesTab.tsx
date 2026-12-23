@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueries } from '@tanstack/react-query';
+import { useMayOperate } from '../useMayOperate';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -17,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Shield, Upload, RefreshCw, Trash2 } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
+import { NodesWithoutAnswer, nodeAnswers } from './NodesWithoutAnswer';
 import { CertificateOperationDialog } from './dialogs/CertificateOperationDialog';
 import type { HypervisorNode } from '@/lib/api';
 import { formatDateTime } from '@/lib/formatLocale';
@@ -62,6 +64,7 @@ function expiryBadge(val: string | number | undefined, t: (key: string, options?
 
 export function CertificatesTab({ controllerId, nodes, onTracked }: CertificatesTabProps) {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   const [intent, setIntent] = useState<{ node: string; action: 'upload' | 'delete' | 'renew' } | null>(null);
 
   // Fetch certs for all nodes
@@ -74,8 +77,7 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
   });
 
   const isLoading = nodeQueryResults.some((q) => q.isLoading);
-  const failedRead = nodeQueryResults.find((q) => q.isError);
-  const hasError = !!failedRead;
+  const { failed, noneAnswered, retry } = nodeAnswers(nodes, nodeQueryResults);
 
   // Flatten certs with node info
   const allCerts: (CertInfo & { _node: string })[] = [];
@@ -94,12 +96,13 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
     );
   }
 
-  if (hasError) {
-    return <ErrorState message={getApiErrorMessage(failedRead?.error, t('CertificatesTab.error.fetchFailed'))} onRetry={() => nodeQueryResults.forEach((q) => { if (q.isError) void q.refetch(); })} />;
+  if (noneAnswered) {
+    return <ErrorState message={getApiErrorMessage(failed[0].error, t('CertificatesTab.error.fetchFailed'))} onRetry={retry} />;
   }
 
   return (
     <div className="space-y-4">
+      <NodesWithoutAnswer failed={failed} onRetry={retry} />
       <Card>
         <CardHeader className="pb-2">
           <div className="flex items-center gap-2">
@@ -119,11 +122,11 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
                 <TableRow>
                   <TableHead>{t('CertificatesTab.columns.node')}</TableHead>
                   <TableHead>{t('CertificatesTab.columns.subject')}</TableHead>
+                  <TableHead>{t('CertificatesTab.columns.expires')}</TableHead>
+                  <TableHead>{t('CertificatesTab.columns.status')}</TableHead>
                   <TableHead>{t('CertificatesTab.columns.issuer')}</TableHead>
                   <TableHead>{t('CertificatesTab.columns.fingerprint')}</TableHead>
                   <TableHead>{t('CertificatesTab.columns.validFrom')}</TableHead>
-                  <TableHead>{t('CertificatesTab.columns.expires')}</TableHead>
-                  <TableHead>{t('CertificatesTab.columns.status')}</TableHead>
                   <TableHead className="text-right">{t('CertificatesTab.columns.actions')}</TableHead>
                 </TableRow>
               </TableHeader>
@@ -134,22 +137,24 @@ export function CertificatesTab({ controllerId, nodes, onTracked }: Certificates
                       <Badge variant="outline">{c._node}</Badge>
                     </TableCell>
                     <TableCell className="text-sm max-w-48 truncate" title={c.subject || undefined}>{c.subject || '-'}</TableCell>
+                    <TableCell className="text-sm">{formatCertDate(c.notafter)}</TableCell>
+                    <TableCell>{expiryBadge(c.notafter, t)}</TableCell>
                     <TableCell className="text-sm max-w-48 truncate text-muted-foreground" title={c.issuer || undefined}>{c.issuer || '-'}</TableCell>
                     <TableCell className="font-mono text-xs max-w-32 truncate" title={c.fingerprint || undefined}>{c.fingerprint || '-'}</TableCell>
                     <TableCell className="text-sm">{formatCertDate(c.notbefore)}</TableCell>
-                    <TableCell className="text-sm">{formatCertDate(c.notafter)}</TableCell>
-                    <TableCell>{expiryBadge(c.notafter, t)}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
                         {c.filename === 'pveproxy-ssl.pem' && <><Button
+                          disabled={!mayOperate}
                           variant="ghost"
                           size="sm"
                           onClick={() => setIntent({ node: c._node, action: 'renew' })}
                         >
                           <RefreshCw className="h-3 w-3 mr-1" />
                           {t('CertificatesTab.actions.renew')}
-                        </Button><Button variant="ghost" size="sm" onClick={() => setIntent({ node: c._node, action: 'delete' })}><Trash2 className="h-3 w-3 mr-1" />{t('CertificateOperationDialog.remove')}</Button></>}
+                        </Button><Button disabled={!mayOperate} variant="ghost" size="sm" onClick={() => setIntent({ node: c._node, action: 'delete' })}><Trash2 className="h-3 w-3 mr-1" />{t('CertificateOperationDialog.remove')}</Button></>}
                         <Button
+                          disabled={!mayOperate}
                           variant="ghost"
                           size="sm"
                           onClick={() => setIntent({ node: c._node, action: 'upload' })}

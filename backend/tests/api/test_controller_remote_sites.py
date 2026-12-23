@@ -2,9 +2,9 @@
 # Copyright (C) 2024-2026 FreeSDN
 """``GET /controllers/{id}/remote-sites`` connects like every other live read.
 
-The route built its own adapter settings and left out the Proxmox API token and the
-TrueNAS API key, so a token-only Proxmox controller tried a ticket login with an
-empty password and answered 502 (found by the office read-only sweep, 2026-12-08).
+The route built its own adapter settings and left out the Proxmox API token, so a
+token-only Proxmox controller tried a ticket login with an empty password and answered
+502 (found by the office read-only sweep, 2026-12-08).
 And only Omada lists sites: any other adapter answers the base stub's NOT_SUPPORTED
 result, which the route (and the pre-creation probe) returned as ``remote_sites``
 with a 200. Now it is a 501 that says the controller has no sites to map.
@@ -118,12 +118,13 @@ async def test_a_token_only_proxmox_controller_connects_with_its_token(monkeypat
     )
 
 
-async def test_truenas_connects_with_its_api_key(monkeypatch) -> None:
+async def test_truenas_connects_with_its_stored_secret(monkeypatch) -> None:
+    """E625: the adapter tells whether it is a key or a login password, not the route."""
     c = _controller("truenas", password="1-abcdef")
     seen = _adapter(monkeypatch, UNSUPPORTED)
     with pytest.raises(HTTPException) as caught:
         await controllers.get_controller_remote_sites(c.row.id, c.user, c.session)
-    assert seen["api_key"] == "1-abcdef"
+    assert seen["password"] == "1-abcdef" and "api_key" not in seen
     assert caught.value.status_code == 501
 
 
@@ -144,7 +145,7 @@ async def test_a_successful_result_is_unwrapped(monkeypatch) -> None:
 
 async def test_the_probe_says_a_controller_has_no_sites(monkeypatch) -> None:
     c = _controller("truenas")
-    _adapter(monkeypatch, UNSUPPORTED)
+    seen = _adapter(monkeypatch, UNSUPPORTED)
     probe = ControllerProbe(
         controller_type="truenas", host="192.0.2.30", port=443, username="u", password="p"
     )
@@ -154,6 +155,7 @@ async def test_the_probe_says_a_controller_has_no_sites(monkeypatch) -> None:
     assert caught.value.detail == (
         "Site mapping covers Omada controllers only; it does not apply to a truenas controller."
     )
+    assert seen["password"] == "p" and "api_key" not in seen  # E625: the adapter's to tell
 
 
 async def test_a_unifi_console_is_not_said_to_have_no_sites(monkeypatch) -> None:

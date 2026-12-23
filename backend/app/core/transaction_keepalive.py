@@ -22,8 +22,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import Any
 
@@ -52,6 +52,25 @@ def untrack(connection: Any) -> None:
     _HELD.set(tuple(held for held in _HELD.get() if held is not connection))
 
 
+@contextmanager
+def kept_with(session: Any) -> Iterator[None]:
+    """While the block runs, this task's ``keep_alive`` blocks keep ``session``'s open
+    transaction too: a write waits for its device inside its request's and its ledger's,
+    and neither is known to who waits."""
+    _HELD.set((*_HELD.get(), session))
+    try:
+        yield
+    finally:
+        # Only what was added, once: a hold taken or let go meanwhile stays as it is, and
+        # a block around this one may keep the same session.
+        held = list(_HELD.get())
+        for at in reversed(range(len(held))):
+            if held[at] is session:
+                del held[at]
+                break
+        _HELD.set(tuple(held))
+
+
 def track_turn(lease: Any) -> None:
     """Keep ``lease`` (a device turn) for as long as this task's ``keep_alive`` blocks run."""
     _TURNS.set((*_TURNS.get(), lease))
@@ -72,6 +91,8 @@ def _prolong(turns: list[Any], seconds: float) -> None:
 
 
 async def _ping(target: Any) -> None:
+    if isinstance(target, AsyncSession) and not target.in_transaction():
+        return  # nothing is open, and asking would open it
     # A session's own connection, not ``session.execute``: that would flush whatever the
     # session holds unflushed in the middle of the transfer.
     connection = await target.connection() if isinstance(target, AsyncSession) else target
@@ -87,7 +108,7 @@ async def keep_alive(*sessions: Any, every: float | None = None) -> AsyncIterato
     a ping under way finishes first, so the caller has its session to itself again. A
     failed ping is logged and that target left alone: the write goes on, and finds out
     at its next query."""
-    targets = [*sessions, *_HELD.get()]
+    targets = list(dict.fromkeys([*sessions, *_HELD.get()]))
     turns = list(_TURNS.get())
     interval = KEEPALIVE_SECONDS if every is None else every
     # Three beats ahead: a turn renewed at each beat never reaches its deadline.

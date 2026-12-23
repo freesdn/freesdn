@@ -66,6 +66,9 @@ describe('AgentSchedulesPanel', () => {
     expect(await screen.findByText('nightly')).toBeInTheDocument();
     expect(screen.getByText('0 2 * * *')).toBeInTheDocument();
     expect(screen.getByText('192.168.1.0/24')).toBeInTheDocument();
+    // The name the form offers (CORE-66), not the stored word.
+    expect(screen.getByText('Quick (ARP + ICMP)')).toBeInTheDocument();
+    expect(screen.queryByText('quick')).not.toBeInTheDocument();
   });
 
   it('opens the new-schedule dialog and creates a schedule', async () => {
@@ -111,5 +114,5 @@ describe('AgentSchedulesPanel', () => {
         }),
       );
     });
-  });
+  }, 15_000);
 });

@@ -21,18 +21,24 @@ import asyncio
 import aiohttp
 import pytest
 
+from app.adapters.freepbx import rest_client
 from app.adapters.freepbx.constants import REST_MAX_RETRIES
 from app.adapters.freepbx.exceptions import FreePBXApiError, FreePBXConnectionError
 from app.adapters.freepbx.rest_client import FreePBXRestClient
+from tests.adapters._freepbx_fake import FakeFreePbx, client_of
+from tests.adapters._freepbx_inputs import INPUTS, fits, refusal
 
 
 class _GqlRecorder:
-    """Replaces ``_graphql``; records calls, returns an always-ok data block."""
+    """Replaces ``_graphql``; records calls, returns an always-ok data block. A write input
+    FreePBX's schema refuses fails the test (``_freepbx_inputs``)."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict | None]] = []
 
     async def __call__(self, query, variables=None, *, operation_name=None, idempotent=False):
+        refused = refusal(query, variables)
+        assert refused is None, refused
         self.calls.append((query, variables))
         return _AlwaysOk()
 
@@ -101,8 +107,8 @@ async def test_create_extension_uses_variables_not_interpolation():
 @pytest.mark.asyncio
 async def test_a_sip_secret_is_refused_before_anything_is_sent(key):
     """FreePBX 17's addExtensionInput has no extPassword (GraphQL refused the whole
-    create), and updateExtension answers success but keeps FreePBX's own secret
-    (lab PBX, 2026-12-08): neither may report a secret as set."""
+    create), and its extension update, which FreeSDN never sends (E587), makes the whole
+    extension again: neither may report a secret as set."""
     client, rec = _oauth_client()
     for call in (
         client.create_extension("7921", {"name": "Lobby", key: "sip-s3cret"}),
@@ -163,19 +169,21 @@ async def test_reading_the_extension_secret_needs_the_admin_api():
     assert rec.calls == []
 
 
-@pytest.mark.asyncio
 async def test_update_extension_mutation_and_input():
-    client, rec = _oauth_client()
-    await client.update_extension("8000", {"name": "X"})
-    assert "updateExtension(input:$input)" in rec.last_query
-    assert rec.last_vars["input"]["extensionId"] == "8000"
+    pbx = FakeFreePbx()
+    pbx.add_user("8000", name="Desk")
+    await client_of(pbx).update_extension("8000", {"name": "X"}, astdb=pbx.astdb)
+    ((mutation, inp),) = pbx.sent
+    assert mutation == "updateCoreUser"
+    assert (inp["extension"], inp["name"]) == ("8000", "X")
 
 
 @pytest.mark.asyncio
 async def test_delete_extension_mutation():
-    client, rec = _oauth_client()
-    await client.delete_extension("8000")
-    assert "deleteExtension(input:$input)" in rec.last_query
+    pbx = FakeFreePbx()
+    pbx.add_user("8000", name="Desk")
+    await client_of(pbx).delete_extension("8000")
+    assert pbx.sent == [("deleteExtension", {"extensionId": "8000"})]
 
 
 # ── Inbound routes (DIDs) ───────────────────────────────────────────────
@@ -197,10 +205,13 @@ async def test_create_did_mutation_and_destination():
 async def test_update_did_threads_old_keys():
     """Inbound routes are keyed by (extension, cidnum); update must thread the
     old key so FreePBX can locate the row."""
-    client, rec = _oauth_client()
-    await client.update_did("15551234/8005551212", {"description": "new"})
-    assert "updateInboundRoute(input:$input)" in rec.last_query
-    inp = rec.last_vars["input"]
+    pbx = FakeFreePbx()
+    pbx.add_route("15551234", "8005551212", destination="app-blackhole,hangup,1")
+    await client_of(pbx).update_did(
+        "15551234/8005551212", {"description": "new", "destination": "app-blackhole,hangup,1"}
+    )
+    ((mutation, inp),) = pbx.sent
+    assert mutation == "updateInboundRoute"
     assert inp["oldExtension"] == "15551234"
     assert inp["oldCidnum"] == "8005551212"
 
@@ -219,7 +230,9 @@ async def test_delete_did_by_id():
 @pytest.mark.asyncio
 async def test_create_ring_group_mutation():
     client, rec = _oauth_client()
-    await client.create_ring_group({"groupNumber": "600", "description": "Sales"})
+    await client.create_ring_group(
+        {"groupNumber": "600", "description": "Sales", "strategy": "hunt", "grplist": "201"}
+    )
     assert "addRingGroup(input:$input)" in rec.last_query
 
 
@@ -515,3 +528,125 @@ async def test_no_ring_groups_is_an_empty_list_not_the_web_login():
     client._ajax_get = no_web_pages
     assert await client.list_ring_groups() == []
     assert await client.get_ring_group("7961") is None
+
+
+async def test_a_ring_groups_ring_time_is_sent():
+    """E183: the service names it ``grptime`` and the GraphQL input had no such name, so
+    FreePBX created every ring group with its own default."""
+    client, rec = _oauth_client()
+    await client.create_ring_group(
+        {
+            "grpnum": "600",
+            "description": "Sales",
+            "grplist": "201-202",
+            "strategy": "ringall",
+            "grptime": 35,
+        }
+    )
+    assert "addRingGroup(input:$input)" in rec.last_query
+    assert rec.last_vars["input"]["ringTime"] == "35"
+
+
+@pytest.mark.parametrize(
+    ("fields", "declared"),
+    [
+        ("_EXTENSION_INPUT_FIELDS", "updateExtensionInput"),
+        ("_RINGGROUP_INPUT_FIELDS", "updateRingGroupInput"),
+        ("_DID_INPUT_FIELDS", "updateInboundRouteInput"),
+    ],
+)
+def test_every_field_freesdn_can_send_gets_its_declared_type(fields, declared):
+    """E183: a field added to one of these lists without its type fails here."""
+    for field in sorted(getattr(FreePBXRestClient, fields)):
+        sent = rest_client._declared_input({field: 1})[field]
+        assert fits(INPUTS[declared][field], sent), field
+
+
+async def test_a_new_ring_group_puts_nothing_in_front_of_the_callers_name():
+    """E183: without a prefix FreePBX's own code sets "ringall", which then stands in front
+    of the name of everybody who calls the group. An update leaves the prefix alone."""
+    client, rec = _oauth_client()
+    group = {"grpnum": "600", "description": "Sales", "grplist": "201", "strategy": "hunt"}
+    await client.create_ring_group(group)
+    assert rec.last_vars["input"]["groupPrefix"] == ""
+    await client.create_ring_group({**group, "grppre": "Sales: "})
+    assert rec.last_vars["input"]["groupPrefix"] == "Sales: "
+    await client.update_ring_group("600", {"description": "Sales team"})
+    assert rec.last_vars["input"] == {"groupNumber": "600", "description": "Sales team"}
+
+
+async def test_every_value_goes_in_the_type_freepbx_declares():
+    """E183: FreePBX's GraphQL converts nothing and refuses the whole change."""
+    client, rec = _oauth_client()
+    await client.create_extension(
+        "201", {"maxcontacts": 3, "umenable": "yes", "callerid": 201, "tech": "pjsip"}
+    )
+    assert rec.last_vars["input"] == {
+        "extensionId": "201",
+        "name": "201",
+        "email": "",
+        "maxContacts": "3",
+        "umEnable": True,
+        "callerID": "201",
+        "tech": "pjsip",
+    }
+    await client.create_did(
+        {
+            "extension": 15551234,
+            "destination": "from-did-direct,201,1",
+            "delay_answer": "2",
+            "ringing": 1,
+            "fanswer": "off",
+            "rvolume": 5,
+        }
+    )
+    assert rec.last_vars["input"] == {
+        "extension": "15551234",
+        "destination": "from-did-direct,201,1",
+        "delay_answer": 2,
+        "ringing": True,
+        "fanswer": False,
+        "rvolume": "5",
+    }
+    await client.create_extension("201", {"name": "Desk", "vmenable": "true", "vmpassword": 4821})
+    sent = rec.last_vars["input"]
+    assert (sent["vmEnable"], sent["vmPassword"]) == (True, "4821")
+
+
+@pytest.mark.parametrize(
+    ("write", "field"),
+    [
+        (lambda c, v: c.update_extension("201", {"umEnable": v}), "umEnable"),
+        (lambda c, v: c.create_extension("201", {"vmPassword": v}), "vmPassword"),
+        (lambda c, v: c.create_ring_group({"grpnum": "600", "grptime": v}), "ringTime"),
+        (lambda c, v: c.create_did({"destination": "x", "delay_answer": v}), "delay_answer"),
+    ],
+)
+@pytest.mark.parametrize("value", [["s3cret-4821"], {"s3cret-4821": 1}, 2.5])
+async def test_a_value_of_another_kind_is_refused_before_anything_is_sent(write, field, value):
+    client, rec = _oauth_client()
+    with pytest.raises(FreePBXApiError, match=f"{field} must be .*Nothing was sent") as caught:
+        await write(client, value)
+    assert rec.calls == [] and "4821" not in str(caught.value)
+
+
+async def test_adding_a_caller_id_to_a_route_names_the_route_as_it_is():
+    """E203: a route without a caller ID was looked up by the new one, which no route has.
+    E580: FreePBX's update cannot find it by its old name either: added, then removed."""
+    pbx = FakeFreePbx()
+    pbx.add_route("15551234", destination="app-blackhole,hangup,1")
+    await client_of(pbx).update_did(
+        "15551234/",
+        {"cidnum": "8005551212", "description": "vip", "destination": "app-blackhole,hangup,1"},
+    )
+    (added, inp), (removed, old) = pbx.sent
+    assert (added, removed) == ("addInboundRoute", "removeInboundRoute")
+    assert (inp["cidnum"], inp["description"], old["id"]) == ("8005551212", "vip", "15551234/")
+
+
+async def test_a_new_caller_id_without_the_routes_own_one_is_refused_unsent():
+    """E203: a DID can have a route for each caller ID; the change went to the one without."""
+    client, rec = _oauth_client()
+    with pytest.raises(FreePBXApiError, match="old_cidnum.*Nothing was sent"):
+        await client.update_did("15551234", {"cidnum": "8005551212", "destination": "x"})
+    assert rec.calls == []

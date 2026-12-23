@@ -32,7 +32,12 @@ from app.schemas.correlation import (
     IncidentResponse,
     IncidentUpdate,
 )
-from app.services.correlation import EventCorrelationService
+from app.services.correlation import (
+    EventCorrelationService,
+    assert_can_access_incident,
+    incidents_as_seen,
+    publish_incident_event,
+)
 
 router = APIRouter()
 
@@ -42,67 +47,6 @@ def _org_id(user: Any) -> UUID:
     if not oid:
         raise HTTPException(400, detail="Organization context required")
     return oid
-
-
-async def _emit_incident_event(
-    event_type: str,
-    incident: Any,
-    *,
-    user_id: Any,
-    prior_status: str | None,
-) -> None:
-    """Best-effort event-bus publish for incident lifecycle.
-
-    Before this helper existed, incident state changes were invisible to
-    notifications, WebSocket broadcast, automation rules, and audit
-    pipelines — operators could acknowledge / resolve / close an
-    incident and the wider platform never heard about it. Subscribers
-    can now route alerts off ``incident.created``,
-    ``incident.acknowledged``, ``incident.resolved``, etc. Failure is
-    swallowed so a bus hiccup never breaks the CRUD path.
-    """
-    try:
-        import logging
-
-        from app.core.events import Event, EventCategory, EventPriority, get_event_bus
-
-        bus = get_event_bus()
-
-        severity = getattr(incident, "severity", None)
-        # Severity → bus priority for downstream routing.
-        priority = {
-            "critical": EventPriority.CRITICAL,
-            "high": EventPriority.HIGH,
-            "medium": EventPriority.NORMAL,
-            "low": EventPriority.LOW,
-            "info": EventPriority.LOW,
-        }.get(str(severity).lower() if severity else "medium", EventPriority.NORMAL)
-
-        await bus.publish(
-            Event(
-                event_type=event_type,
-                category=EventCategory.SYSTEM,
-                priority=priority,
-                payload={
-                    "incident_id": str(incident.id),
-                    "title": getattr(incident, "title", None),
-                    "severity": str(severity) if severity else None,
-                    "status": getattr(incident, "status", None),
-                    "prior_status": prior_status,
-                    "site_id": str(incident.site_id)
-                    if getattr(incident, "site_id", None)
-                    else None,
-                    "user_id": str(user_id) if user_id else None,
-                },
-                organization_id=str(incident.organization_id),
-            )
-        )
-    except Exception:
-        logging.getLogger(__name__).debug(
-            "Failed to emit %s event",
-            event_type,
-            exc_info=True,
-        )
 
 
 # ==========================================================================
@@ -279,9 +223,9 @@ async def list_incidents(
     org_id = _org_id(user)
     # Per-user site grant: when a site-limited operator narrows the list to a
     # specific site, it must be one they can access (no-op for admins / None).
-    # NOTE: the no-``site_id`` case (org-wide listing) is folded into a granted
-    # site-id IN(...) filter inside ``EventCorrelationService.list_incidents``
-    # — see shared_helpers_to_check.
+    # NOTE: which incidents a site-limited operator sees at all, here, by id, with its
+    # events and in the statistics, is one rule in the service (``_incidents_seen``),
+    # and what they see of one that covers other sites too, ``incidents_as_seen``.
     assert_can_access_site(user, site_id, detail="Site not found")
     service = EventCorrelationService(db)
     incidents, total = await service.list_incidents(
@@ -292,7 +236,7 @@ async def list_incidents(
         limit=limit,
         offset=offset,
     )
-    return IncidentListResponse(incidents=incidents, total=total)
+    return IncidentListResponse(incidents=await incidents_as_seen(db, incidents), total=total)
 
 
 @router.post(
@@ -338,7 +282,7 @@ async def create_incident(
     )
     await db.commit()
     # Emit lifecycle event so notifications/automation/WS can react.
-    await _emit_incident_event(
+    await publish_incident_event(
         "incident.created",
         incident,
         user_id=user.id,
@@ -361,8 +305,8 @@ async def get_incident(
         raise HTTPException(status_code=404, detail="Incident not found")
     # Per-user site grant: a site-limited operator may not read an incident
     # anchored to a sibling site (no-op for admins / grant-less / null site).
-    assert_can_access_site(user, incident.site_id, detail="Incident not found")
-    return incident
+    assert_can_access_incident(user, incident)
+    return (await incidents_as_seen(db, [incident]))[0]
 
 
 @router.patch("/incidents/{incident_id}", response_model=IncidentResponse)
@@ -379,9 +323,9 @@ async def update_incident(
     existing = await service.get_incident(incident_id)
     if not existing or existing.organization_id != org_id:
         raise HTTPException(status_code=404, detail="Incident not found")
-    # Per-user site grant: a site-limited operator may not mutate an
-    # incident anchored to a sibling site (no-op for admins / null site).
-    assert_can_access_site(user, existing.site_id, detail="Incident not found")
+    # Per-user site grant: a site-limited operator changes an incident only with a
+    # write grant at every site it has events at (no-op for admins).
+    assert_can_access_incident(user, existing)
 
     # SECURITY: assigned_to was previously unchecked — operator could
     # assign an incident to any user UUID, including cross-org. Validate
@@ -404,6 +348,13 @@ async def update_incident(
                 detail="Assignee not found in organization",
             )
 
+    if await service.another_is_open(existing, update_data.get("status")):
+        raise HTTPException(
+            status_code=409,
+            detail="Another incident of this rule is open already. "
+            "Go on with that one, or resolve it first.",
+        )
+
     prior_status = existing.status if hasattr(existing, "status") else None
     incident = await service.update_incident(incident_id, update_data)
     if not incident:
@@ -425,14 +376,14 @@ async def update_incident(
             "closed": "incident.closed",
             "open": "incident.reopened",
         }.get(new_status, "incident.updated")
-        await _emit_incident_event(
+        await publish_incident_event(
             event_type,
             incident,
             user_id=user.id,
             prior_status=prior_status,
         )
 
-    return incident
+    return (await incidents_as_seen(db, [incident]))[0]
 
 
 @router.get(
@@ -452,7 +403,7 @@ async def get_incident_events(
     if not incident or incident.organization_id != org_id:
         raise HTTPException(status_code=404, detail="Incident not found")
     # Per-user site grant: don't leak a sibling-site incident's linked events.
-    assert_can_access_site(user, incident.site_id, detail="Incident not found")
+    assert_can_access_incident(user, incident)
     events = await service.get_incident_events(incident_id)
     return events
 

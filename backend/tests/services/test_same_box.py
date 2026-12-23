@@ -161,6 +161,16 @@ async def test_a_name_that_does_not_resolve_is_refused(db_session, org, site, dn
     )
 
 
+@pytest.mark.parametrize("host", ["admin:pw@{}", "https://admin:pw@{}:8443"])
+async def test_a_host_with_a_login_is_refused_without_repeating_it(db_session, org, dns, host):
+    """The refusal of a name that does not resolve quoted it (review of 7f1e26290)."""
+    with pytest.raises(HTTPException) as refused:
+        await refuse_another_spelling(db_session, host.format(_name()), org_id=org.id)
+
+    assert refused.value.status_code == 422
+    assert refused.value.detail == "Enter the host without a login; the login has its own fields."
+
+
 async def test_another_box_passes(db_session, org, site, dns):
     name = _name()
     await _controller(db_session, site, _address())
@@ -294,6 +304,7 @@ async def test_a_controller_moved_to_another_spelling_of_a_saved_box_is_refused(
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=ctrl))
     )
     session.commit = AsyncMock()
+    session.flush = AsyncMock()
     session.refresh = AsyncMock()
     refuse = AsyncMock(side_effect=HTTPException(409, "same box"))
     monkeypatch.setattr(same_box, "refuse_another_spelling", refuse)

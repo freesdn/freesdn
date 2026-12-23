@@ -43,6 +43,8 @@ import { useToastHelpers } from '@/components/ui/toast';
 import { systemApi, getApiErrorMessage } from '@/lib/api';
 import type { AdapterReadOnly, AdapterReadOnlyEnforcedBy } from '@/lib/api/system';
 import { useUIStore } from '@/stores';
+import { useAuthStore } from '@/stores/authStore';
+import { LockedNote } from './LockedNote';
 import { cn } from '@/lib/utils';
 
 export const ADAPTER_READ_ONLY_QUERY_KEY = ['system', 'adapter-read-only'] as const;
@@ -94,6 +96,8 @@ export function AccessSettingsTab() {
     queryFn: async () => (await systemApi.getAdapterReadOnly()).data,
     staleTime: 0,
   });
+  // PUT /system/settings/adapter-read-only refuses everybody but a super admin.
+  const canChange = useAuthStore((state) => !!state.user?.is_superuser);
   const serverReadOnly = modeQuery.isSuccess ? readOnlyFrom(modeQuery.data) : null;
   const known = serverReadOnly !== null;
   const sources = sourcesFrom(modeQuery.isSuccess ? modeQuery.data : null);
@@ -207,12 +211,14 @@ export function AccessSettingsTab() {
               id="adapter-read-only-switch"
               checked={serverReadOnly === true}
               onCheckedChange={requestChange}
-              disabled={!known || envLocked || mutation.isPending}
+              disabled={!known || envLocked || mutation.isPending || !canChange}
               aria-label={t('SettingsPage.access.row.toggleAria', 'Toggle read-only mode')}
             />
           )}
         </div>
       </div>
+
+      {!canChange && <LockedNote>{t('messages.superAdminOnly')}</LockedNote>}
 
       <div
         role="status"

@@ -12,6 +12,11 @@ the RBAC permission each step Operation declares (mirroring the engine's runtime
 gate so a wire can never be authored that the author couldn't run). Plugin /
 write operations that declare no permission are refused at authoring time (they
 would always be denied at runtime).
+
+A Connection acts as its ``created_by``. A save by somebody else that leaves it on makes it
+theirs: they are asked for every step it keeps, and then ``created_by`` is them, with whose
+it was in the audit log. Until 27.01 a rename wrote ``updated_by`` alone, so that column
+says nothing about whose rights a stored Connection uses.
 """
 
 from __future__ import annotations
@@ -26,10 +31,13 @@ from sqlalchemy import func, select, update
 from app.models.fabric import Connection, ConnectionRun
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.core.dependencies import CurrentUser
     from app.core.fabric.negotiator import Connection as EngineConnection
+    from app.core.fabric.operations import Operation
 
 logger = logging.getLogger(__name__)
 
@@ -60,11 +68,20 @@ class FabricConnectionService:
         conditions: dict[str, Any] | None,
         current_user: CurrentUser,
     ) -> None:
-        from app.core.fabric.operations import OperationTier
         from app.core.fabric.registry import fabric_registry
 
         if not source_event or not isinstance(source_event, str):
             raise ConnectionValidationError("source_event is required")
+        # A pattern no event can match is refused. A name the catalog does not list is not:
+        # the bus carries many it does not, and a plugin's come and go with the plugin.
+        named = source_event[:-2] if source_event.endswith((".*", ".#")) else source_event
+        if source_event != "*" and (
+            not named or named != named.strip() or "*" in named or "#" in named
+        ):
+            raise ConnectionValidationError(
+                "source_event matches no event: name one ('device.status.changed'), or end "
+                "it with '.*' (one more part) or '.#' (any), or use '*' for every event"
+            )
         if not steps or not isinstance(steps, list):
             raise ConnectionValidationError("at least one step is required")
         if len(steps) > _MAX_STEPS:
@@ -81,23 +98,76 @@ class FabricConnectionService:
             op = fabric_registry.get_operation(op_id)
             if op is None:
                 raise ConnectionValidationError(f"step {i}: unknown operation {op_id!r}")
-            # Mirror the runtime permission gate at authoring time.
-            if op.permission is None:
-                if op.tier is not OperationTier.NATIVE or op.write:
-                    raise ConnectionPermissionError(
-                        f"step {i}: operation {op_id!r} cannot be wired "
-                        "(no declared permission for a plugin/write operation)"
-                    )
-            elif not current_user.has_permission(op.permission):
-                raise ConnectionPermissionError(
-                    f"step {i}: you lack permission {op.permission!r} required by {op_id!r}"
-                )
+            self._check_permission(i, op, current_user)
 
-        if conditions:
-            # Parse to validate shape + nesting depth (raises on malformed).
-            from app.services.automation import ConditionGroup
+        # Parse to validate shape + nesting depth (raises on malformed, naming the
+        # form: one without a "conditions" list was read as "every event", E481).
+        from app.services.automation import ConditionGroup
 
+        if conditions and not ConditionGroup.asks_nothing(conditions):
             ConditionGroup.from_dict(conditions)
+
+    @staticmethod
+    def _check_permission(i: int, op: Operation, current_user: CurrentUser) -> None:
+        """Mirror the runtime permission gate at authoring time."""
+        from app.core.fabric.operations import OperationTier
+
+        if op.permission is None:
+            if op.tier is not OperationTier.NATIVE or op.write:
+                raise ConnectionPermissionError(
+                    f"step {i}: operation {op.id!r} cannot be wired "
+                    "(no declared permission for a plugin/write operation)"
+                )
+        elif not current_user.has_permission(op.permission):
+            raise ConnectionPermissionError(
+                f"step {i}: you lack permission {op.permission!r} required by {op.id!r}"
+            )
+
+    async def _check_author(
+        self, steps: Sequence[dict[str, Any]], current_user: CurrentUser
+    ) -> None:
+        """The steps against the one who saves them, who is their author from then on: the
+        permission of each, and their own site grants on the sites the steps name. The
+        engine holds every run to both, so what fails here would fail on every event.
+
+        An operation that is gone (its plugin is not loaded) is no reason to refuse a new
+        name; its run says so. A target taken from the event is known at the run only."""
+        from app.core.fabric.registry import fabric_registry
+        from app.core.site_access import reachable_site_ids
+        from app.models.core import Controller
+        from app.modules.cameras.models import Camera
+        from app.modules.voip.models import PBX, Phone
+
+        at_a_site: dict[str, Any] = {
+            "controller_id": Controller,
+            "camera_id": Camera,
+            "pbx_id": PBX,
+            "phone_id": Phone,
+        }
+        for i, step in enumerate(steps):
+            op = fabric_registry.get_operation(str(step.get("operation_id")))
+            if op is None:
+                continue
+            self._check_permission(i, op, current_user)
+            granted = reachable_site_ids(
+                current_user, need="write" if op.write or op.live_action else "read"
+            )
+            if granted is None:
+                continue
+            for name, value in (step.get("params") or {}).items():
+                model = at_a_site.get(name)
+                if model is None and name != "site_id":
+                    continue
+                try:
+                    site_id: UUID | None = UUID(str(value))
+                except ValueError:
+                    continue
+                if model is not None:
+                    site_id = await self.db.scalar(select(model.site_id).where(model.id == site_id))
+                if site_id not in granted:
+                    raise ConnectionPermissionError(
+                        f"step {i}: your access does not include the site of its {name}"
+                    )
 
     # ── CRUD (org-scoped) ─────────────────────────────────────────────────
 
@@ -119,6 +189,7 @@ class FabricConnectionService:
         self._validate_spec(
             source_event=source_event, steps=steps, conditions=conditions, current_user=current_user
         )
+        await self._check_author(steps, current_user)
         conn = Connection(
             organization_id=organization_id,
             name=name,
@@ -129,6 +200,7 @@ class FabricConnectionService:
             steps=steps,
             cooldown_seconds=max(0, int(cooldown_seconds)),
             created_by=current_user.id,
+            updated_by=current_user.id,
         )
         self.db.add(conn)
         await self.db.flush()
@@ -142,15 +214,18 @@ class FabricConnectionService:
         q = q.order_by(Connection.created_at.desc())
         return list((await self.db.execute(q)).scalars().all())
 
-    async def get(self, connection_id: UUID, organization_id: UUID) -> Connection | None:
-        return (
-            await self.db.execute(
-                select(Connection).where(
-                    Connection.id == connection_id,
-                    Connection.organization_id == organization_id,
-                )
-            )
-        ).scalar_one_or_none()
+    async def get(
+        self, connection_id: UUID, organization_id: UUID, *, for_save: bool = False
+    ) -> Connection | None:
+        query = select(Connection).where(
+            Connection.id == connection_id,
+            Connection.organization_id == organization_id,
+        )
+        if for_save:
+            # As committed, and held until the save commits: another save meanwhile could
+            # put steps in this one's name that nobody asked its author for.
+            query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
+        return (await self.db.execute(query)).scalar_one_or_none()
 
     async def update(
         self,
@@ -159,7 +234,7 @@ class FabricConnectionService:
         current_user: CurrentUser,
         **changes: Any,
     ) -> Connection | None:
-        conn = await self.get(connection_id, organization_id)
+        conn = await self.get(connection_id, organization_id, for_save=True)
         if conn is None:
             return None
         # Re-validate when the spec-bearing fields change.
@@ -173,6 +248,13 @@ class FabricConnectionService:
                 conditions=new_conditions,
                 current_user=current_user,
             )
+        if changes.get("enabled", conn.enabled):
+            # Left off, it acts as nobody, so anyone who may edit it can stop it, and it
+            # stays whose it is. Turning it on is a save too.
+            await self._check_author(new_steps, current_user)
+            if conn.created_by != current_user.id:
+                await self._record_new_author(conn, current_user)
+                conn.created_by = current_user.id
         for field in (
             "name",
             "description",
@@ -188,6 +270,26 @@ class FabricConnectionService:
         await self.db.flush()
         await self.db.refresh(conn)
         return conn
+
+    async def _record_new_author(self, conn: Connection, current_user: CurrentUser) -> None:
+        """Whose the Connection was, which its own row no longer says after this save."""
+        from app.services.audit import AuditAction, AuditService
+
+        await AuditService(self.db).log(
+            action=AuditAction.UPDATE,
+            resource_type="fabric_connection",
+            resource_id=conn.id,
+            resource_name=conn.name,
+            organization_id=conn.organization_id,
+            actor_id=current_user.id,
+            changes={
+                "created_by": {
+                    "old": str(conn.created_by) if conn.created_by else None,
+                    "new": str(current_user.id),
+                }
+            },
+            strict=True,
+        )
 
     async def delete(self, connection_id: UUID, organization_id: UUID) -> bool:
         conn = await self.get(connection_id, organization_id)

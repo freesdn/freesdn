@@ -18,7 +18,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import {
   Table,
   TableBody,
@@ -48,6 +48,7 @@ export interface ConfigHistoryTabProps {
   configVersionsLoading: boolean;
   configDiff: ConfigDiffData | null | undefined;
   diffLoading: boolean;
+  diffError?: unknown;
   diffVersions: DiffRange | null;
   onSelectDiff: (range: DiffRange | null) => void;
 }
@@ -57,6 +58,7 @@ export function ConfigHistoryTab({
   configVersionsLoading,
   configDiff,
   diffLoading,
+  diffError,
   diffVersions,
   onSelectDiff,
 }: ConfigHistoryTabProps) {
@@ -154,6 +156,7 @@ export function ConfigHistoryTab({
                     <RefreshCw className="h-5 w-5 animate-spin text-muted-foreground" />
                   </div>
                 )}
+                {!!diffError && <ErrorState variant="compact" error={diffError} />}
                 {configDiff && !configDiff.has_changes && (
                   <p className="text-muted-foreground text-center py-4">{t('ConfigHistoryTab.diff.noChanges')}</p>
                 )}

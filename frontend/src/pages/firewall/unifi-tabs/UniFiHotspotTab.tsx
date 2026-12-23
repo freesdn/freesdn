@@ -15,6 +15,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Plus, RefreshCw, Ticket, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -107,6 +108,8 @@ interface Props {
 
 export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_hotspot.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [recordKind, setRecordKind] = useState<HotspotKind>('voucher');
@@ -280,6 +283,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
             </div>
             <div className="flex justify-end pt-2 border-t border-border">
               <Button
+                disabled={!mayWrite}
                 size="sm"
                 onClick={() => setConfirm({ kind: 'create-voucher', form: voucher })}
               >
@@ -323,7 +327,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
               <Button
                 size="sm"
                 onClick={() => setConfirm({ kind: 'create-operator', name: opName, password: opPass })}
-                disabled={!canStageOperator}
+                disabled={!mayWrite || !canStageOperator}
               >
                 <Plus className="h-4 w-4 mr-1" /> {t('UniFiHotspotTab.actions.stageOperator')}
               </Button>
@@ -375,7 +379,7 @@ export function UniFiHotspotTab({ controllerId, site, isActive }: Props) {
                     onClick={() =>
                       setConfirm({ kind: 'delete', recordKind, targetId: r._id, label })
                     }
-                    disabled={stageMut.isPending}
+                    disabled={!mayWrite || stageMut.isPending}
                     className="text-destructive hover:bg-destructive/10"
                   >
                     <Trash2 className="h-4 w-4" />

@@ -92,6 +92,11 @@ export interface FormDialogProps<T extends FieldValues> {
   contentClassName?: string;
   /** Optional element to render to the left of the submit button (e.g. a "Reset to default" link) */
   footerExtra?: ReactNode;
+  /**
+   * Leave validation to the schema, whose message shows under the field in the page's language; the browser's own
+   * bubble does neither. Only for a form whose schema covers every `required`, `type`, `min` and `max` in it.
+   */
+  noValidate?: boolean;
 }
 
 export function FormDialog<T extends FieldValues>({
@@ -109,6 +114,7 @@ export function FormDialog<T extends FieldValues>({
   submitDisabled = false,
   contentClassName,
   footerExtra,
+  noValidate = false,
 }: FormDialogProps<T>) {
   const { t } = useTranslation('common');
   // Default the button labels to the localized common strings. Callers can
@@ -165,14 +171,15 @@ export function FormDialog<T extends FieldValues>({
         onOpenChange(next);
       }}
     >
-      <DialogContent className={cn('sm:max-w-[480px]', contentClassName)}>
+      {/* The default width carries `sm:`, so it would win over a page's plain `max-w-2xl`: give it only without one. */}
+      <DialogContent className={cn(!contentClassName?.includes('max-w-') && 'sm:max-w-[480px]', contentClassName)}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
 
         <Form {...form}>
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate={noValidate} className="space-y-4">
             <div className="space-y-4">{children(form)}</div>
 
             {serverError && (

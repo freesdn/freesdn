@@ -100,3 +100,31 @@ async def test_a_site_limited_operator_reaches_its_granted_sites_only(db_session
         await ep.remove_site_from_group(europe.id, branch.id, db=db_session, user=operator)
     assert exc.value.status_code == 404
     assert await _members(db_session, europe, admin) == ["Branch", "Core"]
+
+
+async def test_an_account_limited_to_sites_leaves_the_groups_alone(db_session):
+    from app.schemas.enterprise import SiteGroupCreate, SiteGroupUpdate
+
+    org, (core, branch, _lab), (europe, office) = await _org(db_session)
+    admin = _user(org.id)
+    await ep.add_site_to_group(europe.id, core.id, db=db_session, user=admin)
+    await ep.add_site_to_group(europe.id, branch.id, db=db_session, user=admin)
+
+    limited = _user(org.id, granted={core.id}, role="site_admin")
+    for refused in (
+        ep.create_site_group(SiteGroupCreate(name="Mine"), db=db_session, user=limited),
+        ep.update_site_group(
+            europe.id, SiteGroupUpdate(parent_id=office.id), db=db_session, user=limited
+        ),
+        ep.delete_site_group(europe.id, db=db_session, user=limited),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await refused
+        assert exc.value.status_code == 403
+    assert europe.parent_id is None
+    assert await _members(db_session, europe, admin) == ["Branch", "Core"]
+
+    # An account for the whole organization still can.
+    everywhere = _user(org.id, role="site_admin")
+    await ep.delete_site_group(europe.id, db=db_session, user=everywhere)
+    assert branch.site_group_id is None

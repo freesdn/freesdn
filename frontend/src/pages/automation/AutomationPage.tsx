@@ -41,7 +41,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, FailedRead } from '@/components/ui/empty-state';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
@@ -140,10 +141,18 @@ export function automationPausedReason(
   return rule.paused_reason ?? null;
 }
 
+/**
+ * Its stored conditions cannot be read (since 27.01): no event starts the rule, a run by hand does. Saving it from this
+ * page changes nothing about it, because the page sends no conditions.
+ */
+const conditionsUnreadable = (rule: Pick<AutomationRule, 'paused_reason_code'>) =>
+  rule.paused_reason_code === 'conditions_unreadable';
+
 const RuleCard: React.FC<RuleCardProps> = ({ rule, onToggle, onDelete, onTrigger, onEdit }) => {
   const { t } = useTranslation('automation');
   const enabled = isRuleEnabled(rule);
   const paused = automationPausedReason(t, rule);
+  const runOff = !!paused && !conditionsUnreadable(rule);
 
   return (
     <div className="bg-card rounded-xl shadow-sm border border-border p-6 hover:shadow-md transition-shadow">
@@ -160,7 +169,7 @@ const RuleCard: React.FC<RuleCardProps> = ({ rule, onToggle, onDelete, onTrigger
         
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label={t('common:moreActions')} className="text-muted-foreground">
+            <Button variant="ghost" size="icon" aria-label={t('common:moreActions')} className="shrink-0 text-muted-foreground">
               <MoreVertical className="h-5 w-5" />
             </Button>
           </DropdownMenuTrigger>
@@ -170,9 +179,9 @@ const RuleCard: React.FC<RuleCardProps> = ({ rule, onToggle, onDelete, onTrigger
               {t('AutomationPage.ruleCard.actions.edit')}
             </DropdownMenuItem>
             <DropdownMenuItem
-              onClick={() => !paused && onTrigger(rule.id)}
-              disabled={!!paused}
-              title={paused ? t('AutomationPage.paused.runNowOff') : undefined}
+              onClick={() => !runOff && onTrigger(rule.id)}
+              disabled={runOff}
+              title={runOff ? t('AutomationPage.paused.runNowOff') : undefined}
             >
               <PlayCircle className="mr-2 h-4 w-4" />
               {t('AutomationPage.ruleCard.actions.runNow')}
@@ -188,7 +197,11 @@ const RuleCard: React.FC<RuleCardProps> = ({ rule, onToggle, onDelete, onTrigger
       {paused && (
         <p className="mt-3 flex items-start gap-2 rounded-md border border-warning/40 px-3 py-2 text-sm text-foreground">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-          <span>{t('AutomationPage.paused.banner', { reason: paused })}</span>
+          <span>
+            {conditionsUnreadable(rule)
+              ? t('AutomationPage.paused.conditionsUnreadable')
+              : t('AutomationPage.paused.banner', { reason: paused })}
+          </span>
         </p>
       )}
 
@@ -511,12 +524,13 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
   // makes a newly published event -- collector.syslog.received, say -- appear
   // here without anyone remembering to add it, which is the same registry the
   // Integrations page and the webhook validator read.
-  const { data: eventCategories = [] } = useQuery<EventCategory[]>({
+  const eventsQuery = useQuery<EventCategory[]>({
     queryKey: ['event-categories'],
     queryFn: async () => (await integrationsApi.getEventCategories()).data.categories,
     staleTime: 5 * 60 * 1000,
     enabled: isOpen,
   });
+  const eventCategories = eventsQuery.data ?? [];
 
   // Actions work the same way: the engine reports which action types have a
   // handler. This picker used to offer all fifteen below, and nine of them
@@ -552,6 +566,7 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
 
   return (
     <FormDialog<CreateRuleFormValues>
+      noValidate
       open={isOpen}
       onOpenChange={(next) => { if (!next) onClose(); }}
       title={isEdit ? t('AutomationPage.ruleCard.actions.edit') : t('AutomationPage.createModal.title')}
@@ -562,12 +577,17 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
       onSubmit={async (values) => {
         if (isEdit && rule) {
           // Each stored action keeps what the form does not edit, hidden settings included, in its place.
-          // Trigger_config is left untouched: the form can't author it, so editing here must not clobber it.
+          const pattern = values.event_pattern.trim();
+          const eventChanged =
+            values.trigger_type === 'event'
+            && (rule.trigger_type !== 'event' || pattern !== defaultValues.event_pattern);
           const nextActions = actionsFromRows(values.actions, rule.actions);
           await onSubmit({
             name: values.name,
             description: changedDescription(values.description, rule.description),
             trigger_type: values.trigger_type,
+            // The form edits the event only; whatever else the trigger holds goes back as it was.
+            ...(eventChanged && { trigger_config: { ...rule.trigger_config, event_pattern: pattern } }),
             actions: nextActions,
             priority: values.priority,
             cooldown_seconds: values.cooldown_seconds,
@@ -671,6 +691,11 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
                           ))}
                         </SelectGroup>
                       ))}
+                      {/* A stored pattern the list does not name ("device.*") stays visible. */}
+                      {field.value && field.value !== '*'
+                        && !eventCategories.some((cat) => cat.events.includes(field.value)) && (
+                        <SelectItem value={field.value}>{field.value}</SelectItem>
+                      )}
                       {/* Deliberately last and spelled out. "*" is a valid
                           pattern, and it used to be what you silently got. */}
                       <SelectGroup>
@@ -687,6 +712,8 @@ const RuleFormModal: React.FC<RuleFormModalProps> = ({ isOpen, onClose, onSubmit
                       </SelectGroup>
                     </SelectContent>
                   </Select>
+                  {/* Without the list, "every event" would be the only choice, and nothing would say why. */}
+                  <FailedRead read={eventsQuery} />
                   <FormMessage />
                 </FormItem>
               )}
@@ -740,7 +767,9 @@ export default function AutomationPage() {
   const activeTab = AUTOMATION_TABS.includes(urlTab as any) ? (urlTab as 'rules' | 'history') : 'rules';
   const setActiveTab = (v: string) => navigate(v === 'rules' ? '/automation' : `/automation/${v}`, { replace: true });
   const [rules, setRules] = useState<AutomationRule[]>([]);
+  const [rulesTotal, setRulesTotal] = useState(0);
   const [executions, setExecutions] = useState<AutomationExecution[]>([]);
+  const [executionsTotal, setExecutionsTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filterType, setFilterType] = useState<string>('');
@@ -753,27 +782,24 @@ export default function AutomationPage() {
       setLoading(true);
       setError(null);
 
-      const params: Record<string, string> = {};
-      if (filterType) params.trigger_type = filterType;
-      if (filterEnabled) {
-        // Map enabled filter to status filter
-        params.status = filterEnabled === 'true' ? 'active' : 'disabled';
-      }
-
+      // The filters work on the rows read here: 200 is the server's largest page.
+      const params: Record<string, string> = { per_page: '200' };
       const [rulesRes, executionsRes] = await Promise.all([
         automationApi.listRules(params),
         automationApi.listExecutions({ per_page: 20 }),
       ]);
 
       setRules(rulesRes.data.items || []);
+      setRulesTotal(rulesRes.data.total ?? 0);
       setExecutions(executionsRes.data.items || []);
+      setExecutionsTotal(executionsRes.data.total ?? 0);
     } catch (err: unknown) {
       console.error('Failed to load automation data:', err);
       setError(getApiErrorMessage(err, t('AutomationPage.errors.loadFailed')));
     } finally {
       setLoading(false);
     }
-  }, [filterType, filterEnabled, t]);
+  }, [t]);
 
   useEffect(() => {
     loadData();
@@ -807,6 +833,7 @@ export default function AutomationPage() {
     try {
       await automationApi.deleteRule(id);
       setRules((current) => current.filter((r) => r.id !== id));
+      setRulesTotal((n) => Math.max(0, n - 1));
     } catch (err: unknown) {
       toast({ title: t('AutomationPage.toast.errorTitle'), description: t('AutomationPage.toast.deleteFailed', { error: getApiErrorMessage(err) }), variant: "destructive" });
     }
@@ -814,9 +841,14 @@ export default function AutomationPage() {
 
   const handleTrigger = async (id: string) => {
     try {
-      await automationApi.triggerRule(id);
-      toast({ title: t('AutomationPage.toast.successTitle'), description: t('AutomationPage.toast.triggered') });
+      const { data: run } = await automationApi.triggerRule(id);
       loadData(); // Refresh to show new execution
+      // The rule ran, and the reply is 200, but an action of it failed.
+      if (run?.success === false) {
+        toast({ title: t('AutomationPage.toast.runFailed'), description: run.error ?? undefined, variant: 'destructive' });
+        return;
+      }
+      toast({ title: t('AutomationPage.toast.successTitle'), description: t('AutomationPage.toast.triggered') });
     } catch (err: unknown) {
       toast({ title: t('AutomationPage.toast.errorTitle'), description: t('AutomationPage.toast.triggerFailed', { error: getApiErrorMessage(err) }), variant: "destructive" });
     }
@@ -837,6 +869,16 @@ export default function AutomationPage() {
     await automationApi.updateRule(editingRule.id, data);
     setEditingRule(null);
     loadData();
+  };
+
+  const shownRules = rules.filter(
+    (r) =>
+      (!filterType || r.trigger_type === filterType)
+      && (!filterEnabled || r.status === (filterEnabled === 'true' ? 'active' : 'disabled')),
+  );
+  const clearFilters = () => {
+    setFilterType('');
+    setFilterEnabled('');
   };
 
   if (loading) {
@@ -911,6 +953,8 @@ export default function AutomationPage() {
               </Button>
             </div>
 
+            <ListCapNote shown={rules.length} total={rulesTotal} />
+
             {/* Rules Grid */}
             {rules.length === 0 && error ? (
               <ErrorState message={error} onRetry={loadData} variant="card" />
@@ -922,9 +966,17 @@ export default function AutomationPage() {
                 action={{ label: t('AutomationPage.empty.rules.action'), onClick: () => setShowCreateModal(true), icon: Plus }}
                 variant="card"
               />
+            ) : shownRules.length === 0 ? (
+              <EmptyState
+                icon={Zap}
+                title={t('AutomationPage.empty.filtered.title')}
+                description={t('AutomationPage.empty.filtered.description')}
+                action={{ label: t('AutomationPage.empty.filtered.action'), onClick: clearFilters }}
+                variant="card"
+              />
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {rules.map((rule) => (
+                {shownRules.map((rule) => (
                   <RuleCard
                     key={rule.id}
                     rule={rule}
@@ -939,7 +991,8 @@ export default function AutomationPage() {
           </TabsContent>
 
           {/* History Tab */}
-          <TabsContent value="history">
+          <TabsContent value="history" className="space-y-3">
+          <ListCapNote shown={executions.length} total={executionsTotal} />
           <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
             {executions.length === 0 && error ? (
               <ErrorState message={error} onRetry={loadData} variant="card" />

@@ -30,12 +30,13 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 # ---------------------------------------------------------------------------
@@ -100,12 +101,13 @@ def _validate_email_address(address: str) -> str:
 import jinja2
 from jinja2 import BaseLoader, select_autoescape
 from jinja2.sandbox import SandboxedEnvironment
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
-from app.core.security_utils import safe_http_request
+from app.core.security_utils import HostNotResolvedError, safe_http_request
+from app.core.tls_errors import tls_verify_failure
 from app.core.url_secrets import reply_text
 from app.models.notification import (
     InAppNotification,
@@ -272,6 +274,8 @@ class NotificationPayload:
     data: dict[str, Any] = field(default_factory=dict)
     action_url: str | None = None
     action_text: str | None = None
+    # For the push services, which show it. Not in ``data``, which a webhook sends on.
+    severity: str | None = None
 
 
 @dataclass
@@ -294,6 +298,23 @@ class DeliveryResult:
     # Identity of this attempt's tracking row, assigned only after its flush.
     # This is not proof of transaction commit or final recipient delivery.
     delivery_id: str | None = None
+    # The one provider (its record's id) a failed message may be tried through again: its
+    # try had no clear end, so it may have the message, and another would send it twice.
+    through: str | None = None
+
+    @property
+    def unclear(self) -> bool:
+        """Whether a failed try may have delivered the message all the same
+        (:data:`_MAY_HAVE_ARRIVED`)."""
+        return not self.success and _MAY_HAVE_ARRIVED in (self.error or "")
+
+    @property
+    def final_error(self) -> str | None:
+        """Why it failed, from a sender that does not send it again (a password reset, an
+        automation action, the page's own Send): with no clear end nobody else is asked,
+        as that could deliver it twice, and whoever reads the reason must know."""
+        error = reply_text(self.error)
+        return f"{error}. It is not sent again" if self.unclear else error
 
 
 @dataclass
@@ -344,6 +365,16 @@ class NotificationPreferences:
         if muted_until > datetime.now(UTC):
             return True, f"category '{category}' snoozed until {muted_until.isoformat()}"
         return False, None
+
+    def turned_off(self, channel: NotificationChannel, category: str) -> str | None:
+        """Why the user turned this channel off, for everything or for ``category``; None
+        when it is on. Quiet hours are not read here (:func:`turned_off_by_user`)."""
+        if channel not in self.enabled_channels:
+            return f"Channel {channel.value} disabled in user preferences"
+        # The page's category table: {"alert": {"email": false}}.
+        if (self.category_settings.get(category) or {}).get(channel.value) is False:
+            return f"Channel {channel.value} disabled for category '{category}'"
+        return self.is_category_muted(category)[1]
 
     def is_in_quiet_hours(self, now: datetime | None = None) -> bool:
         """Return True if ``now`` falls inside the user's quiet-hours window.
@@ -440,8 +471,13 @@ class NotificationProvider:
     #: Zero or None means "no limit", which is what an unconfigured provider
     #: and every legacy in-memory provider get.
     provider_record_id: UUID | None = None
+    #: The name its administrator gave it, from the same record.
+    provider_name: str | None = None
     rate_limit_per_hour: int = 0
     rate_limit_per_day: int = 0
+    #: The hour and day a message about to be sent was counted in, to take it out again
+    #: when it certainly was not taken (:meth:`NotificationService.give_back`).
+    counted_in: tuple[str, ...] = ()
 
     def __init__(self, config: dict[str, Any]):
         self.config = config
@@ -509,17 +545,79 @@ def _safe_provider_http_error(status_code: int) -> str:
     return message
 
 
+async def _provider_request(method: str, url: Any, **kwargs: Any) -> Any:
+    """``safe_http_request`` for a provider. A name that cannot be looked up is a service
+    out of reach, as it is for a mail server, and is tried again: a short DNS failure was
+    recorded as an address that was refused, and ended every message sent meanwhile."""
+    import httpx
+
+    try:
+        return await safe_http_request(method, url, **kwargs)
+    except HostNotResolvedError as exc:
+        raise httpx.ConnectError("the name of the provider's host was not found") from exc
+
+
+_TIMED_OUT = "Notification provider timed out"
+_UNREACHABLE = "Notification provider unreachable"
+#: Said with a failure that does not mean the message was not taken: it was handed over
+#: and the answer never came (:attr:`DeliveryResult.unclear`).
+_MAY_HAVE_ARRIVED = "the message may have arrived"
+
+
+def _safe_send_http_error(status_code: int) -> str:
+    """:func:`_safe_provider_http_error` for the answer to a message. A gateway that got a
+    broken answer from the service behind it (502) or waited for it in vain (504,
+    Cloudflare's 524), and a success other than the expected ones, do not say that the
+    message was refused; one that has no service to ask (503) does."""
+    message = _safe_provider_http_error(status_code)
+    if status_code in (502, 504, 524) or 200 <= status_code < 300:
+        return f"{message} ({_MAY_HAVE_ARRIVED})"
+    return message
+
+
+def _safe_send_error(error: Exception) -> str:
+    """:func:`_safe_provider_error` for the request that carries a message. Any other end
+    than a connection that was never made and an answer leaves open whether the service
+    took it."""
+    import httpx
+
+    if isinstance(error, httpx.HTTPStatusError):
+        return _safe_send_http_error(error.response.status_code)
+    if isinstance(error, json.JSONDecodeError):  # it answered, and what it said is lost
+        return f"{_safe_provider_error(error)} ({_MAY_HAVE_ARRIVED})"
+    never_sent = (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+        httpx.ProxyError,
+        httpx.UnsupportedProtocol,
+        httpx.LocalProtocolError,
+    )
+    if not isinstance(error, httpx.RequestError) or isinstance(error, never_sent):
+        return _safe_provider_error(error)
+    if isinstance(error, httpx.TimeoutException):
+        return f"{_TIMED_OUT} ({_MAY_HAVE_ARRIVED})"
+    return f"Notification provider did not answer ({_MAY_HAVE_ARRIVED})"
+
+
 def _safe_provider_error(error: Exception) -> str:
     """Map known failure types to fixed diagnostics, without exception text.
 
     Transport exceptions and server replies can contain credentials, message
     content or private endpoint addresses. Only local validation messages and
     bounded numeric protocol codes may cross this diagnostic boundary.
+
+    The worker's time limit is no failure of a provider: raised again, or the message
+    went on to the next one while this one may have taken it.
     """
     import smtplib
 
     import httpx
 
+    from app.core.task_time_limit import time_limit_in
+
+    if time_limit_in(error):
+        raise error
     if type(error) is _NotificationInputError:
         return str(error)
     if isinstance(error, httpx.HTTPStatusError):
@@ -547,16 +645,16 @@ def _safe_provider_error(error: Exception) -> str:
         if codes and len(codes) == len(replies) and all(code >= 500 for code in codes):
             return "SMTP permanent failure (recipients refused)"
         return "SMTP temporary failure (recipients unavailable)"
-    if isinstance(error, ssl.SSLCertVerificationError):
+    if tls_verify_failure(error):  # also when the HTTP library wrapped it
         return "Notification TLS certificate verification failed (config error)"
     if isinstance(error, json.JSONDecodeError):
         return "Notification provider returned invalid JSON"
     if isinstance(error, ValueError):
         return "Notification configuration error (config error)"
     if isinstance(error, (TimeoutError, httpx.TimeoutException)):
-        return "Notification provider timed out"
+        return _TIMED_OUT
     if isinstance(error, (OSError, httpx.RequestError)):
-        return "Notification provider unreachable"
+        return _UNREACHABLE
     return "Notification provider request failed"
 
 
@@ -1048,7 +1146,7 @@ class GmailOAuthProvider(NotificationProvider):
             return self._access_token
 
         # DNS-rebinding-safe request
-        resp = await safe_http_request(
+        resp = await _provider_request(
             "POST",
             "https://oauth2.googleapis.com/token",
             data={
@@ -1117,6 +1215,7 @@ class GmailOAuthProvider(NotificationProvider):
                 error=f"Gmail config error: {config_err}",
                 provider=self.provider_type,
             )
+        handed_over = False
         try:
             raw = self._build_raw_email(
                 from_email=self.from_email,
@@ -1129,8 +1228,9 @@ class GmailOAuthProvider(NotificationProvider):
 
             gmail_send_url = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
             token = await self._get_access_token()
+            handed_over = True
             # DNS-rebinding-safe request
-            resp = await safe_http_request(
+            resp = await _provider_request(
                 "POST",
                 gmail_send_url,
                 headers={"Authorization": f"Bearer {token}"},
@@ -1140,8 +1240,10 @@ class GmailOAuthProvider(NotificationProvider):
 
             # Retry once on 401 (expired cached token)
             if resp.status_code == 401:
+                handed_over = False  # it was refused
                 token = await self._get_access_token(force_refresh=True)
-                resp = await safe_http_request(
+                handed_over = True
+                resp = await _provider_request(
                     "POST",
                     gmail_send_url,
                     headers={"Authorization": f"Bearer {token}"},
@@ -1165,7 +1267,7 @@ class GmailOAuthProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=reply_text(_safe_provider_error(e)),
+                error=reply_text((_safe_send_error if handed_over else _safe_provider_error)(e)),
                 provider=self.provider_type,
             )
 
@@ -1177,7 +1279,7 @@ class GmailOAuthProvider(NotificationProvider):
         try:
             token = await self._get_access_token(force_refresh=True)
             # DNS-rebinding-safe request
-            resp = await safe_http_request(
+            resp = await _provider_request(
                 "GET",
                 "https://gmail.googleapis.com/gmail/v1/users/me/profile",
                 headers={"Authorization": f"Bearer {token}"},
@@ -1237,7 +1339,7 @@ class SlackProvider(NotificationProvider):
             }
 
             # DNS-rebinding-safe request
-            response = await safe_http_request(
+            response = await _provider_request(
                 "POST",
                 self.webhook_url,
                 json=slack_payload,
@@ -1267,7 +1369,7 @@ class SlackProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=reply_text(_safe_provider_error(e)),
+                error=reply_text(_safe_send_error(e)),
                 provider=self.provider_type,
             )
 
@@ -1275,7 +1377,7 @@ class SlackProvider(NotificationProvider):
         """Verify Slack webhook."""
         try:
             # DNS-rebinding-safe request
-            response = await safe_http_request(
+            response = await _provider_request(
                 "POST",
                 self.webhook_url,
                 json={"text": "FreeSDN verification test"},
@@ -1301,6 +1403,8 @@ class WebhookProvider(NotificationProvider):
         self.url = config.get("url")
         self.headers = config.get("headers", {})
         self.secret = config.get("secret")
+        # The two the form offers; a provider saved before it did has none (E554).
+        self.method = "PUT" if str(config.get("method") or "").upper() == "PUT" else "POST"
 
     async def send(
         self,
@@ -1337,8 +1441,8 @@ class WebhookProvider(NotificationProvider):
             # deploy-owner setting the push providers use: an internal webhook
             # receiver was unreachable here too, which is the pre-existing half
             # of the problem ntfy and Gotify made obvious.
-            response = await safe_http_request(
-                "POST",
+            response = await _provider_request(
+                self.method,
                 self.url,
                 content=body,
                 headers=headers,
@@ -1370,7 +1474,7 @@ class WebhookProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=reply_text(_safe_provider_error(e)),
+                error=reply_text(_safe_send_error(e)),
                 provider=self.provider_type,
             )
 
@@ -1395,7 +1499,7 @@ class WebhookProvider(NotificationProvider):
             # DNS-rebinding-safe request, with the same deploy-owner allowlist as
             # send(): without it a self-hosted receiver that send() reaches was
             # reported "blocked (SSRF)" (lab, 2026-12-10).
-            response = await safe_http_request(
+            response = await _provider_request(
                 "OPTIONS", self.url, timeout=15.0, allow_hosts=_notification_allowed_hosts()
             )
         except ValueError:
@@ -1455,6 +1559,13 @@ class _PushProvider(NotificationProvider):
     #: message is trimmed here rather than silently mangled downstream.
     MAX_BODY = 1800
 
+    @staticmethod
+    def _severity(payload: NotificationPayload) -> str:
+        """The severity these services show, one of the four they have a sign for. Asked of
+        ``data`` alone, which no alert fills, every critical alert read as "info"."""
+        named = str(payload.severity or (payload.data or {}).get("severity") or "info").lower()
+        return {"high": "error", "medium": "warning", "low": "info"}.get(named, named)
+
     def _trim(self, text: str) -> str:
         text = text or ""
         return text if len(text) <= self.MAX_BODY else text[: self.MAX_BODY - 1] + "\u2026"
@@ -1473,7 +1584,7 @@ class _PushProvider(NotificationProvider):
             # NOTIFICATION_ALLOWED_HOSTS is what makes a SELF-HOSTED ntfy or
             # Gotify reachable at all. Without it the guard refuses every
             # private address, and these two are self-hosted by default.
-            response = await safe_http_request(
+            response = await _provider_request(
                 "POST",
                 url,
                 content=json.dumps(body),
@@ -1505,7 +1616,7 @@ class _PushProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=reply_text(_safe_provider_error(e)),
+                error=reply_text(_safe_send_error(e)),
                 provider=self.provider_type,
             )
 
@@ -1531,8 +1642,28 @@ class DiscordProvider(_PushProvider):
         self.url = config.get("webhook_url") or config.get("url")
         self.username = config.get("username") or "FreeSDN"
 
+    @staticmethod
+    def _is_webhook(address: str) -> bool:
+        """Whether ``address`` is the address of a Discord webhook."""
+        try:
+            parts = urlsplit(address)
+            port = parts.port
+        except ValueError:
+            return False
+        host, start = parts.hostname or "", "/api/webhooks/"
+        return (
+            parts.scheme == "https"
+            and port in (None, 443)
+            and "@" not in parts.netloc
+            and any(
+                host == own or host.endswith(f".{own}") for own in ("discord.com", "discordapp.com")
+            )
+            and parts.path.startswith(start)
+            and len(parts.path) > len(start)
+        )
+
     async def send(self, recipient: str, payload: NotificationPayload) -> DeliveryResult:
-        severity = str((payload.data or {}).get("severity", "info")).lower()
+        severity = self._severity(payload)
         embed: dict[str, Any] = {
             "title": (payload.title or "")[:256],
             "description": self._trim(payload.body),
@@ -1543,8 +1674,12 @@ class DiscordProvider(_PushProvider):
             embed["url"] = payload.action_url
         # An embed carries the colour band that makes severity readable at a
         # glance in a busy channel; content would be a wall of grey text.
+        # On this channel the recipient is a rule's URL or a placeholder
+        # (_PROVIDER_ADDRESSED; E579). A rule may name another Discord channel by its
+        # webhook, which gets nothing of this provider's but its name; anything else
+        # means this provider's own address.
         return await self._post(
-            recipient or self.url,
+            recipient if self._is_webhook(recipient) else self.url,
             {"username": self.username, "embeds": [embed]},
         )
 
@@ -1554,6 +1689,10 @@ class DiscordProvider(_PushProvider):
         if "discord.com/api/webhooks/" not in self.url and "discordapp.com" not in self.url:
             return False, "does not look like a Discord webhook URL"
         return True, "Discord webhook configured"
+
+
+#: What ntfy takes as the name of a topic.
+_NTFY_TOPIC = re.compile(r"[-_A-Za-z0-9]{1,64}")
 
 
 class NtfyProvider(_PushProvider):
@@ -1579,10 +1718,11 @@ class NtfyProvider(_PushProvider):
         self.token = config.get("token")
 
     async def send(self, recipient: str, payload: NotificationPayload) -> DeliveryResult:
-        severity = str((payload.data or {}).get("severity", "info")).lower()
-        topic = recipient or self.topic
+        severity = self._severity(payload)
         body: dict[str, Any] = {
-            "topic": topic,
+            # Another topic of this server when the recipient is the name of one; an
+            # address or the placeholder means its own (E579).
+            "topic": recipient if _NTFY_TOPIC.fullmatch(recipient) else self.topic,
             "title": (payload.title or "")[:250],
             "message": self._trim(payload.body),
             "priority": self._PRIORITY.get(severity, 3),
@@ -1622,7 +1762,7 @@ class GotifyProvider(_PushProvider):
         self.token = config.get("token")
 
     async def send(self, recipient: str, payload: NotificationPayload) -> DeliveryResult:
-        severity = str((payload.data or {}).get("severity", "info")).lower()
+        severity = self._severity(payload)
         body = {
             "title": (payload.title or "")[:100],
             "message": self._trim(payload.body),
@@ -1686,7 +1826,7 @@ class TeamsProvider(NotificationProvider):
                 ]
 
             # DNS-rebinding-safe request
-            response = await safe_http_request("POST", self.webhook_url, json=card, timeout=15.0)
+            response = await _provider_request("POST", self.webhook_url, json=card, timeout=15.0)
             response.raise_for_status()
 
             return DeliveryResult(
@@ -1711,14 +1851,14 @@ class TeamsProvider(NotificationProvider):
                 success=False,
                 channel=self.channel,
                 status=DeliveryStatus.FAILED,
-                error=reply_text(_safe_provider_error(e)),
+                error=reply_text(_safe_send_error(e)),
                 provider=self.provider_type,
             )
 
     async def verify(self) -> tuple[bool, str]:
         try:
             # DNS-rebinding-safe request
-            response = await safe_http_request(
+            response = await _provider_request(
                 "POST",
                 self.webhook_url,
                 json={
@@ -1833,7 +1973,7 @@ class _HTTPEmailProvider(NotificationProvider):
             )
 
         try:
-            response = await safe_http_request(
+            response = await _provider_request(
                 "POST",
                 self._endpoint(),
                 headers=self._headers(),
@@ -1844,12 +1984,12 @@ class _HTTPEmailProvider(NotificationProvider):
             return self._failure(f"{self.provider_type} endpoint blocked (SSRF)")
         except Exception as e:
             logger.error("%s delivery failed: %s", self.provider_type, _safe_provider_error(e))
-            return self._failure(_safe_provider_error(e))
+            return self._failure(_safe_send_error(e))
 
         if response.status_code not in self.accepted_statuses:
             # Keep the refusal code and retry class. Vendor reply bodies can
             # reflect credentials or message content and are not diagnostics.
-            return self._failure(_safe_provider_http_error(response.status_code))
+            return self._failure(_safe_send_http_error(response.status_code))
 
         return DeliveryResult(
             success=True,
@@ -1897,7 +2037,7 @@ class _HTTPEmailProvider(NotificationProvider):
             return True, f"{self.provider_type} configuration is complete"
         method, url, kwargs = probe
         try:
-            response = await safe_http_request(method, url, timeout=15.0, **kwargs)
+            response = await _provider_request(method, url, timeout=15.0, **kwargs)
         except ValueError:
             return False, "Endpoint blocked (SSRF)"
         except Exception as e:
@@ -2278,15 +2418,15 @@ class AmazonSESProvider(_HTTPEmailProvider):
             )
 
         try:
-            response = await safe_http_request("POST", self._endpoint(), timeout=30.0, **kwargs)
+            response = await _provider_request("POST", self._endpoint(), timeout=30.0, **kwargs)
         except ValueError:
             return self._failure(f"{self.provider_type} endpoint blocked (SSRF)")
         except Exception as e:
             logger.error("%s delivery failed: %s", self.provider_type, _safe_provider_error(e))
-            return self._failure(_safe_provider_error(e))
+            return self._failure(_safe_send_error(e))
 
         if response.status_code not in self.accepted_statuses:
-            return self._failure(_safe_provider_http_error(response.status_code))
+            return self._failure(_safe_send_http_error(response.status_code))
         return DeliveryResult(
             success=True,
             channel=self.channel,
@@ -2361,7 +2501,7 @@ class TwilioSMSProvider(NotificationProvider):
         # concatenated-segment limit so Twilio does not reject the request.
         text = " ".join(part for part in (payload.title, payload.body) if part).strip()
         try:
-            response = await safe_http_request(
+            response = await _provider_request(
                 "POST",
                 f"https://api.twilio.com/2010-04-01/Accounts/{self.account_sid}/Messages.json",
                 headers=self._headers(),
@@ -2376,10 +2516,10 @@ class TwilioSMSProvider(NotificationProvider):
             return self._failure(f"{self.provider_type} endpoint blocked (SSRF)")
         except Exception as e:
             logger.error("%s delivery failed: %s", self.provider_type, _safe_provider_error(e))
-            return self._failure(_safe_provider_error(e))
+            return self._failure(_safe_send_error(e))
 
         if response.status_code not in (200, 201):
-            return self._failure(_safe_provider_http_error(response.status_code))
+            return self._failure(_safe_send_http_error(response.status_code))
 
         message_id = str(uuid4())
         try:
@@ -2402,7 +2542,7 @@ class TwilioSMSProvider(NotificationProvider):
         if missing:
             return False, f"Missing required setting: {missing}"
         try:
-            response = await safe_http_request(
+            response = await _provider_request(
                 "GET",
                 f"https://api.twilio.com/2010-04-01/Accounts/{self.account_sid}.json",
                 headers=self._headers(),
@@ -2427,9 +2567,59 @@ class TwilioWhatsAppProvider(TwilioSMSProvider):
     address_prefix = "whatsapp:"
 
 
+class _UnusableProvider(NotificationProvider):
+    """Stands in the order for an enabled provider whose stored settings cannot be used:
+    it sends nothing and says so, so that the next one is tried and the history has it."""
+
+    def __init__(self, record: NotificationProviderRecord, failure: Exception | None):
+        super().__init__({})
+        self.failure = failure
+        self.channel = NotificationChannel(record.channel)
+        self.provider_type = record.provider_type
+        self.provider_record_id = record.id
+        self.provider_name = record.name
+
+    async def send(self, recipient: str, payload: NotificationPayload) -> DeliveryResult:
+        return DeliveryResult(
+            success=False,
+            channel=self.channel,
+            status=DeliveryStatus.FAILED,
+            error="Notification provider could not be set up (config error)",
+            provider=self.provider_type,
+        )
+
+    async def verify(self) -> tuple[bool, str]:
+        return False, "Notification provider could not be set up"
+
+
 # =============================================================================
 # Notification Service
 # =============================================================================
+
+
+def provider_order(
+    records: Iterable[NotificationProviderRecord],
+) -> list[NotificationProviderRecord]:
+    """The enabled providers of a channel as a message tries them: the first one sends, and
+    the next ones only when those before them failed or are at their own limit (E547,
+    owner 2026-12-22). The default first, then the newest to the oldest. With no default
+    set, which is how a provider is saved unless someone marks it, the newest sends, as it
+    did when a channel had only one: after an upgrade the oldest, a mail server replaced
+    long ago, would have sent the alerts and the password resets."""
+    enabled = sorted((record for record in records if record.is_enabled), key=lambda r: r.id)
+    enabled.sort(key=lambda record: (record.is_default, record.created_at), reverse=True)
+    return enabled
+
+
+def failed_tries(tries: Sequence[DeliveryResult]) -> str | None:
+    """Why no provider took a message. With several, those that may take it later are
+    named, if there are any: they decide whether it is tried again."""
+    from app.tasks.notification_retry import is_transient_error
+
+    if len(tries) == 1:
+        return tries[0].error
+    later = [result for result in tries if is_transient_error(result.error)]
+    return "; ".join(f"{result.provider}: {result.error}" for result in later or tries)
 
 
 class NotificationService:
@@ -2446,7 +2636,12 @@ class NotificationService:
     def __init__(self, db: AsyncSession):
         self.db = db
         self.renderer = TemplateRenderer()
+        #: The first of each channel's providers (:meth:`providers_for`).
         self._providers: dict[NotificationChannel, NotificationProvider] = {}
+        #: Every enabled provider of a channel, in :func:`provider_order`.
+        self._enabled: dict[NotificationChannel, list[NotificationProvider]] = {}
+        #: Those a message of this service just found unreachable (:meth:`send`).
+        self._no_answer: set[int] = set()
 
     def register_provider(
         self,
@@ -2455,7 +2650,52 @@ class NotificationService:
     ) -> None:
         """Register a notification provider for a channel."""
         self._providers[channel] = provider
+        self._enabled[channel] = [provider]
         logger.info("Registered provider for channel: %s", channel)
+
+    def providers_for(self, channel: NotificationChannel) -> list[NotificationProvider]:
+        """The enabled providers of ``channel`` in the order a message tries them."""
+        first = self._providers.get(channel)
+        return self._enabled.get(channel) or ([first] if first is not None else [])
+
+    async def try_provider(
+        self,
+        provider: NotificationProvider,
+        recipient: str,
+        payload: NotificationPayload,
+        *,
+        channel: NotificationChannel,
+        instead_of: str | None = None,
+    ) -> DeliveryResult:
+        """One try of a message through one provider. ``instead_of``: the name of the
+        first of the order it stands in for, which is said with a message it took. One
+        that certainly was not taken does not count against the provider's limits."""
+        from app.core.task_time_limit import time_limit_in
+
+        try:
+            result = await provider.send(recipient, payload)
+        except Exception as exc:
+            if time_limit_in(exc):
+                raise
+            error = reply_text(_safe_send_error(exc))
+            logger.error("Notification delivery failed via %s: %s", channel.value, error)
+            result = DeliveryResult(
+                success=False,
+                channel=channel,
+                status=DeliveryStatus.FAILED,
+                error=error,
+                provider=getattr(provider, "provider_type", None),
+            )
+        if not result.success and not result.unclear:
+            await self.give_back(provider)
+        record_id = getattr(provider, "provider_record_id", None)
+        if result.unclear and record_id is not None:
+            result.through = str(record_id)
+        if result.success and instead_of is not None:
+            note = f'Sent in place of the provider "{instead_of}"'
+            own = reply_text(result.error)
+            result.error = f"{note}. {own}" if own else note
+        return result
 
     def configure_providers(self, config: dict[str, dict[str, Any]]) -> None:
         """Configure providers from settings."""
@@ -2497,7 +2737,10 @@ class NotificationService:
         severity: str | None = None,
     ) -> DeliveryResult:
         """
-        Send a notification through a specific channel.
+        Send a notification through a specific channel: through the first provider of
+        :func:`provider_order`, and through the next one only when those before it certainly
+        did not take the message: they failed, or are at their own limit and were not asked.
+        A try with no clear end is not passed on (that could deliver it twice).
 
         Args:
             channel: Delivery channel
@@ -2515,13 +2758,15 @@ class NotificationService:
                 push/SMS during quiet hours; lower severities are suppressed.
 
         Returns:
-            DeliveryResult. ``status == DeliveryStatus.SKIPPED`` (with
+            DeliveryResult, one for the message whatever the number of tries; each try
+            has its own delivery row. When all failed, it carries the first one's row,
+            the one a retry goes on with. ``status == DeliveryStatus.SKIPPED`` (with
             ``success=True``) when suppressed by user preferences,
             category mute, or quiet hours. Analytics bucket SKIPPED
             separately from SENT.
         """
-        provider = self._providers.get(channel)
-        if not provider:
+        providers = self.providers_for(channel)
+        if not providers:
             return DeliveryResult(
                 success=False,
                 channel=channel,
@@ -2536,6 +2781,7 @@ class NotificationService:
             data=data or {},
             action_url=action_url,
             action_text=action_text,
+            severity=severity,
         )
 
         # Check user preferences (channel-disabled / category-muted / quiet-hours).
@@ -2608,43 +2854,52 @@ class NotificationService:
                         )
                         return skip
 
-        # Spend cap, checked immediately before the send so nothing slips
-        # between the check and the call.
-        limited = await self._rate_limit_exceeded(provider)
-        if limited:
-            capped = DeliveryResult(
-                success=False,
-                channel=channel,
-                status=DeliveryStatus.FAILED,
-                error=f"Provider {limited}",
-                provider=getattr(provider, "provider_type", None),
-            )
+        first = getattr(providers[0], "provider_name", None) or "default"
+        tries: list[DeliveryResult] = []
+        for provider in providers:
+            untried: str | None = None
+            if id(provider) in self._no_answer and provider is not providers[-1]:
+                # Ten seconds for each recipient of an alert outlasted the pass that sends
+                # it: cut off, it was made again, also to those the next provider reached.
+                untried = f"{_UNREACHABLE} for the message before this one"
+            else:
+                # Spend cap, checked immediately before the send so nothing slips
+                # between the check and the call.
+                limited = await self._rate_limit_exceeded(provider)
+                untried = f"Provider {limited}" if limited else None
+            if untried is not None:
+                result = DeliveryResult(
+                    success=False,
+                    channel=channel,
+                    status=DeliveryStatus.FAILED,
+                    error=untried,
+                    provider=getattr(provider, "provider_type", None),
+                )
+            else:
+                result = await self.try_provider(
+                    provider,
+                    recipient,
+                    payload,
+                    channel=channel,
+                    instead_of=first if tries else None,
+                )
+                if result.error in (_TIMED_OUT, _UNREACHABLE):
+                    self._no_answer.add(id(provider))
             await self._track_delivery(
                 user_id=user_id,
                 organization_id=organization_id,
                 channel=channel,
-                result=capped,
+                result=result,
                 payload=payload,
                 category_override=category,
                 severity_override=severity,
             )
-            return capped
-
-        # Send
-        result = await provider.send(recipient, payload)
-
-        # Track delivery
-        await self._track_delivery(
-            user_id=user_id,
-            organization_id=organization_id,
-            channel=channel,
-            result=result,
-            payload=payload,
-            category_override=category,
-            severity_override=severity,
-        )
-
-        return result
+            tries.append(result)
+            if result.success or result.unclear:
+                return result
+        if len(tries) == 1:
+            return tries[0]
+        return replace(tries[0], error=failed_tries(tries))
 
     async def send_template(
         self,
@@ -2966,7 +3221,7 @@ class NotificationService:
 
         return NotificationPreferences(
             user_id=user_id,
-            enabled_channels=channels or list(NotificationChannel),
+            enabled_channels=channels,
             category_settings=record.category_settings or {},
             quiet_hours=quiet,
         )
@@ -3072,14 +3327,22 @@ class NotificationService:
         user_id: UUID,
         enabled_channels: list[NotificationChannel] | None = None,
         category_settings: dict[str, dict[str, Any]] | None = None,
-        quiet_hours: tuple[int, int] | None = None,
+        quiet_hours: dict[str, int | None] | None = None,
     ) -> NotificationPreferences:
-        """Update user notification preferences."""
+        """Update user notification preferences.
+
+        What was left out (None) stays as it is saved. ``quiet_hours`` holds the ``start``
+        and ``end`` that were sent: one left out stays too, and one sent as None turns the
+        quiet hours off. Raises when the preferences could not be saved.
+        """
         prefs = NotificationPreferences(
             user_id=user_id,
-            enabled_channels=enabled_channels or list(NotificationChannel),
+            # An empty list is the page's master switch turned off; it was saved as every
+            # channel on (E124).
+            enabled_channels=(
+                list(NotificationChannel) if enabled_channels is None else enabled_channels
+            ),
             category_settings=category_settings or {},
-            quiet_hours=quiet_hours,
         )
 
         # Upsert to database
@@ -3090,18 +3353,31 @@ class NotificationService:
         if not record:
             record = NotificationPreference(user_id=user_id)
             self.db.add(record)
+        if enabled_channels is None and isinstance(record.enabled_channels, list):
+            # Left out: a save that did not name them turned every channel on (E124).
+            prefs.enabled_channels = [
+                NotificationChannel(name)
+                for name in record.enabled_channels
+                if name in NotificationChannel
+            ]
+        if category_settings is None:
+            # Left out: what is saved stays. The categories a user had muted
+            # (``mute_categories``) were unmuted by a save that did not name them (E124).
+            prefs.category_settings = dict(record.category_settings or {})
+        # Likewise: a save that did not name the quiet hours turned them off (E124).
+        hours = {**(record.quiet_hours or {}), **(quiet_hours or {})}
+        start, end = hours.get("start"), hours.get("end")
+        if start is not None and end is not None:
+            prefs.quiet_hours = (start, end)
 
         record.enabled_channels = [ch.value for ch in prefs.enabled_channels]
         record.category_settings = prefs.category_settings
-        record.quiet_hours = (
-            {"start": quiet_hours[0], "end": quiet_hours[1]} if quiet_hours else None
-        )
+        record.quiet_hours = {"start": start, "end": end} if prefs.quiet_hours else None
         record.updated_at = datetime.now(UTC)
 
-        try:
-            await self.db.flush()
-        except Exception as exc:
-            logger.error("Failed to persist notification preferences: %s", exc)
+        # One that fails is the caller's to answer: it was logged, and the page was told
+        # that the preferences were saved (E124).
+        await self.db.flush()
 
         return prefs
 
@@ -3964,6 +4240,15 @@ class NotificationService:
             return False, "Provider changed during verification; verify again"
         return ok, msg
 
+    @staticmethod
+    def _test_recipient(channel: str, recipient: str) -> str:
+        """Where the test of a provider goes. ntfy publishes to the topic a recipient
+        names, and whatever is typed into the test can be the name of one, on a public
+        server somebody else's: a test goes to the provider's own. The other providers of
+        that channel do not use such a name either."""
+        named = channel == NotificationChannel.WEBHOOK.value and _NTFY_TOPIC.fullmatch(recipient)
+        return "" if named else recipient
+
     async def test_stored_provider(
         self,
         provider_id: UUID,
@@ -3993,7 +4278,7 @@ class NotificationService:
             body="This is a test notification from FreeSDN. If you received this, the provider is configured correctly.",
             body_html="<p>This is a <strong>test notification</strong> from FreeSDN.</p><p>If you received this, the provider is configured correctly.</p>",
         )
-        result = await runtime.send(recipient, payload)
+        result = await runtime.send(self._test_recipient(record.channel, recipient), payload)
         # Preserve the actual send outcome even if the provider changed while
         # the transport was running. A completed send cannot be recalled, but
         # it must not certify or overwrite diagnostics for a new configuration.
@@ -4027,7 +4312,7 @@ class NotificationService:
         """Send a test notification through a provider."""
         return await self.send(
             channel=channel,
-            recipient=recipient,
+            recipient=self._test_recipient(channel.value, recipient),
             title="FreeSDN Test Notification",
             body="This is a test notification from FreeSDN.",
             body_html="<p>This is a <strong>test notification</strong> from FreeSDN.</p>",
@@ -4066,13 +4351,24 @@ class NotificationService:
         are unreachable from the send path.
         """
         provider.provider_record_id = record.id
+        provider.provider_name = record.name
         provider.rate_limit_per_hour = record.rate_limit_per_hour
         provider.rate_limit_per_day = record.rate_limit_per_day
 
     async def _rate_limit_exceeded(
         self, provider: NotificationProvider, *, fail_closed: bool = False
     ) -> str | None:
-        """Name the window a send would breach, or None to proceed.
+        """Name the window a send would breach, or None to proceed
+        (:meth:`_rate_limit_closed`)."""
+        closed = await self._rate_limit_closed(provider, fail_closed=fail_closed)
+        return closed[0] if closed is not None else None
+
+    async def _rate_limit_closed(
+        self, provider: NotificationProvider, *, fail_closed: bool = False
+    ) -> tuple[str, datetime] | None:
+        """The window a send would breach and when it opens again, or None to proceed.
+        A send that may proceed is counted against the limits, and one that is refused is
+        not: it takes the place of none (:meth:`give_back`).
 
         ``rate_limit_per_hour`` / ``rate_limit_per_day`` were collected by the
         provider form, stored on the record, returned by the API and rendered
@@ -4096,26 +4392,63 @@ class NotificationService:
         if not any(limit and limit > 0 for _, limit, _, _ in windows):
             return None
 
+        now = datetime.now(UTC)
+        closed: tuple[str, datetime] | None = None
+        counted: list[str] = []
         try:
             from app.core.redis_client import get_async_redis
 
             redis = get_async_redis(decode_responses=True)
-            now = datetime.now(UTC)
             for name, limit, ttl, fmt in windows:
                 if not limit or limit <= 0:
                     continue
                 key = f"notif:ratelimit:{record_id}:{name}:{now.strftime(fmt)}"
                 used = await redis.incr(key)
+                counted.append(key)
                 if used == 1:
                     # Only the first writer sets the TTL, so a long-running
                     # bucket is not repeatedly extended into never expiring.
                     await redis.expire(key, ttl)
                 if used > limit:
-                    return f"{name}ly rate limit reached ({limit}/{name})"
+                    # The buckets are whole UTC hours and days, as the epoch counts them.
+                    opens_at = datetime.fromtimestamp((now.timestamp() // ttl + 1) * ttl, UTC)
+                    closed = f"{name}ly rate limit reached ({limit}/{name})", opens_at
+                    break
         except Exception:
             logger.debug("Notification rate-limit check unavailable", exc_info=True)
-            return "rate_limit_unavailable" if fail_closed else None
-        return None
+            closed = ("rate_limit_unavailable", now) if fail_closed else None
+        provider.counted_in = tuple(counted)
+        if closed is not None:
+            await self.give_back(provider)
+        return closed
+
+    #: Takes one from a count, never below zero: a count that expired meanwhile stays gone.
+    _GIVE_BACK_LUA = (
+        "if tonumber(redis.call('GET', KEYS[1]) or '0') > 0 "
+        "then return redis.call('DECR', KEYS[1]) end return 0"
+    )
+
+    async def give_back(self, provider: NotificationProvider) -> None:
+        """Take the message last counted against ``provider``'s limits out of the hour and
+        the day it was counted in: it certainly was not taken. A server that was down used
+        up its limit with messages nobody got, and had none left when it was back. Best
+        effort: a count that stays too high holds messages back until its window ends."""
+        keys = getattr(provider, "counted_in", ())
+        if not keys:
+            return
+        provider.counted_in = ()
+        try:
+            from app.core.redis_client import get_async_redis
+
+            redis = get_async_redis(decode_responses=True)
+            for key in keys:
+                await redis.eval(self._GIVE_BACK_LUA, 1, key)
+        except Exception as exc:
+            from app.core.task_time_limit import time_limit_in
+
+            if time_limit_in(exc):
+                raise
+            logger.debug("A notification's count was not given back", exc_info=True)
 
     def _build_runtime_provider(
         self, record: NotificationProviderRecord
@@ -4181,32 +4514,80 @@ class NotificationService:
         A failed reload must not leave the previous scope authorized to send.
         """
         self._providers = {}
-        statement = (
-            select(NotificationProviderRecord)
-            .where(
-                NotificationProviderRecord.organization_id == organization_id,
-                NotificationProviderRecord.is_enabled.is_(True),
-            )
-            .order_by(
-                NotificationProviderRecord.is_default.desc(),
-                NotificationProviderRecord.created_at.desc(),
-                NotificationProviderRecord.id,
-            )
-        )
-        records = (await self.db.execute(statement)).scalars().all()
-        selected: dict[NotificationChannel, NotificationProvider] = {}
-        for rec in records:
+        self._enabled = {}
+        enabled: dict[NotificationChannel, list[NotificationProvider]] = {}
+        failure: Exception | None = None
+        usable = False
+        for rec in await self.enabled_providers(organization_id):
             try:
                 channel = NotificationChannel(rec.channel)
             except ValueError:
                 logger.warning("Unknown notification channel in stored provider")
                 continue
-            if channel in selected:
-                continue
-            runtime = self._build_runtime_provider(rec)
-            if runtime:
-                selected[channel] = runtime
-        self._providers = selected
+            runtime = self.runtime_provider(rec)
+            if isinstance(runtime, _UnusableProvider):
+                failure = failure or runtime.failure
+            else:
+                usable = True
+            enabled.setdefault(channel, []).append(runtime)
+        if failure is not None and not usable:
+            raise failure  # nothing can send: the caller is told why, as before
+        self._enabled = enabled
+        self._providers = {channel: providers[0] for channel, providers in enabled.items()}
+
+    async def enabled_providers(
+        self, organization_id: UUID | None, channel: NotificationChannel | None = None
+    ) -> list[NotificationProviderRecord]:
+        """The enabled providers of exactly this organization (None: the platform's own),
+        of one channel or of all, in :func:`provider_order`."""
+        statement = select(NotificationProviderRecord).where(
+            NotificationProviderRecord.organization_id == organization_id,
+            NotificationProviderRecord.is_enabled.is_(True),
+        )
+        if channel is not None:
+            statement = statement.where(NotificationProviderRecord.channel == channel.value)
+        return provider_order((await self.db.execute(statement)).scalars().all())
+
+    async def send_orders(self, records: Sequence[NotificationProviderRecord]) -> dict[UUID, int]:
+        """The place of each of ``records`` in its organization's and channel's
+        :func:`provider_order`: 1 sends, 2 and on only when those before it failed or are
+        at their own limit. One that is switched off is not in it."""
+        groups = {(record.organization_id, record.channel) for record in records}
+        if not groups:
+            return {}
+        same_group = (
+            and_(
+                NotificationProviderRecord.organization_id.is_not_distinct_from(owner),
+                NotificationProviderRecord.channel == channel,
+            )
+            for owner, channel in groups
+        )
+        found = await self.db.execute(select(NotificationProviderRecord).where(or_(*same_group)))
+        members: dict[tuple[UUID | None, str], list[NotificationProviderRecord]] = {}
+        for record in found.scalars().all():
+            members.setdefault((record.organization_id, record.channel), []).append(record)
+        return {
+            record.id: place
+            for group in members.values()
+            for place, record in enumerate(provider_order(group), 1)
+        }
+
+    def runtime_provider(self, record: NotificationProviderRecord) -> NotificationProvider:
+        """The provider of ``record`` to send through, or in its place one that says it
+        could not be set up."""
+        failure: Exception | None = None
+        try:
+            runtime = self._build_runtime_provider(record)
+            if runtime is not None:
+                return runtime
+        except Exception as exc:  # noqa: BLE001 - the others still send
+            failure = exc
+        logger.error(
+            "Notification provider %s could not be set up (%s)",
+            record.id,
+            type(failure).__name__ if failure is not None else "unknown type",
+        )
+        return _UnusableProvider(record, failure)
 
     #: Where a provider sends what it holds: a mail server, a webhook, a push server.
     _ADDRESS_CONFIG_KEYS: tuple[str, ...] = (

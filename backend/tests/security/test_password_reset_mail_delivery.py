@@ -80,6 +80,32 @@ async def _user_with_org_smtp(db: AsyncSession) -> User:
     return user
 
 
+async def test_a_reset_with_no_clear_end_says_it_is_not_sent_again(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The server took the mail and never confirmed it: no second one goes out, and who
+    reads the log must know that the first may have arrived."""
+    user = await _user_with_org_smtp(db_session)
+
+    async def _no_answer(_self: SMTPProvider, _recipient: str, _payload) -> DeliveryResult:  # noqa: ANN001
+        error = "Notification provider timed out (the message may have arrived)"
+        return DeliveryResult(
+            False, NotificationChannel.EMAIL, DeliveryStatus.FAILED, error=error, provider="smtp"
+        )
+
+    monkeypatch.setattr(SMTPProvider, "send", _no_answer)
+
+    with caplog.at_level(logging.WARNING, logger="app.api.v1.endpoints.auth"):
+        async with _own_address_client() as client:
+            await client.post("/api/v1/auth/password/reset-request", json={"email": user.email})
+
+    (said,) = [r.getMessage() for r in caplog.records if "not delivered" in r.getMessage()]
+    assert "may have arrived" in said and "not sent again" in said
+
+
 def _own_address_client() -> AsyncClient:
     """The reset route counts requests per client address; stay clear of other tests'."""
     address = f"198.51.100.{secrets.randbelow(250) + 1}"

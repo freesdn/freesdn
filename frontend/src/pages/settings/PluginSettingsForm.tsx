@@ -26,6 +26,7 @@ import { AlertCircle, Info, KeyRound, Loader2, Save, Settings2 } from 'lucide-re
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { ErrorState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -85,7 +86,7 @@ export function PluginSettingsForm({
   const required = useMemo(() => new Set(schema?.required ?? []), [schema]);
   const fieldNames = useMemo(() => Object.keys(properties), [properties]);
 
-  const { data, isLoading } = useQuery<{ settings: Record<string, SettingValue> }>({
+  const { data, isLoading, error: loadError, refetch } = useQuery<{ settings: Record<string, SettingValue> }>({
     queryKey: ['plugin-settings', pluginId],
     queryFn: () => api.get(`/plugins/${pluginId}/settings`).then((r) => r.data),
     enabled: fieldNames.length > 0,
@@ -149,12 +150,26 @@ export function PluginSettingsForm({
     if (secret) setTouchedSecrets((s) => new Set(s).add(name));
   };
 
+  const heading = (
+    <div className="flex items-center gap-2">
+      <Settings2 className="h-3.5 w-3.5 text-muted-foreground" />
+      <span className="text-xs font-medium">{t('PluginsPage.settings.title')}</span>
+    </div>
+  );
+
+  // Without the stored values the form would show the defaults, and Save would write them over the plugin.
+  if (loadError && !data) {
+    return (
+      <div className="space-y-3 rounded-md border border-border p-3">
+        {heading}
+        <ErrorState error={loadError} onRetry={() => void refetch()} variant="compact" />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3 rounded-md border border-border p-3">
-      <div className="flex items-center gap-2">
-        <Settings2 className="h-3.5 w-3.5 text-muted-foreground" />
-        <span className="text-xs font-medium">{t('PluginsPage.settings.title')}</span>
-      </div>
+      {heading}
 
       {isLoading ? (
         <p className="text-xs text-muted-foreground">{t('PluginsPage.settings.loading')}</p>
@@ -302,7 +317,7 @@ export function PluginSettingsForm({
         <p className="text-xs text-success">{t('PluginsPage.settings.savedOk')}</p>
       )}
 
-      <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending || isLoading}>
+      <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending || !data}>
         {save.isPending ? (
           <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
         ) : (

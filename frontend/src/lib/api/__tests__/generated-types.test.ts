@@ -77,6 +77,7 @@ describe('OpenAPI-generated staging types', () => {
       applied_at: null,
       applied_response: null,
       failure_reason: 'OmadaApiError',
+      requires_confirmation: false,
       notes: null,
       created_at: '2026-05-09T00:00:00Z',
       created_by: null,

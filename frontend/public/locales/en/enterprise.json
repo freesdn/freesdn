@@ -72,7 +72,7 @@
     "emptyRules": {
       "title": "No rules found",
       "description": "Create your first alert rule to get started.",
-      "searchDescription": "No rules match your search."
+      "searchDescription": "No rules match your filters."
     },
     "emptyAlerts": {
       "title": "All clear",
@@ -103,7 +103,12 @@
       "evaluationFailed": "Evaluation failed",
       "verificationFailed": "Verification failed",
       "providerVerifiedTitle": "Provider verified",
-      "providerVerifiedDesc": "Connectivity check passed."
+      "providerVerifiedDesc": "Connectivity check passed.",
+      "evaluatedTitle": "Rules evaluated",
+      "rulesChecked_one": "{{count}} rule checked",
+      "rulesChecked_other": "{{count}} rules checked",
+      "alertsFired_one": "{{count}} alert fired",
+      "alertsFired_other": "{{count}} alerts fired"
     },
     "channels": {
       "email": "Email",
@@ -125,7 +130,9 @@
       "default": "Default",
       "test": "Test",
       "availableTypesTitle": "Available provider types",
-      "availableTypesDescription": "These notification provider types can be configured in system settings."
+      "availableTypesDescription": "These notification provider types can be configured in system settings.",
+      "failed": "The notification providers could not be loaded.",
+      "builtIn": "No setup needed"
     },
     "ruleTypes": {
       "threshold": "Threshold",
@@ -137,8 +144,7 @@
       "low": "Low",
       "warning": "Warning",
       "high": "High",
-      "critical": "Critical",
-      "criticalOnly": "Critical only"
+      "critical": "Critical"
     },
     "scopes": {
       "organization": "Organization",
@@ -155,6 +161,7 @@
       "notEqual": "Not equal"
     },
     "form": {
+      "eventTypeHint": "FreeSDN records only these events, so a rule can count no others: {{events}}.",
       "dialogDescription": "Configure rule conditions, severity, and notification channels.",
       "basicInformation": "Basic information",
       "ruleName": "Rule name *",
@@ -171,10 +178,10 @@
       "operator": "Operator",
       "thresholdValue": "Threshold value",
       "eventType": "Event type",
-      "eventTypePlaceholder": "e.g. device.offline, link.down",
+      "eventTypePlaceholder": "e.g. device.status.changed, camera.alert.tamper",
       "minimumCount": "Minimum count",
       "timeWindow": "Time window (seconds)",
-      "anomalyDescription": "Anomaly detection uses machine learning to identify unusual behavior patterns. Configure the metric to monitor and the system will automatically detect outliers.",
+      "anomalyDescription": "Compares the latest reading of the metric with its recent readings and fires when it is further from their average than the deviation you set.",
       "timingBehavior": "Timing & behavior",
       "checkInterval": "Check interval (seconds)",
       "checkIntervalHint": "How often to evaluate",
@@ -189,22 +196,14 @@
       "notificationChannels": "Notification channels",
       "notificationChannelsHint": "Select which channels should be notified when this rule fires. Configure channel-specific settings below.",
       "recipients": "Recipients (comma-separated)",
-      "minSeverityEmail": "Minimum severity for email",
       "slackChannel": "Slack channel",
-      "mention": "Mention",
-      "mentionPlaceholder": "@oncall, @channel · leave empty for no mention",
       "phoneNumbers": "Phone numbers (comma-separated)",
-      "minSeveritySms": "Minimum severity for SMS",
-      "webhookUrl": "Webhook URL",
-      "httpMethod": "HTTP method",
-      "secretHeader": "Secret header",
-      "secretHeaderPlaceholder": "Optional auth secret",
-      "customHeaders": "Custom headers (JSON)",
-      "teamsWebhookUrl": "Teams webhook URL",
       "inAppHint": "In-app notifications will appear in the sidebar badge and notification center. No additional configuration required.",
       "noProviderConfigured": "No provider configured",
       "tags": "Tags (comma-separated)",
-      "removeTag": "Remove tag {{tag}}"
+      "removeTag": "Remove tag {{tag}}",
+      "providerAddressHint": "Sent to the address of the notification provider. There is nothing to set per rule.",
+      "dedupeWindowRange": "60 to 604800 seconds (7 days)"
     },
     "detail": {
       "status": "Status",
@@ -218,6 +217,7 @@
       "details": "Details"
     },
     "paused": {
+      "bannerConditions": "Paused: {{reason}}. Its alerts stay open. Change what it counts and save it to run it again.",
       "badge": "Paused",
       "reasons": {
         "author_cannot_edit": "its author can no longer edit alert rules",
@@ -229,7 +229,7 @@
   },
   "BulkOperationsPage": {
     "title": "Bulk Operations",
-    "description": "Push config, reboot, or update firmware across many devices with staged rollout",
+    "description": "Reboot or update firmware on many devices, all at once or in stages",
     "searchPlaceholder": "Search bulk operations…",
     "itemName": "operation",
     "itemNamePlural": "operations",
@@ -256,7 +256,8 @@
     "stats": {
       "totalJobs": {
         "title": "Total jobs",
-        "description": "All operations"
+        "description": "All operations",
+        "newest": "Newest {{count}} only"
       },
       "running": {
         "title": "Running",
@@ -268,7 +269,7 @@
       },
       "failed": {
         "title": "Failed",
-        "description": "Failed or rolled back"
+        "description": "Failed or stopped"
       }
     },
     "filters": {
@@ -284,25 +285,23 @@
       "created": "Created"
     },
     "table": {
-      "failedCount": "{{count}} failed",
-      "stage": "Stage {{stage}}"
+      "stage": "Stage {{stage}}",
+      "failedCount_one": "{{count}} failed",
+      "failedCount_other": "{{count}} failed"
     },
     "bulkActions": {
       "cancelRunning": "Cancel running"
     },
     "createDialog": {
+      "takenTogether": "Takes only the switches and access points of the target. To include a firewall, server or recorder, choose “Device list” and pick it there.",
       "title": "New bulk operation",
-      "description": "Push configuration, reboot devices, or trigger firmware updates across a set of devices.",
+      "description": "Reboot devices or start firmware updates on a set of devices, all at once or in stages.",
       "operationType": "Operation type",
       "targetScope": "Target scope",
-      "scopeId": "Scope ID",
-      "scopeIdPlaceholder": "UUID of site/group",
       "deviceType": "Device type (optional)",
       "tag": "Tag",
       "tagPlaceholder": "floor-3",
-      "deviceIds": "Device IDs",
-      "deviceIdsPlaceholder": "Paste device UUIDs, one per line or comma-separated",
-      "deviceIdsHint": "Enter device UUIDs separated by new lines or commas (up to 500).",
+      "deviceIds": "Devices",
       "configPayload": "Config payload (JSON)",
       "confirmFirmware": "I understand this flashes firmware on every targeted device and cannot be undone."
     },
@@ -330,9 +329,10 @@
     "rollout": {
       "title": "Rollout strategy",
       "failureThreshold": "Failure threshold (%)",
-      "autoRollback": "Auto-rollback",
       "stages": "Stages (JSON)",
-      "stagesHint": "Each stage:"
+      "stagesHint": "Each stage:",
+      "stopOnFailure": "Stop when too many devices fail",
+      "stopOnFailureHint": "The job stops when more than this share of the devices tried so far has failed. Devices already changed are not restored."
     },
     "detailsDialog": {
       "title": "Operation details",
@@ -341,12 +341,18 @@
       "operation": "Operation",
       "stage": "Stage",
       "progress": "Progress",
-      "failed": "{{count}} failed",
-      "skipped": "{{count}} skipped (no access)",
       "created": "Created",
       "started": "Started",
       "finished": "Finished",
-      "error": "Error"
+      "error": "Error",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "skipped_one": "{{count}} skipped",
+      "skipped_other": "{{count}} skipped",
+      "notDone": "Failed or skipped devices",
+      "deletedDevice": "Deleted device ({{id}}…)",
+      "permissionRevoked": "The person who started the job no longer has the permission on this device's site.",
+      "loadFailed": "The device results could not be loaded."
     },
     "toasts": {
       "unknownError": "Unknown error",
@@ -357,7 +363,7 @@
       "cancelRequested": "Cancel requested",
       "queued": {
         "title": "Bulk operation queued",
-        "description": "{{operation}} dispatched ({{count}} devices)",
+        "description": "{{operation}}. The devices are counted when the job starts.",
         "description_one": "{{operation}} dispatched ({{count}} device)"
       },
       "nothingToCancel": {
@@ -382,7 +388,8 @@
       "minutesAgo": "{{minutes}}m ago",
       "hoursAgo": "{{hours}}h ago",
       "daysAgo": "{{days}}d ago"
-    }
+    },
+    "viewDevice": "View device"
   },
   "DeviceHealthDrawer": {
     "title": "Device health detail",
@@ -455,7 +462,8 @@
   "HealthTrendChart": {
     "title": "Health trend",
     "empty": "No trend data available",
-    "healthScore": "Health score"
+    "healthScore": "Health score",
+    "failed": "The health trend could not be loaded."
   },
   "InfrastructureHealthPanel": {
     "title": "Infrastructure health",
@@ -476,6 +484,13 @@
       "warning": "{{count}}w",
       "degraded": "{{count}}d",
       "critical": "{{count}}c"
+    },
+    "modules": {
+      "network": "Network",
+      "cameras": "Cameras",
+      "voip": "VoIP",
+      "security": "Security",
+      "compute": "Compute"
     }
   },
   "ScoreBar": {
@@ -501,17 +516,19 @@
     "noPolicies": "No SLA policies defined",
     "activePolicies": "Active policies",
     "activeBreaches": "Active breaches",
-    "viewDashboard": "View SLA dashboard"
+    "viewDashboard": "View SLA dashboard",
+    "notEvaluated": "Not evaluated yet"
   },
   "TopIssuesPanel": {
     "title": "Top issues",
     "error": "Failed to load top issues.",
-    "empty": "No health issues detected."
+    "empty": "No health issues detected.",
+    "componentScore": "{{name}}: {{score}}"
   },
   "WANHealthPanel": {
-    "title": "WAN health",
-    "error": "Failed to load WAN health data.",
-    "empty": "No WAN devices found.",
+    "title": "Gateways, routers and firewalls",
+    "error": "The health of the gateways could not be loaded.",
+    "empty": "No gateways, routers or firewalls found.",
     "columns": {
       "device": "Device",
       "site": "Site",
@@ -552,10 +569,11 @@
     },
     "orgHealth": {
       "heading": "Organization health",
-      "summary": "Aggregated health across {{sites}} and {{devices}}. Scores are computed from reachability, latency, config drift, error rates, utilization, and firmware currency."
+      "summary": "Aggregated health across {{sites}} and {{devices}}. Today a score counts one thing: whether the device can be reached."
     },
     "actions": {
-      "reconcileAll": "Reconcile all"
+      "reconcileAll": "Reconcile all",
+      "reconcileSite": "Reconcile this site"
     },
     "toast": {
       "reconcileDispatched": {
@@ -584,13 +602,13 @@
       "weightsHeading": "Score weights",
       "weights": {
         "reachability": "Reachability",
-        "configDrift": "Config drift",
+        "configDrift": "Config drift (preview)",
         "latency": "Latency (preview)",
         "errorRate": "Error rate (preview)",
         "utilization": "Utilization (preview)",
         "firmware": "Firmware (preview)"
       },
-      "previewNote": "Components marked preview are wired in the score formula but their per-device values are not yet sourced from live telemetry; they fall back to neutral defaults.",
+      "previewNote": "Components marked preview have a weight in the formula but are not measured yet. A score leaves out what is not measured and shares the weight among the rest.",
       "thresholdsHeading": "Thresholds",
       "thresholds": {
         "healthy": "90-100 · Healthy",
@@ -599,9 +617,9 @@
         "critical": "0-49 · Critical"
       }
     },
-    "unmeasured_one": "{{count}} device has no health record. FreeSDN measures adopted (managed) devices every few minutes; a discovered device is measured once it is adopted.",
-    "unmeasured_other": "{{count}} devices have no health record. FreeSDN measures adopted (managed) devices every few minutes; a discovered device is measured once it is adopted.",
-    "unmeasuredLink": "See devices"
+    "unmeasured_one": "{{count}} device has no health record. FreeSDN measures the devices whose lifecycle state is Managed, every few minutes.",
+    "unmeasured_other": "{{count}} devices have no health record. FreeSDN measures the devices whose lifecycle state is Managed, every few minutes.",
+    "unmeasuredLink": "See lifecycle states"
   },
   "IncidentsPage": {
     "header": {
@@ -698,7 +716,10 @@
       "linkedEvents": "Linked events",
       "loading": "Loading…",
       "unknownEventType": "unknown",
-      "patternPrefix": "pattern: {{pattern}}"
+      "patternPrefix": "pattern: {{pattern}}",
+      "linkedEventsFailed": "The linked events could not be loaded.",
+      "noLinkedEvents": "No linked events.",
+      "assignedLabel": "Assigned to:"
     },
     "form": {
       "name": "Name",
@@ -722,14 +743,16 @@
     "validation": {
       "nameRequired": "Name is required",
       "patternsRequired": "Event patterns are required",
-      "invalidJson": "Invalid JSON"
+      "invalidJson": "Invalid JSON",
+      "windowRange": "Enter 30 to 86400 seconds"
     },
     "errors": {
       "unknown": "Unknown error",
       "updateIncident": "Update incident failed",
       "createRule": "Create correlation rule failed",
       "triggerCorrelation": "Trigger correlation failed",
-      "loadFailed": "Failed to load incidents data"
+      "loadFailed": "Failed to load incidents data",
+      "usersFailed": "The users could not be loaded."
     },
     "confirm": {
       "deleteRule": {
@@ -741,9 +764,9 @@
   },
   "LifecyclePage": {
     "title": "Device Lifecycle",
-    "description": "Manage device states from discovery through decommission",
+    "description": "The state FreeSDN keeps for each device, from discovered to decommissioned. A change here does not touch the device.",
     "loadError": "Failed to load device lifecycle data",
-    "stateMachine": "State machine",
+    "stateMachine": "States",
     "searchPlaceholder": "Search devices by name or IP…",
     "allStates": "All states",
     "clearFilters": "Clear filters",
@@ -762,15 +785,15 @@
     "stats": {
       "managed": {
         "title": "Managed",
-        "description": "Healthy devices"
+        "description": "In service"
       },
       "discovered": {
         "title": "Discovered",
-        "description": "Awaiting adoption"
+        "description": "Not managed yet"
       },
       "offline": {
         "title": "Offline",
-        "description": "Unreachable"
+        "description": "Marked offline"
       },
       "error": {
         "title": "Error",
@@ -797,9 +820,9 @@
       "cancel": "Cancel"
     },
     "bulkActions": {
-      "approve": "Approve",
-      "reject": "Reject",
-      "markStale": "Mark stale"
+      "approve": "Mark as adopting",
+      "reject": "Ignore",
+      "decommission": "Decommission"
     },
     "itemName": {
       "devices": "devices",
@@ -808,27 +831,43 @@
     },
     "historyDialog": {
       "title": "Lifecycle history · {{name}}",
-      "description": "Full transition audit trail for this device"
+      "description": "The latest 50 state changes recorded for this device"
     },
     "transitionDialog": {
       "title": "Transition device state",
       "currentState": "Current state",
-      "transitionTo": "Transition To",
-      "selectTarget": "Select target state"
+      "transitionTo": "Transition to",
+      "selectTarget": "Select target state",
+      "finalWarning": "Decommissioned is final: the device cannot go back to any other state. This cannot be undone."
     },
     "toast": {
       "transitionFailedTitle": "Transition failed"
     },
     "errors": {
       "unknown": "Unknown error"
+    },
+    "confirmDecommission": {
+      "title_one": "Decommission {{count}} device?",
+      "title_other": "Decommission {{count}} devices?",
+      "description": "Decommissioned is final: a device cannot go back to any other lifecycle state. This cannot be undone."
+    },
+    "bulkResult": {
+      "changed_one": "{{count}} device changed",
+      "changed_other": "{{count}} devices changed",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "skipped_one": "{{count}} skipped: not possible from its current state",
+      "skipped_other": "{{count}} skipped: not possible from their current state"
     }
   },
   "NotificationProvidersPage": {
     "typeNames": {
       "smtp": "SMTP e-mail",
-      "webhook": "Generic webhook",
-      "twilio": "Twilio SMS",
-      "in_app": "In-app notification"
+      "slack_webhook": "Slack webhook",
+      "teams_webhook": "Microsoft Teams webhook",
+      "generic_webhook": "Generic webhook",
+      "twilio_sms": "Twilio SMS",
+      "twilio_whatsapp": "Twilio WhatsApp"
     },
     "common": {
       "default": "Default",
@@ -854,7 +893,7 @@
     },
     "header": {
       "title": "Notification Providers",
-      "subtitle": "Configure, test, and monitor notification delivery channels · Gmail, SMTP, Mailgun, SendGrid, Brevo, SES, Postmark, Resend, Slack, Teams, SMS, and Webhooks.",
+      "subtitle": "The services that carry alerts out of FreeSDN: email, chat, push, SMS and webhooks. Set them up and test them here.",
       "loadError": "Failed to load notification providers. Please try again."
     },
     "stats": {
@@ -886,7 +925,7 @@
       "channel": "Channel",
       "allChannels": "All channels",
       "status": "Status",
-      "allStatus": "All status",
+      "allStatus": "All statuses",
       "statusEnabled": "Enabled",
       "statusDisabled": "Disabled",
       "statusError": "Has errors",
@@ -1046,7 +1085,7 @@
   "ReconciliationPage": {
     "header": {
       "title": "Config Reconciliation",
-      "description": "Inspect desired vs running configs, detect drift, and trigger reconciliation"
+      "description": "Compare the configuration your templates give each device with what FreeSDN has recorded for it"
     },
     "searchPlaceholder": "Search devices by name or IP…",
     "unnamed": "Unnamed",
@@ -1062,9 +1101,13 @@
       "reconcileAll": "Reconcile all",
       "clearFilters": "Clear filters",
       "rerun": "Re-run",
-      "dismissDiff": "Dismiss diff"
+      "dismissDiff": "Dismiss diff",
+      "reconcileSite": "Reconcile this site"
     },
     "status": {
+      "notCompared": "Nothing to compare",
+      "dismissed": "Dismissed",
+      "notComparedHint": "FreeSDN has no recorded configuration of this device, so there is nothing to compare with the template.",
       "driftDetected": "Drift detected",
       "compliant": "Compliant"
     },
@@ -1079,28 +1122,35 @@
       "pushed": "Pushed config",
       "running": "Running config",
       "lastPushed": "Last pushed: {{date}}",
-      "lastSynced": "| Last synced: {{date}}"
+      "lastSynced": "Last synced: {{date}}"
     },
     "resolved": {
       "templateChain": "Template chain:",
-      "empty": "No resolved config available"
+      "empty": "No template applies to this device.",
+      "failed": "The resolved config could not be loaded."
     },
     "inspector": {
       "title": "Config inspector",
-      "description": "Three-state config model for device {{id}}…",
+      "description": "Three-state config model for {{name}}",
       "loading": "Loading config…",
       "push": "Push: {{value}}",
       "neverPushed": "Never pushed",
       "version": "Version: {{value}}",
-      "autoRemediate": "Auto-remediate"
+      "autoRemediate": "Auto-remediate",
+      "autoRemediateHint": "FreeSDN cannot apply a whole configuration to a device, so auto-remediate cannot be switched on.",
+      "autoRemediateOnHint": "FreeSDN cannot apply a whole configuration to a device: each remediation is refused. Switch auto-remediate off.",
+      "failed": "The device's config could not be loaded."
     },
     "noConfig": {
       "title": "No config entry found for this device.",
-      "description": "Config entries are created when a device is first provisioned through the template system."
+      "description": "An entry is created when settings for this one device are stored through the API. The templates that apply to it are shown below."
     },
     "toast": {
       "dismissedTitle": "Drift dismissed",
-      "dismissed": "{{count}} dismissed"
+      "dismissed_one": "{{count}} dismissed",
+      "dismissed_other": "{{count}} dismissed",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed"
     },
     "errors": {
       "unknown": "Unknown error",
@@ -1110,6 +1160,7 @@
     }
   },
   "SiteGroupsPage": {
+    "limitedNote": "A site group can hold any site, so an account limited to some sites cannot create, change or delete one. You can put your own sites in and take them out.",
     "header": {
       "title": "Groups",
       "description": "Organize your infrastructure with site groups and device groups for template hierarchy"
@@ -1154,7 +1205,8 @@
       "clearFilters": "Clear filters",
       "delete": "Delete",
       "save": "Save",
-      "create": "Create"
+      "create": "Create",
+      "sites": "Sites"
     },
     "search": {
       "siteGroups": "Search site groups…",
@@ -1177,9 +1229,9 @@
       "deleteSiteGroupAction": "Delete site group",
       "bulkDeleteSiteGroupsDescription": "Their sites are unlinked from the groups, not deleted, and their child groups move to the top level.",
       "bulkDeleteSiteGroupsAction": "Delete site groups",
-      "deleteDeviceGroupDescription": "Its devices leave the group. No device is deleted or reconfigured.",
+      "deleteDeviceGroupDescription": "Its devices leave the group; no device is deleted. The PoE schedules of the group are deleted with it, and ports they turned off get their power back.",
       "deleteDeviceGroupAction": "Delete device group",
-      "bulkDeleteDeviceGroupsDescription": "Their devices leave the groups. No device is deleted or reconfigured.",
+      "bulkDeleteDeviceGroupsDescription": "Their devices leave the groups; no device is deleted. The PoE schedules of the groups are deleted with them, and ports they turned off get their power back.",
       "bulkDeleteDeviceGroupsAction": "Delete device groups"
     },
     "dialogs": {
@@ -1217,18 +1269,18 @@
         "label": "Parent group",
         "none": "None (root)"
       },
-      "siteId": {
-        "label": "Site ID",
-        "placeholder": "UUID of the site"
-      },
       "matchRules": {
-        "label": "Match rules (JSON)"
+        "label": "Match rules (JSON, stored only)",
+        "hint": "FreeSDN keeps these rules with the group but does not add devices by them. A device joins the group only when it is added through the API."
+      },
+      "site": {
+        "label": "Site"
       }
     },
     "validation": {
       "nameRequired": "Name is required",
-      "siteIdRequired": "Site ID is required",
-      "invalidJson": "Invalid JSON"
+      "invalidJson": "Invalid JSON",
+      "siteRequired": "Choose a site"
     },
     "errors": {
       "unknown": "Unknown error",
@@ -1237,10 +1289,20 @@
       "deleteSiteGroup": "Delete site group failed",
       "createDeviceGroup": "Create device group failed",
       "updateDeviceGroup": "Update device group failed",
-      "deleteDeviceGroup": "Delete device group failed"
+      "deleteDeviceGroup": "Delete device group failed",
+      "addSite": "Adding the site failed",
+      "removeSite": "Removing the site failed"
     },
     "error": {
       "loadFailed": "Failed to load group data"
+    },
+    "members": {
+      "title": "Sites in {{name}}",
+      "description": "The templates of the group apply to these sites. A site is in one group at most: adding it here takes it out of its other group.",
+      "none": "No sites in this group yet.",
+      "loadFailed": "The sites of this group could not be loaded.",
+      "add": "Add site",
+      "remove": "Remove {{name}} from the group"
     }
   },
   "SLAPage": {
@@ -1305,7 +1367,8 @@
       "threshold": "Threshold",
       "actual": "Actual",
       "deviation": "Deviation",
-      "started": "Started"
+      "started": "Started",
+      "policy": "Policy"
     },
     "itemNames": {
       "policies": "policies",
@@ -1314,14 +1377,17 @@
       "breach": "breach"
     },
     "policies": {
-      "searchPlaceholder": "Search policies by name or target…"
+      "searchPlaceholder": "Search policies by name or target…",
+      "failed": "The policies could not be loaded."
     },
     "breaches": {
       "searchPlaceholder": "Search breaches by metric…",
       "allStatuses": "All statuses",
       "statusActive": "Active",
       "statusAcknowledged": "Acknowledged",
-      "statusResolved": "Resolved"
+      "statusResolved": "Resolved",
+      "policyNotListed": "Not in the list",
+      "failed": "The breaches could not be loaded."
     },
     "detail": {
       "scope": "Scope:",
@@ -1346,17 +1412,19 @@
         "site": "Site",
         "siteGroup": "Site group",
         "deviceGroup": "Device group",
-        "ssid": "SSID"
+        "ssid": "SSID",
+        "camera": "Camera",
+        "nvr": "Recorder (NVR)"
       },
       "evalWindow": "Eval window (min)",
-      "scopeId": "Scope ID",
-      "scopeIdPlaceholder": "UUID",
-      "scopeName": "Scope name",
-      "scopeNamePlaceholder": "Display name",
       "healthScoreMin": "Health score min",
       "uptimePercentMin": "Uptime % min",
-      "latencyMsMax": "Latency ms max",
-      "optional": "optional"
+      "targetRequired": "Choose what the policy is for",
+      "thresholdRequired": "Enter a threshold",
+      "measuredHealth": "Organization and site policies measure the health score of their devices.",
+      "measuredUptime": "Camera and recorder policies measure uptime.",
+      "scopeNotMeasured": "FreeSDN does not measure {{scope}} policies yet. You can still rename this one; its thresholds stay as stored.",
+      "thresholdsNotMeasured": "FreeSDN does not measure these for this scope: {{metrics}}. Saving a threshold removes them."
     },
     "measurementScope": "Compliance requires data for every configured target. Site and organization policies currently measure device health; sampled uptime is available for camera and NVR policies. Missing observations show N/A, not success. Historical reports are not a contractual availability guarantee.",
     "confirm": {
@@ -1466,12 +1534,10 @@
     "form": {
       "name": "Name",
       "namePlaceholder": "Branch office APs",
-      "priority": "Priority (lower = higher)",
+      "priority": "Priority (the higher number wins)",
       "description": "Description",
       "descriptionPlaceholder": "Standard config for branch office access points",
       "scope": "Scope",
-      "scopeId": "Scope ID",
-      "scopeIdPlaceholder": "UUID (optional for org)",
       "deviceType": "Device type",
       "config": "Config (JSON)"
     },
@@ -1487,7 +1553,8 @@
     },
     "validation": {
       "nameRequired": "Name is required",
-      "invalidJson": "Invalid JSON"
+      "invalidJson": "Invalid JSON",
+      "targetRequired": "Choose what the template is for"
     },
     "errors": {
       "unknown": "Unknown error",
@@ -1514,6 +1581,7 @@
       "types": "Types"
     },
     "toolbar": {
+      "layoutDisabledHint": "Select a site to choose a layout",
       "searchPlaceholder": "Search devices…",
       "health": "Health",
       "exportPng": "Export as PNG",
@@ -1522,6 +1590,7 @@
       "saveLayoutDisabledHint": "Select a site to save layout"
     },
     "layoutAlgorithm": {
+      "custom": "Custom layout",
       "auto": "Auto layout",
       "hierarchical": "Hierarchical",
       "forceDirected": "Force directed"
@@ -1704,7 +1773,6 @@
       "dayOfMonth": "Day of month",
       "timezone": "Timezone",
       "localTime": "Local time",
-      "policyIds": "Policy IDs (comma-separated; blank means all policies)",
       "policyHint": "Site-limited operators must choose explicit policies. Editing a schedule replaces its delivery approval; old pending notices will be cancelled when processed.",
       "enableGeneration": "Enable report generation",
       "sendEmail": "Send email notices for future scheduled reports",
@@ -1714,10 +1782,54 @@
       "providerPlaceholder": "Choose a provider",
       "create": "Create schedule",
       "saveReapprove": "Save and reapprove",
-      "cancelEdit": "Cancel edit"
+      "cancelEdit": "Cancel edit",
+      "policies": "Policies (no selection means all policies)",
+      "policyNotListed": "Not in the list ({{id}}…)"
     },
     "errors": {
       "fallback": "The request failed. Refresh and try again."
     }
+  },
+  "RecordsOnlyNote": {
+    "templates": "Records only: a template is kept in FreeSDN and changes no device. To change firewalls, use",
+    "reconciliation": "Records only: nothing on this page reads or changes a device. A check compares the templates with what FreeSDN has recorded. To change firewalls, use",
+    "pushConfig": "Records only: a config push changes no device. FreeSDN refuses it for each device and sends nothing. To change firewalls, use",
+    "link": "Firewall > Orchestration"
+  },
+  "ScopeTargetSelect": {
+    "failed": "The list could not be loaded.",
+    "unknown": "Not in the list ({{id}}…)",
+    "choose": {
+      "site": "Choose a site",
+      "site_group": "Choose a site group",
+      "device_group": "Choose a device group",
+      "camera": "Choose a camera",
+      "nvr": "Choose a recorder"
+    },
+    "none": {
+      "site": "No sites",
+      "site_group": "No site groups",
+      "device_group": "No device groups",
+      "camera": "No cameras",
+      "nvr": "No recorders"
+    }
+  },
+  "providerSendRole": {
+    "sends": "Sends",
+    "backup": "Backup, sends only when the default fails",
+    "backupNoDefault": "Backup, sends only when the first one fails",
+    "backupNumbered": "Backup number {{position}}, sends only when the ones before it fail",
+    "off": "Off",
+    "rule": "When a channel has several providers, the default one sends. The others are backups: they send only when it fails, so nobody gets a message twice.",
+    "sharedChannels": "Discord, ntfy, Gotify and generic webhooks share one channel, and so do all email services.",
+    "oneSends": "{{enabled}} enabled, only one sends",
+    "alsoEnabled": "Already enabled for {{channel}}: {{names}}."
+  },
+  "DevicePicker": {
+    "failed": "The devices could not be loaded.",
+    "search": "Search by name or IP…",
+    "noMatch": "No managed device matches.",
+    "none": "No managed devices.",
+    "selected": "{{count}} selected (up to {{max}}). A job runs on managed devices only."
   }
 }

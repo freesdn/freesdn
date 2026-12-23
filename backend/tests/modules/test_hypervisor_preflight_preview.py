@@ -120,6 +120,43 @@ async def test_preview_storage_delete_volume_reports_size() -> None:
     assert any("permanently deleted" in w for w in out["warnings"])
 
 
+@pytest.mark.parametrize(
+    ("feature", "operation", "payload", "asks"),
+    [
+        ("proxmox.backup.job", "create", {}, True),
+        ("proxmox.cluster.task_stop", "create", {}, True),
+        ("proxmox.firewall.operation", "create", {}, True),
+        ("proxmox.storage.upload", "create", {}, True),
+        ("proxmox.snapshot.delete", "delete", {"vmid": 100}, True),
+        (
+            "proxmox.node.service_action",
+            "create",
+            {"node": "s1", "service": "corosync", "action": "restart"},
+            True,
+        ),
+        (
+            "proxmox.node.service_action",
+            "create",
+            {"node": "s1", "target_id": "corosync", "action": "stop"},
+            True,
+        ),
+        (
+            "proxmox.node.service_action",
+            "create",
+            {"node": "s1", "service": "corosync", "action": "start"},
+            False,
+        ),
+        ("proxmox.snapshot.create", "create", {"vmid": 100}, False),
+    ],
+)
+async def test_preview_asks_for_the_confirmation_the_apply_needs(
+    feature: str, operation: str, payload: dict, asks: bool
+) -> None:
+    """E573: the preview went by the risk class and said no confirmation was needed."""
+    out = await _svc(_FakeAdapter()).preflight_preview(_CTRL, feature, operation, payload)
+    assert out["requires_confirmation"] is asks
+
+
 # ── Direct-path confirm gate (guest ops: confirmed=true, force stays False) ──
 
 

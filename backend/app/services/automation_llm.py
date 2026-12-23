@@ -25,6 +25,7 @@ import re
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from app.core.redaction import _key_is_sensitive, mask_config
 from app.core.url_secrets import reply_text
 
 if TYPE_CHECKING:
@@ -98,7 +99,7 @@ async def handle_llm_classify(params: dict[str, Any]) -> dict[str, Any]:
         input_fields = _validate_input_fields(params.get("input_fields", []))
         labels = _validate_labels(params.get("labels", []))
     except ValueError as e:
-        return {"success": False, "error": reply_text(str(e))}
+        return {"success": False, "error": reply_text(e)}
 
     # Extract field values from context (only from trigger_data subtree)
     input_data = _extract_fields(context, input_fields)
@@ -153,7 +154,7 @@ async def handle_llm_extract(params: dict[str, Any]) -> dict[str, Any]:
     try:
         input_fields = _validate_input_fields(params.get("input_fields", []))
     except ValueError as e:
-        return {"success": False, "error": reply_text(str(e))}
+        return {"success": False, "error": reply_text(e)}
 
     # Validate output_schema size (max 10 top-level properties)
     if isinstance(output_schema, dict):
@@ -223,7 +224,7 @@ async def handle_llm_summarize(params: dict[str, Any]) -> dict[str, Any]:
     try:
         input_fields = _validate_input_fields(params.get("input_fields", []))
     except ValueError as e:
-        return {"success": False, "error": reply_text(str(e))}
+        return {"success": False, "error": reply_text(e)}
 
     # Validate max_words is an integer in range (prevents prompt injection)
     raw_max_words = params.get("max_words", 200)
@@ -283,20 +284,47 @@ def register_llm_handlers(engine: AutomationEngine) -> None:
 # Helpers
 # =============================================================================
 
-#: Keys that should not be accessible via field extraction
-_RESTRICTED_KEYS = frozenset(
+#: The engine's own context, which a path may not start in. A secret's name is judged by
+#: ``app.core.redaction``, in every part of a path.
+_RESTRICTED_KEYS = frozenset({"organization_id", "rule_id", "execution_id", "__context__"})
+
+#: Names of a secret (a proxy ticket, a certificate with its key) that also name what an
+#: event is about. Of these only the fields known to hold none are sent: any other
+#: (``certificate.pem``, ``ticket.value``) may be the secret itself.
+_SUBJECTS = frozenset({"ticket", "certificate"})
+_OF_A_SUBJECT = frozenset(
     {
-        "organization_id",
-        "rule_id",
-        "execution_id",
-        "__context__",
-        "password",
-        "secret",
-        "token",
-        "api_key",
-        "credential",
+        "id",
+        "number",
+        "title",
+        "subject",
+        "summary",
+        "description",
+        "status",
+        "priority",
+        "severity",
+        "category",
+        "assignee",
+        "requester",
+        "due_at",
+        "created_at",
+        "updated_at",
+        "url",
+        "name",
+        "domain",
+        "common_name",
+        "issuer",
+        "issued_at",
+        "not_before",
+        "not_after",
+        "expires_at",
+        "days_left",
+        "days_remaining",
     }
 )
+
+#: What the provider reads in place of a value that may be a credential.
+_HIDDEN = "[hidden]"
 
 
 def _extract_fields(context: dict[str, Any], field_paths: list[str]) -> dict[str, str]:
@@ -304,6 +332,11 @@ def _extract_fields(context: dict[str, Any], field_paths: list[str]) -> dict[str
 
     Only extracts from the trigger_data subtree to prevent access to
     internal context metadata like organization_id, rule_id, etc.
+
+    What comes out goes to the AI provider. A path that names a secret in any of its parts
+    is left out (only the first part was looked at, so ``device.password`` went out, E482);
+    in the value of any other, each nested secret and each text that may hold a credential
+    is hidden, as a reply hides them.
     """
     result = {}
     # Prefer extracting from trigger_data subtree for isolation
@@ -311,12 +344,18 @@ def _extract_fields(context: dict[str, Any], field_paths: list[str]) -> dict[str
 
     for path in field_paths:
         # Skip restricted paths
-        first_segment = path.split(".")[0]
-        if first_segment.lower() in _RESTRICTED_KEYS:
+        parts = path.split(".")
+        known = (
+            len(parts) == 2 and parts[0].lower() in _SUBJECTS and parts[1].lower() in _OF_A_SUBJECT
+        )
+        if parts[0].lower() in _RESTRICTED_KEYS or (
+            not known and any(_key_is_sensitive(p) for p in parts)
+        ):
+            logger.info("LLM action: the field %s is not sent to the provider", path)
             continue
         value = _get_nested(data_root, path)
         if value is not None:
-            result[path] = str(value)[:1000]
+            result[path] = str(mask_config(value, _HIDDEN))[:1000]
     return result
 
 

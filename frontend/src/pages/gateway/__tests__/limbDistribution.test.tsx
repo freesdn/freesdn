@@ -12,7 +12,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ToastProvider } from '@/components/ui/toast';
 import { useToast } from '@/hooks/use-toast';
-import { readLimbDistribution } from '../limbDistribution';
+import { readBrainImport, readLimbDistribution } from '../limbDistribution';
 
 describe('readLimbDistribution', () => {
   it('is complete when nothing failed', () => {
@@ -100,6 +100,24 @@ describe('readLimbDistribution', () => {
 
   it('treats partial_failure alone as incomplete', () => {
     expect(readLimbDistribution({ distributed: 2, failed: 0, errors: [], partial_failure: true }).kind).toBe('partial');
+  });
+
+  it('is not complete when the reply only carries errors (nothing was sent)', () => {
+    expect(readLimbDistribution({ distributed: 0, skipped: 0, failed: 0, errors: ['No limb devices assigned'], failed_devices: [] }).kind)
+      .toBe('nothingSent');
+  });
+
+  it('is partial when errors stand beside writes that landed', () => {
+    expect(readLimbDistribution({ distributed: 2, failed: 0, errors: ['x'], failed_devices: [] }).kind).toBe('partial');
+  });
+});
+
+describe('readBrainImport', () => {
+  it('tells an import that did nothing, one that did part and one that did it all apart', () => {
+    expect(readBrainImport({ data: { created: 0, updated: 0, unchanged: 0, errors: ['No brain device assigned to this site'] } }).kind).toBe('failed');
+    expect(readBrainImport({ data: { created: 1, updated: 0, unchanged: 0, errors: ['x'] } }).kind).toBe('partial');
+    expect(readBrainImport({ data: { created: 1, updated: 2, unchanged: 3, errors: [] } }))
+      .toEqual({ kind: 'complete', created: 1, updated: 2, unchanged: 3, errors: [] });
   });
 });
 

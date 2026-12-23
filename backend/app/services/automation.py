@@ -30,6 +30,7 @@ from enum import StrEnum
 from typing import Any, TypeVar, Union, cast
 from uuid import UUID, uuid4
 
+from app.core.task_time_limit import time_limit_in
 from app.core.url_secrets import reply_text
 
 logger = logging.getLogger(__name__)
@@ -171,6 +172,9 @@ AUTOMATION_EDITOR_ROLES: tuple[str, ...] = ("org_admin", "admin", "super_admin")
 #: Why a rule is paused, for the UI to translate, and the same in English.
 AUTHOR_CANNOT_EDIT = "author_cannot_edit"
 AUTHOR_CANNOT_EDIT_TEXT = "its author can no longer edit automation rules"
+#: Why no event starts a rule whose stored conditions cannot be read (E481).
+CONDITIONS_UNREADABLE = "conditions_unreadable"
+CONDITIONS_UNREADABLE_TEXT = "its conditions cannot be read, so it matches no event"
 
 
 def _rule_author(rule: Any) -> UUID | None:
@@ -236,6 +240,12 @@ class RuleHasUnfinishedRunsError(AutomationError):
 # =============================================================================
 # Conditions
 # =============================================================================
+
+#: The form of a condition group, shown where another one is refused.
+CONDITIONS_FORM = (
+    'Conditions have this form: {"logic": "and", "conditions": [{"field": "vendor", '
+    '"operator": "eq", "value": "omada"}]}. Leave them out to match every event.'
+)
 
 
 @dataclass
@@ -324,11 +334,20 @@ class Condition:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Condition":
-        return cls(
-            field=data["field"],
-            operator=ConditionOperator(data["operator"]),
-            value=data["value"],
-        )
+        if not isinstance(data, dict) or not isinstance(data.get("field"), str):
+            raise ValueError(f'A condition needs a "field". {CONDITIONS_FORM}')
+        try:
+            operator = ConditionOperator(str(data.get("operator")))
+        except ValueError:
+            raise ValueError(
+                f'The "operator" of a condition is one of {", ".join(ConditionOperator)}.'
+            ) from None
+        if "value" not in data and operator not in (
+            ConditionOperator.EXISTS,
+            ConditionOperator.NOT_EXISTS,
+        ):
+            raise ValueError(f'A condition needs a "value". {CONDITIONS_FORM}')
+        return cls(field=data["field"], operator=operator, value=data.get("value"))
 
 
 @dataclass
@@ -337,11 +356,17 @@ class ConditionGroup:
 
     conditions: list[Union[Condition, "ConditionGroup"]]
     logic: str = "and"  # "and" or "or"
+    #: What is stored, when it cannot be read as a group: it matches nothing.
+    unreadable: Any = None
 
     def evaluate(self, data: dict[str, Any]) -> bool:
-        """Evaluate all conditions in the group."""
+        """Evaluate all conditions in the group.
+
+        A group with none matches nothing. It matched everything, so conditions in a form
+        nobody reads ({"all": [...]}) ran their steps on every event (E481). No conditions
+        at all is no group: the caller asks nothing then."""
         if not self.conditions:
-            return True
+            return False
 
         results = [c.evaluate(data) for c in self.conditions]
 
@@ -350,13 +375,47 @@ class ConditionGroup:
         return any(results)
 
     def to_dict(self) -> dict[str, Any]:
+        if self.unreadable is not None:
+            return cast(dict[str, Any], self.unreadable)
         return {
             "logic": self.logic,
             "conditions": [c.to_dict() for c in self.conditions],
         }
 
+    @staticmethod
+    def asks_nothing(data: Any) -> bool:
+        """No conditions, so every event: nothing, or a group with an empty list, as a form
+        without any sends it. Inside another group an empty one is still a mistake."""
+        return not data or (
+            isinstance(data, dict)
+            and data.get("conditions") == []
+            and data.keys() <= {"logic", "conditions"}
+        )
+
+    @classmethod
+    def problem(cls, data: Any) -> str | None:
+        """Why stored conditions cannot be read; None when they can, or are none."""
+        if cls.asks_nothing(data):
+            return None
+        try:
+            cls.from_dict(data)
+        except ValueError as exc:
+            return str(exc)
+        return None
+
+    @classmethod
+    def stored(cls, data: Any) -> "ConditionGroup | None":
+        """A saved rule's conditions. Ones that cannot be read match nothing, and the rule
+        can still be shown, disabled and corrected (E481)."""
+        if cls.asks_nothing(data):
+            return None
+        if cls.problem(data) is not None:
+            return cls(conditions=[], unreadable=data)
+        return cls.from_dict(data)
+
     @classmethod
     def from_dict(cls, data: dict[str, Any], _depth: int = 0) -> "ConditionGroup":
+        """Read a group; ValueError, with the form it needs, for anything else."""
         # A-8: Limit recursion depth to prevent stack overflow from deeply-nested
         # user-supplied condition trees (max 10 nesting levels is more than enough).
         _MAX_DEPTH = 10
@@ -365,13 +424,19 @@ class ConditionGroup:
                 f"ConditionGroup nesting exceeds maximum depth ({_MAX_DEPTH}). "
                 "Simplify the condition tree."
             )
+        items = data.get("conditions") if isinstance(data, dict) else None
+        if not isinstance(items, list) or not items:
+            raise ValueError(f'A group needs a "conditions" list with entries. {CONDITIONS_FORM}')
+        logic = data.get("logic", "and")
+        if logic not in ("and", "or"):
+            raise ValueError(f'The "logic" of a group is "and" or "or". {CONDITIONS_FORM}')
         conditions: list[Condition | ConditionGroup] = []
-        for item in data.get("conditions", []):
-            if "logic" in item:
+        for item in items:
+            if isinstance(item, dict) and ("logic" in item or "conditions" in item):
                 conditions.append(cls.from_dict(item, _depth=_depth + 1))
             else:
                 conditions.append(Condition.from_dict(item))
-        return cls(conditions=conditions, logic=data.get("logic", "and"))
+        return cls(conditions=conditions, logic=logic)
 
 
 # =============================================================================
@@ -513,8 +578,157 @@ return 0
 """
 
 
-async def _system_alert_rule_id(db: Any, org_id: Any) -> Any:
-    """The system AlertRule that owns automation-generated alerts.
+#: An automation's alert raised again within this many seconds is counted on the open one
+#: (the alert rules' default window, as for a plugin's alerts).
+_ALERT_DEDUPE_WINDOW_SECONDS = 3600
+
+
+def _automation_alert_lock_key(org_id: Any, name: str) -> int:
+    """The key of the transaction lock the alerts of an organization's system rule
+    ``name`` are raised under: 64 bits of a hash, in a namespace of its own, so it never
+    meets another lock."""
+    digest = hashlib.blake2b(
+        f"freesdn.automation-alert.{org_id}.{name}".encode(), digest_size=8
+    ).digest()
+    return int.from_bytes(digest, "big", signed=True)
+
+
+#: Fields of an event's payload that do not say what the event is about: whose it is, who
+#: did it, through which controller login, and what is new in every event about one thing
+#: (one line of a log, one run). An alert's id is one of them: an automation that raises an
+#: alert when an alert fires would otherwise raise one about its own, without end.
+_NOT_THE_SUBJECT = frozenset(
+    {
+        "organization_id",
+        "user_id",
+        "actor_id",
+        "adapter_id",
+        "alert_id",
+        "event_id",
+        "job_id",
+        "task_id",
+        "execution_id",
+        "backup_id",
+        "security_event_id",
+    }
+)
+#: Fields that tell apart what has no id of its own: a firewall's gateway, a cluster's
+#: node, a storage's pool, a client, an overlay peer, a phone's extension, the metric a
+#: policy lost, the kind of a camera's or an agent's alert.
+_SUBJECT_NAMES = frozenset(
+    {
+        "gateway",
+        "node",
+        "pool",
+        "device_mac",
+        "client_mac",
+        "mac_address",
+        "address",
+        "source_ip",
+        "ip_address",
+        "hostname",
+        "ssid",
+        "extension",
+        "queue_name",
+        "violated_metric",
+        "event_type",
+        "type",
+    }
+)
+
+
+#: Where and of what kind, not what: a payload that names no more than these is told
+#: apart by all of it.
+_NOT_ENOUGH = frozenset({"site_id", "event_type", "type"})
+
+
+def _event_subject(trigger: Any) -> str:
+    """What the event that ran the rule is about, for telling two alerts apart (E126).
+
+    Only the device or the site was read, and most events name neither: a camera's has
+    its camera and site, a VPN connection's its connection. A second camera of the site
+    going offline within the hour was counted on the first one's alert, with no alert and
+    no announcement of its own. Every id the payload carries counts, so an event of a
+    module or a plugin not known here is told apart too, and one that names nothing known
+    by the whole payload: an alert too many is better than one never seen. A payload that
+    names its organization only is about the organization."""
+    if not isinstance(trigger, dict):
+        return ""
+    named = {
+        key: str(value)
+        for key, value in trigger.items()
+        if isinstance(value, str | int | UUID)
+        and value != ""
+        and key not in _NOT_THE_SUBJECT
+        and (str(key).endswith(("_id", "_uuid")) or key in _SUBJECT_NAMES)
+    }
+    if not named.keys() - _NOT_ENOUGH and not trigger.get("organization_id"):
+        named = trigger
+    return json.dumps(named, sort_keys=True, default=str) if named else ""
+
+
+async def _alert_subject(db: Any, org_id: Any, trigger: Any) -> tuple[Any, Any]:
+    """The device and site an automation's alert is about, as the event that ran the rule
+    names them: its device, and that device's site; without one, its site (E126).
+
+    An event's payload is not proof of ownership: either is used only when it belongs to
+    the rule's organization and is not deleted. One that does not leaves the alert
+    without it; it is raised all the same."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from app.core.tenancy import tenant_filter
+    from app.models.core import Site
+    from app.models.devices import Device
+
+    def _named(key: str) -> UUID | None:
+        try:
+            return UUID(str(trigger[key])) if trigger.get(key) else None
+        except ValueError:
+            return None
+
+    if not isinstance(trigger, dict):
+        return None, None
+    owner = SimpleNamespace(organization_id=UUID(str(org_id)), is_site_limited=False)
+    device_id, site_id = _named("device_id"), _named("site_id")
+    if device_id is not None:
+        found = (
+            await db.execute(
+                select(Device.id, Device.site_id)
+                .join(Site, Device.site_id == Site.id)
+                .where(
+                    Device.id == device_id,
+                    tenant_filter(Site, owner),
+                    Device.alive(),
+                    Site.alive(),
+                )
+            )
+        ).one_or_none()
+        if found is not None:
+            return found.id, found.site_id
+    if site_id is not None:
+        site_id = await db.scalar(
+            select(Site.id).where(Site.id == site_id, tenant_filter(Site, owner), Site.alive())
+        )
+    return None, site_id
+
+
+async def _system_alert_rule_id(
+    db: Any,
+    org_id: Any,
+    *,
+    name: str = "__automation_alerts",
+    description: str = "System rule owning alerts raised by the automation engine.",
+) -> Any:
+    """The system AlertRule that owns automation-generated alerts, or those another part
+    of FreeSDN raises itself (``name``).
+
+    Looked up under a lock held to the end of the caller's transaction: two alerts
+    raised at once, an organization's first, each made a rule of its own, and from then
+    on every "Create alert" action failed on finding two (E127). An organization that
+    has two already uses its oldest. The caller looks for an open alert to count on
+    under the same lock, so two raises at once make one alert (E126).
 
     ``Alert.rule_id`` is NOT NULL because an alert normally belongs to the
     alert rule that raised it. An automation rule is a different thing entirely,
@@ -524,21 +738,24 @@ async def _system_alert_rule_id(db: Any, org_id: Any) -> Any:
     One system rule per organization, created on first use, mirroring what
     ``PluginSettingsSDK``'s sibling does for plugin-generated alerts.
     """
-    from sqlalchemy import select
+    from sqlalchemy import func, select
 
     from app.models.alert_rules import AlertRule
 
-    rule_name = "__automation_alerts"
+    await db.execute(select(func.pg_advisory_xact_lock(_automation_alert_lock_key(org_id, name))))
     existing = await db.execute(
-        select(AlertRule.id).where(
+        select(AlertRule.id)
+        .where(
             AlertRule.organization_id == org_id,
-            AlertRule.name == rule_name,
+            AlertRule.name == name,
             AlertRule.is_system.is_(True),
             # A soft-deleted system rule must not be reused: alerts would hang
             # off a row the rest of the platform treats as gone. Recreating is
             # safe -- the name carries no unique constraint.
             AlertRule.alive(),
         )
+        .order_by(AlertRule.created_at, AlertRule.id)
+        .limit(1)
     )
     rule_id = existing.scalar_one_or_none()
     if rule_id:
@@ -546,8 +763,8 @@ async def _system_alert_rule_id(db: Any, org_id: Any) -> Any:
 
     rule = AlertRule(
         organization_id=org_id,
-        name=rule_name,
-        description="System rule owning alerts raised by the automation engine.",
+        name=name,
+        description=description,
         rule_type="custom",
         status="active",
         severity="warning",
@@ -633,6 +850,17 @@ class AutomationEngine:
             except ValueError:
                 return None
 
+        async def _keep_deliveries(db: Any) -> None:
+            """Commit the deliveries an action recorded: the delivery history showed nothing
+            of what the rules sent. Best effort: the message is out, and a database that
+            fails here does not make it a failed action."""
+            try:
+                await db.commit()
+            except Exception as exc:
+                if time_limit_in(exc):
+                    raise
+                logger.warning("The deliveries of an automation action were not recorded")
+
         # Email, Slack and webhook go through the organization's own notification
         # providers. A new NotificationService holds none: send() uses only the ones
         # loaded into it, so each of these actions answered "No provider configured
@@ -642,20 +870,26 @@ class AutomationEngine:
         async def _handle_notify_email(params: dict[str, Any]) -> dict[str, Any]:
             from app.db import async_session_factory
             from app.services.notification import NotificationChannel, NotificationService
+            from app.services.notification_helpers import turned_off_by_user
 
             org_id = _context_org(params)
             if org_id is None:
                 return {"success": False, "error": "no organization context"}
+            to = params.get("to", params.get("recipient", ""))
             async with async_session_factory() as db:
+                if off := await turned_off_by_user(db, NotificationChannel.EMAIL, to):
+                    return {"success": True, "skipped": off[1]}
                 svc = NotificationService(db)
                 await svc.load_providers_from_db(organization_id=org_id)
                 result = await svc.send(
                     channel=NotificationChannel.EMAIL,
-                    recipient=params.get("to", params.get("recipient", "")),
+                    recipient=to,
                     title=params.get("title", params.get("subject", "Automation Notification")),
                     body=params.get("body", params.get("message", "")),
+                    organization_id=org_id,
                 )
-                return {"success": result.success, "error": reply_text(result.error)}
+                await _keep_deliveries(db)
+                return {"success": result.success, "error": result.final_error}
 
         async def _handle_notify_slack(params: dict[str, Any]) -> dict[str, Any]:
             from app.db import async_session_factory
@@ -672,8 +906,10 @@ class AutomationEngine:
                     recipient=params.get("channel", params.get("recipient", "")),
                     title=params.get("title", "Automation Notification"),
                     body=params.get("body", params.get("message", "")),
+                    organization_id=org_id,
                 )
-                return {"success": result.success, "error": reply_text(result.error)}
+                await _keep_deliveries(db)
+                return {"success": result.success, "error": result.final_error}
 
         async def _handle_notify_in_app(params: dict[str, Any]) -> dict[str, Any]:
             """Put a notification in a user's bell.
@@ -689,7 +925,12 @@ class AutomationEngine:
             from params): ``create_in_app`` refuses anyone else.
             """
             from app.db import async_session_factory
-            from app.services.notification import NotificationError, NotificationService
+            from app.services.notification import (
+                NotificationChannel,
+                NotificationError,
+                NotificationService,
+            )
+            from app.services.notification_helpers import turned_off_by_user
 
             context = params.get("__context__", {})
             org_raw = context.get("organization_id")
@@ -708,6 +949,8 @@ class AutomationEngine:
                 return {"success": False, "error": "user_id is not a user id"}
 
             async with async_session_factory() as db:
+                if off := await turned_off_by_user(db, NotificationChannel.IN_APP, user_id):
+                    return {"success": True, "skipped": off[1]}
                 try:
                     row = await NotificationService(db).create_in_app(
                         user_id=user_id,
@@ -717,7 +960,7 @@ class AutomationEngine:
                         data={"source": "automation", "rule_id": context.get("rule_id")},
                     )
                 except NotificationError as exc:
-                    return {"success": False, "error": reply_text(str(exc))}
+                    return {"success": False, "error": reply_text(exc)}
             return {"success": True, "notification_id": row["id"]}
 
         async def _handle_notify_webhook(params: dict[str, Any]) -> dict[str, Any]:
@@ -738,11 +981,20 @@ class AutomationEngine:
                     title=params.get("title", "Automation Notification"),
                     body=params.get("body", params.get("message", "")),
                     data=params.get("data"),
+                    organization_id=org_id,
                 )
-                return {"success": result.success, "error": reply_text(result.error)}
+                await _keep_deliveries(db)
+                return {"success": result.success, "error": result.final_error}
 
         async def _handle_alert_create(params: dict[str, Any]) -> dict[str, Any]:
-            from app.models.alert_rules import Alert
+            from sqlalchemy import func, or_, select, update
+
+            from app.models.alert_rules import Alert, AlertRule
+            from app.services.alert_rules import (
+                _fired_owed,
+                lasting_suppression,
+                suppressed_now,
+            )
 
             # Closed apart: a stop once the alert is committed must not take the
             # action's known outcome away (G03-4).
@@ -767,9 +1019,20 @@ class AutomationEngine:
                 # system AlertRule, so do the same rather than invent a second
                 # answer.
                 rule_id = await _system_alert_rule_id(db, org_id)
+                trigger = context.get("trigger_data")
+                device_id, site_id = await _alert_subject(db, org_id, trigger)
 
                 severity = params.get("severity", "warning")
                 title = params.get("title", "Automation Alert")
+                if (
+                    isinstance(trigger, dict)
+                    and trigger.get("alert_id")
+                    and trigger.get("rule_id") == str(rule_id)
+                    and trigger.get("title") == title
+                ):
+                    # The event is this very alert being fired: an automation that raises
+                    # an alert when one fires hears of its own too (E126).
+                    return {"success": True, "alert_id": str(trigger["alert_id"])}
 
                 # ``fingerprint`` is NOT NULL too -- a second constraint this
                 # handler never satisfied. Two independent NOT NULL violations
@@ -780,10 +1043,51 @@ class AutomationEngine:
                 # THIS alert rather than filling it with a random value: two
                 # firings of the same rule with the same title should collapse
                 # onto one alert, which is the behaviour the column exists for.
+                # The same AUTOMATION rule, about the same thing: every
+                # automation's alerts hang off one system rule, so keyed by that
+                # one, two automations that keep the default title, or one
+                # automation about two devices, would be one alert (E126).
                 fingerprint = hashlib.sha256(
-                    f"automation:{rule_id}:{title}:{severity}".encode()
+                    f"automation:{context.get('rule_id')}:{title}:{severity}"
+                    f":{_event_subject(trigger)}".encode()
                 ).hexdigest()[:64]
 
+                # Raised again while it is open: counted, and not announced again, as
+                # an alert rule's and a plugin's (E126). It was stored as a new alert
+                # each time. Its row is locked, so one resolved meanwhile is not
+                # counted on: a new alert is raised.
+                now = datetime.now(UTC)
+                open_alert = await db.scalar(
+                    select(Alert.id)
+                    .where(
+                        Alert.rule_id == rule_id,
+                        Alert.fingerprint == fingerprint,
+                        Alert.status.in_(["firing", "acknowledged"]),
+                        or_(
+                            Alert.fired_at >= now - timedelta(seconds=_ALERT_DEDUPE_WINDOW_SECONDS),
+                            suppressed_now(),
+                        ),
+                    )
+                    .order_by(Alert.fired_at.desc(), Alert.id.desc())
+                    .limit(1)
+                    .with_for_update()
+                )
+                if open_alert is not None:
+                    await db.execute(
+                        update(Alert)
+                        .where(Alert.id == open_alert)
+                        .values(
+                            occurrence_count=func.coalesce(Alert.occurrence_count, 1) + 1,
+                            last_occurrence_at=now,
+                        )
+                        .execution_options(synchronize_session=False)
+                    )
+                    await db.commit()
+                    return {"success": True, "alert_id": str(open_alert)}
+
+                system_rule = await db.scalar(
+                    select(AlertRule).where(AlertRule.id == rule_id, AlertRule.alive())
+                )
                 # Its id is given here, not read back after the commit: nothing is
                 # awaited between the commit and the return (G03-4).
                 alert_id = uuid4()
@@ -795,13 +1099,22 @@ class AutomationEngine:
                     severity=severity,
                     title=title,
                     message=params.get("message", "Alert created by automation engine"),
-                    device_id=context.get("device_id"),
-                    site_id=context.get("site_id"),
+                    device_id=device_id,
+                    site_id=site_id,
                     source="automation",
+                    # Announced like any other alert: the ``alert.fired`` event, and
+                    # the notification when the system rule has a channel turned on.
+                    # Recorded with the alert, so the sweep makes one that a stop
+                    # cut short (E126: it was never announced at all).
+                    extra_metadata=_fired_owed(system_rule),
+                    # Quiet for the rest of the time an operator suppressed the last
+                    # one for, if that one resolved by itself (E128).
+                    **await lasting_suppression(db, rule_id, fingerprint),
                 )
                 db.add(alert)
                 await db.commit()
-                return {"success": True, "alert_id": str(alert_id)}
+            _announce_apart(alert_id, fired=True)
+            return {"success": True, "alert_id": str(alert_id)}
 
         async def _handle_alert_resolve(params: dict[str, Any]) -> dict[str, Any]:
             from app.db import async_session_factory
@@ -864,16 +1177,24 @@ class AutomationEngine:
             return {"success": True, "resolved": True}
 
         async def _resolve_camera_for_action(
-            db: Any, params: dict[str, Any], permission: str, access: str
+            db: Any,
+            params: dict[str, Any],
+            permission: str,
+            access: str,
+            *,
+            whole_device: bool = False,
         ) -> Any:
             """Authorize the current rule author before opening a camera adapter.
 
             SECURITY: organization_id comes from __context__ (the rule's owning
             org), NEVER from params — same rule as alert.create. A rule can only
             act on cameras in its own org, even if params forge a camera_id.
+
+            ``whole_device``: the action reaches the recorder behind the camera, and so
+            its other cameras; it needs the right to change every one of them (E453).
             """
             from app.core.dependencies import CurrentUser, _get_user_by_id, _load_user_permissions
-            from app.modules.cameras.api import _enforce_camera_access
+            from app.modules.cameras.api import _enforce_camera_access, _enforce_nvr_configure
             from app.modules.cameras.models import Camera
 
             context = params.get("__context__", {})
@@ -887,6 +1208,12 @@ class AutomationEngine:
             if not actor_id:
                 return None, "camera action requires a current rule author"
             try:
+                from app.modules.enablement import is_module_explicitly_disabled
+
+                # As the module's own routes, which answer 403: a rule went on moving and
+                # restarting cameras after the module was switched off.
+                if await is_module_explicitly_disabled(db, UUID(str(org_id)), "cameras"):
+                    return None, "the 'cameras' module is disabled for this organization"
                 # Resolve in this action's fresh session, including site grants.
                 # Never accept identity or authorization supplied in action params.
                 author = await _get_user_by_id(db, str(UUID(str(actor_id))))
@@ -920,6 +1247,8 @@ class AutomationEngine:
                 # Reuse the same site and per-camera/group grants as interactive
                 # camera access. Lookup errors must not widen authority.
                 await _enforce_camera_access(db, principal, cam.id, access)
+                if whole_device and cam.nvr_id is not None:
+                    await _enforce_nvr_configure(db, principal, cam.nvr_id)
                 return cam, None
             except Exception:
                 # DB/client errors can contain connection details. Refuse before
@@ -950,7 +1279,7 @@ class AutomationEngine:
                 if not stopping:
                     await refuse_live_action_now("PTZ move")
             except AdapterReadOnlyError as refused:
-                return {"success": False, "error": reply_text(str(refused))}
+                return {"success": False, "error": reply_text(refused)}
 
             async with _session_closed_apart() as db:
                 cam, err = await _resolve_camera_for_action(db, params, "cameras.ptz", "ptz")
@@ -1058,7 +1387,7 @@ class AutomationEngine:
 
             async with _session_closed_apart() as db:
                 cam, err = await _resolve_camera_for_action(
-                    db, params, "cameras.manage", "configure"
+                    db, params, "cameras.manage", "configure", whole_device=True
                 )
                 if err:
                     return {"success": False, "error": err}
@@ -1432,7 +1761,7 @@ class AutomationEngine:
                 success=False,
                 action_type=action.action_type,
                 execution_time_ms=duration,
-                error=reply_text(str(e)),
+                error=reply_text(e),
             )
 
     # =========================================================================
@@ -1857,10 +2186,10 @@ class AutomationEngine:
 _ANNOUNCEMENTS: set[asyncio.Task[None]] = set()
 
 
-def _announce_apart(alert_id: UUID) -> None:
-    """Announce an alert's committed resolution in a task of its own, with its own
-    session: the action that resolved it has finished. A failed or stopped one stays
-    pending for the sweep."""
+def _announce_apart(alert_id: UUID, *, fired: bool = False) -> None:
+    """Announce an alert's committed resolution (``fired``: a new alert) in a task of its
+    own, with its own session: the action that made it has finished. A failed or stopped
+    one stays pending for the sweep."""
 
     async def _announce() -> None:
         from app.db import async_session_factory
@@ -1869,11 +2198,16 @@ def _announce_apart(alert_id: UUID) -> None:
         try:
             async with async_session_factory() as db:
                 svc = AlertRuleService(db)
-                svc._resolutions = [alert_id]
-                await svc.deliver_resolutions()
+                if fired:
+                    svc._fired = [alert_id]
+                    await svc.deliver_fired()
+                else:
+                    svc._resolutions = [alert_id]
+                    await svc.deliver_resolutions()
                 await db.commit()
-        except Exception:  # noqa: BLE001 - the resolution itself is committed
-            logger.warning("Alert %s resolved; announcing it failed", alert_id)
+        except Exception:  # noqa: BLE001 - the change itself is committed
+            what = "raised" if fired else "resolved"
+            logger.warning("Alert %s %s; announcing it failed", alert_id, what)
 
     task = asyncio.get_running_loop().create_task(_announce())
     _ANNOUNCEMENTS.add(task)
@@ -1997,6 +2331,10 @@ async def handle_delay(params: dict[str, Any]) -> dict[str, Any]:
 # =============================================================================
 
 
+#: The rules whose unreadable conditions are in the log already: once each, not per event.
+_UNREADABLE_CONDITIONS: set[Any] = set()
+
+
 class AutomationService:
     """
     Automation service for managing rules.
@@ -2028,6 +2366,14 @@ class AutomationService:
         record -> rule conversion; ``tests/services/test_automation_hydration.py``
         pins the two entry points to identical output.
         """
+        conditions = ConditionGroup.stored(rec.conditions)
+        if conditions is None or conditions.unreadable is None:
+            _UNREADABLE_CONDITIONS.discard(rec.id)
+        elif rec.id not in _UNREADABLE_CONDITIONS:
+            _UNREADABLE_CONDITIONS.add(rec.id)
+            logger.warning(
+                "Automation rule %s starts on no event: its conditions cannot be read", rec.id
+            )
         return AutomationRule(
             id=rec.id,
             name=rec.name,
@@ -2035,7 +2381,7 @@ class AutomationService:
             organization_id=rec.organization_id,
             trigger_type=TriggerType(rec.trigger_type),
             trigger_config=rec.trigger_config or {},
-            conditions=ConditionGroup.from_dict(rec.conditions) if rec.conditions else None,
+            conditions=conditions,
             actions=[Action.from_dict(a) for a in (rec.actions or [])],
             status=RuleStatus(rec.status),
             priority=rec.priority,
@@ -2093,7 +2439,11 @@ class AutomationService:
             organization_id=organization_id,
             trigger_type=trigger_type,
             trigger_config=trigger_config,
-            conditions=ConditionGroup.from_dict(conditions) if conditions else None,
+            conditions=(
+                None
+                if conditions is None or ConditionGroup.asks_nothing(conditions)
+                else ConditionGroup.from_dict(conditions)
+            ),
             actions=[Action.from_dict(a) for a in actions],
             priority=priority,
             cooldown_seconds=cooldown_seconds,
@@ -2240,6 +2590,9 @@ class AutomationService:
             item.name: deepcopy(getattr(record, item.name)) for item in fields(AutomationRule)
         }
         snapshot.update(normalized, updated_at=updated_at)
+        if not ConditionGroup.asks_nothing(normalized.get("conditions")):
+            # Refused when they are saved. Ones stored before only match nothing.
+            ConditionGroup.from_dict(normalized["conditions"])
         if updated_by is not None:
             # Whoever saves the rule is its author from then on (SORT row 92).
             snapshot["updated_by"] = updated_by

@@ -20,13 +20,16 @@
   },
   "health": {
     "ok": "Healthy",
-    "warning": "Degraded",
-    "error": "Fault"
+    "warning": "Needs attention",
+    "error": "Fault",
+    "poolsOk": "Pools healthy"
   },
   "writes": {
-    "needWs": "Changes need the WebSocket JSON-RPC API (TrueNAS SCALE 25.04 or later). This appliance answered on the older REST API."
+    "needWs": "Changes need the WebSocket JSON-RPC API (TrueNAS SCALE 25.04 or later). This appliance answered on the older REST API.",
+    "needPermission": "Changes here need the storage.write permission, which site admins and above have."
   },
   "stats": {
+    "readFailed": "could not be read",
     "pools": "Pools",
     "poolsHealthy": "{{healthy}}/{{total}} healthy",
     "disks": "Disks",
@@ -34,11 +37,12 @@
     "disksRaw": "{{raw}} raw",
     "dataProtection": "Data protection",
     "dataProtectionSummary": "{{snap}} snapshot · {{repl}} replication · {{cloud}} cloud",
-    "dataProtectionNone": "no snapshot or replication tasks",
+    "dataProtectionNone": "no tasks reported",
     "alerts": "Alerts",
     "alertsCritical": "{{n}} critical",
     "alertsActive": "active",
-    "alertsClear": "all clear"
+    "alertsClear": "none reported",
+    "notRead": "not read over the older REST API"
   },
   "capacity": {
     "used": "used",
@@ -66,8 +70,11 @@
     "disksItemName": "disks"
   },
   "services": {
+    "readFailed": "FreeSDN could not read the services of this appliance.",
     "running": "running",
-    "stopped": "stopped"
+    "stopped": "stopped",
+    "unknown": "unknown",
+    "notRead": "FreeSDN does not read services over the older REST API."
   },
   "disks": {
     "device": "Device",
@@ -93,13 +100,13 @@
     "snapshotAction": "Snapshot"
   },
   "snapshots": {
-    "truncated": "Showing the {{shown}} most recent of {{total}}. Search the appliance for older ones.",
+    "truncated": "Showing {{shown}} of {{total}}. Search the appliance for the others.",
     "empty": "No snapshots yet. Take one from the Datasets table above.",
     "snapshot": "Snapshot",
     "dataset": "Dataset",
-    "referenced": "Referenced",
     "created": "Created",
-    "deleteAction": "Delete"
+    "deleteAction": "Delete",
+    "used": "Used"
   },
   "pool": {
     "usedFree": "<strong>{{used}}</strong> used · {{free}} free",
@@ -118,11 +125,14 @@
     "scrubRunning": "A scrub is already running",
     "scrubbing": "Scrubbing…",
     "scrub": "Scrub",
-    "dataset": "Dataset"
+    "dataset": "Dataset",
+    "resilverState": "Rebuild {{state}}",
+    "resilverRunning": "A rebuild is running"
   },
   "validation": {
     "required": "{{label}} is required",
-    "zfsName": "{{label}} may use letters, numbers and . _ - :"
+    "zfsName": "{{label}} may use letters, numbers and . _ - :",
+    "datasetPath": "Use letters, numbers and . _ - : in each name, with \"/\" between names and no \"/\" at the start or end, at most {{max}} names deep."
   },
   "stage": {
     "staged": "Change staged",
@@ -145,10 +155,9 @@
   },
   "datasetDialog": {
     "title": "Create a dataset",
-    "description": "A new ZFS dataset. Give a path inside the pool, such as backups or media/photos, not a /mnt path.",
+    "description": "A new ZFS dataset. Give a path inside the pool, such as backups, not a /mnt path. For media/photos, media must exist first: only the last name is created.",
     "submit": "Stage dataset",
     "staged": "Dataset {{dataset}} staged for review.",
-    "nameLabel": "Dataset name",
     "pathLabel": "Dataset path",
     "namePlaceholder": "name",
     "createdAs": "Created as <mono>{{dataset}}</mono>",
@@ -238,5 +247,14 @@
     },
     "unconfirmed": "TrueNAS did not say which disks are unused, so these are the disks no pool on this page names, boot disks among them. When the change is applied TrueNAS refuses a disk that is in use, and nothing is written.",
     "exportedPool": "Holds the exported pool {{pool}}; creating a pool would destroy it"
+  },
+  "zfsStatus": {
+    "avail": "Spare, ready",
+    "inuse": "Spare, in use",
+    "faulted": "Faulted",
+    "unavail": "Unavailable",
+    "suspended": "Suspended",
+    "removed": "Removed",
+    "emergency": "Emergency"
   }
 }

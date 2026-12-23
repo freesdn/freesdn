@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.api.v1.endpoints import controllers as ctl
-from app.core.crypto import encrypt_credential
+from app.core.crypto import decrypt_credential, encrypt_credential
 from app.models.core import Controller, Organization, Site
 from app.schemas.core import ControllerUpdate
 
@@ -73,9 +73,12 @@ async def committed_controller():
         await engine.dispose()
 
 
+@pytest.mark.parametrize("save", ["mode", "site mappings"])
 async def test_a_save_waits_for_one_in_progress_and_decides_on_what_it_saved(
-    committed_controller, monkeypatch: pytest.MonkeyPatch
+    committed_controller, monkeypatch: pytest.MonkeyPatch, save: str
 ) -> None:
+    """The site mappings are in ``config`` as well, and have a route of their own (review of
+    dcb91e0ef)."""
     factory, ctrl_id = committed_controller
     monkeypatch.setattr(ctl, "is_unscoped_superuser", MagicMock(return_value=True))
     async with factory() as first, factory() as second:
@@ -94,7 +97,8 @@ async def test_a_save_waits_for_one_in_progress_and_decides_on_what_it_saved(
         }
         await first.flush()
 
-        # The second save switches the mode only.
+        # The second save switches the mode only, or stores the site mappings only.
+        mappings = {"remote-1": str(row.site_id)}
         switch = asyncio.create_task(
             ctl.update_controller(
                 ctrl_id,
@@ -103,6 +107,8 @@ async def test_a_save_waits_for_one_in_progress_and_decides_on_what_it_saved(
                 second,
                 confirm_public_host=False,
             )
+            if save == "mode"
+            else ctl.update_controller_site_mappings(ctrl_id, mappings, MagicMock(), second)
         )
         await asyncio.sleep(0.5)
         assert not switch.done()
@@ -114,5 +120,9 @@ async def test_a_save_waits_for_one_in_progress_and_decides_on_what_it_saved(
             await check.execute(select(Controller).where(Controller.id == ctrl_id))
         ).scalar_one()
     assert saved.host == "10.0.0.66"
-    assert saved.config["connection_mode"] == "local"
+    if save == "mode":
+        assert saved.config["connection_mode"] == "local"
+    else:
+        assert saved.site_mappings == mappings
+        assert decrypt_credential(saved.config["client_secret"]) == "new-cloud-secret"
     assert not saved.config.get("password"), "the dropped password was written back"

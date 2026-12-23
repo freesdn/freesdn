@@ -10,12 +10,12 @@ Implements CRUD operations for VLANs, WiFi networks, switch ports, and clients.
 
 import asyncio
 import logging
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +26,7 @@ from app.core.dependencies import (
     require_permissions,
 )
 from app.core.site_access import assert_can_access_site, reachable_site_ids, site_ids_for_request
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.network.service import (
     ClientNotFoundError,
@@ -424,7 +425,13 @@ class NetworkClientResponse(BaseModel):
     is_online: bool = True
     rx_bytes: int = 0
     tx_bytes: int = 0
-    last_seen: str | None = None
+    last_seen: datetime | None = None
+
+    @field_validator("rx_bytes", "tx_bytes", mode="before")
+    @classmethod
+    def _no_counter_yet(cls, value: Any) -> Any:
+        """The column is empty for a client whose controller gives no counter."""
+        return value or 0
 
     class Config:
         from_attributes = True
@@ -532,7 +539,7 @@ def _action_error_status(error: str | None) -> int:
     """Map device-control error identifiers to HTTP status codes."""
     if error in {"device_not_found", "DeviceNotFoundError"}:
         return status.HTTP_404_NOT_FOUND
-    if error in {"capability_not_supported", "CapabilityNotSupportedError"}:
+    if error in {"capability_not_supported", "CapabilityNotSupportedError", "not_the_box"}:
         return status.HTTP_409_CONFLICT
     # Policy refusals, not server errors: read-only mode → 403, missing
     # confirmation → 409. device_control sets ``error`` to the exception class
@@ -684,6 +691,18 @@ async def get_vlan(
         )
 
 
+_PORT_ROUTE = "PATCH /api/v1/switches/{device_id}/ports/{port_number}"
+
+
+def _record_only(use: str) -> HTTPException:
+    """The refusal of a route that changed only FreeSDN's record and answered as done
+    (E392): nothing in this module sends to a device."""
+    return HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail=f"This route cannot change the device, and nothing was changed. Use {use}.",
+    )
+
+
 @router.put("/vlans/{vlan_uuid}", response_model=VlanResponse)
 async def update_vlan(
     vlan_uuid: UUID,
@@ -697,12 +716,7 @@ async def update_vlan(
     try:
         existing = await service.get(vlan_uuid, _org_id(current_user))
         assert_can_access_site(current_user, existing.site_id, detail=f"VLAN {vlan_uuid} not found")
-        updated = await service.update(
-            vlan_uuid,
-            _org_id(current_user),
-            **vlan.model_dump(exclude_unset=True),
-        )
-        return VlanResponse.model_validate(updated)
+        raise _record_only("PATCH /api/v1/network/vlans/{vlan_id}")
     except VlanNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -841,24 +855,12 @@ async def update_wifi_network(
     """Update a WiFi network."""
     service = WifiNetworkService(db)
 
-    # Handle password update
-    updates = wifi.model_dump(exclude_unset=True)
-    if "password" in updates:
-        from app.core.crypto import encrypt_credential
-
-        updates["password_hash"] = encrypt_credential(updates.pop("password"))
-
     try:
         existing = await service.get(wifi_id, _org_id(current_user))
         assert_can_access_site(
             current_user, existing.site_id, detail=f"WiFi network {wifi_id} not found"
         )
-        network = await service.update(
-            wifi_id,
-            _org_id(current_user),
-            **updates,
-        )
-        return WifiNetworkResponse.model_validate(network)
+        raise _record_only("PATCH /api/v1/network/wifi/{wifi_id}")
     except WifiNetworkNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -903,8 +905,7 @@ async def enable_wifi_network(
         assert_can_access_site(
             current_user, _ex.site_id, detail=f"WiFi network {wifi_id} not found"
         )
-        network = await service.toggle_enabled(wifi_id, _org_id(current_user), True)
-        return WifiNetworkResponse.model_validate(network)
+        raise _record_only("POST /api/v1/network/wifi/{wifi_id}/toggle")
     except WifiNetworkNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -926,8 +927,7 @@ async def disable_wifi_network(
         assert_can_access_site(
             current_user, _ex.site_id, detail=f"WiFi network {wifi_id} not found"
         )
-        network = await service.toggle_enabled(wifi_id, _org_id(current_user), False)
-        return WifiNetworkResponse.model_validate(network)
+        raise _record_only("POST /api/v1/network/wifi/{wifi_id}/toggle")
     except WifiNetworkNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -997,13 +997,8 @@ async def update_switch_port(
     service = SwitchPortService(db)
 
     try:
-        updated = await service.update(
-            port_id,
-            device_id,
-            _org_id(current_user),
-            **port.model_dump(exclude_unset=True),
-        )
-        return SwitchPortResponse.model_validate(updated)
+        await service.get(port_id, device_id, _org_id(current_user))
+        raise _record_only(_PORT_ROUTE)
     except DeviceNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1027,8 +1022,8 @@ async def enable_poe(
     service = SwitchPortService(db)
 
     try:
-        port = await service.set_poe(port_id, device_id, _org_id(current_user), True)
-        return SwitchPortResponse.model_validate(port)
+        await service.get(port_id, device_id, _org_id(current_user))
+        raise _record_only(_PORT_ROUTE)
     except DeviceNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1052,8 +1047,8 @@ async def disable_poe(
     service = SwitchPortService(db)
 
     try:
-        port = await service.set_poe(port_id, device_id, _org_id(current_user), False)
-        return SwitchPortResponse.model_validate(port)
+        await service.get(port_id, device_id, _org_id(current_user))
+        raise _record_only(_PORT_ROUTE)
     except DeviceNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1077,8 +1072,8 @@ async def enable_port(
     service = SwitchPortService(db)
 
     try:
-        port = await service.set_enabled(port_id, device_id, _org_id(current_user), True)
-        return SwitchPortResponse.model_validate(port)
+        await service.get(port_id, device_id, _org_id(current_user))
+        raise _record_only(_PORT_ROUTE)
     except DeviceNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1102,8 +1097,8 @@ async def disable_port(
     service = SwitchPortService(db)
 
     try:
-        port = await service.set_enabled(port_id, device_id, _org_id(current_user), False)
-        return SwitchPortResponse.model_validate(port)
+        await service.get(port_id, device_id, _org_id(current_user))
+        raise _record_only(_PORT_ROUTE)
     except DeviceNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1183,6 +1178,9 @@ async def update_network_client(
     service = NetworkClientService(db)
 
     try:
+        if client.blocked is not None:
+            await service.get(client_id, _org_id(current_user))
+            raise _record_only("POST /api/v1/network/clients/{client_id}/block or /unblock")
         updated = await service.update(
             client_id,
             _org_id(current_user),
@@ -1359,7 +1357,7 @@ async def get_device_traffic(
         )
 
     # Map period string to a timedelta for the query window
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
     from app.services.analytics import PersistentAnalyticsService as MetricDataStore
 
@@ -1449,9 +1447,18 @@ async def start_discovery(
     db: DBSession,
     current_user: DeviceWriteUser,
     site_id: UUID | None = Query(None, description="Limit to site"),
-    subnet: str | None = Query(None, description="Subnet to scan"),
+    subnet: Annotated[str | None, Query(description="Subnet to scan")] = None,
 ) -> dict[str, Any]:
     """Start network device discovery (async task)."""
+    if subnet:
+        # Dropped without a word, so a discovery of the whole site ran instead (E395).
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=(
+                "This discovery reads the controllers and cannot be limited to a subnet; "
+                "nothing was started. Use POST /api/v1/discovery/scan."
+            ),
+        )
     # a site-limited operator may only discover their granted sites —
     # an unscoped run would fan discovery across sibling sites.
     site_id = _scope_job_site_id(current_user, site_id)
@@ -1534,7 +1541,7 @@ async def reboot_device(
     if not action.success:
         raise HTTPException(
             status_code=_action_error_status(action.error),
-            detail=action.message,
+            detail=reply_text(action.message),
         )
 
     # log user_id, not email, to prevent log-driven enumeration.
@@ -1544,7 +1551,7 @@ async def reboot_device(
     )
     return {
         "status": "accepted",
-        "message": action.message,
+        "message": reply_text(action.message),
         "device_id": str(device_id),
     }
 
@@ -1557,9 +1564,9 @@ async def locate_device(
     duration: int = Query(30, ge=5, le=300, description="Duration in seconds"),
 ) -> dict[str, Any]:
     """
-    Flash device LEDs to help locate it physically.
+    Let a device's LED blink, to find it: access points and some switches.
 
-    Works on access points and some switches.
+    No controller takes a duration: it blinks until Locate is ended on the controller.
     """
     service = NetworkDeviceService(db)
 
@@ -1587,7 +1594,7 @@ async def locate_device(
     if not action.success:
         raise HTTPException(
             status_code=_action_error_status(action.error),
-            detail=action.message,
+            detail=reply_text(action.message),
         )
 
     logger.info(
@@ -1596,9 +1603,8 @@ async def locate_device(
     )
     return {
         "status": "success",
-        "message": action.message,
+        "message": reply_text(action.message),
         "device_id": str(device_id),
-        "duration": duration,
     }
 
 
@@ -1662,7 +1668,7 @@ async def cycle_poe_port(
     if not action.success:
         raise HTTPException(
             status_code=_action_error_status(action.error),
-            detail=action.message,
+            detail=reply_text(action.message),
         )
 
     logger.info(
@@ -1675,7 +1681,7 @@ async def cycle_poe_port(
     )
     return {
         "status": "accepted",
-        "message": action.message,
+        "message": reply_text(action.message),
         "device_id": str(device_id),
         "port_id": str(port_id),
         "port_number": port.port_number,

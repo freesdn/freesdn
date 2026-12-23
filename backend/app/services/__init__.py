@@ -22,8 +22,6 @@ from app.services.audit import (
     ResourceType,
     SecurityEvent,
     SecurityEventType,
-    clear_audit_context,
-    set_audit_context,
 )
 from app.services.auth import (
     AccountDisabledError,
@@ -202,8 +200,6 @@ __all__ = [
     "AuditEntry",
     "SecurityEvent",
     "AuditQuery",
-    "set_audit_context",
-    "clear_audit_context",
     # Automation
     "AutomationService",
     "AutomationEngine",

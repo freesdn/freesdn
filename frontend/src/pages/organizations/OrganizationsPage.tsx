@@ -32,6 +32,7 @@ import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { FormDialog } from '@/components/ui/form-dialog';
 import {
   FormControl,
@@ -58,6 +59,7 @@ import {
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
+import { useAuthStore } from '@/stores/authStore';
 import { api } from '@/lib/api';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -108,6 +110,7 @@ function AddOrgDialog({
 
   return (
     <FormDialog<OrgFormValues>
+      noValidate
       open={open}
       onOpenChange={onOpenChange}
       title={t('organizations.dialogs.createTitle')}
@@ -140,9 +143,6 @@ function AddOrgDialog({
             );
           }
         };
-
-        const slugPreview =
-          form.watch('slug') || t('organizations.placeholders.yourOrg');
 
         return (
           <>
@@ -178,7 +178,7 @@ function AddOrgDialog({
                     />
                   </FormControl>
                   <FormDescription>
-                    {t('organizations.hints.urlSlug', { slug: slugPreview })}
+                    {t('organizations.hints.urlSlug')}
                   </FormDescription>
                   <FormMessage />
                 </FormItem>
@@ -250,6 +250,7 @@ function EditOrgDialog({
 
   return (
     <FormDialog<EditOrgFormValues>
+      noValidate
       open={open}
       onOpenChange={onOpenChange}
       title={t('organizations.actions.editOrganization')}
@@ -324,9 +325,12 @@ export function OrganizationsPage() {
   const { toast } = useToast();
   const confirm = useConfirm();
   const navigate = useNavigate();
+  // The server lets only a super admin add or delete an organization.
+  const canAddAndDelete = useAuthStore((s) => Boolean(s.user?.is_superuser));
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
   const [orgs, setOrgs] = useState<Organization[]>([]);
+  const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -352,9 +356,10 @@ export function OrganizationsPage() {
     setIsLoading(true);
     setError(null);
     try {
-      const response = await api.get('/organizations', { params: { page: 1, per_page: 100 } });
+      const response = await api.get('/organizations', { params: { page: 1, per_page: 200 } });
       const items = Array.isArray(response.data.items) ? response.data.items : [];
       setOrgs(items.map(mapOrganization));
+      setTotal(response.data.total ?? items.length);
     } catch (err) {
       setError(getApiErrorMessage(err, t('organizations.errors.loadGeneric')));
       setOrgs([]);
@@ -521,7 +526,7 @@ export function OrganizationsPage() {
       accessorKey: 'status',
       cell: (org) => (
         <StatusBadge variant={STATUS_VARIANT[org.status]}>
-          {t(`organizations.statuses.${org.status}`)}
+          {tOrg(`OrganizationsPage.statusOptions.${org.status}`)}
         </StatusBadge>
       ),
     },
@@ -579,14 +584,18 @@ export function OrganizationsPage() {
                 <Settings className="mr-2 h-4 w-4" />
                 {t('common:settings')}
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                className="text-destructive focus:text-destructive"
-                onClick={() => handleDeleteOrg(org)}
-              >
-                <Trash2 className="mr-2 h-4 w-4" />
-                {t('organizations.actions.deleteOrganization')}
-              </DropdownMenuItem>
+              {canAddAndDelete && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onClick={() => handleDeleteOrg(org)}
+                  >
+                    <Trash2 className="mr-2 h-4 w-4" />
+                    {t('organizations.actions.deleteOrganization')}
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -627,6 +636,7 @@ export function OrganizationsPage() {
           label: t('organizations.actions.addOrganization'),
           icon: Plus,
           onClick: () => setAddOpen(true),
+          hidden: !canAddAndDelete,
         }}
       />
 
@@ -672,7 +682,7 @@ export function OrganizationsPage() {
           className="w-full sm:w-auto"
         />
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px]">
             <SelectValue placeholder={tOrg('OrganizationsPage.filters.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -688,6 +698,8 @@ export function OrganizationsPage() {
         )}
       </PageToolbar>
 
+      <ListCapNote shown={orgs.length} total={total} />
+
       {/* Table */}
       <DataTable
         data={filteredOrgs} searchQuery={searchQuery}
@@ -695,6 +707,7 @@ export function OrganizationsPage() {
         isLoading={isLoading}
         selectable
         onSelectionChange={setSelectedRows}
+        selectedRows={selectedRows}
         searchable={false}
         itemName={tOrg('OrganizationsPage.itemNamePlural')}
         getRowId={(o) => o.id}
@@ -713,12 +726,14 @@ export function OrganizationsPage() {
             icon: Download,
             onClick: () => exportToCsv(selectedRows),
           },
-          {
-            label: tOrg('OrganizationsPage.actions.delete'),
-            icon: Trash2,
-            variant: 'destructive',
-            onClick: handleBulkDelete,
-          },
+          ...(canAddAndDelete
+            ? [{
+                label: tOrg('OrganizationsPage.actions.delete'),
+                icon: Trash2,
+                variant: 'destructive' as const,
+                onClick: handleBulkDelete,
+              }]
+            : []),
         ]}
       />
 

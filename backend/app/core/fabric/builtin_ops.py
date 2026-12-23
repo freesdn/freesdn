@@ -13,10 +13,16 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from app.core.fabric.execution import OperationContext, OperationResult
 from app.core.fabric.operations import EventSpec, Operation, OperationTier
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services.notification_helpers import SeveralSites
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +31,8 @@ logger = logging.getLogger(__name__)
 # flows through AdapterStagingService, which emits these on the bus
 # (app/services/adapter_staging.py). They are therefore the universal SOURCE for
 # "something happened on a device": ``controller.change.applied`` with
-# ``vendor`` discriminating which system. Declaring them here makes every
+# ``vendor`` (the first part of ``feature``) telling which system for the vendors
+# whose features start with their name. Declaring them here makes every
 # vendor's write activity wireable as a Fabric trigger today, with no
 # per-adapter work — e.g. "when an OPNsense change is applied → snapshot a
 # Proxmox VM" is just a Connection conditioned on ``vendor == 'opnsense'``.
@@ -39,7 +46,16 @@ _CHANGE_PAYLOAD = {
         "target_id": {"type": ["string", "null"]},
         "vendor": {
             "type": "string",
-            "description": "feature prefix: proxmox/opnsense/omada/truenas/…",
+            # An automation compares with these values, so they stay as they are (E564).
+            "description": (
+                "The first part of the feature, not always a product: unifi, opnsense, "
+                "pfsense, mikrotik, openwrt and proxmox name one. Omada's changes start "
+                "with their area (wifi, switch, site, vpn, firewall, routing, hotspot, "
+                "profile, system, firmware, monitoring, bulk), a TrueNAS change with "
+                "storage, a FreePBX change with pbx, a VPN overlay's with overlay, and a "
+                "change made at once from a page with direct. To name one controller, "
+                "compare controller_id."
+            ),
         },
         "status": {"type": "string"},
         "site_id": {"type": "string"},
@@ -72,6 +88,70 @@ _DEVICE_PAYLOAD = {
 }
 
 
+def _notify_severity(ctx: OperationContext) -> str:
+    """How severe the event behind a notification is: of the messages a provider's limit
+    holds back, the most severe go first. One that does not say is a warning, as someone
+    asked to be told; stored as "info", it went last (E125)."""
+    known = ("critical", "error", "high", "warning", "medium", "low", "info")
+    named = str((ctx.trigger or {}).get("severity") or "").lower()
+    return named if named in known else "warning"
+
+
+async def _notify_sites(
+    db: AsyncSession, ctx: OperationContext, title: str, body: str
+) -> SeveralSites:
+    """Whose bell a notification of an event rings: who may see the event's sites, as its
+    text is made of the event. The sites are those of the incident, or the one the event
+    names, or its device's or its SLA policy's. When none can be told, only who sees every
+    site is told, as on the Alerts page and in the live updates."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from app.core.tenancy import tenant_filter
+    from app.models.core import Site
+    from app.models.correlation import Incident
+    from app.models.devices import Device
+    from app.models.sla import SLAPolicy
+    from app.services.notification_helpers import SeveralSites
+
+    owner = SimpleNamespace(organization_id=ctx.organization_id, is_site_limited=False)
+
+    def named(key: str) -> UUID | None:
+        try:
+            return UUID(str((ctx.trigger or {}).get(key)))
+        except ValueError:
+            return None
+
+    # First: the site its events name is the one it was opened for, and it may have spread.
+    if incident_id := named("incident_id"):
+        from app.services.correlation import notice_of_incident
+
+        incident = await db.scalar(
+            select(Incident).where(Incident.id == incident_id, tenant_filter(Incident, owner))
+        )
+        if incident is not None:
+            return notice_of_incident(incident)
+    site_id = named("site_id")
+    if site_id is None and (device_id := named("device_id")):
+        site_id = await db.scalar(
+            select(Device.site_id)
+            .join(Site, Site.id == Device.site_id)
+            .where(Device.id == device_id, Device.deleted_at.is_(None), tenant_filter(Site, owner))
+        )
+    sites: frozenset[UUID] = frozenset({site_id}) if site_id else frozenset()
+    if not sites and (policy_id := named("policy_id")):
+        from app.services.sla import SLAMonitoringService
+
+        policy = await db.scalar(
+            select(SLAPolicy).where(SLAPolicy.id == policy_id, tenant_filter(SLAPolicy, owner))
+        )
+        if policy is not None:
+            told = await SLAMonitoringService(db).told_sites(policy, title)
+            sites = told.site_ids if told is not None else sites
+    return SeveralSites(sites, title, body)
+
+
 async def _notify_handler(ctx: OperationContext) -> OperationResult:
     """Dispatch a multi-channel notification (email/slack/in-app/webhook).
 
@@ -88,7 +168,15 @@ async def _notify_handler(ctx: OperationContext) -> OperationResult:
     try:
         from app.services.notification_helpers import dispatch_notifications
 
-        results = await dispatch_notifications(ctx.db, channels, title, body, ctx.organization_id)
+        results = await dispatch_notifications(
+            ctx.db,
+            channels,
+            title,
+            body,
+            ctx.organization_id,
+            severity=_notify_severity(ctx),
+            several_sites=await _notify_sites(ctx.db, ctx, title, body),
+        )
     except Exception:  # noqa: BLE001
         logger.warning("Fabric notify dispatch failed")
         return OperationResult.fail("notify dispatch failed", "NOTIFY_ERROR")
@@ -224,7 +312,11 @@ async def _webhook_handler(ctx: OperationContext) -> OperationResult:
 
 
 def builtin_operations() -> list[Operation]:
-    """The Fabric's built-in native sink operations."""
+    """The Fabric's built-in native sink operations.
+
+    None declares ``accepts``: they read the event through their templated parameters and
+    use no artifact, and one that names a media type is never suggested for an event that
+    produces nothing."""
     return [
         Operation(
             id="fabric.notify",
@@ -239,7 +331,6 @@ def builtin_operations() -> list[Operation]:
                 },
                 "required": ["channels"],
             },
-            accepts=("application/json",),
             permission=None,  # safe, non-device sink; gated by Connection authorship
             write=False,
             handler=_notify_handler,
@@ -284,7 +375,6 @@ def builtin_operations() -> list[Operation]:
                 },
                 "required": ["url"],
             },
-            accepts=("application/json",),
             # permission=None ⇒ gated by Connection authorship (org-admin) AND
             # deliberately EXCLUDED from the AI-tool bridge — the assistant can
             # never auto-POST org data to an arbitrary URL; only a human wires it.

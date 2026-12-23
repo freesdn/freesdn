@@ -34,6 +34,9 @@ from app.adapters.registry import adapter_registry
 from app.core.events import device_event, get_event_bus
 from app.core.url_secrets import reply_text
 from app.models import Controller, Device
+from app.services.adapter_factory import adapter_device_id, build_adapter_for_controller
+from app.services.adapter_opnsense_firewall import refuse_a_held_restart
+from app.services.box_row import NotTheBoxError, RestartHeldError
 
 logger = logging.getLogger(__name__)
 
@@ -127,12 +130,10 @@ class ActionType(StrEnum):
     # Ports
     PORT_ENABLE = "port_enable"
     PORT_DISABLE = "port_disable"
-    PORT_CONFIGURE = "port_configure"
 
     # WiFi
     SSID_ENABLE = "ssid_enable"
     SSID_DISABLE = "ssid_disable"
-    SSID_UPDATE = "ssid_update"
     CLIENT_DISCONNECT = "client_disconnect"
     CLIENT_BLOCK = "client_block"
     CLIENT_UNBLOCK = "client_unblock"
@@ -144,11 +145,9 @@ class ActionType(StrEnum):
 
     # Configuration
     CONFIG_BACKUP = "config_backup"
-    CONFIG_RESTORE = "config_restore"
 
     # Firmware
     FIRMWARE_CHECK = "firmware_check"
-    FIRMWARE_UPGRADE = "firmware_upgrade"
 
 
 # Action to capability mapping
@@ -161,10 +160,8 @@ ACTION_CAPABILITIES: dict[ActionType, Capability] = {
     ActionType.POE_CYCLE: Capability.POE_CONTROL,
     ActionType.PORT_ENABLE: Capability.SWITCH_PORT_CONFIG,
     ActionType.PORT_DISABLE: Capability.SWITCH_PORT_CONFIG,
-    ActionType.PORT_CONFIGURE: Capability.SWITCH_PORT_CONFIG,
     ActionType.SSID_ENABLE: Capability.WIFI_SSID_MANAGEMENT,
     ActionType.SSID_DISABLE: Capability.WIFI_SSID_MANAGEMENT,
-    ActionType.SSID_UPDATE: Capability.WIFI_SSID_MANAGEMENT,
     ActionType.CLIENT_DISCONNECT: Capability.WIFI_CLIENT_KICK,
     ActionType.CLIENT_BLOCK: Capability.WIFI_CLIENT_BLOCK,
     ActionType.CLIENT_UNBLOCK: Capability.WIFI_CLIENT_BLOCK,
@@ -172,9 +169,7 @@ ACTION_CAPABILITIES: dict[ActionType, Capability] = {
     ActionType.CAMERA_PTZ: Capability.CAMERA_PTZ,
     ActionType.CAMERA_REBOOT: Capability.DEVICE_REBOOT,
     ActionType.CONFIG_BACKUP: Capability.DEVICE_BACKUP,
-    ActionType.CONFIG_RESTORE: Capability.DEVICE_RESTORE,
     ActionType.FIRMWARE_CHECK: Capability.DEVICE_FIRMWARE_CHECK,
-    ActionType.FIRMWARE_UPGRADE: Capability.DEVICE_FIRMWARE_UPGRADE,
 }
 
 
@@ -264,37 +259,10 @@ class DeviceControlService:
             if not controller:
                 return None
 
-            adapter_id = controller.type.lower()
-
-            # Build kwargs from controller config for adapter factory
-            kwargs: dict[str, Any] = {
-                "port": controller.port,
-                "use_ssl": controller.use_ssl,
-                "verify_ssl": controller.verify_ssl,
-            }
-
-            # Forward cloud-mode config if present
-            if controller.connection_mode == "cloud":
-                kwargs["mode"] = "cloud"
-                if controller.client_id:
-                    kwargs["client_id"] = controller.client_id
-                if controller.client_secret:
-                    kwargs["client_secret"] = controller.client_secret
-                if controller.omada_id:
-                    kwargs["omada_id"] = controller.omada_id
-                if controller.cloud_region:
-                    kwargs["cloud_region"] = controller.cloud_region
-            else:
-                kwargs["mode"] = "local"
-
             try:
-                return adapter_registry.create_adapter(
-                    adapter_id=adapter_id,
-                    host=controller.host,
-                    username=controller.username or "",
-                    password=controller.password or "",
-                    **kwargs,
-                )
+                # The shared builder: a copy of it here left out Proxmox's token,
+                # TrueNAS's key and the site of a UniFi or Omada controller.
+                return build_adapter_for_controller(controller, device)
             except Exception:
                 logger.error(
                     "Device adapter initialization failed",
@@ -431,6 +399,13 @@ class DeviceControlService:
                 "Device adapter action failed",
                 extra={"device_id": str(request.device_id), "error_code": response.error},
             )
+        except NotTheBoxError as e:
+            # The reason is FreeSDN's own text: it names the row to choose instead.
+            response.error, response.message = "not_the_box", reply_text(str(e.detail))
+        except RestartHeldError as e:
+            # FreeSDN's own text too: which changes, and where it can be confirmed.
+            response.error = "AdapterConfirmationRequiredError"
+            response.message = reply_text(str(e.detail))
         except Exception:
             response.error, response.message = _public_action_error("action_failed")
             logger.error(
@@ -574,15 +549,22 @@ class DeviceControlService:
         action_type = request.action_type
         params = request.parameters
 
-        # Device identifier for adapter calls
-        device_id = device.external_id or str(device.id)
+        # The identifier the adapter knows the device by. external_id is FreeSDN's own
+        # ("<module>:<row id>"), which no controller lists.
+        kind = getattr(getattr(adapter, "manifest", None), "id", None)
+        device_id = adapter_device_id(device, kind) or device.external_id or str(device.id)
 
         # Route to appropriate method
         match action_type:
             # General actions
             case ActionType.REBOOT:
+
+                async def _reboot() -> AdapterResult:
+                    await refuse_a_held_restart(self.db, device.controller_id, adapter)
+                    return await adapter.reboot_device(device_id)
+
                 return await self._audited_device_action(
-                    device, "reboot_device", {}, perform=lambda: adapter.reboot_device(device_id)
+                    device, "reboot_device", {}, perform=_reboot
                 )
             case ActionType.LOCATE:
                 duration = params.get("duration", 30)
@@ -683,25 +665,6 @@ class DeviceControlService:
                     {"port": port, "enabled": False},
                     perform=lambda: adapter.set_port_enabled(device_id, port, False),
                 )
-            case ActionType.PORT_CONFIGURE:
-                port = params.get("port")
-                config = params.get("config")
-                if port is None:
-                    return AdapterResult(
-                        success=False, error="Port required", error_code="INVALID_CONFIG"
-                    )
-                if not isinstance(config, dict):
-                    return AdapterResult(
-                        success=False, error="Port config required", error_code="INVALID_CONFIG"
-                    )
-                configure_port = getattr(adapter, "configure_switch_port", None)
-                if callable(configure_port):
-                    return await configure_port(device_id, port, config)
-                return AdapterResult(
-                    success=False,
-                    error="Port configuration not supported",
-                    error_code="NOT_SUPPORTED",
-                )
 
             # WiFi actions
             case ActionType.SSID_ENABLE:
@@ -727,23 +690,6 @@ class DeviceControlService:
                     "device.ssid.toggle",
                     {"ssid_id": ssid_id, "enabled": False},
                     perform=lambda: adapter.toggle_ssid(ssid_id, False),
-                )
-            case ActionType.SSID_UPDATE:
-                ssid_id = params.get("ssid_id")
-                if not ssid_id:
-                    return AdapterResult(
-                        success=False, error="SSID ID required", error_code="INVALID_CONFIG"
-                    )
-                config = params.get("config")
-                if not isinstance(config, dict):
-                    return AdapterResult(
-                        success=False, error="SSID config required", error_code="INVALID_CONFIG"
-                    )
-                update_ssid = getattr(adapter, "update_ssid", None)
-                if callable(update_ssid):
-                    return await update_ssid(ssid_id, config)
-                return AdapterResult(
-                    success=False, error="SSID update not supported", error_code="NOT_SUPPORTED"
                 )
             case ActionType.CLIENT_DISCONNECT:
                 client_mac = params.get("client_mac")
@@ -808,15 +754,6 @@ class DeviceControlService:
                 return AdapterResult(
                     success=False, error="Firmware check not supported", error_code="NOT_SUPPORTED"
                 )
-            case ActionType.FIRMWARE_UPGRADE:
-                upgrade_firmware = getattr(adapter, "upgrade_firmware", None)
-                if callable(upgrade_firmware):
-                    return await upgrade_firmware(device_id)
-                return AdapterResult(
-                    success=False,
-                    error="Firmware upgrade not supported",
-                    error_code="NOT_SUPPORTED",
-                )
 
             # Configuration actions
             case ActionType.CONFIG_BACKUP:
@@ -826,20 +763,6 @@ class DeviceControlService:
                 return AdapterResult(
                     success=False,
                     error="Configuration backup not supported",
-                    error_code="NOT_SUPPORTED",
-                )
-            case ActionType.CONFIG_RESTORE:
-                backup_id = params.get("backup_id")
-                if not backup_id:
-                    return AdapterResult(
-                        success=False, error="Backup ID required", error_code="INVALID_CONFIG"
-                    )
-                restore_config = getattr(adapter, "restore_config", None)
-                if callable(restore_config):
-                    return await restore_config(device_id, backup_id)
-                return AdapterResult(
-                    success=False,
-                    error="Configuration restore not supported",
                     error_code="NOT_SUPPORTED",
                 )
 

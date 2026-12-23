@@ -139,3 +139,11 @@ describe('Tabs', () => {
     expect(screen.getByRole('tab', { name: 'Two' })).toHaveFocus();
   });
 });
+
+it('no list of tabs has a margin of its own: it would push the line away from the tabs', () => {
+  const files = import.meta.glob<string>('/src/**/*.tsx', { query: '?raw', import: 'default', eager: true });
+  const bad = Object.entries(files)
+    .filter(([path, code]) => !path.includes('__tests__') && /<TabsList[^>]*className="[^"]*\b[mp]b-/.test(code))
+    .map(([path]) => path);
+  expect(bad).toEqual([]);
+});

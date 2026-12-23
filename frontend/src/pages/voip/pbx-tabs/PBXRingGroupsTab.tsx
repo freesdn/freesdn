@@ -8,6 +8,7 @@
  */
 import { useTranslation } from 'react-i18next';
 import { Users, Plus } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/ui/empty-state';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -34,6 +35,8 @@ export function PBXRingGroupsTab({
   onCreate,
 }: PBXRingGroupsTabProps) {
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
@@ -44,7 +47,7 @@ export function PBXRingGroupsTab({
           </p>
         </div>
         {onCreate && (
-          <Button size="sm" onClick={onCreate}>
+          <Button disabled={!mayWrite} size="sm" onClick={onCreate}>
             <Plus className="h-4 w-4 mr-2" /> {t('PBXRingGroupsTab.create')}
           </Button>
         )}

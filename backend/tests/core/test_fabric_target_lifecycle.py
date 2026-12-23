@@ -19,6 +19,7 @@ from app.core.fabric.execution import OperationContext
 from app.core.fabric.executor import OperationExecutor, _controller_in_org
 from app.core.fabric.operations import Operation, OperationTier
 from app.models.core import Controller, Site
+from app.modules.models import OrganizationModule
 
 
 @pytest.mark.asyncio
@@ -46,7 +47,7 @@ async def test_deleted_or_missing_target_never_reaches_staging(monkeypatch, stat
             # Deliberately omit constraints/defaults: this fixture exercises the
             # application's actual SELECT and JOIN, including missing parent rows.
             # SQLAlchemy still binds and decodes each mapped production column.
-            for model in [Site, Controller]:
+            for model in [Site, Controller, OrganizationModule]:
                 columns = ", ".join('"' + column.name + '"' for column in model.__table__.columns)
                 connection.exec_driver_sql(f"CREATE TABLE core.{model.__tablename__} ({columns})")
             if state != "missing_site":

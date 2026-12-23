@@ -25,7 +25,8 @@
       "auto": "Auto",
       "live": "Live",
       "cached": "Cached",
-      "unnamed": "Unnamed"
+      "unnamed": "Unnamed",
+      "notRead": "Not read"
     },
     "tabs": {
       "overview": "Overview",
@@ -61,11 +62,13 @@
       "outboundCidPlaceholder": "\"Name\" <100>",
       "stageButton": "Stage change",
       "staged": "Change staged - review and apply it in Pending Changes",
-      "stageFailed": "Failed to stage change"
+      "stageFailed": "Failed to stage change",
+      "outboundCidHint": "A blank field leaves the caller ID in FreePBX as it is."
     },
     "editRg": {
       "title": "Edit ring group {{number}}",
-      "descLabel": "Description"
+      "descLabel": "Description",
+      "blankHint": "A blank field leaves the description in FreePBX as it is."
     },
     "createRg": {
       "title": "New ring group",
@@ -192,9 +195,10 @@
       "ringTime": "Ring time"
     },
     "trunkStatus": {
-      "registered": "Registered",
+      "registered": "Set to register",
       "disabled": "Disabled",
-      "configured": "Configured"
+      "configured": "Configured",
+      "online": "Accepts registration"
     },
     "callState": {
       "up": "Up",
@@ -253,7 +257,8 @@
       "viewDescription": "Trunk registration and configuration details",
       "activeChannels": "Active channels",
       "editSettings": "Edit settings",
-      "readOnlyNote": "Trunks are read-only here: FreePBX exposes no trunk write API. Manage trunks in the FreePBX admin UI."
+      "readOnlyNote": "Trunks are read-only here: FreePBX exposes no trunk write API. Manage trunks in the FreePBX admin UI.",
+      "channelsNotRead": "How many are in use is not read"
     },
     "reloadBanner": {
       "message": "Configuration changes are staged on the PBX but not yet live. Apply Config to activate them (this reloads Asterisk)."
@@ -263,7 +268,9 @@
       "description": "Queue performance metrics and agent configuration",
       "agents": "Agents",
       "queueMembers": "Queue members ({{count}})",
-      "noMembers": "No members in this queue"
+      "noMembers": "No members in this queue",
+      "membersHeading": "Queue members",
+      "membersNotRead": "The members of this queue were not read."
     },
     "ringGroupSheet": {
       "description": "Ring group configuration and members",
@@ -275,7 +282,9 @@
       "menuOptions": "Menu options ({{count}})",
       "noDestination": "No destination",
       "returnLabel": "Return: {{value}}",
-      "noMenuOptions": "No menu options configured"
+      "noMenuOptions": "No menu options configured",
+      "optionsHeading": "Menu options",
+      "optionsNotRead": "The options of this menu were not read."
     },
     "voicemailSheet": {
       "description": "Voicemail box details and message counts",
@@ -407,9 +416,11 @@
     },
     "readFailed": {
       "extensionLive": "The extension's live state was not read:",
-      "trunkDetail": "The trunk's details were not read, so this shows the list's values:"
+      "trunkDetail": "The trunk's details were not read, so this shows the list's values:",
+      "extensionLiveMissing": "The extension's live state was not read. The PBX may not have answered."
     },
-    "readOnlyCalls": "Read-only mode is on: placing and hanging up calls is refused."
+    "readOnlyCalls": "Read-only mode is on: placing and hanging up calls is refused.",
+    "readOnlyReload": "Read-only mode is on: applying the configuration is refused."
   },
   "PhoneDetailPage": {
     "common": {
@@ -471,7 +482,6 @@
       "cpu": "CPU",
       "memory": "Memory",
       "lastSeen": "Last seen",
-      "lastPolled": "Last polled",
       "pbxSystem": "PBX system",
       "extension": "Extension",
       "sipUser": "SIP user",
@@ -496,8 +506,8 @@
       "provisioningInfo": "Provisioning info",
       "configPreview": "Config preview",
       "configPreviewDesc": "Generated provisioning configuration",
-      "assignTemplateHint": "Assign a template to generate configuration",
-      "previewNeedsManage": "The config preview needs permission to manage phones."
+      "previewNeedsManage": "The config preview needs permission to manage phones.",
+      "previewEmpty": "No configuration was generated for this phone."
     },
     "provisioning": {
       "statusTitle": "Provisioning status",
@@ -553,6 +563,16 @@
         "notConfigured": "Not configured",
         "rawPValues": "Raw P-values ({{count}} items)",
         "rawPValues_one": "Raw P-values ({{count}} item)"
+      },
+      "status": {
+        "connected": "Connected",
+        "identified": "Identified",
+        "reachable": "Reachable",
+        "unreachable": "Unreachable",
+        "locked_out": "Locked out",
+        "blocked": "Address not allowed",
+        "error": "Error",
+        "unknown": "Unknown"
       }
     },
     "lifecycle": {
@@ -630,6 +650,7 @@
       "selectTemplate": "Select template…"
     },
     "toasts": {
+      "noSipPassword": "The phone’s new configuration has no SIP password.",
       "previewFailed": "Preview failed",
       "rebootRefused": "The phone did not accept the reboot. Power-cycle it within 15 minutes so it fetches the new configuration.",
       "zeroTouchFailed": "Could not change zero-touch provisioning",
@@ -653,18 +674,29 @@
       "network_scan": "Network scan",
       "lldp": "LLDP",
       "provisioning": "Provisioning"
+    },
+    "confirmProvision": {
+      "title": "Provision {{name}}?",
+      "body": "FreeSDN writes the phone's configuration and asks the phone to reboot so it loads it. Active calls on this phone will drop.",
+      "action": "Provision and reboot"
+    },
+    "phoneStates": {
+      "available": "Available",
+      "idle": "Idle",
+      "in_call": "In call",
+      "ringing": "Ringing",
+      "unknown": "Unknown"
     }
   },
   "PBXPage": {
     "status": {
-      "online": "Online",
-      "error": "Error",
-      "unknown": "Unknown"
+      "enabled": "Enabled",
+      "disabled": "Disabled"
     },
     "header": {
       "title": "PBX Systems",
-      "description": "{{count}} PBX systems · {{online}} online",
-      "description_one": "{{count}} PBX system · {{online}} online"
+      "description": "{{count}} PBX systems · {{enabled}} enabled",
+      "description_one": "{{count}} PBX system · {{enabled}} enabled"
     },
     "actions": {
       "export": "Export",
@@ -676,24 +708,20 @@
         "title": "Total PBX",
         "description": "Configured systems"
       },
-      "online": {
-        "title": "Online",
-        "reachable": "{{percent}}% reachable",
-        "noPBX": "No PBX"
-      },
-      "offlineError": {
-        "title": "Offline / error",
-        "description": "Needs attention"
-      },
       "totalExtensions": {
         "title": "Total extensions",
         "description": "Across all PBX"
+      },
+      "enabled": {
+        "title": "Enabled"
+      },
+      "disabled": {
+        "title": "Disabled"
       }
     },
     "toolbar": {
       "searchPlaceholder": "Search PBX systems by name, IP, or type…",
       "allStatuses": "All statuses",
-      "offlineError": "Offline / error",
       "clearFilters": "Clear filters"
     },
     "columns": {
@@ -824,9 +852,6 @@
       "dnd": "DND",
       "unknown": "Unknown"
     },
-    "ringStrategy": {
-      "ringAll": "Ring all"
-    },
     "columns": {
       "extension": "Extension",
       "status": "Status",
@@ -856,7 +881,7 @@
     "stats": {
       "extensions": {
         "title": "Extensions",
-        "description": "All registered"
+        "description": "From the last sync"
       },
       "idle": {
         "title": "Idle",
@@ -890,19 +915,21 @@
       }
     },
     "bulk": {
-      "enableVm": "Enable VM",
       "disableVm": "Disable VM",
       "delete": "Delete"
     },
     "toasts": {
+      "accountsStay": "FreePBX may still have their User Manager accounts. Remove them in FreePBX under Admin, User Management.",
       "bulkAction": "Bulk action",
       "bulkDelete": "Bulk delete",
-      "enableVoicemail": "Enabled voicemail for {{count}} extensions.",
-      "enableVoicemail_one": "Enabled voicemail for {{count}} extension.",
       "disableVoicemail": "Disabled voicemail for {{count}} extensions.",
       "disableVoicemail_one": "Disabled voicemail for {{count}} extension.",
       "deleteExtensionsSafety": "Delete extensions individually for safety.",
-      "deleteRingGroupsSafety": "Delete ring groups individually for safety."
+      "deleteRingGroupsSafety": "Delete ring groups individually for safety.",
+      "someFailed": "{{count}} failed: {{reason}}",
+      "someFailed_one": "{{count}} failed: {{reason}}",
+      "ringGroupCreated": "Ring group created",
+      "ringGroupCreateFailed": "Could not create the ring group"
     },
     "confirm": {
       "bulkDeleteExtensions": {
@@ -921,6 +948,9 @@
     "tableItemName": {
       "extensions": "extensions",
       "ringGroups": "ring groups"
+    },
+    "ringGroupDialog": {
+      "choosePbx": "Select a PBX"
     }
   },
   "components": {
@@ -984,9 +1014,7 @@
       "activeCalls": "Active calls",
       "rightNow": "Right now",
       "extensions": "Extensions",
-      "registered": "Registered",
       "sipTrunks": "SIP trunks",
-      "online": "{{count}} online",
       "voicemails": "Voicemails",
       "unreadMessages": "Unread messages",
       "callsToday": "Calls today",
@@ -994,7 +1022,11 @@
       "queues": "Queues",
       "ivrMenus": "IVR menus",
       "dids": "DIDs",
-      "voicemailNotImported": "Not imported yet"
+      "voicemailNotImported": "Not imported yet",
+      "registeredCount": "{{count}} registered",
+      "registeredCount_one": "{{count}} registered",
+      "lastSync": "From the last sync",
+      "needsAmi": "Needs the AMI connection"
     },
     "trunks": {
       "heading": "SIP trunks",
@@ -1016,7 +1048,9 @@
       "sipPort": "SIP port",
       "asterisk": "Asterisk",
       "lastSync": "Last sync",
-      "never": "Never"
+      "never": "Never",
+      "checking": "Checking…",
+      "notRead": "Not read"
     },
     "extensions": {
       "heading": "Extensions",
@@ -1188,7 +1222,7 @@
   },
   "PBXQueuesTab": {
     "heading": "Call queues",
-    "subtitle": "Live queue data from the PBX",
+    "subtitle": "From the last sync",
     "itemName": "queues",
     "empty": "No call queues found or adapter not connected"
   },
@@ -1199,304 +1233,22 @@
     "empty": "No voicemail boxes found or adapter not connected"
   },
   "VoIPPage": {
-    "common": {
-      "unknown": "Unknown",
-      "enabled": "Enabled",
-      "disabled": "Disabled",
-      "active": "Active",
-      "inactive": "Inactive",
-      "filter": "Filter",
-      "notAvailable": "N/A",
-      "error": "Error"
-    },
-    "header": {
-      "title": "VoIP",
-      "subtitle": "Voice over IP · phones, PBX, extensions, and call management",
-      "addPhone": "Add phone"
-    },
-    "errorBanner": "Some data failed to load. Results may be incomplete.",
-    "tabs": {
-      "dashboard": "Dashboard",
-      "phones": "Phones",
-      "pbxSystems": "PBX systems",
-      "extensions": "Extensions",
-      "ringGroups": "Ring groups",
-      "queues": "Queues",
-      "callHistory": "Call history",
-      "voicemail": "Voicemail"
-    },
-    "phoneStatus": {
-      "online": "Online",
-      "offline": "Offline",
-      "inCall": "In call",
-      "ringing": "Ringing",
-      "dnd": "DND",
-      "unknown": "Unknown"
-    },
-    "callDirection": {
-      "inbound": "Inbound",
-      "outbound": "Outbound",
-      "internal": "Internal"
-    },
-    "pbxType": {
-      "other": "Other"
-    },
-    "ringStrategy": {
-      "ringall": "Ring all",
-      "hunt": "Hunt",
-      "memoryhunt": "Memory hunt",
-      "random": "Random"
-    },
-    "phoneCard": {
-      "unknownDevice": "Unknown device",
-      "extLabel": "Ext:",
-      "ipLabel": "IP:",
-      "macLabel": "MAC:",
-      "fwLabel": "FW:",
-      "lastSeen": "Last seen: {{time}}"
-    },
-    "addPbxDialog": {
-      "title": "Add PBX system",
-      "description": "Connect an existing PBX server to manage it through FreeSDN. Supports FreePBX.",
-      "pbxTypeLabel": "PBX type",
-      "pbxTypePlaceholder": "Select PBX type",
-      "displayNameLabel": "Display name",
-      "displayNamePlaceholder": "e.g. Office PBX, Main FreePBX",
-      "ipAddressLabel": "IP address / hostname",
-      "apiPortLabel": "API port",
-      "sipPortLabel": "SIP port",
-      "credentialsLabel": "Credentials",
-      "usernameLabel": "Username",
-      "passwordLabel": "Password",
-      "apiKeyLabel": "API key (optional)",
-      "apiKeyPlaceholder": "Only if required by your PBX",
-      "descriptionLabel": "Description (optional)",
-      "descriptionPlaceholder": "Brief description of this PBX system",
-      "responseTime": "Response time: {{ms}}ms",
-      "testConnection": "Test connection",
-      "addPbx": "Add PBX"
-    },
-    "pbxTypeOptions": {
-      "freepbx": "FreePBX / Asterisk AMI",
-      "asterisk": "Asterisk AMI direct",
-      "freeswitch": "FreeSWITCH ESL",
-      "3cx": "3CX management API",
-      "other": "Custom PBX system"
-    },
-    "addPhoneDialog": {
-      "title": "Add phone",
-      "description": "Register a new IP phone. It can be auto-provisioned or manually configured.",
-      "phoneNameLabel": "Phone name",
-      "phoneNamePlaceholder": "e.g. Reception phone, John's desk",
-      "vendorLabel": "Vendor",
-      "vendorPlaceholder": "Select vendor",
-      "vendorOther": "Other",
-      "modelLabel": "Model",
-      "modelPlaceholder": "e.g. GXP2170, T54W",
-      "macLabel": "MAC address",
-      "ipLabel": "IP address",
-      "assignPbxLabel": "Assign to PBX (optional)",
-      "assignPbxPlaceholder": "Select PBX · none",
-      "serialLabel": "Serial number",
-      "serialPlaceholder": "Optional",
-      "locationLabel": "Location",
-      "locationPlaceholder": "e.g. Building A, floor 2",
-      "descriptionLabel": "Description (optional)",
-      "descriptionPlaceholder": "Brief description",
-      "cancel": "Cancel",
-      "addPhone": "Add phone"
-    },
     "toasts": {
-      "createPbxFailed": "Failed to create PBX",
-      "deletePbxFailed": "Failed to delete PBX",
-      "syncFailed": "Sync failed",
-      "connectionTestFailed": "Connection test failed",
-      "createPhoneFailed": "Failed to create phone",
-      "deletePhoneFailed": "Failed to delete phone",
       "markReadFailed": "Failed to mark as read",
-      "deleteVoicemailFailed": "Failed to delete voicemail",
-      "syncStarted": "PBX sync started",
-      "syncStartedDesc": "It runs in the background."
+      "deleteVoicemailFailed": "Failed to delete voicemail"
     },
     "confirm": {
-      "deletePhone": "Delete phone \"{{name}}\"?",
-      "deletePbx": "Delete PBX \"{{name}}\"? This cannot be undone.",
       "deleteVoicemail": "Delete this voicemail?",
-      "deletePhoneBody": "The phone is removed from FreeSDN. The phone itself is not reset or changed.",
       "deletePbxTitle": "Delete PBX \"{{name}}\"?",
       "deletePbxBody": "FreeSDN stops managing this PBX and removes its connection settings. Nothing on the PBX itself is changed.",
-      "deleteRingGroupTitle": "Delete ring group \"{{name}}\"?",
-      "deleteRingGroupBody": "The ring group is deleted on the PBX itself, without a review step.",
-      "deleteRingGroupAction": "Delete ring group",
       "deleteVoicemailBody": "It is removed from FreeSDN only. The message stays in the mailbox on the PBX.",
       "deleteVoicemailAction": "Delete voicemail"
     },
-    "phoneColumns": {
-      "phone": "Phone",
-      "extension": "Extension",
-      "ipAddress": "IP address",
-      "macAddress": "MAC address",
-      "firmware": "Firmware",
-      "status": "Status",
-      "lastSeen": "Last seen"
-    },
-    "phoneActions": {
-      "viewDetails": "View details",
-      "callLogs": "Call logs",
-      "rebootPhone": "Reboot phone",
-      "provisionConfig": "Provision config",
-      "deletePhone": "Delete phone"
-    },
-    "pbxColumns": {
-      "pbxSystem": "PBX system",
-      "type": "Type",
-      "address": "Address",
-      "status": "Status",
-      "lastSeen": "Last seen"
-    },
-    "pbxStatus": {
-      "connected": "Connected",
-      "disconnected": "Disconnected"
-    },
-    "pbxActions": {
-      "configure": "Configure",
-      "openAdminUi": "Open admin UI",
-      "syncExtensions": "Sync extensions",
-      "delete": "Delete"
-    },
-    "extensionColumns": {
-      "extension": "Extension",
-      "displayName": "Display name",
-      "callerId": "Caller ID",
-      "voicemail": "Voicemail",
-      "status": "Status"
-    },
-    "extensionActions": {
-      "viewDetails": "View details",
-      "settings": "Settings"
-    },
-    "ringGroupColumns": {
-      "ringGroup": "Ring group",
-      "strategy": "Strategy",
-      "ringTime": "Ring time",
-      "members": "Members",
-      "membersCount": "{{count}} members",
-      "membersCount_one": "{{count}} member",
-      "status": "Status"
-    },
-    "callLogColumns": {
-      "direction": "Direction",
-      "from": "From",
-      "to": "To",
-      "status": "Status",
-      "duration": "Duration",
-      "time": "Time",
-      "playRecording": "Play recording"
-    },
-    "callStatus": {
-      "answered": "Answered",
-      "missed": "Missed",
-      "voicemail": "Voicemail",
-      "failed": "Failed"
-    },
-    "stats": {
-      "totalPhones": "Total phones",
-      "online": "Online",
-      "inCall": "In call",
-      "offline": "Offline",
-      "percentOfFleet": "{{percent}}% of fleet",
-      "activeRightNow": "Active right now"
-    },
-    "summary": {
-      "extensions": "Extensions",
-      "activeCount": "{{count}} active",
-      "ringGroups": "Ring groups",
-      "voicemails": "Voicemails",
-      "unreadMessages": "Unread messages",
-      "voicemailNotImported": "Not imported yet"
-    },
-    "dashboard": {
-      "pbxSystems": "PBX systems",
-      "noPbxConfigured": "No PBX systems configured",
-      "sipTrunks": "SIP trunks",
-      "trunksPartial": "SIP trunks from {{names}} could not be read. The list shows the other PBX systems.",
-      "queuesPartial": "Queues from {{names}} could not be read. The cards show the other PBX systems.",
-      "channels": "{{active}}/{{max}} ch",
-      "recentCalls": "Recent calls",
-      "viewAll": "View all"
-    },
-    "queues": {
-      "queueNumber": "Queue {{number}}",
-      "queueNumberStrategy": "Queue {{number}} · {{strategy}}",
-      "callsWaiting": "{{count}} waiting",
-      "inQueue": "In queue",
-      "agents": "Agents",
-      "waiting": "Waiting",
-      "emptyTitle": "Call queues",
-      "emptyDescription": "Queue management coming soon."
-    },
-    "phones": {
-      "searchPlaceholder": "Search phones by name, extension, IP, MAC…",
-      "zeroTouchTitle": "Zero-touch provisioning",
-      "zeroTouchDescription": "Auto-discover and provision Grandstream phones via GDMS or local DHCP Option 66",
-      "provisioningSettings": "Provisioning settings",
-      "emptyTitle": "No VoIP phones found",
-      "emptyDescription": "Add a phone or enable auto-provisioning to get started."
-    },
-    "pbxTab": {
-      "bannerTitle": "PBX integration · FreePBX",
-      "bannerDescription": "Connect your existing PBX server to sync extensions, ring groups, and call logs automatically",
-      "addPbx": "Add PBX",
-      "cardTitle": "PBX systems",
-      "cardDescription": "Manage connected PBX/IP telephony servers",
-      "emptyTitle": "No PBX systems connected",
-      "emptyDescription": "Connect a FreePBX server to manage extensions and call routing from this dashboard.",
-      "addPbxSystem": "Add PBX system"
-    },
-    "extensionsTab": {
-      "searchPlaceholder": "Search extensions…",
-      "cardTitle": "Extensions",
-      "cardDescription": "Phone extensions across all PBX systems"
-    },
     "ringGroupsTab": {
-      "cardTitle": "Ring groups",
       "cardDescription": "Configure how incoming calls are distributed to groups of extensions",
-      "addRingGroup": "Add ring group",
-      "emptyTitle": "No ring groups configured",
-      "emptyDescription": "Create ring groups to route incoming calls to multiple extensions."
-    },
-    "callHistory": {
-      "searchPlaceholder": "Search calls…",
-      "exportCdr": "Export CDR"
-    },
-    "voicemail": {
-      "searchPlaceholder": "Search voicemails…",
-      "refresh": "Refresh",
-      "unreadBadge": "{{count}} unread",
-      "emptyTitle": "No voicemails",
-      "emptyDescription": "Voicemail messages will appear here.",
-      "urgent": "Urgent",
-      "new": "New",
-      "extDate": "Ext {{ext}} · {{date}}",
-      "download": "Download",
-      "downloadToastTitle": "Download",
-      "downloadToastDescription": "File: {{file}}, Format: {{format}}, Size: {{size}} bytes",
-      "noAudioError": "No audio file available for this voicemail.",
-      "downloadError": "Failed to download voicemail.",
-      "downloadUnavailable": "Audio playback is not available, the recording is stored only on the PBX.",
-      "delete": "Delete",
-      "markRead": "Mark as read"
-    },
-    "itemNames": {
-      "calls": "calls",
-      "phones": "phones",
-      "pbxSystems": "PBX systems",
-      "extensions": "extensions",
-      "ringGroups": "ring groups",
-      "callRecords": "call records"
+      "addRingGroup": "Add ring group"
     },
     "ringGroupDialog": {
-      "pbx": "PBX",
       "groupNumber": "Group number",
       "name": "Name"
     }
@@ -1545,6 +1297,7 @@
       "searchPlaceholder": "Search by name, IP, MAC, or model…",
       "clear": "Clear filters",
       "lifecycle": {
+        "firmwareUpdating": "Updating firmware",
         "placeholder": "Lifecycle",
         "all": "All states",
         "discovered": "Discovered",
@@ -1604,6 +1357,8 @@
       "discoverDevices": "Discover devices"
     },
     "bulkActions": {
+      "notesTitle": "Check these phones",
+      "notesDescription": "What the server said about single phones.",
       "connect": "Connect",
       "reboot": "Reboot",
       "provision": "Provision",
@@ -1769,7 +1524,7 @@
       "scanStarted": {
         "title": "Scan started",
         "message": "Discovery scan queued for {{subnet}}",
-        "autoDetect": "auto-detect"
+        "autoDetect": "the site's network"
       },
       "scanFailed": {
         "title": "Scan failed",
@@ -1821,7 +1576,6 @@
     "newDevicesBadge": "+{{count}} new",
     "actions": {
       "results": "Results",
-      "onboard": "Onboard",
       "view": "View",
       "refresh": "Refresh",
       "newScan": "New scan",
@@ -1867,9 +1621,13 @@
       "defaultTemplateLabel": "Default template",
       "selectTemplatePlaceholder": "Select template…",
       "starting": "Starting…",
-      "startDiscovery": "Start discovery"
+      "startDiscovery": "Start discovery",
+      "siteSubnetHint": "Leave blank to scan the first network declared on the selected site.",
+      "allSitesHint": "No site is selected: the phones found are added to the oldest site you have access to. Select a site at the top of the page to use that one.",
+      "templateNeeded": "Auto-onboard needs a template."
     },
     "scanTypes": {
+      "fullShort": "Full",
       "arp": "ARP sweep",
       "sip": "SIP OPTIONS",
       "http": "HTTP probe",
@@ -1897,7 +1655,9 @@
       "title": "Scan results",
       "devicesFound": "{{count}} devices found",
       "devicesFound_one": "{{count}} device found",
-      "empty": "No devices in this scan"
+      "empty": "No devices in this scan",
+      "failedReason": "The scan failed: {{reason}}",
+      "failedNoReason": "The scan failed. No reason was recorded."
     },
     "deleteDialog": {
       "title": "Delete scan record",
@@ -1942,7 +1702,8 @@
       "editTitle": "Edit template",
       "createTitle": "Create template",
       "editDescription": "Update provisioning template settings",
-      "createDescription": "Create a new provisioning config template"
+      "createDescription": "Create a new provisioning config template",
+      "duplicateNote": "The copy takes every setting of \"{{name}}\" and goes to the same site. Saved passwords are not copied: add them before you use it."
     },
     "vendors": {
       "generic": "Generic"
@@ -1975,7 +1736,7 @@
   "FleetDashboardPage": {
     "header": {
       "title": "Fleet Overview",
-      "subtitle": "GDMS-style VoIP fleet overview · phones, provisioning, firmware compliance"
+      "subtitle": "Phones, provisioning and firmware versions"
     },
     "actions": {
       "discoverDevices": "Discover devices",
@@ -1986,6 +1747,8 @@
       "partialLoad": "Some data failed to load. Results may be incomplete."
     },
     "stats": {
+      "inCall_one": "{{count}} in a call",
+      "inCall_other": "{{count}} in a call",
       "totalPhones": "Total phones",
       "online": "Online",
       "offline": "Offline",
@@ -1995,6 +1758,7 @@
       "pendingProvision": "Pending provision"
     },
     "lifecycle": {
+      "firmwareUpdating": "Updating firmware",
       "title": "Device Lifecycle",
       "description": "Current state of all devices across the fleet",
       "discovered": "Discovered",
@@ -2056,7 +1820,7 @@
       "inbound": "Inbound",
       "outbound": "Outbound",
       "internal": "Internal",
-      "allStatus": "All status",
+      "allStatus": "All statuses",
       "answered": "Answered",
       "missed": "Missed",
       "noAnswer": "No answer",
@@ -2190,11 +1954,15 @@
     "empty": {
       "title": "No active calls",
       "monitoring": "Monitoring…"
+    },
+    "amiDown": {
+      "title": "Calls cannot be seen",
+      "body": "The PBX's manager interface (AMI) is not connected, so FreeSDN cannot tell whether there are calls."
     }
   },
   "PBXTrunksTab": {
     "heading": "SIP trunks",
-    "subtitle": "Live trunk data from the PBX adapter",
+    "subtitle": "From the last sync",
     "itemName": "trunks",
     "emptyState": "No trunks found or adapter not connected",
     "actions": {

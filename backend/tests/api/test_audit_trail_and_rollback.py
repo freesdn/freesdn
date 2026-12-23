@@ -256,7 +256,8 @@ def test_ids_rules_no_longer_claims_a_filter_it_never_had():
 
 
 def test_ids_rules_still_forwards_nothing_to_the_adapter():
-    """The safe behaviour is the part that must not change."""
+    """The safe behaviour is the part that must not change: without a page or a search the
+    adapter is asked for nothing in particular (E541 added those, each by its name)."""
     from app.modules.firewall.gateway_service import GatewayService
 
     assert "adapter.get_ids_rules()" in _src(GatewayService.get_live_ids_rules)

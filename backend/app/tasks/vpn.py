@@ -312,7 +312,7 @@ def check_vpn_health(self) -> dict[str, Any]:
                                 and latency > latency_threshold
                                 and not was_degraded
                             ):
-                                await alert_svc.on_health_degraded(conn, latency)
+                                await alert_svc.on_health_degraded(conn, latency, latency_threshold)
                                 alerts_fired += 1
                             # The latest round trip, for the dashboard (it was never set).
                             conn.latency_ms = latency
@@ -398,7 +398,7 @@ def auto_reconnect(self) -> dict[str, Any]:
                 except Exception as e:
                     logger.error("VPN auto-reconnect task failed: %s", e)
                     await session.rollback()
-                    return {"error": reply_text(str(e)), "timestamp": datetime.now(UTC).isoformat()}
+                    return {"error": reply_text(e), "timestamp": datetime.now(UTC).isoformat()}
         finally:
             # Release lock and close Redis client
             if _lock_redis:
@@ -733,7 +733,7 @@ def purge_old_vpn_health_checks(self, retention_days: int = 30) -> dict[str, Any
             except Exception as e:
                 logger.error("VPN health check purge failed: %s", e)
                 await logdb.rollback()
-                return {"error": reply_text(str(e))}
+                return {"error": reply_text(e)}
 
     return asyncio.run(_run())
 
@@ -794,7 +794,7 @@ def scan_vpn_certificates(self) -> dict[str, Any]:
             except Exception as e:
                 logger.error("VPN cert scan task failed: %s", e)
                 await session.rollback()
-                return {"error": reply_text(str(e))}
+                return {"error": reply_text(e)}
 
     return asyncio.run(_run())
 
@@ -833,6 +833,6 @@ def purge_old_vpn_events(self, retention_days: int = 90) -> dict[str, Any]:
             except Exception as e:
                 logger.error("VPN event purge failed: %s", e)
                 await session.rollback()
-                return {"error": reply_text(str(e))}
+                return {"error": reply_text(e)}
 
     return asyncio.run(_run())

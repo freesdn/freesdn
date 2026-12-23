@@ -46,6 +46,7 @@ import {
   RefreshCw,
   Wifi,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -73,7 +74,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, FailedRead } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { editToStage, routerosEdit } from './_shared/routerosEdit';
 import {
@@ -148,6 +149,8 @@ export function MikroTikTopologyTab({
   const flowColorMode = useResolvedColorMode();
   const flowAriaLabels = useFlowAriaLabels();
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_system.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -353,11 +356,15 @@ export function MikroTikTopologyTab({
           <CardTitle className="flex items-center gap-2">
             <Network className="h-4 w-4" /> {t('MikroTikTopologyTab.graph.title')}
           </CardTitle>
-          <CardDescription>
-            {t('MikroTikTopologyTab.graph.description', { count: neighborCount })}
-          </CardDescription>
+          {/* No count before there is an answer: "0 neighbors" stood beside a graph that drew them. */}
+          {neighborsQuery.data && (
+            <CardDescription>
+              {t('MikroTikTopologyTab.graph.description', { count: neighborCount })}
+            </CardDescription>
+          )}
         </CardHeader>
         <CardContent>
+          <FailedRead read={neighborsQuery} className="mb-4" />
           {topologyQuery.isError ? (
             <ErrorState
               message={getApiErrorMessage(
@@ -381,9 +388,11 @@ export function MikroTikTopologyTab({
             {partialReads.length > 0 && (
               <PartialTopology reads={partialReads} onRetry={() => topologyQuery.refetch()} />
             )}
-            <div className="border rounded-md bg-background" style={{ height: 420 }}>
+            <div className="border rounded-md bg-background overflow-hidden">
+              <div style={{ height: 420 }}>
               <ReactFlowProvider>
                 <ReactFlow
+                  className="!bg-background"
                   ariaLabelConfig={flowAriaLabels}
                   colorMode={flowColorMode}
                   nodes={rfNodes}
@@ -393,11 +402,12 @@ export function MikroTikTopologyTab({
                   nodesConnectable={false}
                   proOptions={{ hideAttribution: true }}
                 >
-                  <Background gap={16} />
+                  <Background gap={16} bgColor="transparent" />
                   <Controls showInteractive={false} />
                 </ReactFlow>
               </ReactFlowProvider>
-              <div className="flex items-center gap-3 px-3 py-2 border-t text-xs text-muted-foreground">
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-t text-xs text-muted-foreground">
                 <span className="font-medium">{t('MikroTikTopologyTab.graph.legend')}</span>
                 {Object.entries(PROTOCOL_COLORS).map(([proto, color]) => (
                   <span key={proto} className="flex items-center gap-1">
@@ -431,7 +441,7 @@ export function MikroTikTopologyTab({
               size="sm"
               variant="outline"
               onClick={openSettingsDialog}
-              disabled={!settings}
+              disabled={!mayWrite || !settings}
             >
               <Pencil className="h-4 w-4 mr-1" aria-hidden="true" /> {t('MikroTikTopologyTab.settings.edit')}
             </Button>

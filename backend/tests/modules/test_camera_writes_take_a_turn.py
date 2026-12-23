@@ -19,6 +19,7 @@ from app.core.device_slot import device_slots, host_slot_key, nvr_slot_key
 from app.models.core import Organization, Site, User
 from app.modules.cameras import api
 from app.modules.cameras.config_write import staged_camera_write
+from app.modules.cameras.models import Camera
 
 HOST = "192.0.2.66"
 
@@ -36,12 +37,16 @@ async def camera(db_session) -> Any:
     await db_session.flush()
     site = Site(name="s", slug=uuid4().hex, organization_id=org.id)
     db_session.add(site)
+    await db_session.flush()
+    # A stored row as well: the routes look up the camera's grant by it.
+    row = Camera(organization_id=org.id, site_id=site.id, name="gate", ip_address=HOST, port=554)
+    db_session.add(row)
     await db_session.commit()
     # Stored at HOST and reached directly: HOST is the device's slot. (The
     # write used to key on the adapter's host; that is now the checked address
     # the connection is pinned to, so the stored host has to be on the record.)
     return SimpleNamespace(
-        id=uuid4(),
+        id=row.id,
         organization_id=org.id,
         site_id=site.id,
         name="gate",
@@ -64,9 +69,7 @@ class _Busy:
         device_slots.release(self.lease)
 
 
-async def test_a_camera_config_write_waits_for_the_devices_turn(
-    db_session, camera, mode
-) -> None:
+async def test_a_camera_config_write_waits_for_the_devices_turn(db_session, camera, mode) -> None:
     applied: list[str] = []
 
     async def capture() -> dict[str, Any]:

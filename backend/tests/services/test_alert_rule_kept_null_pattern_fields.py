@@ -63,11 +63,11 @@ async def test_an_event_type_change_keeps_a_stored_null(fleet, key: str) -> None
     stored[key] = None
     rule = await _stored_pattern(fleet, stored)
 
-    await _edit(rule, fleet, {**stored, "event_type": "camera.tamper"})
+    await _edit(rule, fleet, {**stored, "event_type": "camera.alert.tamper"})
 
     async with CelerySessionLocal() as db:
         saved = (await db.get(AlertRule, rule.id)).conditions
-    assert saved["event_type"] == "camera.tamper"
+    assert saved["event_type"] == "camera.alert.tamper"
     assert key in saved and saved[key] is None
 
 

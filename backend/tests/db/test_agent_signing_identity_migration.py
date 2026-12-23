@@ -345,7 +345,8 @@ def test_downgrade_waits_for_inflight_initialization_before_deciding(signing_dat
         future = pool.submit(run_alembic, url, "downgrade", OLD, expect_success=False)
         observed = None
         try:
-            deadline = time.monotonic() + 15
+            # The migration starts as a process of its own: slow on a busy machine.
+            deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
                 with engine.connect() as observer:
                     observed = observer.scalar(sa.text("""
@@ -362,7 +363,7 @@ def test_downgrade_waits_for_inflight_initialization_before_deciding(signing_dat
         finally:
             if transaction.is_active:
                 transaction.rollback()
-        result = future.result(timeout=30)
+        result = future.result(timeout=90)
     state = snapshot(engine)
     if commit:
         assert result.returncode != 0 and "retained identity or operation history" in result.stderr

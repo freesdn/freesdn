@@ -8,6 +8,7 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from app.adapters.base import AdapterResult
 from app.services.device_control import (
@@ -63,6 +64,7 @@ def sample_device():
     device = MagicMock()
     device.id = uuid.uuid4()
     device.external_id = "AA:BB:CC:DD:EE:FF"
+    device.mac_address = "AA:BB:CC:DD:EE:FF"
     device.device_type = "switch"
     device.controller_id = uuid.uuid4()
     device.site_id = uuid.uuid4()
@@ -98,7 +100,9 @@ class TestDeviceControlService:
     async def test_get_adapter_for_device_uses_controller_type(self, service, sample_device):
         """Controller-managed devices should resolve adapter ID from controller.type."""
         controller = MagicMock()
-        controller.type = "omada"
+        controller.controller_type = "omada"
+        controller.connection_mode = "local"
+        controller.config = {}
         controller.host = "10.0.0.2"
         controller.username = "admin"
         controller.password = "secret"
@@ -108,13 +112,13 @@ class TestDeviceControlService:
 
         mock_adapter = _make_adapter()
         with patch(
-            "app.services.device_control.adapter_registry.create_adapter",
+            "app.services.adapter_factory.get_adapter",
             return_value=mock_adapter,
-        ) as create_adapter:
+        ) as get_adapter:
             resolved = await service.get_adapter_for_device(sample_device)
 
         assert resolved is mock_adapter
-        assert create_adapter.call_args.kwargs["adapter_id"] == "omada"
+        assert get_adapter.call_args.kwargs["controller_type"] == "omada"
 
     def test_check_capability_passes_lower_device_type(self, service):
         """Capability check should pass normalized lower-case device type."""
@@ -173,30 +177,46 @@ class TestDeviceControlService:
         _assert_completed_event(service, sample_device, organization_id, ActionType.POE_CYCLE)
 
     @pytest.mark.asyncio
-    async def test_execute_action_port_configure_dispatch(self, service, sample_device, organization_id):
-        """PORT_CONFIGURE should use adapter.configure_switch_port when available."""
-        adapter = _make_adapter()
-        adapter.configure_switch_port = AsyncMock(
-            return_value=AdapterResult.ok(message="Port updated")
-        )
+    async def test_every_action_that_writes_asks_the_staging_step_first(
+        self, service, sample_device, monkeypatch
+    ):
+        """E591: the settings of a port or an SSID, a firmware upgrade and a configuration
+        restore went straight to the adapter, with no row in the ledger. Nothing used these
+        actions, and they are gone: the pages' own routes write them."""
+        import app.services.device_writes as device_writes
+
+        async def _refuse(_db, _device, **_kwargs):
+            raise HTTPException(403, detail="Read-only mode is on")
+
+        monkeypatch.setattr(device_writes, "write_device_config", _refuse)
+        monkeypatch.setattr(device_writes, "device_action", _refuse)
+        # These two ask the read-only switch themselves (test_read_only_stops_live_actions.py).
+        live = {ActionType.LOCATE, ActionType.CAMERA_PTZ}
+        reads = {"get_snapshot", "get_firmware_info", "backup_config"}
         service.get_device = AsyncMock(return_value=sample_device)
-        service.get_adapter_for_device = AsyncMock(return_value=adapter)
         service.check_capability = MagicMock(return_value=True)
+        parameters = {
+            "port": 7,
+            "config": {"name": "uplink"},
+            "ssid_id": "ssid-1",
+            "client_mac": "11:22:33:44:55:66",
+            "backup_id": "backup-1",
+            "confirm": True,
+        }
 
-        request = ActionRequest(
-            device_id=sample_device.id,
-            action_type=ActionType.PORT_CONFIGURE,
-            parameters={"port": 7, "config": {"native_vlan": 120}},
-        )
-        response = await service.execute_action(request)
+        reached = {}
+        for action in set(ActionType) - live:
+            adapter = AsyncMock()
+            adapter.__aenter__.return_value = adapter
+            adapter.__aexit__.return_value = None
+            service.get_adapter_for_device = AsyncMock(return_value=adapter)
+            await service.execute_action(
+                ActionRequest(device_id=sample_device.id, action_type=action, parameters=parameters)
+            )
+            if writes := {name for name, _args, _kwargs in adapter.method_calls} - reads:
+                reached[action.value] = writes
 
-        assert response.success is True
-        adapter.configure_switch_port.assert_awaited_once_with(
-            sample_device.external_id,
-            7,
-            {"native_vlan": 120},
-        )
-        _assert_completed_event(service, sample_device, organization_id, ActionType.PORT_CONFIGURE)
+        assert reached == {}
 
     @pytest.mark.asyncio
     async def test_execute_action_firmware_check_returns_data(self, service, sample_device, organization_id):

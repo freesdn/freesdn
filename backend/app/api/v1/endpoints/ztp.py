@@ -25,6 +25,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.v1.deps import get_current_active_user, get_session
 from app.core.site_access import assert_can_access_site, site_scope_filter
+from app.core.url_secrets import reply_text
 from app.models import UserRole
 from app.models.ztp import (
     AdoptionJob,
@@ -628,11 +629,16 @@ async def retry_job(
         raise HTTPException(404, detail="Job not found")
     if job.status != AdoptionJobStatus.FAILED:
         raise HTTPException(400, detail="Can only retry failed jobs")
-    if job.retry_count >= 5:
-        raise HTTPException(400, detail="Maximum retry attempts reached")
 
+    if "adopt" in job.steps_completed:
+        # Accepted, then failed: the run starts at the adoption again when the controller
+        # says that the adoption failed (AdoptionOrchestrator), else at the check.
+        job.current_step = "adopt"
     job.status = AdoptionJobStatus.PENDING
-    job.retry_count += 1
+    # The passes every ten minutes count anew: at their end, where a failed job is, the
+    # device had one minute to come online. Not 0, which says that no run was made yet and
+    # the firmware can be sent unasked (``AdoptionOrchestrator._step_firmware_check``).
+    job.retry_count = 1
     job.error_message = None
     job.started_at = datetime.now(UTC)
     job.completed_at = None
@@ -928,7 +934,7 @@ async def apply_profile_to_device(
     await session.commit()
 
     if not result.get("success"):
-        raise HTTPException(400, detail=result.get("error", "Failed to apply profile"))
+        raise HTTPException(400, detail=reply_text(result.get("error", "Failed to apply profile")))
 
     return result
 
@@ -1037,7 +1043,7 @@ def _job_to_dict(j: AdoptionJob) -> dict:
         "status": j.status,
         "current_step": j.current_step,
         "steps_completed": j.steps_completed,
-        "error_message": j.error_message,
+        "error_message": reply_text(j.error_message),
         "retry_count": j.retry_count,
         "triggered_by": j.triggered_by,
         "rule_id": str(j.rule_id) if j.rule_id else None,

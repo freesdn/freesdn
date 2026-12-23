@@ -21,7 +21,7 @@ describe('demo hypervisor responses satisfy the real dashboard contract', () => 
     renderWithProviders(<DashboardTab controllerId={demoIds.proxmox} dashLoading={false} dashError={false} dash={data} refetchDash={vi.fn()} />);
     expect(screen.getByText('pve-dc-a')).toBeInTheDocument();
     expect(screen.queryByText('Failed to load dashboard')).not.toBeInTheDocument();
-    expect(screen.getByText('Visible HA services')).toBeInTheDocument();
+    expect(screen.getByText('HA services')).toBeInTheDocument();
   });
 
   it('supplies a current observation with complete sample metric coverage', async () => {

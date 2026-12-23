@@ -8,12 +8,12 @@
  *
  * Read paths run live against the controller. Writes (upgrade now,
  * batch upgrade, schedule CRUD) are STAGED, they show up in the
- * "Pending Changes" panel and only push to the controller if an
- * operator explicitly applies with force=true AND OMADA_READ_ONLY is
- * off. Default-safe in production.
+ * "Pending" tab and only push to the controller when an operator
+ * applies them on the Pending changes page, which read-only mode refuses.
  */
 
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { isControllerUnreachable } from '@/lib/api/client';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -21,13 +21,9 @@ import {
   Calendar,
   History,
   Package,
-  RefreshCw,
-  AlertTriangle,
-  CheckCircle,
   Clock,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
   Card,
@@ -53,11 +49,13 @@ import {
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayFirmwareApi } from '@/lib/api/gatewayFirmware';
-import { controllersApi } from '@/lib/api/controllers';
+import { everyController } from '@/lib/api/everyRow';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from './GatewayControllerSitePicker';
-import { humanizeValue, statusText } from '@/lib/statusText';
+import { GatewayPendingCard } from './GatewayPendingCard';
+import { controllerTime } from './controllerValue';
+import { statusText } from '@/lib/statusText';
 
 /** This page's tabs, first is the default (see useGatewayScope). */
 const SCOPE_TABS = ['available', 'schedules', 'history', 'pending'] as const;
@@ -72,7 +70,7 @@ export default function GatewayFirmwarePage() {
   // Fetch controllers (for picker)
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-firmware', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -209,7 +207,13 @@ export default function GatewayFirmwarePage() {
                   {t('GatewayFirmwarePage.schedules.title')}
                 </CardTitle>
                 <CardDescription>
-                  {t('GatewayFirmwarePage.schedules.description')}
+                  {t('GatewayFirmwarePage.schedules.description')}{' '}
+                  <Link
+                    to={`/gateway/pending?${new URLSearchParams({ controller: controllerId, site: siteId })}`}
+                    className="text-primary underline"
+                  >
+                    {t('GatewayPendingCard.open')}
+                  </Link>
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -272,42 +276,13 @@ export default function GatewayFirmwarePage() {
           </TabsContent>
 
           <TabsContent value="pending">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <div>
-                  <CardTitle className="text-base">
-                    {t('GatewayFirmwarePage.pending.title')}
-                  </CardTitle>
-                  <CardDescription>
-                    {t('GatewayFirmwarePage.pending.description')}
-                  </CardDescription>
-                </div>
-                <Button aria-label={t('common:refresh')}
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => pendingQuery.refetch()}
-                >
-                  <RefreshCw className="h-4 w-4" />
-                </Button>
-              </CardHeader>
-              <CardContent>
-                {!pendingQuery.data?.data?.length ? (
-                  <EmptyState
-                    icon={CheckCircle}
-                    title={t('GatewayFirmwarePage.pending.emptyTitle')}
-                    description={t('GatewayFirmwarePage.pending.emptyDescription')}
-                  />
-                ) : (
-                  <PendingTable
-                    items={
-                      pendingQuery.data.data as unknown as Array<
-                        Record<string, unknown>
-                      >
-                    }
-                  />
-                )}
-              </CardContent>
-            </Card>
+            <GatewayPendingCard
+              title={t('GatewayFirmwarePage.pending.title')}
+              empty={t('GatewayFirmwarePage.pending.empty')}
+              query={pendingQuery}
+              controllerId={controllerId}
+              siteId={siteId}
+            />
           </TabsContent>
         </Tabs>
       )}
@@ -344,7 +319,7 @@ function FirmwareTable({ items }: { items: Array<Record<string, unknown>> }) {
             <TableCell>
               <Badge variant="outline">{String(it.version ?? '-')}</Badge>
             </TableCell>
-            <TableCell>{String(it.releaseDate ?? '-')}</TableCell>
+            <TableCell>{controllerTime(it.releaseDate)}</TableCell>
             <TableCell className="max-w-md truncate">
               {String(it.releaseNotes ?? '')}
             </TableCell>
@@ -422,7 +397,9 @@ function HistoryTable({ items }: { items: Array<Record<string, unknown>> }) {
       </TableHeader>
       <TableBody>
         {items.map((it, i) => {
-          const ok = String(it.status ?? '').toLowerCase() === 'success';
+          // The controller's words are success, fail and in-progress: an upgrade that runs is not a failure.
+          const status = String(it.status ?? '').toLowerCase();
+          const tone = status === 'success' ? 'default' : /fail|error/.test(status) ? 'destructive' : 'secondary';
           return (
             <TableRow key={i}>
               <TableCell className="font-mono text-xs">
@@ -435,72 +412,16 @@ function HistoryTable({ items }: { items: Array<Record<string, unknown>> }) {
                 → <span>{String(it.toVersion ?? '?')}</span>
               </TableCell>
               <TableCell>
-                <Badge
-                  variant={ok ? 'default' : 'destructive'}
-                 
-                >
+                <Badge variant={tone}>
                   {statusText(t, it.status == null ? null : String(it.status))}
                 </Badge>
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">
-                {String(it.completedAt ?? it.startedAt ?? '-')}
+                {controllerTime(it.completedAt ?? it.startedAt)}
               </TableCell>
             </TableRow>
           );
         })}
-      </TableBody>
-    </Table>
-  );
-}
-
-function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
-  const { t } = useTranslation('gateway');
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('GatewayFirmwarePage.pendingTable.feature')}</TableHead>
-          <TableHead>{t('GatewayFirmwarePage.pendingTable.operation')}</TableHead>
-          <TableHead>{t('GatewayFirmwarePage.pendingTable.target')}</TableHead>
-          <TableHead>{t('GatewayFirmwarePage.pendingTable.created')}</TableHead>
-          <TableHead>{t('GatewayFirmwarePage.pendingTable.status')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((it, i) => (
-          <TableRow key={i}>
-            <TableCell className="font-mono text-xs">
-              {String(it.feature ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge variant="outline">
-                {it.operation ? humanizeValue(String(it.operation)) : '-'}
-              </Badge>
-            </TableCell>
-            <TableCell className="font-mono text-xs">
-              {String(it.target_id ?? '-')}
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">
-              {String(it.created_at ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge
-                variant={
-                  it.status === 'failed'
-                    ? 'destructive'
-                    : it.status === 'applied'
-                      ? 'default'
-                      : 'secondary'
-                }
-              >
-                {it.status === 'pending' ? (
-                  <AlertTriangle className="mr-1 h-3 w-3" />
-                ) : null}
-                {String(it.status ?? '-')}
-              </Badge>
-            </TableCell>
-          </TableRow>
-        ))}
       </TableBody>
     </Table>
   );

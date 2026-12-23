@@ -12,3 +12,8 @@ export function ringStrategyLabel(t: TFunction, strategy: string | null | undefi
   const s = strategy || 'ringall';
   return t(`voip:ringStrategies.${s}`, { defaultValue: humanizeValue(s) });
 }
+
+/** Every strategy FreePBX has for a ring group, and POST /voip/ring-groups/ takes. */
+export const FREEPBX_RING_GROUP_STRATEGIES = [
+  'ringall', 'ringall-prim', 'hunt', 'hunt-prim', 'memoryhunt', 'memoryhunt-prim', 'firstavailable', 'firstnotonphone', 'random',
+];

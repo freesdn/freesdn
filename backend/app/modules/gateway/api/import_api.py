@@ -18,12 +18,14 @@ from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site, site_scope_filter
 from app.core.url_secrets import reply_text
 from app.db import get_session
+from app.modules.gateway.api.distribution_api import refuse_distribution
 from app.modules.gateway.schemas import (
     ImportSessionCreate,
     ImportSessionResponse,
     ImportSessionStep,
 )
 from app.modules.gateway.services.import_service import (
+    IMPORT_DECISIONS,
     WIZARD_DECISIONS,
     ImportService,
     ImportSessionNotFoundError,
@@ -169,7 +171,7 @@ async def advance_step(
         except ImportSessionNotFoundError:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Import session not found") from None
         except ImportWizardError as exc:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from None
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(exc)) from None
     elif session.current_step == 4:
         # Submit reconciliation decisions
         decisions = body.payload.get("decisions", {})
@@ -184,12 +186,15 @@ async def advance_step(
                     f"Invalid decision '{decision}' for resource '{resource_id}'. "
                     f"Allowed: {', '.join(sorted(WIZARD_DECISIONS))}",
                 )
+        if IMPORT_DECISIONS & set(decisions.values()):
+            # Each VLAN taken over is distributed to the limbs.
+            await refuse_distribution(current_user, svc.db, "the import stays at this step")
         try:
             session = await svc.submit_reconciliation(session_id, decisions, org_id=org_id)
         except ImportSessionNotFoundError:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Import session not found") from None
         except ImportWizardError as exc:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(str(exc))) from None
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, reply_text(exc)) from None
     else:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,

@@ -173,7 +173,7 @@ def test_a_node_already_offline_when_removed_fires_nothing_more() -> None:
 
 
 def test_a_reading_after_an_unreachable_spell_judges_only_what_it_lists() -> None:
-    # An unreachable snapshot keeps no nodes: nothing is taken as removed.
+    # A snapshot without nodes (never read before): nothing is taken as removed.
     assert _types({"reachable": False}, {"quorate": True, "nodes": {"pve1": "online"}}) == [
         "hypervisor.controller.online"
     ]
@@ -223,3 +223,71 @@ def test_a_reading_of_another_cluster_drops_the_old_nodes_silently() -> None:
 
     assert _types(prev, other) == ["hypervisor.node.offline"]  # lab2 only
     assert _snapshot(True, other, prev)["nodes"] == other["nodes"]
+
+
+# ── E152: what was known before an unreachable spell ──
+
+
+def _spell(prev: dict, polls: int = 2) -> dict:
+    """The snapshot after ``polls`` polls that did not reach the cluster."""
+    for _ in range(polls):
+        assert _types(prev, None, reachable=False) in ([], ["hypervisor.controller.unreachable"])
+        prev = _snapshot(False, None, prev)
+    return prev
+
+
+def test_a_recovery_during_an_unreachable_spell_is_told() -> None:
+    """E152: the unreachable snapshot forgot nodes and quorum, so an automation that heard
+    of a node going offline never heard of it coming back."""
+    before = {
+        "reachable": True,
+        "quorate": False,
+        "nodes": {"pve1": "online", "pve2": "offline"},
+    }
+    after = {"quorate": True, "nodes": {"pve1": "online", "pve2": "online"}}
+    assert _types(_spell(before), after) == [
+        "hypervisor.controller.online",
+        "hypervisor.cluster.quorate",
+        "hypervisor.node.online",
+    ]
+
+
+def test_what_was_told_before_an_unreachable_spell_is_not_told_again() -> None:
+    """E152: a node offline before and after the spell fired node.offline a second time."""
+    before = {
+        "reachable": True,
+        "quorate": False,
+        "nodes": {"pve1": "online", "pve2": "offline"},
+    }
+    same = {"quorate": False, "nodes": before["nodes"]}
+    assert _types(_spell(before), same) == ["hypervisor.controller.online"]
+
+
+def test_a_node_removed_during_an_unreachable_spell_fires_once() -> None:
+    """E152: the first reading after the spell is a complete one, so a node it no longer
+    lists is gone, as without the spell (R6)."""
+    before = {"reachable": True, "quorate": True, "nodes": {"pve1": "online", "pve2": "online"}}
+    removed = {"quorate": True, "nodes": {"pve1": "online"}}
+    down = _spell(before)
+    assert _types(down, removed) == ["hypervisor.controller.online", "hypervisor.node.offline"]
+    assert _types(_snapshot(True, removed, down), removed) == []
+
+
+def test_an_unlisted_node_ages_through_an_unreachable_spell() -> None:
+    """E152: when it was first missed is kept, so it still leaves after a day."""
+    from datetime import UTC, datetime, timedelta
+
+    start = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    removed = {"quorate": True, "nodes": {"pve1": "online"}}
+    prev = {"reachable": True, "quorate": True, "nodes": {"pve1": "online", "pve2": "online"}}
+    missed = _snapshot(True, removed, prev, start)
+    down = _spell(missed)
+    assert down == {**missed, "reachable": False}
+
+    assert _snapshot(True, removed, down, start + timedelta(hours=2)) == missed
+    late = _snapshot(True, removed, down, start + timedelta(hours=25))
+    assert late["nodes"] == {"pve1": "online"} and "unlisted" not in late
+
+
+def test_a_cluster_never_read_keeps_a_plain_unreachable_snapshot() -> None:
+    assert _snapshot(False, None, {}) == _snapshot(False, None) == {"reachable": False}

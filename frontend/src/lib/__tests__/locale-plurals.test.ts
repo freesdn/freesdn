@@ -66,7 +66,7 @@ describe('locale plurals', () => {
   // counted nouns are parts (`common:Counted.*`) the string joins: "{{events}} / {{errors}}".
   it('no English string counts two nouns with placeholders', () => {
     const COUNTED = /\{\{(\w+)\}\}\s+(?:[A-Za-z-]+\s+)?[A-Za-z-]*[a-z]s\b/g;
-    const NOT_COUNTS = new Set(['name', 'id', 'field', 'resource', 'channel', 'status', 'type', 'protocol', 'min', 'max', 'watts']);
+    const NOT_COUNTS = new Set(['name', 'names', 'ip', 'id', 'field', 'resource', 'channel', 'status', 'type', 'protocol', 'min', 'max', 'watts']);
     const UNITS = new Set(['CamerasPage.card.healthTitle']); // "{{fps}} fps · {{kbps}} kbps": units, not nouns
     const twice: string[] = [];
     for (const [file, json] of Object.entries(files)) {

@@ -14,12 +14,8 @@ import {
   FileCode2,
   Layers,
   Clock as ClockIcon,
-  RefreshCw,
-  AlertTriangle,
-  CheckCircle,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
   Card,
@@ -48,11 +44,11 @@ import {
   gatewayProfilesApi,
   type ProfileType,
 } from '@/lib/api/gatewayProfiles';
-import { controllersApi } from '@/lib/api/controllers';
+import { everyController } from '@/lib/api/everyRow';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
-import { humanizeValue } from '@/lib/statusText';
+import { GatewayPendingCard } from '../gateway-firmware/GatewayPendingCard';
 
 const PROFILE_TABS: Array<{ key: ProfileType; labelKey: string }> = [
   { key: 'mac_groups', labelKey: 'macGroups' },
@@ -77,7 +73,7 @@ export default function GatewayProfilesPage() {
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-profiles', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -132,7 +128,7 @@ export default function GatewayProfilesPage() {
 
       {ready && (
         <Tabs value={tab} onValueChange={setTab} className="w-full">
-          <TabsList className="flex-wrap">
+          <TabsList>
             {PROFILE_TABS.map((tab) => (
               <TabsTrigger key={tab.key} value={tab.key}>
                 <Layers className="mr-2 h-4 w-4" />{' '}
@@ -162,50 +158,13 @@ export default function GatewayProfilesPage() {
           ))}
 
           <TabsContent value="pending">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <div>
-                  <CardTitle className="text-base">
-                    {t('GatewayProfilesPage.pending.title')}
-                  </CardTitle>
-                  <CardDescription>
-                    {t('GatewayProfilesPage.pending.description')}
-                  </CardDescription>
-                </div>
-                <Button aria-label={t('common:refresh')}
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => pendingQuery.refetch()}
-                >
-                  <RefreshCw className="h-4 w-4" />
-                </Button>
-              </CardHeader>
-              <CardContent>
-                {pendingQuery.isLoading ? (
-                  <Skeleton className="h-32 w-full" />
-                ) : pendingQuery.isError ? (
-                  <ErrorState
-                    message={t('GatewayProfilesPage.pending.loadError')}
-                    onRetry={() => {
-                      pendingQuery.refetch();
-                    }}
-                  />
-                ) : !pendingQuery.data?.data?.length ? (
-                  <EmptyState
-                    icon={CheckCircle}
-                    title={t('GatewayProfilesPage.pending.empty')}
-                  />
-                ) : (
-                  <PendingTable
-                    items={
-                      pendingQuery.data.data as unknown as Array<
-                        Record<string, unknown>
-                      >
-                    }
-                  />
-                )}
-              </CardContent>
-            </Card>
+            <GatewayPendingCard
+              title={t('GatewayProfilesPage.pending.title')}
+              empty={t('GatewayProfilesPage.pending.empty')}
+              query={pendingQuery}
+              controllerId={controllerId}
+              siteId={siteId}
+            />
           </TabsContent>
         </Tabs>
       )}
@@ -238,13 +197,16 @@ function ProfileListCard({
     <Card>
       <CardHeader>
         <CardTitle className="text-base">{label}</CardTitle>
-        <CardDescription>
-          {items.length === 1
-            ? t('GatewayProfilesPage.list.itemCountOne', { count: items.length })
-            : t('GatewayProfilesPage.list.itemCountOther', {
-                count: items.length,
-              })}
-        </CardDescription>
+        {/* Only a read that worked can say how many there are. */}
+        {query.data && (
+          <CardDescription>
+            {items.length === 1
+              ? t('GatewayProfilesPage.list.itemCountOne', { count: items.length })
+              : t('GatewayProfilesPage.list.itemCountOther', {
+                  count: items.length,
+                })}
+          </CardDescription>
+        )}
       </CardHeader>
       <CardContent>
         {query.isLoading ? (
@@ -303,60 +265,5 @@ function ProfileListCard({
         )}
       </CardContent>
     </Card>
-  );
-}
-
-function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
-  const { t } = useTranslation('gateway');
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('GatewayProfilesPage.pending.columns.feature')}</TableHead>
-          <TableHead>
-            {t('GatewayProfilesPage.pending.columns.operation')}
-          </TableHead>
-          <TableHead>{t('GatewayProfilesPage.pending.columns.target')}</TableHead>
-          <TableHead>{t('GatewayProfilesPage.pending.columns.created')}</TableHead>
-          <TableHead>{t('GatewayProfilesPage.pending.columns.status')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((it, i) => (
-          <TableRow key={i}>
-            <TableCell className="font-mono text-xs">
-              {String(it.feature ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge variant="outline">
-                {it.operation ? humanizeValue(String(it.operation)) : '-'}
-              </Badge>
-            </TableCell>
-            <TableCell className="font-mono text-xs">
-              {String(it.target_id ?? '-')}
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">
-              {String(it.created_at ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge
-                variant={
-                  it.status === 'failed'
-                    ? 'destructive'
-                    : it.status === 'applied'
-                      ? 'default'
-                      : 'secondary'
-                }
-              >
-                {it.status === 'pending' ? (
-                  <AlertTriangle className="mr-1 h-3 w-3" />
-                ) : null}
-                {String(it.status ?? '-')}
-              </Badge>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
   );
 }

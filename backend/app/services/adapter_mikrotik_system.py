@@ -43,7 +43,9 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from app.core.url_secrets import reply_text
+from app.adapters.exceptions import AdapterError
+from app.adapters.mikrotik.own_service import is_own_service
+from app.core.url_secrets import exception_text, reply_text
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_mikrotik_clears import refuse_emptied_fields
 from app.services.adapter_redaction import redact_secrets
@@ -130,7 +132,7 @@ def _validate_tool_fetch_payload(payload: dict[str, Any]) -> dict[str, Any]:
         parsed = urlparse(url)
     except Exception as exc:
         raise HTTPException(
-            400, detail=reply_text(f"tool_fetch URL is unparseable: {exc}")
+            400, detail=reply_text(f"tool_fetch URL is unparseable: {exception_text(exc)}")
         ) from exc
 
     scheme = (parsed.scheme or "").lower()
@@ -368,40 +370,87 @@ _SERVICE_LOCKOUT_CHANGES: dict[str, str] = {
     "available-from": "changing who may reach it",
     "address": "changing who may reach it",  # the older RouterOS name of available-from
     "vrf": "moving it to another VRF",
+    "certificate": "changing the certificate FreeSDN checks",
+    "tls-version": "changing its TLS version, if FreeSDN does not speak the new one,",
 }
 
 
-async def refuse_service_lockout(client: Any, target_id: str, payload: dict[str, Any]) -> None:
+async def _certificate_fault(client: Any, wanted: str) -> tuple[bool, str] | None:
+    """What keeps ``wanted`` (a certificate's name or ``.id``) from serving the HTTPS FreeSDN
+    comes in by, and whether that is sure; None when nothing does. RouterOS takes one
+    without its private key, such as an imported CA, and then no HTTPS connection works."""
+    try:
+        rows = await client.get_certificates()
+    except AdapterError:
+        rows = None
+    if not isinstance(rows, list):
+        return False, "the router's certificates could not be read"
+    listed = [r for r in rows if isinstance(r, dict)]
+    row = next((r for r in listed if wanted in (r.get("name"), r.get(".id"))), None)
+    if row is None:
+        return True, f"giving it the certificate {wanted}, which the router does not have,"
+    key = str(row.get("private-key")).strip().lower()
+    if key in ("true", "yes"):
+        return None
+    if key in ("false", "no"):
+        return True, f"giving it the certificate {wanted}, which has no private key for HTTPS,"
+    return False, f"the router does not say whether the certificate {wanted} has one"
+
+
+async def refuse_service_lockout(
+    client: Any, target_id: str, payload: dict[str, Any]
+) -> str | None:
     """Refuse to switch off, move or fence in the service FreeSDN talks to.
 
     Nothing kept a service toggle from switching off ``www-ssl`` (the REST API FreeSDN
     uses), which leaves only the router's console or Winbox to undo it. A change that
     resends the current value passes; every other service is left alone.
+
+    Returns why a certificate may cut FreeSDN off, when the router does not tell whether it
+    does. That is not refused: ``adapter_mikrotik_reach`` asks about it before the change is
+    claimed, so the applier, which comes after, has the answer.
     """
-    ours = "www-ssl" if getattr(client, "use_ssl", True) else "www"
     row = await client.get_service(target_id)
-    if row.get("name") != ours:
-        return
+    if not is_own_service(client, row):
+        return None
     disabled = payload.get("disabled")
-    change = None
+    change = doubt = None
     if disabled is True or (
         isinstance(disabled, str) and disabled.strip().lower() in ("true", "yes")
     ):
         change = "disabling it"
     else:
         for key, what in _SERVICE_LOCKOUT_CHANGES.items():
-            if key in payload and str(payload[key]) != str(row.get(key, "")):
-                change = what
-                break
+            if key not in payload or str(payload[key]) == str(row.get(key, "")):
+                continue
+            if key == "certificate":
+                wanted = str(payload[key]).strip()
+                if wanted.lower() in ("", "none"):
+                    what = "taking its certificate away"
+                elif not getattr(client, "verify_ssl", True):
+                    # Any certificate HTTPS works with will do: a renewal was refused.
+                    fault = await _certificate_fault(client, wanted)
+                    if fault is None:
+                        continue
+                    sure, what = fault
+                    if not sure:
+                        doubt = what
+                        continue
+            change = what
+            break
     if change:
         raise HTTPException(
             409,
             detail=(
-                f"FreeSDN reaches this router's REST API through the {ours} service: "
+                f"FreeSDN reaches this router's REST API through the {row.get('name')} service: "
                 f"{change} would cut FreeSDN off from the router. Nothing was changed; "
                 "make this change on the router itself"
             ),
         )
+    return doubt and (
+        f"FreeSDN reaches its REST API through the {row.get('name')} service, whose HTTPS needs "
+        f"a certificate with a private key, and {doubt}"
+    )
 
 
 def _export_file(feature: str, payload: dict[str, Any]) -> str:
@@ -554,9 +603,16 @@ class GatewayMikrotikSystemService(GatewayServiceBase):
             controller_id, organization_id, is_superuser=is_superuser
         )
         client = await self._get_client(ctrl)
+        # A small text file carries its text on its row (``contents``): an export with
+        # passwords in it, a private key. This list needs only ``network:read``; the
+        # download, which hands out the same text, needs a super admin (E261).
+        files = [
+            {k: v for k, v in row.items() if k != "contents"} if isinstance(row, dict) else row
+            for row in await client.get_files()
+        ]
         return {
             "controller_id": controller_id,
-            "items": _redact_items(await client.get_files()),
+            "items": _redact_items(files),
             "fetched_at": datetime.now(UTC),
         }
 
@@ -723,7 +779,7 @@ class GatewayMikrotikSystemService(GatewayServiceBase):
         try:
             contents = await client.download_backup_file(name)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=reply_text(str(exc))) from exc
+            raise HTTPException(status_code=400, detail=reply_text(exc)) from exc
         except MikroTikAPIError as exc:
             if exc.missing_menu:
                 raise HTTPException(
@@ -952,6 +1008,7 @@ class GatewayMikrotikSystemService(GatewayServiceBase):
                         400,
                         detail=(f"{c.feature!r} requires target_id (service name)"),
                     )
+                # What it only doubts was asked about before this change was claimed.
                 await refuse_service_lockout(client, target_id, payload)
                 return await method(target_id, payload, force=True)
 

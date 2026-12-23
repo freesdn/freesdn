@@ -283,7 +283,6 @@ async def test_a_policy_that_catches_freesdns_traffic_is_refused(
         ([], "update", {"level": "unique", "comment": "branch"}, "*2"),
         ([], "update", {"disabled": "true"}, "*2"),
         ([], "delete", None, "*2"),
-        ([], "update", {"comment": "x"}, "*99"),
     ],
     ids=[
         "create-switched-off",
@@ -302,7 +301,6 @@ async def test_a_policy_that_catches_freesdns_traffic_is_refused(
         "edit-a-tunnel-that-misses-freesdn",
         "switch-off-a-tunnel",
         "remove-a-tunnel",
-        "a-policy-the-router-does-not-have",
     ],
 )
 async def test_a_policy_that_leaves_freesdns_traffic_alone_is_applied(
@@ -314,6 +312,25 @@ async def test_a_policy_that_leaves_freesdns_traffic_alone_is_applied(
     router = Router(extra)
     await _apply(router, operation, payload, target)
     assert len(router.writes) == 1
+
+
+async def test_a_policy_is_found_as_the_router_finds_it() -> None:
+    """E258: ``*a`` is the row ``*A`` to RouterOS; the guard found none and let the
+    removal of the bypass through."""
+    router = Router([{**BYPASS, ".id": "*A"}, WIDE])
+    with pytest.raises(HTTPException) as refused:
+        await _apply(router, "delete", None, "*a")
+    assert refused.value.status_code == 409
+    assert router.writes == []
+
+
+async def test_a_policy_the_router_does_not_list_is_refused() -> None:
+    """E258: what the guard cannot find it cannot clear."""
+    router = Router()
+    with pytest.raises(HTTPException) as refused:
+        await _apply(router, "update", {"comment": "x"}, "*99")
+    assert refused.value.status_code == 409 and "does not list" in refused.value.detail
+    assert router.writes == []
 
 
 async def test_a_new_policy_that_cannot_hold_traffic_reads_nothing() -> None:

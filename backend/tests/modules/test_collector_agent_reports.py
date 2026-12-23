@@ -74,7 +74,7 @@ class _StubResolver:
     def __init__(self, value: Any = None) -> None:
         self._value = value
 
-    async def resolve(self, _ip: str) -> Any:
+    async def resolve(self, _ip: str, *_agent: Any) -> Any:
         return self._value
 
 
@@ -309,6 +309,28 @@ async def test_an_unknown_device_event_is_named_not_silently_dropped(
 
     assert stored == []
     assert "lldp_neighbour" in caplog.text
+
+
+async def test_a_refused_update_is_in_the_log(
+    stored: list[Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """An agent from 1.0.5 on tells it as an event, once for a build."""
+    payload = {
+        "event_type": "agent_update",
+        "action": "auto_update",
+        "version": "1.0.6",
+        "success": False,
+        "detail": "refused_after_rollback",
+    }
+    with caplog.at_level("WARNING"):
+        await _connection()._handle_report(
+            AgentReport(type=AgentReportType.DEVICE_EVENT, payload=payload)
+        )
+
+    (record,) = caplog.records
+    said = record.getMessage()
+    assert all(word in said for word in (str(AGENT_ID), "1.0.6", "refused_after_rollback"))
+    assert "unknown type" not in said
 
 
 # ── the registration that was missing ───────────────────────────────────────

@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams, Link } from 'react-router-dom';
 import { api, getApiErrorMessage } from '@/lib/api';
+import { PASSWORD_SPECIAL } from '@/lib/passwordRules';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -56,7 +57,7 @@ export default function ResetPasswordPage() {
     passwordErrors.push(t('ResetPasswordPage.passwordRules.lowercase'));
   if (password.length > 0 && !/[0-9]/.test(password))
     passwordErrors.push(t('ResetPasswordPage.passwordRules.number'));
-  if (password.length > 0 && !/[!@#$%^&*()_+\-=[\]{}|;:,.<>?]/.test(password))
+  if (password.length > 0 && !PASSWORD_SPECIAL.test(password))
     passwordErrors.push(t('ResetPasswordPage.passwordRules.special'));
 
   const handleSubmit = async (e: React.FormEvent) => {

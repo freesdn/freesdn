@@ -7,7 +7,7 @@
  * Talks to /api/v1/gateway-vpn/* endpoints. Reads run live against the
  * Omada controller. Writes never touch the controller, they are STAGED
  * in core.adapter_pending_changes and only push to live if an operator
- * explicitly applies them with force=true AND OMADA_READ_ONLY is off.
+ * explicitly applies them (force=true) while read-only mode is off.
  *
  * The intended UX: every "save" button on a VPN form calls
  * ``stageChange`` and shows the staged item in a "Pending changes"
@@ -174,8 +174,9 @@ export const gatewayVpnApi = {
   /**
    * Push a staged change to the live controller.
    *
-   * Refused unless ``OMADA_READ_ONLY=false`` server-side AND
-   * ``body.force === true``. Both must be set to apply.
+   * Refused unless read-only mode is off (Settings, and no
+   * ``ADAPTER_READ_ONLY=true`` in the server environment) AND
+   * ``body.force === true``.
    */
   applyChange: (changeId: string, body: ApplyPendingChangeRequest) =>
     api.post<PendingChangeResponse>(

@@ -7,11 +7,11 @@
  * Layout: LEFT sidebar with grouped nav items, RIGHT content panel.
  */
 
-import { useEffect, useState } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation, useParams, useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAdapterMaturity } from '@/hooks/useAdapterMaturity';
 import { SUPPORTED_LOCALES, changeLanguage, type SupportedLocale } from '@/lib/i18n';
 
@@ -47,6 +47,7 @@ import { AboutSettingsTab } from './AboutSettingsTab';
 import { APIKeysTab } from './APIKeysTab';
 import { OAuth2AppsTab } from './OAuth2AppsTab';
 import { AccessSettingsTab } from './AccessSettingsTab';
+import { LockedNote } from './LockedNote';
 // PluginsPage moved to top-level /plugins route
 import AISettingsPage from './AISettingsPage';
 import SSOSettingsPage from './SSOSettingsPage';
@@ -60,11 +61,14 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/layout';
+import { ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useUIStore, ACCENT_PRESETS } from '@/stores';
 import { useToast } from '@/hooks/use-toast';
 import { api } from '@/lib/api';
 import { UserProfile } from '@/components/auth';
+import { useAuthStore } from '@/stores/authStore';
+import { scrollBehavior } from '@/lib/motion';
 import { formatSpan } from '@/lib/duration';
 import { getApiErrorMessage } from '@/lib/api/errors';
 
@@ -177,185 +181,122 @@ function SettingRow({
 // General Settings Tab
 // ---------------------------------------------------------------------------
 function GeneralSettingsTab() {
-  const { t } = useTranslation('settings');
+  const { t, i18n } = useTranslation('settings');
   const { toast } = useToast();
-  const [isSaving, setIsSaving] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [settings, setSettings] = useState({
-    siteName: 'FreeSDN',
-    siteDescription: 'Unified network management platform',
-    timezone: 'UTC',
-    dateFormat: 'MM/DD/YYYY',
-    language: 'en',
+  const queryClient = useQueryClient();
+  const user = useAuthStore((state) => state.user);
+  const orgId = user?.organization_id;
+  // PATCH /organizations/{id} refuses everybody else.
+  const canEdit = !!(user?.is_superuser || user?.is_org_admin);
+  const organization = useQuery({
+    queryKey: ['organizations', orgId, 'general'],
+    queryFn: async () => {
+      const { name, description } = (await api.get<{ name: string; description: string | null }>(`/organizations/${orgId}`)).data;
+      return { name, description: description ?? '' };
+    },
+    enabled: !!orgId,
   });
+  // Only what was typed: until the organization is read there is nothing to save.
+  const [edits, setEdits] = useState<{ name?: string; description?: string }>({});
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  const timezones = [
-    { value: 'UTC', label: t('SettingsPage.timezones.utc') },
-    { value: 'America/New_York', label: t('SettingsPage.timezones.easternUs') },
-    { value: 'America/Chicago', label: t('SettingsPage.timezones.centralUs') },
-    { value: 'America/Denver', label: t('SettingsPage.timezones.mountainUs') },
-    { value: 'America/Los_Angeles', label: t('SettingsPage.timezones.pacificUs') },
-    { value: 'Europe/London', label: t('SettingsPage.timezones.london') },
-    { value: 'Europe/Paris', label: t('SettingsPage.timezones.paris') },
-    { value: 'Asia/Tokyo', label: t('SettingsPage.timezones.tokyo') },
-    { value: 'Asia/Shanghai', label: t('SettingsPage.timezones.shanghai') },
-  ];
-
-  useEffect(() => {
-    const loadSettings = async () => {
-      try {
-        setLoadError(null);
-        const meResponse = await api.get('/auth/me');
-        const me = meResponse.data;
-        if (!me.organization_id) {
-          return;
-        }
-
-        const orgResponse = await api.get(`/organizations/${me.organization_id}`);
-        const org = orgResponse.data;
-        setSettings({
-          siteName: org.name ?? 'FreeSDN',
-          siteDescription: org.description ?? '',
-          timezone: org.settings?.timezone ?? 'UTC',
-          dateFormat: org.settings?.date_format ?? 'MM/DD/YYYY',
-          language: org.settings?.language ?? 'en',
-        });
-      } catch (err) {
-        setLoadError(getApiErrorMessage(err, t('messages.loadFailed')));
-      }
-    };
-
-    void loadSettings();
-  }, [t]);
+  const saved = organization.data;
+  const name = edits.name ?? saved?.name ?? '';
+  const description = edits.description ?? saved?.description ?? '';
 
   const handleSave = async () => {
     setIsSaving(true);
-    setLoadError(null);
+    setSaveError(null);
     try {
-      const meResponse = await api.get('/auth/me');
-      const me = meResponse.data;
-      if (!me.organization_id) {
-        throw new Error(t('messages.noOrganization'));
-      }
-
-      await api.patch(`/organizations/${me.organization_id}`, {
-        name: settings.siteName,
-        description: settings.siteDescription || null,
-        settings: {
-          timezone: settings.timezone,
-          date_format: settings.dateFormat,
-          language: settings.language,
-        },
-      });
+      await api.patch(`/organizations/${orgId}`, { name: name.trim(), description: description.trim() || null });
+      await queryClient.invalidateQueries({ queryKey: ['organizations', orgId] });
+      setEdits({});
       toast({ title: t('common:success') });
     } catch (err) {
-      setLoadError(getApiErrorMessage(err, t('messages.saveFailed')));
+      setSaveError(getApiErrorMessage(err, t('messages.saveFailed')));
     } finally {
       setIsSaving(false);
     }
   };
 
+  const language = SUPPORTED_LOCALES.find((loc) => (i18n.resolvedLanguage || i18n.language || 'en').startsWith(loc.code))?.code ?? 'en';
+
   return (
     <div className="space-y-6">
-      <SettingSection title={t('generalPage.siteInformation.title')} description={t('generalPage.siteInformation.description')}>
-        <div className="grid gap-4">
-          <div className="grid gap-2">
-              <Label htmlFor="siteName">{t('generalPage.siteInformation.nameLabel')}</Label>
+      <SettingSection title={t('generalPage.organization.title')} description={t('generalPage.organization.description')}>
+        {!orgId ? (
+          <p className="text-sm text-muted-foreground">{t('messages.noOrganization')}</p>
+        ) : organization.isError && !saved ? (
+          <ErrorState
+            message={getApiErrorMessage(organization.error, t('messages.loadFailed'))}
+            onRetry={() => void organization.refetch()}
+            variant="card"
+          />
+        ) : !saved ? (
+          <div className="space-y-4" aria-busy="true">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-20 w-full" />
+          </div>
+        ) : (
+          <>
+            {!canEdit && <LockedNote>{t('messages.orgAdminOnly')}</LockedNote>}
+            <div className="grid gap-2">
+              <Label htmlFor="organizationName">{t('generalPage.organization.nameLabel')}</Label>
               <Input
-                id="siteName"
-                value={settings.siteName}
-                onChange={(e) => setSettings((prev) => ({ ...prev, siteName: e.target.value }))}
-                placeholder={t('generalPage.siteInformation.namePlaceholder')}
+                id="organizationName"
+                value={name}
+                disabled={!canEdit}
+                onChange={(e) => setEdits((prev) => ({ ...prev, name: e.target.value }))}
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="siteDescription">{t('generalPage.siteInformation.descriptionLabel')}</Label>
+              <Label htmlFor="organizationDescription">{t('generalPage.organization.descriptionLabel')}</Label>
               <Textarea
-                id="siteDescription"
-                placeholder={t('generalPage.siteInformation.descriptionPlaceholder')}
-                value={settings.siteDescription}
-                onChange={(e) => setSettings((prev) => ({ ...prev, siteDescription: e.target.value }))}
+                id="organizationDescription"
+                placeholder={t('generalPage.organization.descriptionPlaceholder')}
+                value={description}
+                disabled={!canEdit}
+                onChange={(e) => setEdits((prev) => ({ ...prev, description: e.target.value }))}
               />
             </div>
-          </div>
+            {saveError && (
+              <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+                {saveError}
+              </div>
+            )}
+            <div className="flex justify-end">
+              <Button onClick={handleSave} disabled={isSaving || !canEdit || !name.trim()}>
+                {isSaving ? (
+                  <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="mr-2 h-4 w-4" />
+                )}
+                {t('saveChanges')}
+              </Button>
+            </div>
+          </>
+        )}
       </SettingSection>
 
-      <SettingSection title={t('generalPage.regional.title')} description={t('generalPage.regional.description')}>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="grid gap-2">
-            <Label htmlFor="timezone">{t('generalPage.regional.timezone')}</Label>
-            <Select
-              value={settings.timezone}
-              onValueChange={(value) => setSettings((prev) => ({ ...prev, timezone: value }))}
-            >
-              <SelectTrigger id="timezone" aria-label={t('generalPage.regional.timezone')}>
-                <SelectValue placeholder={t('SettingsPage.regional.selectTimezonePlaceholder')} />
-              </SelectTrigger>
-              <SelectContent>
-                {timezones.map(tz => (
-                  <SelectItem key={tz.value} value={tz.value}>{tz.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="dateFormat">{t('generalPage.regional.dateFormat')}</Label>
-            <Select
-              value={settings.dateFormat}
-              onValueChange={(value) => setSettings((prev) => ({ ...prev, dateFormat: value }))}
-            >
-              <SelectTrigger id="dateFormat" aria-label={t('generalPage.regional.dateFormat')}>
-                <SelectValue placeholder={t('SettingsPage.regional.selectFormatPlaceholder')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="MM/DD/YYYY">MM/DD/YYYY</SelectItem>
-                <SelectItem value="DD/MM/YYYY">DD/MM/YYYY</SelectItem>
-                <SelectItem value="YYYY-MM-DD">YYYY-MM-DD</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="language">{t('generalPage.regional.language')}</Label>
-            <Select
-              value={settings.language}
-              onValueChange={(value) => {
-                // Persist the preference AND apply it immediately. changeLanguage
-                // switches i18next live and caches to localStorage (freesdn_locale),
-                // so the choice survives reloads via the language detector.
-                setSettings((prev) => ({ ...prev, language: value }));
-                void changeLanguage(value as SupportedLocale);
-              }}
-            >
-              <SelectTrigger id="language" aria-label={t('generalPage.regional.language')}>
-                <SelectValue placeholder={t('SettingsPage.regional.selectLanguagePlaceholder')} />
-              </SelectTrigger>
-              <SelectContent>
-                {SUPPORTED_LOCALES.map((loc) => (
-                  <SelectItem key={loc.code} value={loc.code}>
-                    {loc.nativeName}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+      <SettingSection title={t('generalPage.language.title')} description={t('generalPage.language.description')}>
+        <div className="grid gap-2 sm:max-w-xs">
+          <Label htmlFor="language">{t('generalPage.language.title')}</Label>
+          {/* changeLanguage applies at once and is remembered in this browser, like the switch in the top bar. */}
+          <Select value={language} onValueChange={(value) => void changeLanguage(value as SupportedLocale)}>
+            <SelectTrigger id="language" aria-label={t('generalPage.language.title')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SUPPORTED_LOCALES.map((loc) => (
+                <SelectItem key={loc.code} value={loc.code}>
+                  {loc.nativeName}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </SettingSection>
-
-      <div className="flex justify-end">
-        <Button onClick={handleSave} disabled={isSaving}>
-          {isSaving ? (
-            <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-          ) : (
-            <Save className="mr-2 h-4 w-4" />
-          )}
-          {t('saveChanges')}
-        </Button>
-      </div>
-      {loadError && (
-        <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          {loadError}
-        </div>
-      )}
     </div>
   );
 }
@@ -860,14 +801,35 @@ function SettingsContent({ tab }: { tab: string }) {
 // ---------------------------------------------------------------------------
 export function SettingsPage() {
   const { t } = useTranslation('settings');
-  const { tab } = useParams<{ tab?: string }>();
+  const { tab: tabParam } = useParams<{ tab?: string }>();
+  const { pathname } = useLocation();
+  // /settings/security is a route of its own (every signed-in user may open it),
+  // so it has no `:tab` param.
+  const tab = tabParam ?? (/^\/settings\/security\/?$/.test(pathname) ? 'security' : undefined);
   const navigate = useNavigate();
+  const mobileNavRef = useRef<HTMLElement>(null);
 
   const currentTab = tab && VALID_TABS.includes(tab) ? tab : 'general';
   // i18next's TFunction supports every call form used inside buildSettingsSections
   // (t(key), t(key, 'default'), t(key, {opts})) but its overloaded type isn't
   // structurally assignable to the local TFunc alias — cast through unknown.
-  const settingsSections = buildSettingsSections(t as unknown as TFunc);
+  // Without `settings:read` only the account page is open, so only that one is listed.
+  const canReadSettings = useAuthStore((state) => state.hasPermission('settings:read'));
+  const allSections = buildSettingsSections(t as unknown as TFunc);
+  const settingsSections = canReadSettings ? allSections : [];
+  const currentLabel = allSections.flatMap((section) => section.items).find((item) => item.id === currentTab)?.label;
+
+  // On a phone the menu is one row wider than the screen: bring the open page's
+  // entry into view. Only the row scrolls, never the page (as in TabsList).
+  useEffect(() => {
+    const row = mobileNavRef.current;
+    const current = row?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!row || !current || typeof row.scrollTo !== 'function') return;
+    const from = row.getBoundingClientRect();
+    const to = current.getBoundingClientRect();
+    const left = row.scrollLeft + (to.left - from.left) - (row.clientWidth - to.width) / 2;
+    row.scrollTo({ left: Math.max(0, left), behavior: scrollBehavior() });
+  }, [currentTab]);
 
   // Redirect bare /settings (and invalid tab values) to /settings/general,
   // but ONLY for the routes this page actually owns: bare `/settings` and
@@ -905,9 +867,10 @@ export function SettingsPage() {
 
       <div className="flex flex-col lg:flex-row gap-6">
         {/* ---- Sidebar (desktop: fixed left column, mobile: horizontal scroll) ---- */}
+        {settingsSections.length > 0 && (
         <aside className="shrink-0 lg:w-60">
           {/* Mobile: horizontal scrollable nav */}
-          <nav className="flex lg:hidden gap-1 overflow-x-auto pb-2 -mx-1 px-1">
+          <nav ref={mobileNavRef} className="flex lg:hidden gap-1 overflow-x-auto pb-2 -mx-1 px-1">
             {settingsSections.flatMap((section) =>
               section.items.map((item) => (
                 <Link to={`/settings/${item.id}`} replace
@@ -957,9 +920,10 @@ export function SettingsPage() {
             ))}
           </div>
         </aside>
+        )}
 
         {/* ---- Content area ---- */}
-        <section aria-label={t('SettingsPage.nav.categories.system')} className="flex-1 min-w-0">
+        <section aria-label={currentLabel} className="flex-1 min-w-0">
           <SettingsContent tab={currentTab} />
         </section>
       </div>

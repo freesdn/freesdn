@@ -169,3 +169,39 @@ def test_a_device_the_inventory_lacks_reads_unknown_as_before(monkeypatch):
     asyncio.run(sync_tasks._sync_all_device_statuses())
 
     assert [str(d.status) for d in devices] == ["online", "unknown", "offline", "online"]
+
+
+def test_a_device_reported_offline_was_not_seen_now(monkeypatch):
+    """E237: a device its controller called offline showed "last seen just now"."""
+    _client, devices, _ = _world(monkeypatch, 3)
+
+    asyncio.run(sync_tasks._sync_all_device_statuses())
+
+    assert [str(d.status) for d in devices] == ["online", "online", "offline"]
+    assert devices[0].last_seen is not None
+    assert devices[2].last_seen is None
+
+
+def test_a_site_that_does_not_answer_leaves_its_devices_as_they_are(monkeypatch):
+    """E231: a device on a site that could not be read went to "unknown" for as long as
+    the site did not answer. Its status and its last seen stay, and the pass counts it as
+    failed."""
+    client, devices, _ = _world(monkeypatch, 2)
+
+    async def _two_sites():
+        return [{"siteId": "site-1", "name": "HQ"}, {"siteId": "site-2", "name": "Branch"}]
+
+    async def _one_answers(site_id):
+        if site_id == "site-2":
+            raise TimeoutError("the site did not answer")
+        return [dict(client.rows[0])]
+
+    client.get_sites = _two_sites
+    client.get_devices = _one_answers
+    devices[1].status = "online"
+
+    result = asyncio.run(sync_tasks._sync_all_device_statuses())
+
+    assert [str(d.status) for d in devices] == ["online", "online"]
+    assert devices[1].last_seen is None
+    assert (result["devices_successful"], result["devices_failed"]) == (1, 1)

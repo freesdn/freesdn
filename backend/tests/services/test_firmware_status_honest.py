@@ -11,7 +11,7 @@ the breakdowns still counted every site.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -143,3 +143,118 @@ async def test_the_reads_count_devices_that_exist(db_session):
     listed = await svc.list_device_status(db_session, organization_id=org.id)
     assert listed["total"] == 3
     assert {r.device_name for r in listed["items"]} == {"A", "B", "Elsewhere"}
+
+
+async def _status(db_session, device) -> DeviceFirmwareStatus:
+    return await db_session.scalar(
+        select(DeviceFirmwareStatus)
+        .where(DeviceFirmwareStatus.device_id == device.id)
+        .execution_options(populate_existing=True)
+    )
+
+
+async def test_an_older_image_is_never_offered_as_an_update(db_session, no_module_sync):
+    """E337: "latest" was the newest upload, and any other version was "an update"."""
+    org, site = await _site(db_session)
+    model = f"M-{uuid4().hex[:8]}"
+    behind = _device(site, "Behind", "MikroTik", model, "7.9.2")
+    current = _device(site, "Current", "mikrotik", model.lower(), "7.16.1 (stable)")
+    ahead = _device(site, "Ahead", "MikroTik", model, "7.17rc1")
+    db_session.add_all([behind, current, ahead])
+    now = datetime.now(UTC)
+    for days, version, extra in (
+        (9, "7.10", {}),
+        (5, "7.16.1", {}),
+        (1, "7.2", {"is_critical": True}),  # an old one, added last
+        (0, "8.0", {"is_deprecated": True}),
+    ):
+        db_session.add(
+            FirmwareImage(
+                vendor="MikroTik",
+                model=model,
+                version=version,
+                organization_id=org.id,
+                created_at=now - timedelta(days=days),
+                **extra,
+            )
+        )
+    await db_session.flush()
+
+    await svc.check_updates(db_session, site_id=site.id, organization_id=org.id)
+
+    state = {}
+    for device in (behind, current, ahead):
+        row = await _status(db_session, device)
+        state[device.name] = (
+            row.latest_version,
+            row.is_up_to_date,
+            row.update_available,
+            row.critical_update_available,
+        )
+    assert state == {
+        "Behind": ("7.16.1", False, True, False),
+        "Current": ("7.16.1", True, False, False),
+        "Ahead": ("7.16.1", True, False, False),
+    }
+
+
+async def test_the_image_marked_latest_wins(db_session, no_module_sync):
+    """E337: the mark an administrator sets on an image was not read."""
+    org, site = await _site(db_session)
+    model = f"M-{uuid4().hex[:8]}"
+    device = _device(site, "Switch", "TP-Link", model, "1.0.0")
+    db_session.add(device)
+    for version, latest in (("1.1.0", True), ("2.0.0", False)):
+        db_session.add(
+            FirmwareImage(
+                vendor="TP-Link",
+                model=model,
+                version=version,
+                is_latest=latest,
+                organization_id=org.id,
+            )
+        )
+    await db_session.flush()
+
+    await svc.check_updates(db_session, site_id=site.id, organization_id=org.id)
+
+    assert (await _status(db_session, device)).latest_version == "1.1.0"
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ("7.9", "7.10"),
+        ("7.17rc1", "7.17"),
+        ("7.17beta4", "7.17rc1"),
+        ("6.5.28", "6.5.28-hf2"),
+        ("1.0.2 Build 20230101 Rel.100", "1.0.2 Build 20240101 Rel.100"),
+        ("V5.7.3 build 220112", "V5.7.10 build 210101"),
+        ("1.0.11.48", "1.0.11.64"),
+    ],
+)
+def test_vendor_versions_compare_as_releases(older, newer) -> None:
+    """E337: the forms the supported vendors write their versions in."""
+    from app.services.firmware import _version_key
+
+    assert _version_key(older) < _version_key(newer)
+    assert _version_key(newer) == _version_key(newer.replace("V", "") + " ")
+    assert _version_key("7.16") == _version_key("7.16.0 (stable)")
+    assert _version_key("unknown") is None
+
+
+async def test_the_status_row_moves_with_its_device(db_session, no_module_sync):
+    """E341: discovery moved a device to another site, the Firmware page did not."""
+    org, old_site = await _site(db_session)
+    _, new_site = await _site(db_session, org)
+    device = _device(old_site, "Moved", "TP-Link", "ER605", "1.0")
+    db_session.add(device)
+    await db_session.flush()
+    await svc.check_updates(db_session, site_id=old_site.id, organization_id=org.id)
+    assert (await _status(db_session, device)).site_id == old_site.id
+
+    device.site_id = new_site.id
+    await db_session.flush()
+    await svc.check_updates(db_session, site_id=new_site.id, organization_id=org.id)
+
+    assert (await _status(db_session, device)).site_id == new_site.id

@@ -63,6 +63,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {
+  api,
   storageLocationsApi,
   type StorageLocation,
   type StorageLocationCreate,
@@ -78,6 +79,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useAuthStore } from '@/stores/authStore';
 import { beginStorageProbe, StorageProbeError } from '@/lib/api/storageProbeTransport';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { everyController } from '@/lib/api/everyRow';
 import { formatLocale } from '@/lib/formatLocale';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -151,13 +153,14 @@ function looksLikeCredentialKey(key: string): boolean {
 }
 
 function splitStorageValues(
-  config: Record<string, string>,
+  config: Record<string, string | undefined>,
   fields: StorageTypeField[],
 ): { config: Record<string, string>; credentials: Record<string, string> } {
   const secretByName = new Map(fields.map((f) => [f.name, f.type === 'password']));
   const plain: Record<string, string> = {};
   const secrets: Record<string, string> = {};
   for (const [key, value] of Object.entries(config)) {
+    if (value === undefined) continue;
     if (secretByName.get(key) || looksLikeCredentialKey(key)) {
       secrets[key] = value;
     } else {
@@ -181,7 +184,8 @@ const buildStorageFormSchema = (t: TFunction) =>
     description: z.string(),
     storage_type: z.string().min(1, t('StorageLocationsPage.validation.storageTypeRequired')),
     is_default: z.boolean(),
-    config: z.record(z.string(), z.string()),
+    // A field nobody touched has no value yet. Requiring a string here refused every form with such a field.
+    config: z.record(z.string(), z.string().optional()),
   });
 
 type StorageFormValues = z.infer<ReturnType<typeof buildStorageFormSchema>>;
@@ -194,11 +198,15 @@ const emptyDefaults: StorageFormValues = {
   config: {},
 };
 
-/** Build the schema with mode-aware required-field validation. */
-function storageSchemaForMode(mode: 'create' | 'edit', currentFields: StorageTypeField[], t: TFunction) {
+/** The values a new location starts with: what the form shows as a default is what it sends. */
+const fieldDefaults = (fields: StorageTypeField[]): Record<string, string> =>
+  Object.fromEntries(fields.filter((f) => f.default != null).map((f) => [f.name, String(f.default)]));
+
+/** Build the schema with mode-aware required-field validation, for the type that is selected at submit time. */
+function storageSchemaForMode(mode: 'create' | 'edit', fieldsOf: (type: string) => StorageTypeField[], t: TFunction) {
   return buildStorageFormSchema(t).superRefine((data, ctx) => {
     if (mode === 'edit') return; // edit: required fields can be left blank to keep existing
-    for (const field of currentFields) {
+    for (const field of fieldsOf(data.storage_type)) {
       if (!field.required) continue;
       const v = data.config[field.name];
       if (field.type === 'boolean') {
@@ -286,6 +294,8 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
     && !auth.isLoading && !auth.mfaPending && auth.user?.is_active === true
     && auth.user.is_org_admin === true
     && ['admin', 'org_admin', 'super_admin'].includes(auth.user.role);
+  // The server takes these changes from an organization administrator only.
+  const canManage = auth.user?.is_active === true && (auth.user.is_org_admin === true || auth.user.is_superuser === true);
   const probe = useRef<ReturnType<typeof beginStorageProbe> | null>(null);
   const probeLifetime = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mounted = useRef(false);
@@ -347,6 +357,19 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
       const res = await storageLocationsApi.getSupportedTypes({ signal });
       if (!contextCurrent()) throw new Error('Storage page context changed');
       return res.data;
+    },
+  });
+
+  // Read when a delete is asked for: the schedules that would lose this location as their destination.
+  const { data: usedBy, isError: usedByError } = useQuery({
+    queryKey: ['backup-schedules', 'by-location', ...cacheOwner, selectedLocation?.id],
+    enabled: deleteOpen && !!selectedLocation,
+    gcTime: 0,
+    queryFn: async ({ signal }) => {
+      if (!contextCurrent()) throw new Error('Storage page context changed');
+      const res = await api.get<{ name: string; storage_location_id?: string | null }[]>('/backups/schedules', { signal });
+      if (!contextCurrent()) throw new Error('Storage page context changed');
+      return res.data.filter((schedule) => schedule.storage_location_id === selectedLocation?.id).map((schedule) => schedule.name);
     },
   });
 
@@ -508,12 +531,15 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
           </Link>
         }
         actions={
-          <Button onClick={() => openCreate()} className="gap-2">
+          <Button onClick={() => openCreate()} disabled={!canManage} className="gap-2">
             <Plus className="h-4 w-4" />
             {t('StorageLocationsPage.actions.add')}
           </Button>
         }
       />
+      {!canManage && (
+        <p role="note" className="text-sm text-muted-foreground">{t('StorageLocationsPage.adminOnly')}</p>
+      )}
 
       {/* Filters bar */}
       <div className="flex flex-wrap items-center gap-3">
@@ -558,7 +584,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
             icon={FolderSync}
             title={t('StorageLocationsPage.empty.title')}
             description={t('StorageLocationsPage.empty.description')}
-            action={{ label: t('StorageLocationsPage.empty.action'), onClick: () => openCreate(), icon: Plus }}
+            action={canManage ? { label: t('StorageLocationsPage.empty.action'), onClick: () => openCreate(), icon: Plus } : undefined}
             variant="card"
           />
         )
@@ -568,7 +594,9 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
             const Icon = getStorageIcon(loc.storage_type);
             const typeInfo = getTypeInfo(loc.storage_type);
             const isTesting = testingId === loc.id;
-            const needsSecurityReview = loc.transport_security_review_required === true;
+            // Every backup and restore through such a location is refused until it is changed.
+            const pathRefused = loc.local_path_review_required === true;
+            const needsReview = loc.transport_security_review_required === true || pathRefused;
 
             return (
               <Card
@@ -580,9 +608,9 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                 )}
               >
                 <CardContent noOffset className="p-5">
-                  {needsSecurityReview && (
+                  {needsReview && (
                     <p role="status" className="mb-3 text-sm text-destructive">
-                      {t('StorageLocationsPage.transport.reviewRequired')}
+                      {t(pathRefused ? 'StorageLocationsPage.pathReviewRequired' : 'StorageLocationsPage.transport.reviewRequired')}
                     </p>
                   )}
                   {/* Header row */}
@@ -620,12 +648,12 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                           <TestTube2 className="h-4 w-4 mr-2" />
                           {t('StorageLocationsPage.actions.testConnection')}
                         </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => openEdit(loc)}>
+                        <DropdownMenuItem onClick={() => openEdit(loc)} disabled={!canManage}>
                           <Pencil className="h-4 w-4 mr-2" />
                           {t('StorageLocationsPage.actions.edit')}
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />
-                        <DropdownMenuItem onClick={() => openDelete(loc)} className="text-destructive">
+                        <DropdownMenuItem onClick={() => openDelete(loc)} disabled={!canManage} className="text-destructive">
                           <Trash2 className="h-4 w-4 mr-2" />
                           {t('StorageLocationsPage.actions.delete')}
                         </DropdownMenuItem>
@@ -643,7 +671,7 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
                     <Badge variant={loc.is_active ? 'default' : 'secondary'} className="text-xs">
                       {loc.is_active ? t('StorageLocationsPage.status.active') : t('StorageLocationsPage.status.inactive')}
                     </Badge>
-                    {loc.last_test_status === 'success' && !needsSecurityReview && (
+                    {loc.last_test_status === 'success' && !needsReview && (
                       <Badge variant="outline" className="text-xs gap-1 text-success border-success/30">
                         <CheckCircle2 className="h-3 w-3" />
                         {t('StorageLocationsPage.status.connected')}
@@ -691,8 +719,8 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
               return (
                 <div
                   key={type.id}
-                  className={cn('border rounded-lg p-4 hover:bg-accent/50 cursor-pointer transition-colors', PRESSABLE_FOCUS)}
-                  onClick={() => openCreate(type.id)} {...pressable(() => openCreate(type.id))}
+                  className={cn('border rounded-lg p-4', canManage && 'hover:bg-accent/50 cursor-pointer transition-colors', canManage && PRESSABLE_FOCUS)}
+                  {...(canManage ? { onClick: () => openCreate(type.id), ...pressable(() => openCreate(type.id)) } : {})}
                 >
                   <div className="flex items-center gap-3 mb-2">
                     <div className="flex items-center justify-center h-9 w-9 rounded-md bg-primary/10 text-primary">
@@ -791,6 +819,16 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
               {t('StorageLocationsPage.deleteDialog.confirmPrefix')} <strong>{selectedLocation?.name}</strong>{t('StorageLocationsPage.deleteDialog.confirmSuffix')}
             </DialogDescription>
           </DialogHeader>
+          {usedByError ? (
+            <p role="alert" className="text-sm text-destructive">{t('StorageLocationsPage.deleteDialog.usedByUnknown')}</p>
+          ) : !usedBy ? (
+            <p role="status" className="text-sm text-muted-foreground">{t('StorageLocationsPage.deleteDialog.usedByChecking')}</p>
+          ) : usedBy.length > 0 && (
+            <div role="alert" className="space-y-1 rounded-md border border-warning/40 p-3 text-sm">
+              <p className="break-words">{t('StorageLocationsPage.deleteDialog.usedBy', { count: usedBy.length, names: usedBy.join(', ') })}</p>
+              <p className="text-muted-foreground">{t('StorageLocationsPage.deleteDialog.usedByThen')}</p>
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleteOpen(false)}>
               {t('StorageLocationsPage.actions.cancel')}
@@ -798,7 +836,8 @@ function StorageLocationsContent({ cacheOwner, contextCurrent }: {
             <Button
               variant="destructive"
               onClick={handleDelete}
-              disabled={deleteMutation.isPending}
+              // A schedule keeps its location, also one that is turned off. When that could not be read, the server decides.
+              disabled={deleteMutation.isPending || (!usedByError && usedBy?.length !== 0)}
               className="gap-2"
             >
               {deleteMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -895,6 +934,9 @@ function StorageLocationFormDialog({
     onOpenChange(next);
   };
 
+  const getTypeInfo = (typeId: string) => supportedTypes.find((type) => type.id === typeId);
+  const fieldsOf = (typeId: string) => getTypeInfo(typeId)?.fields ?? [];
+
   // The API deliberately withholds connection config and secrets.
   // Leave dynamic fields blank on edit; the service merges only submitted fields.
   const defaultValues: StorageFormValues =
@@ -909,12 +951,8 @@ function StorageLocationFormDialog({
       : {
           ...emptyDefaults,
           storage_type: prefilledType || '',
+          config: fieldDefaults(fieldsOf(prefilledType || '')),
         };
-
-  // Lookup current fields based on the selected storage_type. We need this
-  // both for the schema (required-field check) and rendering.
-  const getTypeInfo = (typeId: string) => supportedTypes.find((type) => type.id === typeId);
-  const initialFields = getTypeInfo(defaultValues.storage_type)?.fields ?? [];
 
   return (
     <FormDialog<StorageFormValues>
@@ -928,13 +966,7 @@ function StorageLocationFormDialog({
           ? t('StorageLocationsPage.formDialog.editDescriptionNamed', { name: editingLocation.name })
           : t('StorageLocationsPage.formDialog.editDescription')
       }
-      // Schema needs to know the currently-selected fields for required-validation,
-      // but at FormDialog construction time we only know the initial set. The
-      // submit handler does the real per-field check anyway. Use initialFields
-      // for the schema; selecting a different type later still validates name
-      // + storage_type via the base schema, and any unfilled required fields
-      // will surface a backend error on submit.
-      schema={storageSchemaForMode(mode, initialFields, t)}
+      schema={storageSchemaForMode(mode, fieldsOf, t)}
       defaultValues={defaultValues}
       submitLabel={mode === 'create' ? t('StorageLocationsPage.formDialog.submitCreate') : t('StorageLocationsPage.formDialog.submitSave')}
       contentClassName="max-w-lg max-h-[90vh] overflow-y-auto"
@@ -942,7 +974,7 @@ function StorageLocationFormDialog({
     >
       {(form) => {
         const storageType = form.watch('storage_type');
-        const currentFields = getTypeInfo(storageType)?.fields ?? [];
+        const currentFields = fieldsOf(storageType);
         const idPrefix = mode === 'create' ? 'create' : 'edit';
 
         return (
@@ -989,8 +1021,8 @@ function StorageLocationFormDialog({
                       value={field.value || undefined}
                       onValueChange={(v) => {
                         field.onChange(v);
-                        // Reset config when type changes
-                        form.setValue('config', {});
+                        // Another type has other fields: start from its own defaults.
+                        form.setValue('config', fieldDefaults(fieldsOf(v)));
                       }}
                     >
                       <FormControl>
@@ -1114,6 +1146,35 @@ function StorageLocationFormDialog({
   );
 }
 
+// ─── ControllerPicker · a field that names a controller FreeSDN already manages ───
+
+/** Shows the controllers by name and stores the id. The remaining props come from FormControl. */
+function ControllerPicker({ id, controllerType, placeholder, value, onChange, ...control }: {
+  id: string; controllerType?: string; placeholder: string; value: string; onChange: (value: string) => void;
+}) {
+  const { t } = useTranslation('backup');
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['controllers', controllerType ?? 'all', 'backup-destination'],
+    queryFn: async () => (await everyController(undefined, controllerType)).items,
+  });
+  return (
+    <Select value={value || undefined} onValueChange={onChange}>
+      <SelectTrigger {...control} id={id}>
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent position="popper" className="z-[200]">
+        {data?.length ? (
+          data.map((controller) => <SelectItem key={controller.id} value={controller.id}>{controller.name}</SelectItem>)
+        ) : (
+          <div className={cn('px-2 py-3 text-sm', isError ? 'text-destructive' : 'text-muted-foreground')}>
+            {t(isLoading ? 'StorageLocationsPage.form.loadingControllers' : isError ? 'StorageLocationsPage.form.loadControllersFailed' : 'StorageLocationsPage.form.noControllers')}
+          </div>
+        )}
+      </SelectContent>
+    </Select>
+  );
+}
+
 // ─── DynamicConfigField · renders a single dynamic field bound to form.config ───
 
 interface DynamicConfigFieldProps {
@@ -1132,7 +1193,7 @@ function DynamicConfigField({ field, mode, idPrefix, showSecrets, form }: Dynami
       control={form.control}
       name={`config.${field.name}` as `config.${string}`}
       render={({ field: rhfField }) => {
-        const value = (rhfField.value as string | undefined) ?? (mode === 'create' && field.default != null ? String(field.default) : '');
+        const value = (rhfField.value as string | undefined) ?? '';
         const placeholder = mode === 'edit'
           ? (field.placeholder || t('StorageLocationsPage.dynamicField.leaveEmptyPlaceholder'))
           : (field.placeholder || '');
@@ -1152,6 +1213,14 @@ function DynamicConfigField({ field, mode, idPrefix, showSecrets, form }: Dynami
                   value={value}
                   onChange={(e) => rhfField.onChange(e.target.value)}
                   onBlur={rhfField.onBlur}
+                />
+              ) : field.type === 'controller' ? (
+                <ControllerPicker
+                  id={`${idPrefix}-${field.name}`}
+                  controllerType={field.controller_type}
+                  placeholder={placeholder}
+                  value={value}
+                  onChange={rhfField.onChange}
                 />
               ) : field.type === 'boolean' ? (
                 <div className="flex items-center gap-2">

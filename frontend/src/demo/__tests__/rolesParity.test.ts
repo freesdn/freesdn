@@ -25,8 +25,9 @@ function block(src: string, head: string): string {
 
 function scalars(src: string, head: string): Record<string, string | number> {
   const out: Record<string, string | number> = {};
-  for (const m of block(src, head).matchAll(/^ {4}"([a-z_]+)": (?:"((?:[^"\\]|\\.)*)"|(\d+)),$/gm)) {
-    out[m[1]] = m[2] ?? Number(m[3]);
+  // A long text stands in parentheses on lines of its own, and Python joins the strings it is made of.
+  for (const m of block(src, head).matchAll(/^ {4}"([a-z_]+)": (?:\(?\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\)?|(\d+)),$/gm)) {
+    out[m[1]] = m[2] ? [...m[2].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((s) => s[1]).join('') : Number(m[3]);
   }
   return out;
 }

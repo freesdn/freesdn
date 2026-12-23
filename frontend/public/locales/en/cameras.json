@@ -150,7 +150,6 @@
       "speed": "Speed",
       "presets": "Presets",
       "presetName": "Preset {{id}}",
-      "noPresets": "No presets configured",
       "commandFailed": "PTZ command failed"
     },
     "image": {
@@ -380,7 +379,7 @@
       "all": "All",
       "allNvrs": "All NVRs",
       "standalone": "Standalone",
-      "allStatus": "All status",
+      "allStatus": "All statuses",
       "statusLabel": "Status",
       "allStatuses": "All statuses",
       "vendorLabel": "Vendor",
@@ -448,16 +447,6 @@
     "events": {
       "eventTypePlaceholder": "Event type",
       "allTypes": "All types",
-      "types": {
-        "motion": "Motion",
-        "lineCross": "Line crossing",
-        "intrusion": "Intrusion",
-        "tamper": "Tampering",
-        "videoLoss": "Video loss",
-        "faceDetect": "Face detection",
-        "audioDetect": "Audio detection",
-        "face": "Face"
-      },
       "unacknowledged": "Unacknowledged",
       "acknowledged": "Acknowledged",
       "acknowledgeN": "Acknowledge {{count}}",
@@ -465,7 +454,9 @@
       "emptyTitle": "No events",
       "emptyDescription": "Camera events will appear here when detected.",
       "ack": "Ack",
-      "acknowledge": "Acknowledge"
+      "acknowledge": "Acknowledge",
+      "allSites": "This list shows the events of all sites.",
+      "cameraAtSite": "{{camera}}, {{site}}"
     },
     "health": {
       "loadFailed": "Failed to load fleet health data.",
@@ -476,13 +467,12 @@
       "healthy": "Healthy",
       "degraded": "Degraded",
       "emptyTitle": "No cameras",
-      "emptyDescription": "Add cameras to view health metrics."
+      "emptyDescription": "Add cameras to view health metrics.",
+      "noReading": "No reading"
     },
     "templates": {
       "title": "Recording templates",
       "newTemplate": "New template",
-      "namePrompt": "Template name:",
-      "descriptionPrompt": "Description (optional):",
       "empty": "No recording templates. Create one to apply schedules to cameras in bulk.",
       "builtIn": "Built-in",
       "applyToSelected": "Apply to {{count}} selected",
@@ -492,7 +482,25 @@
       "nameLabel": "Template name",
       "namePlaceholder": "e.g. 24/7 continuous",
       "descriptionLabel": "Description",
-      "descriptionPlaceholder": "Brief description…"
+      "descriptionPlaceholder": "Brief description…",
+      "says": {
+        "line": "{{what}}, {{days}}, {{hours}}",
+        "continuous": "Records continuously",
+        "motion": "Records on motion",
+        "alarm": "Records on alarms",
+        "manual": "Records when started by hand",
+        "none": "Does not record",
+        "other": "Records ({{type}})",
+        "everyDay": "every day",
+        "weekdays": "Monday to Friday",
+        "allDay": "all day",
+        "hours": "{{from}} to {{to}}"
+      },
+      "newRecords": "{{schedule}}. A template with other times cannot be made here.",
+      "applyTitle": "Replace the recording schedule with \"{{name}}\"?",
+      "applyDescription": "{{schedule}}. The schedule the cameras have now is not kept.",
+      "applyDescriptionDays": "{{schedule}}. On those days the schedule the cameras have now is not kept. The other days keep the schedule they have.",
+      "applyConfirm": "Replace schedules"
     },
     "bulk": {
       "openInLiveWall": "Open in live wall",
@@ -513,7 +521,6 @@
       "tamper": "Camera tampering",
       "videoLoss": "Video signal lost",
       "faceDetect": "Face detected",
-      "audioDetect": "Audio detected",
       "genericEvent": "Camera event"
     },
     "toasts": {
@@ -539,7 +546,9 @@
       "scheduleApplied_one": "Schedule applied to {{count}} camera",
       "scheduleApplied_other": "Schedule applied to {{count}} cameras",
       "applyScheduleFailed": "Failed to apply schedule",
-      "groupMembersUnknown": "The group's cameras could not be read, so nothing was added."
+      "groupMembersUnknown": "The group's cameras could not be read, so nothing was added.",
+      "scheduleAppliedPartial": "Schedule applied to {{succeeded}} of {{total}} cameras, {{failed}} failed",
+      "scheduleAppliedPartial_one": "Schedule applied to {{succeeded}} of {{total}} camera, {{failed}} failed"
     },
     "deleteDialog": {
       "groupTitle": "Delete group?",
@@ -592,7 +601,8 @@
     "cell": {
       "cameraOffline": "Camera offline",
       "streamError": "Stream error",
-      "noRecording": "No recording at this time"
+      "noRecording": "No recording at this time",
+      "notSearchable": "Recordings of this camera cannot be searched"
     },
     "picker": {
       "title": "Cameras",
@@ -604,7 +614,9 @@
       "back1Minute": "Back 1 minute",
       "back10Seconds": "Back 10 seconds",
       "forward10Seconds": "Forward 10 seconds",
-      "forward1Minute": "Forward 1 minute"
+      "forward1Minute": "Forward 1 minute",
+      "speed": "Speed: {{speed}}x",
+      "speedSmooth": "Smooth playback always runs at normal speed. Choose Frames to change the speed."
     },
     "timeline": {
       "shared": "Shared timeline"
@@ -738,7 +750,7 @@
       "firmware": "Firmware",
       "serialNumber": "Serial number",
       "macAddress": "MAC address",
-      "channelCapacity": "Channel capacity",
+      "channelCapacity": "Channels found",
       "deviceType": "Device type",
       "deviceId": "Device ID",
       "hardwareVer": "Hardware ver.",
@@ -772,6 +784,14 @@
       }
     },
     "tracks": {
+      "recordingsTitle": "Recordings on the recorder ({{n}})",
+      "recording": "Recording",
+      "name": "Name",
+      "source": "Source",
+      "tracks": "Tracks",
+      "kindVideo": "Video",
+      "kindAudio": "Audio",
+      "kindMetadata": "Metadata",
       "title": "Recording tracks ({{n}})",
       "trackId": "Track ID",
       "channel": "Channel",
@@ -847,7 +867,7 @@
       "realtimeTitle": "Real-time storage & health",
       "disksDetected_one": "{{count}} disk detected",
       "disksDetected_other": "{{count}} disks detected",
-      "disksNeedAttention_one": "· {{count}} disk need attention",
+      "disksNeedAttention_one": "· {{count}} disk needs attention",
       "disksNeedAttention_other": "· {{count}} disks need attention",
       "refresh": "Refresh",
       "totalCapacity": "Total capacity",
@@ -873,7 +893,12 @@
       "cachedNote": "Cached values · click Refresh for live data",
       "unavailableOffline": "Storage data unavailable. NVR may be offline.",
       "notAvailable": "Storage data not available.",
-      "liveError": "Live storage data could not be loaded, figures below may be cached or unavailable."
+      "liveError": "Live storage data could not be loaded, figures below may be cached or unavailable.",
+      "notKnown": "Not known",
+      "noStatusFor_one": "The recorder does not say if {{count}} disk is healthy.",
+      "noStatusFor_other": "The recorder does not say if {{count}} disks are healthy.",
+      "noDisks": "The recorder listed no disks.",
+      "reading": "Reading the disks…"
     },
     "forecast": {
       "title": "Storage forecast",
@@ -894,6 +919,7 @@
       "watchBody": "Estimated free space is getting low. Keep an eye on utilisation over the next few days before acting."
     },
     "disks": {
+      "noNumber": "Disk without a number",
       "title": "Individual disks ({{n}})",
       "diskN": "Disk {{n}}",
       "hddN": "HDD #{{n}}",
@@ -943,6 +969,7 @@
       "empty": "No network configuration available."
     },
     "playback": {
+      "searchNotOffered": "This recorder has no recording search by channel and time.",
       "offline": "NVR is offline. Playback unavailable.",
       "searchTitle": "Recording search",
       "searchDescription": "Search for recorded footage by channel, date, and time range.",
@@ -983,7 +1010,9 @@
       "fwd1m": "Forward 1 minute",
       "inlinePlayerTitle": "Recorded playback",
       "inlinePlayerFrom": "Playing from {{time}}",
-      "inlinePlayerUnavailable": "Inline playback unavailable: {{reason}}. Use the RTSP URL below in VLC or another player instead."
+      "inlinePlayerUnavailable": "Inline playback unavailable: {{reason}}. Use the RTSP URL below in VLC or another player instead.",
+      "searchFull": "The search stops at {{count}} parts, so there may be more recordings than these. Choose a shorter time to see the rest.",
+      "searchFull_one": "The search stops at {{count}} part, so there may be more recordings than this. Choose a shorter time to see the rest."
     },
     "channelStatus": {
       "error": "Failed to load channel status. The NVR may be unreachable.",
@@ -994,6 +1023,8 @@
       "channelN": "Channel {{n}}"
     },
     "settings": {
+      "password": "NVR password",
+      "passwordHint": "Changing the port needs the NVR password again. It replaces the saved password.",
       "title": "NVR settings",
       "description": "Update the NVR configuration. IP address changes require deleting and re-importing.",
       "name": "Name",
@@ -1025,7 +1056,6 @@
     },
     "confirmDelete": {
       "title": "Delete NVR?",
-      "description": "This permanently removes \"{{name}}\" and its channel associations from FreeSDN. This action cannot be undone.",
       "cancel": "Cancel",
       "confirm": "Delete"
     },
@@ -1048,13 +1078,10 @@
       "colEnabled": "Enabled",
       "unnamed": "Holiday {{n}}",
       "toggleAria": "Toggle holiday {{name}}",
-      "descriptionEditable": "Add, edit, or remove holiday schedule entries, then Save to apply them to the NVR.",
-      "add": "Add holiday",
-      "emptyEditable": "No holiday entries configured. Add one to get started.",
-      "newHolidayName": "New holiday",
+      "descriptionEditable": "Edit names, dates and which holidays are on, then save. FreeSDN cannot add or delete holidays or change their mode: do that on the NVR.",
+      "emptyEditable": "This NVR has no holidays. Add them on the NVR itself.",
       "colStart": "Start (M/D)",
       "colEnd": "End (M/D)",
-      "colActions": "Actions",
       "namePlaceholder": "Holiday name",
       "nameAria": "Name for holiday {{n}}",
       "mode": {
@@ -1066,7 +1093,6 @@
       "startDayAria": "Start day for holiday {{n}}",
       "endMonthAria": "End month for holiday {{n}}",
       "endDayAria": "End day for holiday {{n}}",
-      "deleteAria": "Delete holiday {{name}}",
       "unsavedNote": "You have unsaved changes. Click Save to apply them to the NVR."
     },
     "csv": {
@@ -1172,25 +1198,29 @@
     },
     "bulk": {
       "itemName": "NVR",
-      "syncAll": "Sync all",
-      "deleteToast": {
-        "title": "Bulk delete",
-        "description": "Please delete NVRs individually for safety."
-      }
+      "syncAll": "Sync all"
     },
     "deleteDialog": {
-      "title": "Delete NVR",
-      "confirmPrefix": "Are you sure you want to delete",
-      "confirmSuffix": "This will remove the NVR and all associated camera records. This action cannot be undone.",
       "cancel": "Cancel",
       "deleting": "Deleting…",
-      "delete": "Delete"
+      "delete": "Delete",
+      "title_one": "Delete {{count}} NVR?",
+      "title_other": "Delete {{count}} NVRs?",
+      "camerasDeleted_one": "The {{count}} camera recorded there is deleted from FreeSDN as well.",
+      "camerasDeleted_other": "The {{count}} cameras recorded there are deleted from FreeSDN as well.",
+      "camerasAll": "All cameras recorded there are deleted from FreeSDN as well.",
+      "camerasNone": "No cameras are recorded there.",
+      "recorderStays": "The recorder itself and its recordings stay as they are. This cannot be undone."
     },
     "toasts": {
       "syncSuccess": "Synced {{count}} channels",
       "syncSuccess_one": "Synced {{count}} channel",
       "syncFailed": "Failed to sync NVR",
-      "deleteFailed": "Failed to delete NVR"
+      "deleteFailed": "Failed to delete NVR",
+      "deleted_one": "{{count}} NVR deleted",
+      "deleted_other": "{{count}} NVRs deleted",
+      "deletedPartial": "{{succeeded}} of {{total}} NVRs deleted, {{failed}} failed",
+      "deletedPartial_one": "{{succeeded}} of {{total}} NVR deleted, {{failed}} failed"
     }
   },
   "HLSPlayer": {
@@ -1227,8 +1257,7 @@
       "line": "Line crossing",
       "intrusion": "Intrusion",
       "face": "Face",
-      "tamper": "Tamper",
-      "audio": "Audio"
+      "tamper": "Tampering"
     },
     "push": {
       "enable": "Enable alerts",
@@ -1245,14 +1274,6 @@
       "unreviewed": "Unreviewed",
       "reviewed": "Reviewed",
       "allStatus": "All"
-    },
-    "types": {
-      "motion": "Motion",
-      "lineCross": "Line crossing",
-      "intrusion": "Intrusion",
-      "face": "Face",
-      "tamper": "Tamper",
-      "videoLoss": "Video loss"
     },
     "range": {
       "h1": "Last hour",
@@ -1276,7 +1297,11 @@
       "ackFailed": "Failed to mark reviewed",
       "bulkAcked": "Marked {{count}} events reviewed",
       "bulkAcked_one": "Marked {{count}} event reviewed"
-    }
+    },
+    "unreviewedAllSites": "{{count}} unreviewed in all sites",
+    "newestOnly": "Only the newest {{n}} of {{total}} events were looked through.",
+    "namesFailed": "The camera names could not be loaded.",
+    "newestOnly_one": "Only the newest {{n}} of {{total}} event was looked through."
   },
   "RegionEditor": {
     "snapshotAlt": "Camera snapshot",

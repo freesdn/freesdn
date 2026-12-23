@@ -11,8 +11,13 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AdminStep } from '@/pages/setup/steps/AdminStep';
 import { useSetupStore } from '@/stores/setupStore';
+import { useAuthStore } from '@/stores/authStore';
+import { sitesApi } from '@/lib/api';
 import { setupApi } from '@/lib/setup-api';
-import { renderWithProviders } from '@/test-utils';
+import { fillIn, renderWithProviders } from '@/test-utils';
+
+// Whole pages: the first render takes longer than 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
 
 vi.mock('@/lib/setup-api', () => ({
   setupApi: {
@@ -31,10 +36,10 @@ beforeEach(() => {
 
 async function fillValidForm() {
   const user = userEvent.setup();
-  await user.type(screen.getByLabelText(/email address/i), 'admin@example.com');
-  await user.type(screen.getByLabelText(/^username/i), 'admin');
-  await user.type(screen.getByLabelText(/^password \*/i), VALID_PASSWORD);
-  await user.type(screen.getByLabelText(/^confirm password/i), VALID_PASSWORD);
+  await fillIn(user, screen.getByLabelText(/email address/i), 'admin@example.com');
+  await fillIn(user, screen.getByLabelText(/^username/i), 'admin');
+  await fillIn(user, screen.getByLabelText(/^password \*/i), VALID_PASSWORD);
+  await fillIn(user, screen.getByLabelText(/^confirm password/i), VALID_PASSWORD);
   return user;
 }
 
@@ -56,13 +61,13 @@ describe('AdminStep', () => {
     expect(continueBtn).toBeDisabled();
 
     // Weak password · still disabled
-    await user.type(screen.getByLabelText(/^password \*/i), 'short');
+    await fillIn(user, screen.getByLabelText(/^password \*/i), 'short');
     expect(continueBtn).toBeDisabled();
 
     // Strong password + matching confirm
     await user.clear(screen.getByLabelText(/^password \*/i));
-    await user.type(screen.getByLabelText(/^password \*/i), VALID_PASSWORD);
-    await user.type(screen.getByLabelText(/^confirm password/i), VALID_PASSWORD);
+    await fillIn(user, screen.getByLabelText(/^password \*/i), VALID_PASSWORD);
+    await fillIn(user, screen.getByLabelText(/^confirm password/i), VALID_PASSWORD);
     await waitFor(() => expect(continueBtn).not.toBeDisabled());
   });
 
@@ -70,8 +75,8 @@ describe('AdminStep', () => {
     const user = userEvent.setup();
     renderWithProviders(<AdminStep onNext={vi.fn()} onPrevious={vi.fn()} />);
 
-    await user.type(screen.getByLabelText(/^password \*/i), VALID_PASSWORD);
-    await user.type(screen.getByLabelText(/^confirm password/i), 'something-else');
+    await fillIn(user, screen.getByLabelText(/^password \*/i), VALID_PASSWORD);
+    await fillIn(user, screen.getByLabelText(/^confirm password/i), 'something-else');
 
     expect(await screen.findByText(/passwords do not match/i)).toBeInTheDocument();
   });
@@ -153,5 +158,39 @@ describe('AdminStep', () => {
 
     await user.click(screen.getByRole('button', { name: /previous/i }));
     expect(onPrevious).toHaveBeenCalledTimes(1);
+  });
+
+  describe('what the Organization step chose', () => {
+    const created = { success: true, user_id: 'user-123', organization_id: 'org-1', organization_slug: 'acme', default_site_id: 'site-1' };
+    const patchSite = vi.spyOn(sitesApi, 'update');
+    beforeEach(() => {
+      patchSite.mockReset().mockResolvedValue({ data: {} } as never);
+      useSetupStore.getState().setOrganizationInfo('Acme', 'acme', '', '');
+      useSetupStore.getState().setRegion({ timezone: 'Europe/Madrid', locale: 'es-ES', timeFormat: '12h', dateFormat: 'DD/MM/YYYY' });
+      mockedCreateAdmin.mockResolvedValue(created);
+      useAuthStore.setState({ login: vi.fn().mockResolvedValue({ success: true }) });
+    });
+
+    it('sends the time zone and language, and sets the formats on the first site', async () => {
+      const onNext = vi.fn();
+      renderWithProviders(<AdminStep onNext={onNext} onPrevious={vi.fn()} />);
+      const user = await fillValidForm();
+      await user.click(screen.getByRole('button', { name: /continue/i }));
+      await waitFor(() => expect(onNext).toHaveBeenCalledTimes(1));
+      expect(mockedCreateAdmin).toHaveBeenCalledWith(
+        expect.objectContaining({ organization_timezone: 'Europe/Madrid', organization_locale: 'es-ES' }),
+      );
+      expect(patchSite).toHaveBeenCalledWith('site-1', { time_format: '12h', date_format: 'DD/MM/YYYY' });
+    });
+
+    it('goes on, and says so, when the formats could not be saved', async () => {
+      patchSite.mockRejectedValue(new Error('offline'));
+      const onNext = vi.fn();
+      renderWithProviders(<AdminStep onNext={onNext} onPrevious={vi.fn()} />);
+      const user = await fillValidForm();
+      await user.click(screen.getByRole('button', { name: /continue/i }));
+      await waitFor(() => expect(onNext).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText(/time and date format were not saved/i)).toBeInTheDocument();
+    });
   });
 });

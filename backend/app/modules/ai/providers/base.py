@@ -61,6 +61,13 @@ class BaseLLMProvider(ABC):
 
     PROVIDER_ID: str
     PROVIDER_NAME: str
+    #: Asked for when the operator configured no model for this provider.
+    DEFAULT_MODEL: str
+    #: The model the operator configured, set by ``AIChatService._get_provider``.
+    configured_model: str | None = None
+
+    def _model(self, asked: str | None) -> str:
+        return asked or self.configured_model or self.DEFAULT_MODEL
 
     @abstractmethod
     async def chat(

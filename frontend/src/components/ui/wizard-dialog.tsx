@@ -256,7 +256,7 @@ export function WizardDialog<T extends FieldValues>({
         onOpenChange(next);
       }}
     >
-      <DialogContent className={cn('sm:max-w-[600px]', contentClassName)}>
+      <DialogContent className={cn(!contentClassName?.includes('max-w-') && 'sm:max-w-[600px]', contentClassName)}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}

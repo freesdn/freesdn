@@ -256,6 +256,9 @@ _OPENVPN_FILE_REF_DIRECTIVES = frozenset(
     }
 )
 _OPENVPN_SAFE_FILE_REF_ARGS = frozenset({"none", "[inline]"})
+# An argument that OpenVPN reads as we do: it takes ``"80 auto"`` for one word and
+# ``"a""b"`` for two, so a file name after them stood where we did not look for one.
+_OPENVPN_PLAIN_WORD_RE = re.compile(r"""("?)([^"'\\]*)\1""")
 
 # Inline material blocks (``<ca>…</ca>``) whose contents are key/cert payloads,
 # not directives, and are skipped. Any other block name is refused, except
@@ -292,10 +295,19 @@ _OPENVPN_PROXY_SAFE_THIRD_ARGS = {
 # against a list is only sound when the raw text cannot be quoted.
 _OPENVPN_DIRECTIVE_RE = re.compile(r"(?:--)?([a-z0-9][a-z0-9-]*)")
 _OPENVPN_SETENV_NAME_RE = re.compile(r"[A-Za-z0-9_]+")
+# Variables that change how a program runs: OpenVPN hands them to those that it starts.
+_OPENVPN_SETENV_REFUSED_RE = re.compile(
+    r"(?:LD_|OPENSSL_|PYTHON|PERL).*|PATH|ENV|BASH_ENV|IFS|GCONV_PATH|LOCPATH"
+)
 _OPENVPN_BLOCK_TAG_RE = re.compile(r"<(/?)([a-z0-9-]+)>")
 # OpenVPN, like the sidecar's awk scanner, splits on spaces and tabs only.
 _OPENVPN_TOKEN_SPLIT_RE = re.compile(r"[ \t]+")
-_OPENVPN_LINE_STRIP = " \t\r\n\f\v"
+# OpenVPN reads at most this many bytes as one line. It does not start with a longer one,
+# but inside a block it takes the rest as a line of its own: a closing tag there ends
+# <ca>, and in <connection> the rest of a long comment is a directive.
+_OPENVPN_LINE_MAX = 254
+# Blocks whose lines are typed by people: a password may hold any character, also "<".
+_OPENVPN_LOGIN_BLOCKS = frozenset({"auth-user-pass", "http-proxy-user-pass"})
 # ``remote <host> [port] [proto]``: one of these in the port's place is a config
 # OpenVPN can never use (it looks "udp" up as a service name and retries for good).
 _OPENVPN_PROTOCOL_WORDS = frozenset(
@@ -303,19 +315,24 @@ _OPENVPN_PROTOCOL_WORDS = frozenset(
 )
 
 
+def _openvpn_word_in(arg: str, allowed: frozenset[str]) -> bool:
+    word = _OPENVPN_PLAIN_WORD_RE.fullmatch(arg)
+    return word is not None and word.group(2).lower() in allowed
+
+
 def _check_openvpn_directive(tokens: list[str], depth: int = 0) -> None:
-    """Refuse one directive line (already split on whitespace) unless allowed."""
-    raw = tokens[0]
-    match = _OPENVPN_DIRECTIVE_RE.fullmatch(raw)
+    """Refuse one directive line (already split on whitespace) unless allowed.
+
+    Only a name that is on one of the lists is repeated: in a damaged file any other word
+    can be a piece of a key."""
+    match = _OPENVPN_DIRECTIVE_RE.fullmatch(tokens[0])
     if match is None:
-        raise ValueError(
-            f"OpenVPN directive not allowed: {raw[:40]!r} "
-            "(directive names must be plain lowercase words)"
-        )
+        raise ValueError("an OpenVPN directive must start with a plain lowercase word")
     directive = match.group(1)
+    if directive in _DANGEROUS_OPENVPN_DIRECTIVES:
+        raise ValueError(f"Dangerous OpenVPN directive not allowed: {directive}")
     if directive not in _OPENVPN_ALLOWED_DIRECTIVES:
-        kind = "Dangerous" if directive in _DANGEROUS_OPENVPN_DIRECTIVES else "Unsupported"
-        raise ValueError(f"{kind} OpenVPN directive not allowed: {directive}")
+        raise ValueError("this is not an OpenVPN directive that FreeSDN allows")
     args = tokens[1:]
     if directive == "remote" and len(args) > 1 and args[1].lower() in _OPENVPN_PROTOCOL_WORDS:
         # Not a safety rule (the sidecar's scanner does not need it): OPNsense's
@@ -323,11 +340,16 @@ def _check_openvpn_directive(tokens: list[str], depth: int = 0) -> None:
         # and the tunnel then shows "connecting" for good. Say so at import.
         raise ValueError(
             f"OpenVPN 'remote' has no port: '{args[1]}' stands where the port goes. "
-            f"Write remote {args[0][:64]} <port> {args[1]}"
+            f"Write remote <host> <port> {args[1]}"
         )
     if directive == "setenv":
         if not args or _OPENVPN_SETENV_NAME_RE.fullmatch(args[0]) is None:
             raise ValueError("OpenVPN 'setenv' needs a plain variable name")
+        if _OPENVPN_SETENV_REFUSED_RE.fullmatch(args[0]):
+            raise ValueError(
+                "OpenVPN 'setenv' must not set a variable that changes how programs run, "
+                "such as PATH or LD_PRELOAD"
+            )
         if args[0].lower() == "opt":
             # ``setenv opt <directive …>`` makes OpenVPN process the rest of the
             # line as a directive (ignored if unknown), so check it as one.
@@ -336,61 +358,106 @@ def _check_openvpn_directive(tokens: list[str], depth: int = 0) -> None:
             _check_openvpn_directive(args[1:], depth + 1)
         return
     if directive in _OPENVPN_FILE_REF_DIRECTIVES and args:
-        if "'" in args[0] or args[0].replace('"', "").lower() not in _OPENVPN_SAFE_FILE_REF_ARGS:
+        if not _openvpn_word_in(args[0], _OPENVPN_SAFE_FILE_REF_ARGS):
             raise ValueError(
                 f"OpenVPN '{directive}' must be supplied inline "
                 f"(<{directive}>…</{directive}>), not as a file path"
             )
     safe_third = _OPENVPN_PROXY_SAFE_THIRD_ARGS.get(directive)
-    if safe_third is not None and len(args) > 2:
-        third = args[2]
-        if "'" in third or third.replace('"', "").lower() not in safe_third:
+    if safe_third is not None:
+        if not all(_OPENVPN_PLAIN_WORD_RE.fullmatch(arg) for arg in args[:2]):
+            raise ValueError(f"OpenVPN '{directive}' needs a plain host and port")
+        if len(args) > 2 and not _openvpn_word_in(args[2], safe_third):
             raise ValueError(
                 f"OpenVPN '{directive}' credentials must be supplied inline "
                 "(<http-proxy-user-pass>), not as a file path"
             )
 
 
+def _check_openvpn_line_length(raw: str) -> None:
+    if len(raw.encode()) > _OPENVPN_LINE_MAX:
+        raise ValueError(f"it is too long (at most {_OPENVPN_LINE_MAX} bytes)")
+
+
+def _openvpn_block_ends(raw: str, line: str, block: str) -> bool:
+    """Whether ``line`` ends the inline block it stands in. Refuses one that could end it
+    for OpenVPN alone, or for us alone.
+
+    OpenVPN ends ``<ca>`` at any line that starts with ``</ca>``, whatever follows, and
+    also where only a piece of a long line does (_OPENVPN_LINE_MAX). After ``</ca>x`` it
+    read directives where this check still saw key material. So in a key or certificate
+    the closing tag stands nowhere but on a line of its own. All else is text to OpenVPN,
+    long lines too: openssl writes ``Key Attributes: <No Attributes>`` before a key, and
+    all names of a certificate in one line. In a login, whose lines are short, only the
+    start of a line counts: a password may hold the tag.
+    """
+    tag = f"</{block}>"
+    login = block in _OPENVPN_LOGIN_BLOCKS
+    if login or tag in line:
+        _check_openvpn_line_length(raw)
+    if line != tag and (line.startswith(tag) or (tag in line and not login)):
+        raise ValueError(f"{tag} must stand on a line of its own")
+    return line == tag
+
+
+def _check_openvpn_line(raw: str, block: str | None) -> str | None:
+    """Check one line that stands in ``block`` (None: in none). Returns the block that the
+    next line stands in."""
+    text = raw.rstrip("\r")
+    if any(c == "\x7f" or (c < " " and c != "\t") for c in text):
+        raise ValueError("it contains a control character")
+    line = text.strip(" \t")
+    if block is not None and block != "connection":
+        return None if _openvpn_block_ends(raw, line, block) else block
+    _check_openvpn_line_length(raw)
+    if not line or line[0] in "#;":
+        return block
+    if not line.startswith("<"):
+        _check_openvpn_directive(_OPENVPN_TOKEN_SPLIT_RE.split(line))
+        return block
+    tag = _OPENVPN_BLOCK_TAG_RE.fullmatch(line)
+    if tag is None:
+        raise ValueError("this is not an OpenVPN block tag")
+    closing, name = tag.group(1) == "/", tag.group(2)
+    if name != "connection" and name not in _OPENVPN_MATERIAL_BLOCKS:
+        raise ValueError("this is not an OpenVPN block that FreeSDN allows")
+    if closing and name == block:
+        return None
+    if closing or block is not None:
+        raise ValueError(f"<{'/' if closing else ''}{name}> cannot stand here")
+    return name
+
+
 def _assert_openvpn_config_safe(v: str | None) -> str | None:
     """Refuse OpenVPN config text unless every directive is on the allowlist.
 
     Inline material blocks (``<ca>``, ``<cert>``, ``<key>``, ``<tls-auth>``, …)
-    are key/cert payloads and are skipped; ``<connection>`` blocks are checked
-    line by line; any other, nested, stray or unterminated block is refused.
-    Comment lines start with ``#`` or ``;``. A trailing comment on a directive
-    line is NOT stripped, so a ``#`` can never hide an argument from the checks.
+    are key/cert payloads, checked only for what could end the block early;
+    ``<connection>`` blocks are checked line by line; any other, nested, stray or
+    unterminated block is refused. Comment lines start with ``#`` or ``;``. A
+    trailing comment on a directive line is NOT stripped, so a ``#`` can never hide
+    an argument from the checks.
+
+    Every line, also a comment, has to be one that OpenVPN reads as we do: it stops
+    at a NUL byte and reads a long line in pieces (_OPENVPN_LINE_MAX). The sidecar
+    checks a file again before it runs it (_ovpn_cfg_safe in
+    vpn-sidecar-entrypoint.sh); a test runs both over the same files.
+
+    A refusal names the line, not its text: that can be a key.
     """
     if not v:
         return v
-    material: str | None = None
-    in_connection = False
-    for raw in v.split("\n"):
-        line = raw.strip(_OPENVPN_LINE_STRIP)
-        if material is not None:
-            if line == f"</{material}>":
-                material = None
-            continue
-        if not line or line[0] in "#;":
-            continue
-        if any(c == "\x7f" or (c < " " and c != "\t") for c in line):
-            raise ValueError("OpenVPN config contains a control character")
-        if line.startswith("<"):
-            tag = _OPENVPN_BLOCK_TAG_RE.fullmatch(line)
-            if tag is None:
-                raise ValueError(f"Malformed OpenVPN block tag: {line[:40]!r}")
-            closing, name = tag.group(1) == "/", tag.group(2)
-            if name == "connection":
-                if closing == in_connection:
-                    in_connection = not closing
-                    continue
-                raise ValueError("Nested or stray OpenVPN <connection> block")
-            if closing or in_connection or name not in _OPENVPN_MATERIAL_BLOCKS:
-                raise ValueError(f"Unsupported OpenVPN block: {line[:40]}")
-            material = name
-            continue
-        _check_openvpn_directive(_OPENVPN_TOKEN_SPLIT_RE.split(line))
-    if material is not None or in_connection:
-        raise ValueError("Unterminated OpenVPN block")
+    block: str | None = None
+    opened = 0
+    for number, raw in enumerate(v.split("\n"), 1):
+        try:
+            now = _check_openvpn_line(raw, block)
+        except ValueError as exc:
+            raise ValueError(f"OpenVPN config line {number}: {exc}") from None
+        if now != block:
+            block, opened = now, number
+    if block is not None:
+        raise ValueError(f"OpenVPN config line {opened}: <{block}> is not closed")
     return v
 
 
@@ -398,19 +465,68 @@ def _assert_openvpn_config_safe(v: str | None) -> str | None:
 # down — an authed vpn:write user supplying a WireGuard config is not trusted to
 # run code on the appliance, so they are rejected (host-RCE prevention).
 _DANGEROUS_WIREGUARD_KEYS = frozenset({"postup", "postdown", "preup", "predown"})
+# Every other setting wg-quick and wg know. Anything else is refused as well: wg-quick is
+# bash, which drops a NUL byte, so "Post\0Up = x" ran x and was on no list of bad names.
+# The sidecar checks a file again before it runs it (_wg_cfg_safe in
+# vpn-sidecar-entrypoint.sh); a test runs both over the same files.
+_WIREGUARD_KEYS = frozenset(
+    {
+        "address",
+        "allowedips",
+        "dns",
+        "endpoint",
+        "fwmark",
+        "listenport",
+        "mtu",
+        "persistentkeepalive",
+        "presharedkey",
+        "privatekey",
+        "publickey",
+        "saveconfig",
+        "table",
+    }
+)
+_WIREGUARD_SETTING_RE = re.compile(r"([A-Za-z]+)[ \t]*=[ \t]*(.*)")
+# Keys, addresses, networks, host names and numbers. wg-quick hands them to resolvconf and
+# ip, which are not to see a shell's own characters.
+_WIREGUARD_VALUE_RE = re.compile(r"[][A-Za-z0-9+/=.:,_% \t-]*")
+# What wg-quick and the VPN container's ``ip`` know, in lower case only; an empty one is
+# auto. Any other name reached ``ip route`` as it is, and the tunnel never came up. Not the
+# table "local" (255): the kernel asks it before all others, so routes in there would take
+# the container's own network, with PostgreSQL and Valkey, into the tunnel.
+_WIREGUARD_TABLE_RE = re.compile(
+    r"(?!(?:255|0x0*[Ff][Ff])$)(?:off|auto|main|default|0|[1-9][0-9]*|0x[0-9A-Fa-f]+)?"
+)
 
 
 def _assert_wireguard_config_safe(v: str | None) -> str | None:
-    """Reject WireGuard wg-quick config text containing a command-executing key."""
+    """Refuse a wg-quick config unless every line is a section, a comment or a known
+    setting. The reply names the line, not its text: that can be a key."""
     if not v:
         return v
-    for line in v.splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#"):
-            # INI form is "Key = value"; compare the key case-insensitively.
-            key = stripped.split("=", 1)[0].strip().lower()
-            if key in _DANGEROUS_WIREGUARD_KEYS:
-                raise ValueError(f"Dangerous WireGuard directive not allowed: {key}")
+    for number, raw in enumerate(v.split("\n"), 1):
+        line = raw.removesuffix("\r")
+        if any(c == "\x7f" or (c < " " and c != "\t") for c in line):
+            raise ValueError(f"WireGuard config line {number} contains a control character")
+        line = line.partition("#")[0].strip(" \t")
+        if not line or line.lower() in ("[interface]", "[peer]"):
+            continue
+        setting = _WIREGUARD_SETTING_RE.fullmatch(line)
+        name = setting.group(1) if setting else ""
+        if name.lower() in _DANGEROUS_WIREGUARD_KEYS:
+            raise ValueError(f"Dangerous WireGuard directive not allowed: {name.lower()}")
+        if setting is None or name.lower() not in _WIREGUARD_KEYS:
+            raise ValueError(f"WireGuard config line {number} is not an allowed setting")
+        value = setting.group(2)
+        if not _WIREGUARD_VALUE_RE.fullmatch(value):
+            raise ValueError(
+                f"WireGuard config line {number}: {name} has a character that is not allowed"
+            )
+        if name.lower() == "table" and not _WIREGUARD_TABLE_RE.fullmatch(value):
+            raise ValueError(
+                f"WireGuard config line {number}: Table must be off, auto, main, default or a "
+                "number other than 255"
+            )
     return v
 
 
@@ -633,7 +749,18 @@ class TailscaleSetupStatusResponse(BaseSchema):
     os: str | None = None
     login_url: str | None = None
     peer_count: int = 0
+    advertise_exit_node: bool | None = Field(
+        None,
+        description=(
+            "Whether this node offers itself as an exit node (approved in the tailnet or "
+            "not); null when that could not be read"
+        ),
+    )
     message: str = ""
+
+
+#: A node's name on the tailnet (RFC 1123).
+_TAILSCALE_HOSTNAME = re.compile(r"[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?")
 
 
 class _TailscaleInputMixin:
@@ -670,9 +797,7 @@ class _TailscaleInputMixin:
     def validate_hostname(cls, v: str | None) -> str | None:
         if v is None:
             return v
-        import re
-
-        if not re.match(r"^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?$", v):
+        if not _TAILSCALE_HOSTNAME.fullmatch(v):
             raise ValueError(
                 "hostname must be RFC 1123 compliant (alphanumeric + hyphens, max 63 chars)"
             )
@@ -715,9 +840,19 @@ class TailscaleAuthKeyLoginRequest(BaseSchema, _TailscaleInputMixin):
     advertise_routes: list[str] | None = Field(
         None, description="CIDR subnets to advertise (e.g., ['192.168.1.0/24'])"
     )
-    advertise_exit_node: bool = Field(False, description="Advertise this node as an exit node")
+    advertise_exit_node: bool = Field(
+        False,
+        description=(
+            "Advertise this node as an exit node. False does not switch off a node that is "
+            "one: use the configure request for that"
+        ),
+    )
     shields_up: bool = Field(
-        False, description="Block incoming connections from other tailnet nodes"
+        False,
+        description=(
+            "Block incoming connections from other tailnet nodes. False does not switch it "
+            "off on a node that blocks them: use the configure request for that"
+        ),
     )
 
 
@@ -755,6 +890,13 @@ class TailscaleConfigureRequest(BaseSchema, _TailscaleInputMixin):
     advertise_routes: list[str] | None = None
     accept_dns: bool | None = None
     advertise_exit_node: bool | None = None
+    confirm_exit_node_off: bool = Field(
+        False,
+        description=(
+            "Switch off a running exit node. Without it, advertise_exit_node=false leaves "
+            "a node that is one as it is, and the reply says so."
+        ),
+    )
     shields_up: bool | None = None
 
 
@@ -793,7 +935,6 @@ class SiteVPNConfigResponse(TimestampSchema):
     site_id: UUID
     vpn_type: str
     enabled: bool = True
-    auto_connect: bool = True
     is_primary: bool = False
     priority: int = 0
     # Brain-VPN
@@ -841,7 +982,6 @@ class SiteVPNConfigResponse(TimestampSchema):
 class SiteVPNConfigCreate(BaseSchema):
     vpn_type: VPNType = VPNType.TAILSCALE
     enabled: bool = True
-    auto_connect: bool = True
     is_primary: bool = False
     priority: int = Field(default=0, ge=0, le=100)
     # Brain-VPN
@@ -882,7 +1022,6 @@ class SiteVPNConfigCreate(BaseSchema):
 class SiteVPNConfigUpdate(BaseSchema):
     vpn_type: VPNType | None = None
     enabled: bool | None = None
-    auto_connect: bool | None = None
     is_primary: bool | None = None
     priority: int | None = Field(default=None, ge=0, le=100)
     # Brain-VPN
@@ -913,6 +1052,12 @@ class SiteVPNConfigUpdate(BaseSchema):
     # Netbird
     netbird_peer_id: str | None = Field(default=None, max_length=255)
     netbird_group: str | None = Field(default=None, max_length=255)
+
+    @field_validator("controller_id", "vpn_port", mode="before")
+    @classmethod
+    def empty_is_none(cls, v: Any) -> Any:
+        """An emptied box clears these two as it does the text fields."""
+        return None if v == "" else v
 
     @field_validator("openvpn_config_content", mode="before")
     @classmethod

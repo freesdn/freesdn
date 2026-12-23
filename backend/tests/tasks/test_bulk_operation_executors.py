@@ -78,7 +78,8 @@ class _ContractAdapter:
 def _device():
     return SimpleNamespace(
         id=uuid4(),
-        external_id="EXT-1",
+        # Stamped by FreeSDN's own import; no controller lists it (E626).
+        external_id="camera:0b7c",
         mac_address="aa:bb:cc:dd:ee:ff",
         model="TestModel",
         controller=SimpleNamespace(id=uuid4()),
@@ -124,7 +125,7 @@ async def test_reboot_calls_reboot_device_with_the_device_id(adapter) -> None:
 
     names = [c[0] for c in adapter.calls]
     assert names == ["reboot_device"], f"unexpected calls: {adapter.calls}"
-    assert adapter.calls[0][1] == ("EXT-1",)
+    assert adapter.calls[0][1] == ("aa:bb:cc:dd:ee:ff",)
 
 
 @pytest.mark.asyncio
@@ -136,7 +137,7 @@ async def test_firmware_calls_upgrade_firmware_with_the_device_id(adapter) -> No
 
     names = [c[0] for c in adapter.calls]
     assert names == ["upgrade_firmware"], f"unexpected calls: {adapter.calls}"
-    assert adapter.calls[0][1] == ("EXT-1",)
+    assert adapter.calls[0][1] == ("aa:bb:cc:dd:ee:ff",)
 
 
 @pytest.mark.asyncio
@@ -155,14 +156,14 @@ async def test_config_push_uses_the_documented_signatures(monkeypatch, adapter) 
     await bulk._push_config_to_device(AsyncMock(), device, None)
 
     by_name = dict(adapter.calls)
-    assert ("get_running_config", ("EXT-1",)) in adapter.calls, adapter.calls
+    assert ("get_running_config", ("aa:bb:cc:dd:ee:ff",)) in adapter.calls, adapter.calls
     # diff_config(desired, running) -- NOT (running, desired)
     desired_arg, running_arg = by_name["diff_config"]
     assert desired_arg == {"desired": True}, "diff_config received the args reversed"
     assert running_arg == {"running": True}, "diff_config received the args reversed"
     # push_full_config(device_id, config)
     dev_arg, cfg_arg = by_name["push_full_config"]
-    assert dev_arg == "EXT-1"
+    assert dev_arg == "aa:bb:cc:dd:ee:ff"
     assert cfg_arg == {"desired": True}
 
 

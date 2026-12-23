@@ -6,9 +6,9 @@ A firewall gateway may have no site, and its device row then took the first of a
 set of the organization's sites: whenever a site was added the order could change
 and the row moved (the lab OPNsense's went to the new Lab Branch, 2026-12-09), and a
 bulk job or a tunnel by site followed it to a site nobody put it in. Now a new row
-takes the organization's oldest site and an existing one keeps its own; a gateway
-that names a site still goes there. Real PostgreSQL, the firewall module's own
-gateway source.
+takes the organization's oldest site and an existing one keeps its own, a deleted site
+too (E488); a gateway that names a site still goes there. Real PostgreSQL, the firewall
+module's own gateway source.
 """
 
 from __future__ import annotations
@@ -121,13 +121,38 @@ async def test_a_gateway_given_a_site_moves_its_row_there(db_session, world) -> 
     assert await _site_of(db_session, world.loose) == world.sites[2].id
 
 
-async def test_a_row_in_a_deleted_site_takes_the_oldest_live_one(db_session, world) -> None:
+async def test_a_row_in_a_deleted_site_is_not_pushed_into_another(db_session, world) -> None:
+    """E488: it went to the oldest live site, which could then not be deleted either: its
+    device came back there after every delete."""
     await _sync(db_session)
     row = await db_session.scalar(
         select(Device).where(Device.external_id == f"gateway:{world.loose.id}")
     )
     row.site_id = world.sites[1].id
-    world.sites[1].deleted_at = NOW
+    world.sites[1].deleted_at = world.sites[2].deleted_at = NOW
     await db_session.flush()
     await _sync(db_session)
+    assert await _site_of(db_session, world.loose) == world.sites[1].id
+    # The same for a gateway that is itself still in a deleted site.
+    assert await _site_of(db_session, world.placed) == world.sites[2].id
+
+
+async def test_a_deleted_row_without_a_site_comes_back_where_it_was(db_session, world) -> None:
+    """E488."""
+    await _sync(db_session)
+    row = await db_session.scalar(
+        select(Device).where(Device.external_id == f"gateway:{world.loose.id}")
+    )
+    row.site_id, row.deleted_at = world.sites[1].id, NOW
+    await db_session.flush()
+    await _sync(db_session)
+    assert await _site_of(db_session, world.loose) == world.sites[1].id
+
+
+async def test_a_gateway_in_a_deleted_site_gets_no_new_row(db_session, world) -> None:
+    """E488: one was made in the oldest live site, where the gateway never was."""
+    world.sites[2].deleted_at = NOW
+    await db_session.flush()
+    await _sync(db_session)
+    assert await _site_of(db_session, world.placed) is None
     assert await _site_of(db_session, world.loose) == world.sites[0].id

@@ -383,7 +383,7 @@ class OrganizationService:
                 # their live sessions too (app.core.organization_access). On
                 # reactivation, revoke the sessions from before it, which an
                 # older release may have left live when it retired the org.
-                await sign_out_organization_members(self.db, org.id)
+                await sign_out_organization_members(self.db, org.id, readmitted=org.is_active)
                 retired = True
 
         org.updated_at = datetime.now(UTC)
@@ -597,9 +597,10 @@ class OrganizationService:
         """Atomically verify the org is under its tier quota for a resource.
 
         Holds a row-level lock on the ``organizations`` row via
-        ``SELECT ... FOR UPDATE`` so concurrent resource creations serialize
+        ``SELECT ... FOR NO KEY UPDATE`` so concurrent resource creations serialize
         through this check, closing the TOCTOU window between
-        ``COUNT(*)`` and the caller's subsequent insert. Must run inside a
+        ``COUNT(*)`` and the caller's subsequent insert, while rows that only refer
+        to the organization are not held up. Must run inside a
         transaction — the caller is expected to commit after the insert.
 
         Supported ``resource`` values:
@@ -627,7 +628,7 @@ class OrganizationService:
         lock_stmt = (
             select(Organization)
             .where(Organization.id == org_id, Organization.deleted_at.is_(None))
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
         org = (await self.db.execute(lock_stmt)).scalar_one_or_none()
         if org is None:

@@ -154,8 +154,7 @@ async def _load_aliases_and_rules(client: Any, restore_to: Any) -> None:
     """What the staged ``opnsense.firewall.apply`` does. ``restore_to`` is the
     configuration history entry the first write since the last load recorded
     (``config_restore_point`` just before it), as the staged writes do."""
-    await client.apply_alias_changes(force=True)
-    await client.apply_firewall_changes(force=True, restore_to=restore_to)
+    await client.apply_firewall_changes(force=True, restore_to=restore_to, aliases=True)
 
 
 async def alias_lifecycle(adapter: Any) -> None:
@@ -1106,8 +1105,9 @@ async def dhcp_scope_lifecycle(adapter: Any) -> None:
     (``opt1``, 198.18.98.1/24: OPNsense's API cannot address an interface), so the brain
     step finds it and reports it as already there; the VLAN's DHCP scope is a Dnsmasq
     range on ``opt1`` marked as FreeSDN's, with Dnsmasq listening there; a second create
-    finds it, a range outside the network is refused, the delete removes only that
-    range and a second delete finds nothing to do."""
+    finds it, one with a domain and another lease time changes it (E527), a range outside
+    the network is refused, the delete removes only that range and a second delete finds
+    nothing to do."""
     name = f"vlan{DHCP_TAG}"
     marker = f"[FreeSdn:managed] {name}"
 
@@ -1150,6 +1150,13 @@ async def dhcp_scope_lifecycle(adapter: Any) -> None:
     assert again.success and again.data["already_existed"] is True, again
     assert again.data["uuid"] == made.data["uuid"]
 
+    changed = await adapter.create_dhcp_scope(**scope, domain_name=DHCP_DOMAIN, lease_time=7200)
+    assert changed.success and changed.data["already_existed"] is True, changed
+    assert f"domain now {DHCP_DOMAIN}" in changed.data["left_in_place"], changed.data
+    [seen] = await ours()
+    assert (seen["domain"], str(seen["lease_time"])) == (DHCP_DOMAIN, "7200"), seen
+    assert (seen["interface"], seen["start_addr"], seen["end_addr"]) == ("opt1", *DHCP_RANGE)
+
     outside = await adapter.create_dhcp_scope(
         **{**scope, "range_start": "192.0.2.100", "range_end": "192.0.2.200"}
     )
@@ -1163,6 +1170,7 @@ async def dhcp_scope_lifecycle(adapter: Any) -> None:
     assert gone.success and gone.data["already_absent"] is True, gone
 
 
+DHCP_DOMAIN = "fsdn-cassette.example"
 KEA_POOLS = (f"{DHCP_RANGE[0]}-{DHCP_RANGE[1]}", "198.18.98.110-198.18.98.190")
 
 
@@ -1184,9 +1192,10 @@ async def kea_scope_lifecycle(adapter: Any) -> None:
     with Kea switched on for the run (listening on LAN only) and put back after. The
     scope is a Kea subnet on opt1's network (198.18.98.0/24, from the interface, not
     the caller) with FreeSDN's marker, its routers and DNS option set and Kea told to
-    listen on opt1; a second create finds it, a range outside the network is refused,
-    an edit of the pool lands, the delete removes only that subnet and a second delete
-    finds nothing to do (it used to fall through to the ISC API, which 26.x lacks)."""
+    listen on opt1; a second create finds it, one with other DNS servers, a domain and
+    another lease time changes it (E527), a range outside the network is refused, an edit
+    of the pool lands, the delete removes only that subnet and a second delete finds
+    nothing to do (it used to fall through to the ISC API, which 26.x lacks)."""
     name = f"vlan{DHCP_TAG}"
     marker = f"[FreeSdn:managed] {name}"
     client = adapter._api
@@ -1237,6 +1246,18 @@ async def kea_scope_lifecycle(adapter: Any) -> None:
         again = await adapter.create_dhcp_scope(**scope)
         assert again.success and again.data["already_existed"] is True, again
         assert again.data["uuid"] == made.data["uuid"]
+
+        servers = [DHCP_GATEWAY, "192.0.2.53"]
+        other = {"dns_servers": servers, "domain_name": DHCP_DOMAIN, "lease_time": 3600}
+        changed = await adapter.create_dhcp_scope(**{**scope, **other})
+        assert changed.success and changed.data["already_existed"] is True, changed
+        assert f"domain now {DHCP_DOMAIN}" in changed.data["left_in_place"], changed.data
+        row = await stored(made.data["uuid"])
+        assert (row["pools"], row["valid_lifetime"]) == (KEA_POOLS[0], "3600"), row
+        # One option per server, or all in one comma list: both name the same servers.
+        held = ",".join(_selected(row["option_data"]["domain_name_servers"])).split(",")
+        assert sorted(held) == sorted(servers), row
+        assert _selected(row["option_data"]["domain_name"]) == [DHCP_DOMAIN], row
 
         outside = await adapter.create_dhcp_scope(
             **{**scope, "range_start": "192.0.2.100", "range_end": "192.0.2.200"}
@@ -1472,6 +1493,8 @@ async def ids_rules_update(adapter: Any) -> None:
 
     async def et_rule() -> str:
         info = await adapter._api.get(f"/api/ids/settings/getRuleInfo/{IDS_ET_SID}")
+        # What an alert's severity is read from (``_rule_severities``).
+        assert info["classtype"] == "attempted-recon", info
         return str(info["enabled"])
 
     assert str((await adapter._api.get_ids_status())["status"]) == "disabled"
@@ -1714,6 +1737,7 @@ class _FakeOpnsense:
             "trafficshaper/settings/getQueue": ("queue", self.shaper["queue"]),
             "trafficshaper/settings/getRule": ("rule", self.shaper["rule"]),
             "cron/settings/getJob": ("job", self.cron),
+            "dnsmasq/settings/getRange": ("range", self.ranges),
             "kea/dhcpv4/getSubnet": ("subnet4", self.kea_subnets),
             "wireguard/server/getServer": ("server", self.wg["server"]),
             "wireguard/client/getClient": ("client", self.wg["client"]),
@@ -1788,7 +1812,7 @@ class _FakeOpnsense:
             return ok(
                 {"status": "ok", "retention": "60", "revision": f"1764835200.{self.savepoints:04d}"}
             )
-        if re.fullmatch(r"/api/firewall/filter/(apply|cancelRollback)/[\d.]+", path):
+        if re.fullmatch(r"/api/firewall/filter/(apply|(apply|cancelRollback)/[\d.]+)", path):
             return ok({"status": "OK\n\n"})
         # interfaces + VLANs
         if path == "/api/interfaces/overview/export":
@@ -2104,8 +2128,11 @@ class _FakeOpnsense:
             ]
             return ok({"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1})
         if path == "/api/dnsmasq/settings/addRange":
-            self.ranges[new_id] = dict(body["range"])
+            self.ranges[new_id] = {"domain": "", "lease_time": "", **body["range"]}
             return ok({"result": "saved", "uuid": new_id})
+        if m := re.fullmatch(r"/api/dnsmasq/settings/setRange/(.+)", path):
+            self.ranges[m[1]].update(body["range"])
+            return ok({"result": "saved"})
         if m := re.fullmatch(r"/api/dnsmasq/settings/delRange/(.+)", path):
             return ok({"result": "deleted" if self.ranges.pop(m[1], None) else "not found"})
         if path in ("/api/diagnostics/log/core/system", "/api/diagnostics/log/core/filter"):
@@ -2185,7 +2212,15 @@ class _FakeOpnsense:
             return ok({"status": "ok"})
         if path == "/api/kea/dhcpv4/searchSubnet":
             rows = [
-                {"uuid": u, **{k: v for k, v in r.items() if k != "option_data"}}
+                {
+                    "uuid": u,
+                    **{k: v for k, v in r.items() if k != "option_data"},
+                    # 26.7 lists a subnet's options flat, each under its full name.
+                    **{
+                        f"option_data.{k}": r.get("option_data", {}).get(k, "")
+                        for k in ("routers", "domain_name_servers", "domain_name")
+                    },
+                }
                 for u, r in self.kea_subnets.items()
             ]
             return ok({"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1})
@@ -2208,7 +2243,7 @@ class _FakeOpnsense:
                     for v in str(options.get(key, "")).split(",")
                     if v
                 }
-                for key in ("routers", "domain_name_servers")
+                for key in ("routers", "domain_name_servers", "domain_name")
             }
             return ok({"subnet4": {"valid_lifetime": "", **subnet}})
         if m := re.fullmatch(r"/api/kea/dhcpv4/delSubnet/(.+)", path):
@@ -2294,7 +2329,8 @@ class _FakeOpnsense:
             ]
             return ok({"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1})
         if m := re.fullmatch(r"/api/ids/settings/getRuleInfo/(\d+)", path):
-            return ok({"sid": m[1], "enabled": self.ids_rules.get(m[1], "")})
+            rule = {"sid": m[1], "classtype": "attempted-recon"}
+            return ok({**rule, "enabled": self.ids_rules.get(m[1], "")})
         if path == "/api/ids/service/getAlertLogs":
             logs = [{"filename": "eve.json", "size": 0, "sequence": None}]
             return ok(logs if self.alert_logs else [])

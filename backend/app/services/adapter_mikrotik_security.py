@@ -14,6 +14,8 @@ Read-and-stage for the MikroTik security-control surfaces:
 Supported features::
 
     mikrotik.security.user                 create | update | delete
+                                           (one that cuts off the login FreeSDN
+                                           itself uses is refused: 409)
     mikrotik.security.certificate          create | update | delete
     mikrotik.security.certificate_sign     create                   (target_id = cert id)
     mikrotik.security.certificate_import   create                   (payload = file/passphrase)
@@ -31,6 +33,7 @@ sanctioned write through.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
@@ -39,6 +42,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.services.adapter_base import GatewayServiceBase
+from app.services.adapter_mikrotik_interfaces import listed_row, own_session_addresses
 from app.services.adapter_redaction import redact_secrets
 
 # Per-(controller_id, "user", name) async lock cache (bounded LRU).
@@ -152,10 +156,9 @@ _APPLY: dict[tuple[str, str], str] = {
     ("mikrotik.security.snmp_community", "create"): "add_snmp_community",
     ("mikrotik.security.snmp_community", "update"): "update_snmp_community",
     ("mikrotik.security.snmp_community", "delete"): "delete_snmp_community",
-    # SNMP trap targets — verb-routed under feature ``snmp.trap_target``.
-    # The applier dispatches to add_/update_/delete_snmp_trap_target
-    # based on operation (RouterOS exposes add/remove only, with
-    # update modelled as a remove+add round trip below).
+    # SNMP trap targets: one comma list of hosts on ``/snmp``, so a target is added or
+    # removed. An update is refused below: it only added the new host, and the old one
+    # kept getting the traps (E277).
     ("mikrotik.security.snmp.trap_target", "create"): "add_snmp_trap_target",
     ("mikrotik.security.snmp.trap_target", "update"): "add_snmp_trap_target",
     ("mikrotik.security.snmp.trap_target", "delete"): "remove_snmp_trap_target",
@@ -187,6 +190,125 @@ _SINGLETON_FEATURES: frozenset[str] = frozenset(
 _SNMP_TRAP_TARGET_FEATURE = "mikrotik.security.snmp.trap_target"
 _SNMP_V3_USER_FEATURE = "mikrotik.security.snmp.v3_user"
 
+
+def _refuse_trap_target_edit(feature: str, operation: str, done: str) -> None:
+    if feature == _SNMP_TRAP_TARGET_FEATURE and operation == "update":
+        raise HTTPException(
+            400,
+            detail=(
+                "RouterOS keeps SNMP trap targets as a list of hosts, which has no "
+                f"edit: add the new target and delete the old one. Nothing was {done}"
+            ),
+        )
+
+
+# A change to a router login that can end the session of whoever uses it.
+_LOGIN_CHANGES: dict[str, str] = {
+    "name": "renaming it",
+    "group": "changing its group",
+    "address": "changing where it may log in from",
+}
+
+
+_Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def _from_where(spec: Any) -> list[_Network] | None:
+    """The networks a login may come from; None: anywhere (RouterOS: empty)."""
+    parts = [part.strip() for part in str(spec or "").split(",") if part.strip()]
+    return [ipaddress.ip_network(part, strict=False) for part in parts] or None
+
+
+def _within(inner: _Network, outer: _Network) -> bool:
+    """Whether a network lies in another. One of the other IP version never does, and
+    ``subnet_of`` raises for it."""
+    if isinstance(inner, ipaddress.IPv4Network):
+        return isinstance(outer, ipaddress.IPv4Network) and inner.subnet_of(outer)
+    return isinstance(outer, ipaddress.IPv6Network) and inner.subnet_of(outer)
+
+
+async def _shuts_out(client: Any, before: Any, after: Any) -> bool:
+    """Whether FreeSDN's login may no longer come from where FreeSDN is. A list that
+    still takes in every network it had does not shut it out, nor does one with the
+    address the router sees it come from."""
+    try:
+        old, new = _from_where(before), _from_where(after)
+        if new is None:
+            return False
+        if old and all(any(_within(o, n) for n in new) for o in old):
+            return False
+        seen = [ipaddress.ip_address(a) for a in await own_session_addresses(client)]
+    except ValueError:
+        return True  # nothing FreeSDN can read as networks or an address
+    return not seen or not all(any(address in network for network in new) for address in seen)
+
+
+async def _lowers_rights(client: Any, before: Any, after: Any) -> bool:
+    """Whether a login's new group may do less than its old one (``full`` may do all)."""
+    if after == "full":
+        return False
+    policies = {
+        row.get("name"): {
+            p for p in str(row.get("policy") or "").split(",") if p and not p.startswith("!")
+        }
+        for row in await client.get_user_groups()
+        if isinstance(row, dict)
+    }
+    if before not in policies or after not in policies:
+        return True
+    return not policies[before] <= policies[after]
+
+
+async def refuse_own_login_lockout(
+    client: Any,
+    login: str | None,
+    target_id: str,
+    *,
+    operation: str,
+    payload: dict[str, Any],
+) -> None:
+    """Refuse to delete, switch off or fence in the router login FreeSDN itself uses.
+
+    FreeSDN is cut off the moment it is gone, and only another login can undo it. A
+    change that resends the current value (or the password FreeSDN has) passes, so does
+    one that leaves FreeSDN its way in and its rights (a wider address, a group that may
+    do as much), and so does every other login. RouterOS login names are case-blind.
+    """
+    if not login:
+        return
+    row = listed_row(await client.get_users(), target_id, "user")
+    if str(row.get("name", "")).lower() != login.lower():
+        return
+    change = None
+    if operation == "delete":
+        change = "deleting it"
+    elif str(payload.get("disabled", "")).strip().lower() in ("true", "yes"):
+        change = "disabling it"
+    elif payload.get("password") and payload["password"] != getattr(client, "password", None):
+        change = "changing its password"
+    else:
+        for key, what in _LOGIN_CHANGES.items():
+            new, old = str(payload.get(key) or ""), str(row.get(key, ""))
+            if key not in payload or new == old:
+                continue
+            if (
+                (key == "name" and new.lower() != old.lower())
+                or (key == "group" and await _lowers_rights(client, old, new))
+                or (key == "address" and await _shuts_out(client, old, new))
+            ):
+                change = what
+                break
+    if change:
+        raise HTTPException(
+            409,
+            detail=(
+                f"FreeSDN logs in to this router as {row.get('name')}: {change} would cut "
+                "FreeSDN off from the router. Nothing was changed; give FreeSDN another "
+                "login first, or make this change on the router itself"
+            ),
+        )
+
+
 _ROW_SCOPED_FEATURES: frozenset[str] = frozenset(
     {
         "mikrotik.security.user",
@@ -202,6 +324,22 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
 
     SUPPORTED_CONTROLLER_TYPE = "mikrotik"
     STAGED_WRITES = _APPLY
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Refuse an edit of a trap target when it is staged: it was taken, and refused
+        only once somebody applied it (E277)."""
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        _refuse_trap_target_edit(feature, operation, "staged")
+        return payload, target_id
 
     # ── Live reads ───────────────────────────────────────────────────
 
@@ -385,6 +523,9 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
 
     # ── Apply path ───────────────────────────────────────────────────
 
+    def _own_login(self, client: Any) -> str | None:
+        return getattr(client, "username", None)
+
     def build_applier(self, change: Any) -> Any:
         async def _apply(c: Any) -> Any:
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
@@ -420,7 +561,7 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
                 return await method(payload, force=True)
 
             # SNMP trap target — operation-routed:
-            # ``create``/``update`` → add (idempotent on the router),
+            # ``create`` → add (idempotent on the router),
             # ``delete`` → remove. The FE model
             # (``MikroTikSnmpTrapTarget``) sends an entity-shaped
             # payload ``{address, port, version, community}`` because
@@ -430,6 +571,8 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
             # Accept either shape: legacy ``{host: ...}`` or the
             # FE-3 entity shape ``{address: ...}``.
             if c.feature == _SNMP_TRAP_TARGET_FEATURE:
+                # One staged before the check there.
+                _refuse_trap_target_edit(c.feature, c.operation, "changed")
                 p = payload or {}
                 host = p.get("host") or p.get("address")
                 if not isinstance(host, str) or not host.strip():
@@ -559,12 +702,28 @@ class GatewayMikrotikSecurityService(GatewayServiceBase):
                             400,
                             detail=(f"update on {c.feature!r} requires target_id"),
                         )
+                    if c.feature == "mikrotik.security.user":
+                        await refuse_own_login_lockout(
+                            client,
+                            self._own_login(client),
+                            target_id,
+                            operation=c.operation,
+                            payload=payload,
+                        )
                     return await method(target_id, payload, force=True)
                 if c.operation == "delete":
                     if not target_id:
                         raise HTTPException(
                             400,
                             detail=(f"delete on {c.feature!r} requires target_id"),
+                        )
+                    if c.feature == "mikrotik.security.user":
+                        await refuse_own_login_lockout(
+                            client,
+                            self._own_login(client),
+                            target_id,
+                            operation=c.operation,
+                            payload={},
                         )
                     return await method(target_id, force=True)
 

@@ -188,6 +188,10 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "csrf_prevention_token",  # Proxmox CSRF token
         "target_password",  # replication / migration target creds
         "acme_account_key",  # ACME / Let's Encrypt account keypair
+        # UniFi Protect: the alias in a camera's RTSP address and the link of a shared
+        # stream open the picture without any login.
+        "rtsp_alias",
+        "share_link",
         "registration_password",  # SDN controller registration auth
         "bindpw",  # LDAP realm bind password
         # LDAP bind password — Omada ships it as camelCase ``bindPassword``,
@@ -253,6 +257,12 @@ _SENSITIVE_SUFFIXES: tuple[str, ...] = (
     # ``radiusPwd`` and ``accountingServerPwd`` (radius_pwd, accounting_server_pwd).
     "pwd",
     "secret",
+    # A token that lets somebody in. Not every ``_token``: ONVIF's profile, source and
+    # recording tokens only name something.
+    "auth_token",
+    "api_token",
+    "webhook_token",
+    "bearer_token",
     # PIN codes: the FreePBX extension API's voicemail_pin was copied into the
     # staged-change payload and survived its redaction (26.11.3).
     "_pin",

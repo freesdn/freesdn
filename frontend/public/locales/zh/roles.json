@@ -64,10 +64,6 @@
       "saving": "正在保存…"
     },
     "toasts": {
-      "export": {
-        "title": "导出",
-        "description": "批量导出：尚未实现。"
-      },
       "bulkDelete": {
         "title": "批量删除",
         "summary": "已删除 {{ok}} 个，{{failed}} 个失败，跳过 {{skipped}} 个系统角色",
@@ -84,7 +80,8 @@
     "matrix": {
       "permissionHeader": "权限",
       "granted": "已授予",
-      "notGranted": "未授予"
+      "notGranted": "未授予",
+      "roleRightsNote": "有些权限由角色本身决定，不在此列表中：组织管理员还可以删除用户，以及创建、修改和删除角色。用户列表和审计日志仅对组织管理员和超级管理员开放。"
     },
     "levels": {
       "superAdmin": "超级管理员",
@@ -122,7 +119,8 @@
       "defaultRoleLabel": "新用户的默认角色",
       "defaultRoleNote": "暂不应用于新用户。",
       "permissionsLabel": "权限",
-      "permissionsCount": "{{selected}} / {{total}}"
+      "permissionsCount": "{{selected}} / {{total}}",
+      "nameRequired": "必须填写名称"
     },
     "viewDialog": {
       "noDescription": "未提供描述",
@@ -175,10 +173,6 @@
           "label": "查看设备",
           "description": "查看设备列表和详情"
         },
-        "create": {
-          "label": "创建设备",
-          "description": "添加新设备"
-        },
         "update": {
           "label": "更新设备",
           "description": "修改设备设置"
@@ -186,10 +180,6 @@
         "delete": {
           "label": "删除设备",
           "description": "移除设备"
-        },
-        "actions": {
-          "label": "设备操作",
-          "description": "执行重启、PoE 重启等操作"
         }
       },
       "controller": {
@@ -208,28 +198,12 @@
         "delete": {
           "label": "删除控制器",
           "description": "移除控制器"
-        },
-        "sync": {
-          "label": "同步控制器",
-          "description": "触发控制器同步"
         }
       },
       "site": {
         "read": {
           "label": "查看站点",
           "description": "查看站点列表和详情"
-        },
-        "create": {
-          "label": "创建站点",
-          "description": "创建新站点"
-        },
-        "update": {
-          "label": "更新站点",
-          "description": "修改站点设置"
-        },
-        "delete": {
-          "label": "删除站点",
-          "description": "移除站点"
         }
       },
       "alert": {
@@ -248,51 +222,56 @@
         "delete": {
           "label": "删除告警",
           "description": "移除告警规则"
-        },
-        "acknowledge": {
-          "label": "确认告警",
-          "description": "确认/忽略告警"
         }
       },
       "audit": {
         "read": {
-          "label": "查看审计日志",
-          "description": "访问审计记录"
-        },
-        "export": {
-          "label": "导出审计日志",
-          "description": "导出审计数据"
-        },
-        "security": {
           "label": "查看安全事件",
-          "description": "访问安全事件"
-        }
-      },
-      "security": {
-        "manage": {
-          "label": "管理安全",
-          "description": "管理安全设置"
+          "description": "读取安全事件和异常"
         }
       },
       "setting": {
         "read": {
           "label": "查看设置",
           "description": "查看系统设置"
-        },
-        "update": {
-          "label": "更新设置",
-          "description": "修改系统设置"
         }
+      }
+    },
+    "bulkDeleteDialog": {
+      "title_one": "删除 {{count}} 个自定义角色？",
+      "title_other": "删除 {{count}} 个自定义角色？",
+      "description": "此操作无法撤消。",
+      "descriptionSkipped_one": "此操作无法撤消。所选的 {{count}} 个系统角色将保留。",
+      "descriptionSkipped_other": "此操作无法撤消。所选的 {{count}} 个系统角色将保留。"
+    },
+    "systemRoles": {
+      "super_admin": {
+        "name": "超级管理员",
+        "description": "对所有组织和系统设置拥有完整的平台访问权限。"
       },
-      "integration": {
-        "read": {
-          "label": "查看集成",
-          "description": "查看集成配置"
-        },
-        "manage": {
-          "label": "管理集成",
-          "description": "配置集成"
-        }
+      "admin": {
+        "name": "管理员",
+        "description": "管理整个组织，包括用户和角色管理。"
+      },
+      "org_admin": {
+        "name": "组织管理员",
+        "description": "管理组织内的站点、控制器、设备和用户。"
+      },
+      "site_admin": {
+        "name": "站点管理员",
+        "description": "管理已授权站点的控制器和设备；未授权任何站点时，则管理所有站点。"
+      },
+      "operator": {
+        "name": "操作员",
+        "description": "日常设备监控、有限的设备操作，以及查看安全事件。"
+      },
+      "viewer": {
+        "name": "查看者",
+        "description": "对站点、控制器、设备和安全事件的只读访问权限。"
+      },
+      "guest": {
+        "name": "访客",
+        "description": "对站点、设备、事件和摄像头的最低限度只读访问权限。"
       }
     }
   }

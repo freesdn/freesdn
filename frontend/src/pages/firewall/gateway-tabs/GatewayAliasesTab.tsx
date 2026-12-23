@@ -10,6 +10,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { CheckCircle, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -41,6 +42,8 @@ export function GatewayAliasesTab({
   vendor,
 }: GatewayAliasesTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const tableEmpty = useGatewayTableEmpty();
 
   const aliasType = (r: any) => r.alias_type || r.type;
@@ -75,8 +78,8 @@ export function GatewayAliasesTab({
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditAlias(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteAlias(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditAlias(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteAlias(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -94,7 +97,7 @@ export function GatewayAliasesTab({
             <CardTitle>{t('GatewayAliasesTab.title')}</CardTitle>
             <CardDescription>{vendor === 'openwrt' ? t('GatewayAliasesTab.descriptionOpenwrt') : t('GatewayAliasesTab.description')}</CardDescription>
           </div>
-          <Button size="sm" onClick={onAddAlias}>
+          <Button disabled={!mayWrite} size="sm" onClick={onAddAlias}>
             <Plus className="h-4 w-4 mr-1" /> {t('GatewayAliasesTab.actions.addAlias')}
           </Button>
         </div>

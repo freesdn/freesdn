@@ -60,6 +60,8 @@ def service_fixture(monkeypatch):
     service.send = AsyncMock()
     service.create_in_app = AsyncMock()
     monkeypatch.setattr(helpers, "NotificationService", lambda _db: service)
+    # Nobody has saved notification preferences (E124).
+    monkeypatch.setattr(helpers, "turned_off_by_user", AsyncMock(return_value=None))
     retry = MagicMock()
     monkeypatch.setattr(notification_retry, "schedule_retry", retry)
     db = MagicMock()

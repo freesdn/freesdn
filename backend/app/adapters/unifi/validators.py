@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from typing import Any
 from urllib.parse import urlparse
 
 from app.adapters.unifi.exceptions import UniFiInputError
@@ -90,6 +91,16 @@ def validate_object_id(value: str, *, label: str = "id") -> str:
     if not isinstance(value, str) or not _MONGO_ID_RE.fullmatch(value):
         raise UniFiInputError(f"invalid UniFi {label}: {value!r}")
     return value
+
+
+def is_wan_or_vpn(purpose: Any) -> bool:
+    """True for the ``purpose`` of a network that is an uplink or a VPN.
+
+    The controller keeps those in the same list as the LAN's networks
+    (``networkconf``); they are not VLANs, and are never deleted as one.
+    """
+    kind = str(purpose or "").lower()
+    return kind.startswith("wan") or "vpn" in kind
 
 
 def validate_port_idx(port_idx: int) -> int:
@@ -209,6 +220,7 @@ def validate_controller_host(
 
 
 __all__ = [
+    "is_wan_or_vpn",
     "validate_site",
     "validate_mac",
     "validate_object_id",

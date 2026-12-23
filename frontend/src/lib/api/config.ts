@@ -31,7 +31,7 @@ export const automationApi = {
   // The previous payload key was silently dropped by pydantic so
   // manual triggers always ran with an empty payload.
   triggerRule: (id: string, data?: Record<string, unknown>) =>
-    api.post(`/automation/${id}/trigger`, { data: data ?? {} }),
+    api.post<AutomationExecution>(`/automation/${id}/trigger`, { data: data ?? {} }),
 
   enableRule: (id: string) =>
     api.post<AutomationRule>(`/automation/${id}/enable`),

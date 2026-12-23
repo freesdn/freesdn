@@ -117,7 +117,7 @@ async def test_wlan_lifecycle_on_a_real_console() -> None:
     with use_cassette("unifi/write_wlan_lifecycle", verify_ssl=False), apply_window():
         async with await _adapter() as adapter:
             for leftover in await _named_wlans(adapter):
-                await adapter.delete_ssid(SITE, str(leftover["_id"]), force=True)
+                await adapter.delete_ssid_on_site(SITE, str(leftover["_id"]), force=True)
             assert await _named_wlans(adapter) == []
 
             groups = await adapter.list_ap_groups(SITE)
@@ -154,7 +154,7 @@ async def test_wlan_lifecycle_on_a_real_console() -> None:
             assert (wlan["name"], wlan["security"], wlan["enabled"]) == (WLAN_NAME, "wpapsk", True)
             assert WLAN_PSK_2 not in str(wlan)  # a read never shows the key
 
-            await adapter.delete_ssid(SITE, wlan_id, force=True)
+            await adapter.delete_ssid_on_site(SITE, wlan_id, force=True)
             assert await adapter.get_wlan(SITE, wlan_id) is None
             assert await _named_wlans(adapter) == []
 

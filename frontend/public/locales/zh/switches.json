@@ -1,6 +1,7 @@
 {
   "SwitchesPage": {
     "actions": {
+      "copyName": "{{name}}（副本）",
       "back": "返回",
       "refresh": "刷新",
       "refreshing": "正在刷新…",
@@ -24,7 +25,9 @@
       "portControlLabel": "端口控制：",
       "poeControlLabel": "PoE 控制：",
       "portNotSupported": "此设备不支持端口管理",
-      "poeNotSupported": "此设备不支持 PoE 管理"
+      "poeNotSupported": "此设备不支持 PoE 管理",
+      "notRead": "无法检查此交换机支持的功能，因此端口和 PoE 控制保持关闭。",
+      "checking": "正在检查此交换机支持的功能…"
     },
     "summary": {
       "ports": "端口",
@@ -54,6 +57,15 @@
       "loadFailedDesc": "无法从控制器获取已连接的客户端。控制器可能无法访问。"
     },
     "portDialog": {
+      "shownOnly": "FreeSDN 无法更改此项。请在控制器上设置。",
+      "taggedAll": "此端口携带所有带标签的 VLAN。请先在控制器上为其设置单独的列表，然后同步交换机。",
+      "taggedUnknown": "FreeSDN 不知道此端口的带标签 VLAN，因此无法更改。请同步交换机，或在控制器上设置。",
+      "rateHint": "至少一个方向不低于 {{min}} kbps。0 表示不限制。",
+      "stormControlOffOnly": "FreeSDN 只能将其关闭。请在控制器上设置。",
+      "uncertain": "对此端口的一次更改中途失败。在下次同步之前，交换机的实际设置可能与此处显示的不同。",
+      "offTitle": "要在 {{name}} 上关闭以下功能吗？",
+      "offPoe": "通过此类端口供电的设备将会断电。",
+      "offConfirm": "关闭",
       "title": "配置 {{name}}",
       "description": "调整端口设置，包括 VLAN、PoE、安全等",
       "tabs": {
@@ -103,7 +115,18 @@
       "multicastThreshold": "组播阈值 (pps)",
       "unknownUnicastThreshold": "未知单播阈值 (pps)",
       "portIsolation": "端口隔离",
-      "portIsolationHint": "阻止与其他隔离端口的通信"
+      "portIsolationHint": "阻止与其他隔离端口的通信",
+      "mtu": "MTU",
+      "notReported": "未报告",
+      "on": "开启",
+      "off": "关闭",
+      "refused": "交换机未接受",
+      "badVlan": "“{{value}}”不是有效的 VLAN。请使用 1 到 4094 的整数，并用逗号分隔。",
+      "vlanModeHint": "交换机会收到本征 VLAN 和带标签的 VLAN。接入端口没有带标签的 VLAN。",
+      "vlansNotReported": "交换机未报告此端口的 VLAN。如果您在此处设置，将替换交换机当前的配置。",
+      "nativeVlanNeeded": "请同时填写本征 VLAN：两者会一起发送。",
+      "poeModeNeeded": "请同时选择 PoE 模式：它会与功率上限一起发送。",
+      "portSecurityOffHint": "关闭只会移除在 FreeSDN 中设置的上限"
     },
     "lagDialog": {
       "editTitle": "编辑 LAG",
@@ -161,6 +184,11 @@
       "portDisabled": "端口已禁用"
     },
     "toast": {
+      "profileWritten_one": "配置文件已写入 {{count}} 个端口",
+      "profileWritten_other": "配置文件已写入 {{count}} 个端口",
+      "profileLeftOut_one": "{{count}} 个端口保持不变：配置文件没有适用于它的设置。",
+      "profileLeftOut_other": "{{count}} 个端口保持不变：配置文件没有适用于它们的设置。",
+      "profileApplyFailed": "配置文件未应用",
       "switchRefreshed": "交换机数据已刷新",
       "switchRefreshedDesc": "已同步 {{clients}}、{{entries}}",
       "switchRefreshFailed": "刷新交换机数据失败",
@@ -188,19 +216,27 @@
       "vlanAssignmentsFailed": "更新 VLAN 分配失败",
       "portConfigSaved": "端口配置已保存",
       "portConfigSaveFailed": "保存端口配置失败",
-      "profileApplied": "已将配置文件应用到 {{count}} 个端口"
+      "profileApplied": "已在 FreeSDN 中为 {{count}} 个端口记录配置文件",
+      "portConfigPartlySaved": "部分端口设置未保存",
+      "vlanAssignmentsPartlyFailed": "{{count}} 个端口未更改",
+      "profileNotOnSwitch": "交换机本身未更改。"
     },
     "applyProfile": {
+      "offTitle_one": "要在 {{count}} 个端口上关闭以下功能吗？这是配置文件“{{name}}”的设置。",
+      "offTitle_other": "要在 {{count}} 个端口上关闭以下功能吗？这是配置文件“{{name}}”的设置。",
+      "writes": "配置文件中的设置将写入交换机。",
       "title": "应用端口配置文件",
       "description": "将已保存的配置文件应用到选定的 {{count}} 个端口。",
       "profileLabel": "配置文件",
       "profilePlaceholder": "选择一个配置文件",
       "noProfiles": "没有可用的配置文件。请先在“配置文件”选项卡中创建一个。",
-      "apply": "应用配置文件"
+      "apply": "应用配置文件",
+      "recordOnly": "仅记录在 FreeSDN 中，不会更改交换机本身。"
     }
   },
   "AdvancedTab": {
     "common": {
+      "partlyApplied": "并非所有端口都已更改（{{done}}/{{total}}）",
       "apply": "应用",
       "applying": "正在应用…"
     },
@@ -219,11 +255,13 @@
       "applyFailed": "OUI VLAN 分配失败"
     },
     "cli": {
+      "portRangePlaceholder": "例如 1, 2, 5-8",
+      "badPort": "“{{value}}”不是有效的端口。请使用端口号和范围，例如 1, 2, 5-8。",
       "title": "CLI 配置文件",
       "description": "一次性批量将端口配置应用到多个端口",
       "profileNameLabel": "配置文件名称",
       "profileNamePlaceholder": "例如 安全加固",
-      "portRangeLabel": "端口范围（以逗号分隔）",
+      "portRangeLabel": "端口",
       "configLabel": "配置 (JSON)",
       "keysHint": "键：{{keys}}",
       "applyProfile": "应用配置文件",
@@ -320,7 +358,7 @@
       "title": "ACL 规则",
       "rulesConfigured": "已配置 {{count}} 条规则",
       "any": "任意",
-      "empty": "未配置 ACL 规则",
+      "empty": "控制器未返回任何 ACL 规则。读取失败时也可能如此显示，请先在控制器上核实。",
       "columns": {
         "name": "名称",
         "action": "动作",
@@ -329,7 +367,8 @@
         "destination": "目标",
         "direction": "方向",
         "status": "状态"
-      }
+      },
+      "loading": "正在加载 ACL 规则…"
     }
   },
   "DiagnosticsTab": {
@@ -382,7 +421,6 @@
       "memberPorts": "成员端口：",
       "active": "活动：",
       "speed": "速率：",
-      "speedValue": "{{value}} Mbps",
       "mode": "模式："
     }
   },
@@ -588,6 +626,7 @@
     }
   },
   "ProfilesTab": {
+    "leaveAsIs": "保持不变",
     "actions": {
       "createProfile": "创建配置文件",
       "edit": "编辑",
@@ -595,12 +634,28 @@
       "delete": "删除"
     },
     "empty": {
+      "descriptionWrites": "端口配置文件以一个名称保存端口设置。应用配置文件会将这些设置写入您选择的端口。",
       "title": "没有端口配置文件",
-      "description": "创建端口配置文件以快速配置多个端口。"
+      "description": "端口配置文件以一个名称保存端口设置。应用配置文件仅记录在 FreeSDN 中，不会更改交换机。"
     },
     "fields": {
+      "allVlans": "所有 VLAN",
       "profileType": "配置文件类型：",
       "portsUsing": "使用中的端口："
+    },
+    "toast": {
+      "created": "端口配置文件已创建",
+      "saved": "端口配置文件已保存",
+      "deleted": "端口配置文件已删除"
+    },
+    "deleteQuestion": "删除端口配置文件“{{name}}”？端口会保留当前设置。",
+    "types": {
+      "custom": "自定义",
+      "ap": "接入点",
+      "camera": "摄像头",
+      "voip": "VoIP 电话",
+      "printer": "打印机",
+      "iot": "物联网"
     }
   },
   "SwitchClientsTab": {
@@ -648,6 +703,9 @@
       "list": "列表视图"
     },
     "matrix": {
+      "cannotClearUntagged": "{{ports}}：端口会保留其无标记 VLAN，直到分配另一个为止。请直接选择另一个 VLAN。在此之前不会发送此更改。",
+      "taggedAll": "{{ports}}：所有 VLAN 均带标签。此处只能更改无标记 VLAN。",
+      "taggedUnknown": "{{ports}}：FreeSDN 不知道所有带标签的 VLAN。此处只能更改无标记 VLAN。",
       "changes": "{{count}} 项更改",
       "title": "VLAN 到端口分配矩阵",
       "toggleHint": "点击单元格切换：",
@@ -655,7 +713,9 @@
       "tagged": "已标记",
       "emptyExcluded": "空 = 排除",
       "portColumn": "端口",
-      "portRow": "端口 {{index}}"
+      "portRow": "端口 {{index}}",
+      "ports": "端口 {{ports}}",
+      "cannotClear": "{{ports}}：FreeSDN 目前还不能移除端口的最后一个带标签 VLAN 或无标记 VLAN。请改为给端口分配其他 VLAN。在此之前不会发送此更改。"
     },
     "actions": {
       "discard": "放弃",
@@ -670,5 +730,9 @@
       "default": "默认",
       "vlanName": "VLAN {{vid}}"
     }
+  },
+  "ReadState": {
+    "loading": "正在加载…",
+    "notServed": "此控制器不提供此数据。"
   }
 }

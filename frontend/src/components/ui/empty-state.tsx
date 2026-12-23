@@ -273,6 +273,27 @@ export function InlineErrorBanner({
   );
 }
 
+/** What FailedRead looks at: a useQuery result fits. */
+export interface ReadState {
+  isError: boolean;
+  data: unknown;
+  error: unknown;
+  refetch: () => unknown;
+}
+
+/**
+ * Shown when a read failed and there is nothing from before: the reason and a retry, beside a select or a list that
+ * would otherwise read as "there are none". Renders nothing in every other case.
+ */
+export function FailedRead({ read, className }: { read: ReadState; className?: string }) {
+  if (!read.isError || read.data !== undefined) return null;
+  return (
+    <InlineErrorBanner onRetry={() => void read.refetch()} className={className}>
+      {getApiErrorMessage(read.error)}
+    </InlineErrorBanner>
+  );
+}
+
 /**
  * A record that loaded once and whose refresh then failed stays on screen. Without a word it reads as current: a
  * gateway "Online" and "last seen" that the server could no longer confirm. Say that the refresh failed and how old

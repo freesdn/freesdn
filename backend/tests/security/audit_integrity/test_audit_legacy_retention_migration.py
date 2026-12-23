@@ -94,6 +94,7 @@ async def test_legacy_upgrade_append_and_retention_never_rewrite_history(kind, r
     rows = rows_for(kind)
     ids = [row.id for row in rows]
     new_id = uuid4()
+    changed = []
     try:
         async with db.begin() as connection:
             await old_schema(connection)
@@ -121,8 +122,13 @@ async def test_legacy_upgrade_append_and_retention_never_rewrite_history(kind, r
         async with AsyncSession(db) as reader:
             after_append = await AuditService(reader).validate_audit_chain()
             added = await reader.get(AuditLogRecord, new_id)
+            # The entry that says the log goes on after one that no known key signed.
+            changed = list(await reader.scalars(
+                select(AuditLogRecord).where(AuditLogRecord.resource_id == "audit_key")
+            ))
+            old_tail = changed[0].row_hmac if changed else rows[-1].row_hmac
             new_properties = None if added is None else {
-                "prev_matches_old_tail": added.prev_hash == rows[-1].row_hmac,
+                "prev_matches_old_tail": added.prev_hash == old_tail,
                 "body_valid": added.row_hmac == _compute_row_hmac(added.prev_hash, added),
                 "position_positive": added.append_sequence > 0,
             }
@@ -148,10 +154,12 @@ async def test_legacy_upgrade_append_and_retention_never_rewrite_history(kind, r
         assert before == after_upgrade and positions == [None] * len(before)
         assert not unsealed["state_authenticated"] and not unsealed["retained_history_authenticated"]
         assert unsealed["valid"] is (kind in {"valid", "unsigned"})
-        if kind == "corrupt_tail":
-            assert append_error is not None and added is None
-        else:
-            assert append_error is None and all(new_properties.values())
+        # An altered newest row reads like one signed with a key that is gone: the log goes on
+        # in a part of its own, as after a change of the key (E545), and is not valid.
+        assert append_error is None and all(new_properties.values())
+        assert [(row.status, row.prev_hash) for row in changed] == (
+            [("failure", rows[-1].row_hmac)] if kind == "corrupt_tail" else []
+        )
         assert after_append["valid"] is (kind in {"valid", "unsigned"})
         if kind in {"valid", "unsigned"}:
             assert prune_error is None and removed == 3 and remaining_old == []
@@ -160,8 +168,9 @@ async def test_legacy_upgrade_append_and_retention_never_rewrite_history(kind, r
             if kind == "unsigned":
                 assert final["unsigned_history_rows"] == 3 and final["legacy_rows"] == 0
         else:
-            assert prune_error is not None and removed is None and remaining_old == before
-            assert not final["valid"]
+            # Nothing is removed: refused, or held until the new part itself is that old.
+            assert (removed == 0) if kind == "corrupt_tail" else (prune_error and removed is None)
+            assert remaining_old == before and not final["valid"]
         assert not final["external_immutability_proven"] and not final["history_authenticated"]
     finally:
-        await finish(db, ids + [new_id])
+        await finish(db, ids + [new_id, *(row.id for row in changed)])

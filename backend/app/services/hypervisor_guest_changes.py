@@ -253,6 +253,11 @@ def _matches(actual: dict[str, Any], desired: dict[str, Any]) -> bool:
         elif key == "tags":
             if set(str(actual_value or "").split(";")) != set(str(value).split(";")):
                 return False
+        elif key == "description":
+            # Proxmox keeps it as comment lines: a container's comes back with a newline
+            # added, a VM's without the whitespace it ended in.
+            if str(actual_value or "").rstrip() != str(value).rstrip():
+                return False
         elif value == "" and actual_value is None:
             continue
         elif str(actual_value) != str(value):

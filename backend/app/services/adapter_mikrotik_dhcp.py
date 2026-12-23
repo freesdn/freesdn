@@ -34,6 +34,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.mikrotik.adapter import lease_interfaces
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_mikrotik_clears import refuse_emptied_fields
 from app.services.adapter_redaction import redact_secrets
@@ -113,9 +114,17 @@ class GatewayMikrotikDHCPService(GatewayServiceBase):
         )
         client = await self._get_client(ctrl)
         items = await client.get_dhcp_leases()
+        # None: a lease for every server ("all"), or a server that was not read (E638).
+        interfaces = await lease_interfaces(client, items)
         return {
             "controller_id": controller_id,
-            "items": [redact_secrets(i) for i in items],
+            "items": [
+                {
+                    **redact_secrets(i),
+                    "interface": interfaces.get(str(i.get("server") or "")) or None,
+                }
+                for i in items
+            ],
             "fetched_at": datetime.now(UTC),
         }
 

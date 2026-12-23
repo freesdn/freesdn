@@ -19,6 +19,7 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { TIMELINE_LIMIT } from '@/lib/recordingSegments';
 import { RECORDING_KIND_STYLE, UNKNOWN_RECORDING_STYLE, recordingKindStyle } from './recordingTypeColours';
 import { recorderClockNote } from '@/lib/recorderClockNote';
 import { Clock, ZoomIn, ZoomOut } from 'lucide-react';
@@ -53,13 +54,15 @@ interface RecordingTimelineProps {
   height?: number;
   /** Whether to show the range controls */
   showControls?: boolean;
+  /** The time range to show, when the page has its own range selector */
+  range?: TimeRangePreset;
 }
 
 // ---------------------------------------------------------------------------
 // Time range presets
 // ---------------------------------------------------------------------------
 
-type TimeRangePreset = '1h' | '4h' | '12h' | '24h' | '3d' | '7d';
+export type TimeRangePreset = '1h' | '4h' | '12h' | '24h' | '3d' | '7d';
 
 const RANGE_PRESETS: Record<TimeRangePreset, { labelKey: string; hours: number }> = {
   '1h': { labelKey: 'ranges.1h', hours: 1 },
@@ -90,10 +93,12 @@ export function RecordingTimeline({
   onRangeSelect,
   height = 60,
   showControls = true,
+  range,
 }: RecordingTimelineProps) {
   const { t } = useTranslation('common');
   const timelineRef = useRef<HTMLDivElement>(null);
-  const [rangePreset, setRangePreset] = useState<TimeRangePreset>('24h');
+  const [ownRange, setRangePreset] = useState<TimeRangePreset>('24h');
+  const rangePreset = range ?? ownRange;
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState<number | null>(null);
   const [dragEnd, setDragEnd] = useState<number | null>(null);
@@ -125,7 +130,7 @@ export function RecordingTimeline({
   // Fetch recordings · query for the same playhead-anchored window. Bucket the
   // playhead to the hour so the queryKey doesn't churn on every tick.
   const playheadHourBucket = playheadMs !== null ? Math.floor(playheadMs / (60 * 60 * 1000)) : null;
-  const { data: recordingsData, isError } = useQuery({
+  const { data: recordingsData, isError, isLoading } = useQuery({
     queryKey: ['camera-recordings-timeline', cameraId, rangePreset, playheadHourBucket],
     queryFn: async () => {
       const now = Date.now();
@@ -309,6 +314,20 @@ export function RecordingTimeline({
 
   // Playhead position, overridden by the live scrub fraction while dragging.
   const basePlayheadPos = playbackTime ? timeToPosition(playbackTime) : null;
+
+  // The same scrub from the keyboard: the keys move the handle, letting go seeks (a seek opens a recorder session).
+  const KEY_STEPS: Record<string, number> = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10 };
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    const step = KEY_STEPS[e.key];
+    if (!step || basePlayheadPos === null) return;
+    e.preventDefault();
+    setScrubFrac((f) => Math.max(0, Math.min(nowPos, (f ?? basePlayheadPos) + step / 240)));
+  };
+  const commitKeys = () => {
+    if (scrubbingRef.current || scrubFracRef.current === null) return;
+    onSeek?.(positionToTime(scrubFracRef.current));
+    setScrubFrac(null);
+  };
   const playheadPos = scrubFrac ?? basePlayheadPos;
   const playheadTime = scrubFrac !== null ? positionToTime(scrubFrac) : playbackTime;
 
@@ -466,9 +485,15 @@ export function RecordingTimeline({
             <div
               role="slider"
               aria-label={t('RecordingTimeline.playbackPosition')}
+              aria-valuemin={timeRange.start.getTime()}
+              aria-valuemax={timeRange.end.getTime()}
+              aria-valuenow={playheadTime?.getTime()}
               aria-valuetext={playheadTime ? formatDateTime(playheadTime) : undefined}
               tabIndex={0}
               onPointerDown={startScrub}
+              onKeyDown={handleKeyDown}
+              onKeyUp={commitKeys}
+              onBlur={commitKeys}
               className={cn(
                 'absolute -top-0.5 left-0 -translate-x-1/2 h-4 w-4 flex items-start justify-center',
                 scrubFrac !== null ? 'cursor-grabbing' : 'cursor-grab',
@@ -490,6 +515,10 @@ export function RecordingTimeline({
           <div className="absolute inset-0 flex items-center justify-center text-xs text-destructive">
             {t('RecordingTimeline.errors.loadFailed')}
           </div>
+        ) : isLoading ? (
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">
+            {t('RecordingTimeline.loading')}
+          </div>
         ) : recordingsData && recordingsData.supported === false ? (
           // Distinguish "this camera model can't be searched" from "no footage in
           // this window", otherwise a non-Hikvision camera looks like it simply
@@ -504,6 +533,7 @@ export function RecordingTimeline({
         )}
       </div>
       {clockNote && <p className="mt-1 text-[11px] text-muted-foreground">{clockNote}</p>}
+      {segments.length >= TIMELINE_LIMIT && <p className="mt-1 text-[11px] text-muted-foreground">{t('recordingLimit.range', { count: TIMELINE_LIMIT })}</p>}
     </div>
   );
 }

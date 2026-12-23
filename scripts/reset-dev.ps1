@@ -7,6 +7,21 @@
 # Resolve freesdn/ root (parent of scripts/)
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $FreeSDNRoot = Split-Path -Parent $ScriptDir
+Set-Location $FreeSDNRoot
+
+# The files of the installer, each named with -f: without one, Docker Compose takes those of
+# a COMPOSE_FILE set in the environment, and this stopped and started another stack.
+$ComposeArgs = @()
+foreach ($cmd in @("python3", "python", "py")) {
+    if (Get-Command $cmd -ErrorAction SilentlyContinue) {
+        $ComposeArgs = @(& $cmd scripts/install_config.py --compose-files | ForEach-Object { "-f"; $_ })
+        if ($ComposeArgs) { break }
+    }
+}
+if (-not $ComposeArgs) {
+    Write-Host "ERROR: Python not found. Install Python 3.10+ and try again." -ForegroundColor Red
+    exit 1
+}
 
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "FreeSDN Development Environment Reset" -ForegroundColor Cyan
@@ -14,7 +29,7 @@ Write-Host "============================================" -ForegroundColor Cyan
 
 # Stop any running services
 Write-Host "`n[1/5] Stopping services..." -ForegroundColor Yellow
-docker compose -f "$FreeSDNRoot/docker-compose.yml" down 2>$null
+docker compose @ComposeArgs down 2>$null
 
 # Remove volumes for fresh start
 Write-Host "`n[2/5] Removing database volumes..." -ForegroundColor Yellow
@@ -28,7 +43,7 @@ docker pull valkey/valkey:8.1.3-bookworm
 
 # Start fresh containers
 Write-Host "`n[4/5] Starting fresh containers..." -ForegroundColor Yellow
-docker compose -f "$FreeSDNRoot/docker-compose.yml" up -d
+docker compose @ComposeArgs up -d
 
 # Wait for postgres to be ready
 Write-Host "`n[5/5] Waiting for PostgreSQL to be ready..." -ForegroundColor Yellow

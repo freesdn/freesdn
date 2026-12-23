@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 from app.api.v1.endpoints import controllers
 
@@ -64,7 +64,7 @@ def _call() -> dict[str, Any]:
 
 
 async def test_the_dot1x_read_shows_no_secret(device: Dot1x) -> None:
-    answer = await controllers.get_dot1x_config(**_call())
+    answer = await controllers.get_dot1x_config(**_call(), response=Response())
 
     assert SECRET not in str(answer)
     assert answer["authServer"] == {"ip": "10.0.0.5", "port": 1812, "secret": "***"}
@@ -72,7 +72,7 @@ async def test_the_dot1x_read_shows_no_secret(device: Dot1x) -> None:
 
 
 async def test_the_radius_read_shows_no_secret(device: Dot1x) -> None:
-    answer = await controllers.get_radius_servers(**_call())
+    answer = await controllers.get_radius_servers(**_call(), response=Response())
 
     assert SECRET not in str(answer)
     assert answer["auth_server"]["secret"] == "***"

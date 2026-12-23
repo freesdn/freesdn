@@ -11,7 +11,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { useState } from 'react';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
@@ -23,6 +23,7 @@ import {
   webhooksApi,
   Integration,
   IntegrationTemplate,
+  IntegrationType,
   getApiErrorMessage,
 } from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -37,7 +38,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead } from '@/components/ui/empty-state';
 import {
   Select,
   SelectContent,
@@ -87,6 +88,7 @@ import {
   Power,
   Download,
 } from 'lucide-react';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -125,6 +127,42 @@ const TYPE_COLORS: Record<string, string> = {
   servicenow: 'text-emerald-600 bg-emerald-500/10',
   webhook: 'text-muted-foreground bg-muted-foreground/10',
 };
+
+/** An answer to a test that means the endpoint took the event. */
+const wasDelivered = (status: string) => status === 'delivered' || status === 'sent';
+
+// FreeSDN knows these types, event groups and templates by id, so they are shown in the reader's language; one it
+// does not know keeps the server's words.
+const typeText = (t: TFunc, type: IntegrationType) => ({
+  label: t(`IntegrationsPage.types.${type.id}.label`, { defaultValue: type.label }),
+  description: t(`IntegrationsPage.types.${type.id}.description`, { defaultValue: type.description }),
+});
+const eventGroupText = (t: TFunc, name: string) =>
+  t(`IntegrationsPage.eventGroups.${name.replace(/ events$/i, '').toLowerCase().replace(/\W+/g, '_')}`, { defaultValue: name });
+const templateText = (t: TFunc, template: IntegrationTemplate) => ({
+  name: t(`IntegrationsPage.templates.${template.id}.name`, { defaultValue: template.name }),
+  description: t(`IntegrationsPage.templates.${template.id}.description`, { defaultValue: template.description }),
+});
+
+/** Why this type cannot be set up as an integration: "Needs a plugin" or "Use notifications". */
+function UnavailableTag({ type }: { type?: IntegrationType }) {
+  const { t } = useTranslation('integrations');
+  if (type?.requires_plugin) {
+    return (
+      <span className="ml-2 rounded border border-warning px-1.5 py-0.5 text-[10px] font-normal text-warning align-middle">
+        {t('IntegrationsPage.needsPlugin')}
+      </span>
+    );
+  }
+  if (type?.use_instead) {
+    return (
+      <span className="ml-2 rounded border border-border px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground align-middle">
+        {t('IntegrationsPage.useNotifications')}
+      </span>
+    );
+  }
+  return null;
+}
 
 // ─── Status badge styles for delivery history modal ──────────────────────────
 
@@ -195,17 +233,19 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [isTesting, setIsTesting] = useState(false);
 
-  const { data: typesData, isLoading: typesLoading } = useQuery({
+  const typeListQuery = useQuery({
     queryKey: ['integration-types'],
     queryFn: async () => (await integrationsApi.getTypes()).data,
     enabled: isOpen,
   });
+  const { data: typesData, isLoading: typesLoading } = typeListQuery;
 
-  const { data: categoriesData, isLoading: categoriesLoading } = useQuery({
+  const categoriesQuery = useQuery({
     queryKey: ['event-categories'],
     queryFn: async () => (await integrationsApi.getEventCategories()).data,
     enabled: isOpen,
   });
+  const { data: categoriesData, isLoading: categoriesLoading } = categoriesQuery;
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -246,6 +286,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
           name="type"
           render={({ field }) => (
             <FormItem>
+              <FailedRead read={typeListQuery} />
               {typesLoading ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {[...Array(6)].map((_, i) => (
@@ -268,6 +309,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                     // rather than letting someone configure one that fails on
                     // every delivery with nothing on screen to say why.
                     const unavailable = Boolean(type.requires_plugin || type.use_instead);
+                    const text = typeText(t, type);
                     return (
                       <button
                         key={type.id}
@@ -279,7 +321,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                           field.onChange(type.id);
                           // Pre-fill name + default events when a type is chosen.
                           if (!form.getValues('name')) {
-                            form.setValue('name', type.label);
+                            form.setValue('name', text.label);
                           }
                           form.setValue('events', type.default_events ?? []);
                         }}
@@ -300,20 +342,11 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                         </div>
                         <div className="min-w-0">
                           <p className="font-medium text-foreground text-sm">
-                            {type.label}
-                            {type.requires_plugin && (
-                              <span className="ml-2 rounded border border-warning px-1.5 py-0.5 text-[10px] font-normal text-warning align-middle">
-                                {t('IntegrationsPage.needsPlugin')}
-                              </span>
-                            )}
-                            {type.use_instead && (
-                              <span className="ml-2 rounded border border-border px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground align-middle">
-                                {t('IntegrationsPage.useNotifications')}
-                              </span>
-                            )}
+                            {text.label}
+                            <UnavailableTag type={type} />
                           </p>
                           <p className="text-xs text-muted-foreground mt-0.5">
-                            {type.description}
+                            {text.description}
                           </p>
                         </div>
                       </button>
@@ -344,8 +377,8 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
               >
                 {TYPE_ICONS[selectedType.id] ?? <Globe className="h-5 w-5" />}
                 <div>
-                  <p className="font-medium text-sm">{selectedType.label}</p>
-                  <p className="text-xs text-muted-foreground">{selectedType.description}</p>
+                  <p className="font-medium text-sm">{typeText(t, selectedType).label}</p>
+                  <p className="text-xs text-muted-foreground">{typeText(t, selectedType).description}</p>
                 </div>
               </div>
             )}
@@ -360,7 +393,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                     <Input
                       placeholder={
                         selectedType
-                          ? t('IntegrationsPage.wizard.fields.name.placeholderTyped', { type: selectedType.label })
+                          ? t('IntegrationsPage.wizard.fields.name.placeholderTyped', { type: typeText(t, selectedType).label })
                           : t('IntegrationsPage.wizard.fields.name.placeholder')
                       }
                       {...field}
@@ -413,9 +446,11 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                     />
                   </FormControl>
                   <FormDescription>
-                    {t('IntegrationsPage.wizard.fields.secret.descPrefix')}{' '}
-                    <code className="text-xs bg-muted px-1 rounded">X-FreeSDN-Signature</code>{' '}
-                    {t('IntegrationsPage.wizard.fields.secret.descSuffix')}
+                    <Trans
+                      t={t}
+                      i18nKey="IntegrationsPage.wizard.fields.secret.signed"
+                      components={{ code: <code className="text-xs bg-muted px-1 rounded" /> }}
+                    />
                   </FormDescription>
                   <FormMessage />
                 </FormItem>
@@ -491,6 +526,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                 : ''}
             </p>
 
+            <FailedRead read={categoriesQuery} />
             {categoriesLoading ? (
               <div className="space-y-3">
                 <Skeleton className="h-24 w-full" />
@@ -512,7 +548,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                           htmlFor={`cat-${cat.name}`}
                           className="font-medium text-sm cursor-pointer"
                         >
-                          {cat.name}
+                          {eventGroupText(t, cat.name)}
                         </Label>
                       </div>
                       <div className="ml-6 grid grid-cols-1 gap-1">
@@ -537,6 +573,12 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
                 })}
               </div>
             )}
+
+            <p className="text-xs text-muted-foreground">
+              {selectedType?.default_events?.length
+                ? t('IntegrationsPage.wizard.events.noneMeansDefaults', { events: selectedType.default_events.join(', ') })
+                : t('IntegrationsPage.wizard.events.noneMeansAll')}
+            </p>
 
             {selectedEvents.length > 0 && (
               <p className="text-xs text-muted-foreground">
@@ -609,12 +651,12 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ isOpen, onClose, onCreated })
             {testResult && (
               <div
                 className={`text-left rounded-lg p-4 ${
-                  testResult.status === 'delivered' || testResult.status === 'sent'
+                  wasDelivered(testResult.status)
                     ? 'bg-success/10 border border-success/20'
                     : 'bg-destructive/10 border border-destructive/20'
                 }`}
               >
-                {testResult.status === 'delivered' || testResult.status === 'sent' ? (
+                {wasDelivered(testResult.status) ? (
                   <div className="flex items-start space-x-2">
                     <Check className="h-4 w-4 text-success mt-0.5 flex-shrink-0" />
                     <div>
@@ -864,7 +906,7 @@ const DeliveryHistoryModal: React.FC<DeliveryHistoryModalProps> = ({
                           <span className="text-xs font-mono text-muted-foreground">{d.event_type}</span>
                           <span className="text-xs text-muted-foreground">{t('IntegrationsPage.history.attemptsCount', { count: d.attempt_count, n: d.attempt_count })}</span>
                         </div>
-                        <p className="text-xs text-destructive mt-1 line-clamp-1">{d.failure_reason || t('IntegrationsPage.history.unknownFailure')}</p>
+                        <p className="text-xs text-destructive mt-1 break-words">{d.failure_reason || t('IntegrationsPage.history.unknownFailure')}</p>
                         <p className="text-xs text-muted-foreground mt-0.5">
                           {t('IntegrationsPage.history.finalAttempt', { time: formatDateTime(new Date(d.final_attempt_at)) })}
                         </p>
@@ -922,13 +964,21 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
   const [url, setUrl] = useState('');
   const [secret, setSecret] = useState('');
 
-  const { data, isLoading, isError, error, refetch } = useQuery({
+  const templatesQuery = useQuery({
     queryKey: ['integration-templates'],
     queryFn: async () => (await integrationsApi.getTemplates()).data,
     enabled: isOpen,
   });
+  // The types say which of them an integration cannot serve; a template of such a type would fail on every delivery.
+  const typesQuery = useQuery({
+    queryKey: ['integration-types'],
+    queryFn: async () => (await integrationsApi.getTypes()).data,
+    enabled: isOpen,
+  });
+  const failed = [templatesQuery, typesQuery].filter((q) => q.isError && !q.data);
 
-  const templates = data?.templates ?? [];
+  const templates = templatesQuery.data?.templates ?? [];
+  const typeOf = (id: string) => typesQuery.data?.types.find((type) => type.id === id);
 
   const reset = () => {
     setSelected(null);
@@ -938,7 +988,11 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
 
   const applyMutation = useMutation({
     mutationFn: () =>
-      integrationsApi.applyTemplate(selected!.id, { url: url.trim(), secret: secret.trim() || undefined }),
+      integrationsApi.applyTemplate(selected!.id, {
+        ...templateText(t, selected!),
+        url: url.trim(),
+        secret: secret.trim() || undefined,
+      }),
     onSuccess: () => {
       toast({ title: t('common:success') });
       reset();
@@ -971,32 +1025,38 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
           <DialogTitle>{t('IntegrationsPage.wizard.title')}</DialogTitle>
         </DialogHeader>
 
-        {isLoading ? (
+        {templatesQuery.isLoading || typesQuery.isLoading ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[...Array(4)].map((_, i) => (
               <Skeleton key={i} className="h-20 w-full rounded-xl" />
             ))}
           </div>
-        ) : isError ? (
+        ) : failed.length > 0 ? (
           <ErrorState
-            message={getApiErrorMessage(error) || t('IntegrationsPage.errors.loadFailed')}
-            onRetry={() => refetch()}
+            message={getApiErrorMessage(failed[0].error) || t('IntegrationsPage.errors.loadFailed')}
+            onRetry={() => failed.forEach((q) => void q.refetch())}
           />
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {templates.map((tmpl) => {
                 const isSel = selected?.id === tmpl.id;
+                const type = typeOf(tmpl.integration_type);
+                const unavailable = Boolean(type?.requires_plugin || type?.use_instead);
+                const text = templateText(t, tmpl);
                 return (
                   <button
                     aria-pressed={isSel}
                     key={tmpl.id}
                     type="button"
+                    disabled={unavailable}
                     onClick={() => setSelected(tmpl)}
                     className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-all ${
-                      isSel
-                        ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                        : 'border-border hover:border-primary hover:bg-primary/5'
+                      unavailable
+                        ? 'border-border opacity-60 cursor-not-allowed'
+                        : isSel
+                          ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                          : 'border-border hover:border-primary hover:bg-primary/5'
                     }`}
                   >
                     <div
@@ -1007,8 +1067,14 @@ const TemplatePickerDialog: React.FC<TemplatePickerDialogProps> = ({ isOpen, onC
                       {TYPE_ICONS[tmpl.integration_type] ?? <Globe className="h-5 w-5" />}
                     </div>
                     <div className="min-w-0">
-                      <p title={tmpl.name} className="font-medium text-sm truncate">{tmpl.name}</p>
-                      <p className="text-xs text-muted-foreground line-clamp-2">{tmpl.description}</p>
+                      <p title={text.name} className="font-medium text-sm">
+                        {text.name}
+                        <UnavailableTag type={type} />
+                      </p>
+                      <p className="text-xs text-muted-foreground">{text.description}</p>
+                      {!unavailable && !tmpl.default_events.length && !type?.default_events.length && (
+                        <p className="text-xs text-muted-foreground">{t('IntegrationsPage.sendsAll')}</p>
+                      )}
                     </div>
                   </button>
                 );
@@ -1082,7 +1148,7 @@ export default function IntegrationsPage() {
 
   const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['integrations'],
-    queryFn: async () => (await integrationsApi.list({ per_page: 50 })).data,
+    queryFn: async () => (await integrationsApi.list({ per_page: 100 })).data,
   });
 
   const allIntegrations: Integration[] = data?.items ?? [];
@@ -1116,7 +1182,7 @@ export default function IntegrationsPage() {
     mutationFn: (id: string) => integrationsApi.test(id),
     onSuccess: (res) => {
       const r: TestResult = res.data;
-      if (r.status === 'delivered' || r.status === 'sent') {
+      if (wasDelivered(r.status)) {
         toast({
           title: t('IntegrationsPage.toasts.testDelivered'),
           description: t('IntegrationsPage.wizard.success.httpStats', {
@@ -1151,19 +1217,22 @@ export default function IntegrationsPage() {
   // Promise.allSettled so one failure never blocks the rest, then surface a
   // single summary toast. Per-row mutations already raise their own
   // destructive toast on individual failures, so this avoids false success.
-  const summarize = (titleKey: string, failed: number) => {
-    if (failed === 0) {
-      toast({ title: t(titleKey), description: t('common:success') });
+  const summarize = (titleKey: string, failed: number, total: number) => {
+    if (total === 0) {
+      toast({ title: t(titleKey), description: t('IntegrationsPage.bulk.noneEnabled') });
+    } else if (failed === 0) {
+      toast({ title: t(titleKey), description: t('IntegrationsPage.bulk.allDone', { total }) });
     } else {
-      toast({ title: t(titleKey), description: t('common:error'), variant: 'destructive' });
+      toast({ title: t(titleKey), description: t('IntegrationsPage.bulk.someFailed', { failed, total }), variant: 'destructive' });
     }
   };
 
   const handleBulkTest = async () => {
     const targets = selectedRows.filter((i) => i.is_enabled);
     const results = await Promise.allSettled(targets.map((i) => testMutation.mutateAsync(i.id)));
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('IntegrationsPage.bulk.test.title', failed);
+    // A delivery the endpoint refused is a 200 here with its own status.
+    const failed = results.filter((r) => r.status === 'rejected' || !wasDelivered(r.value.data.status)).length;
+    summarize('IntegrationsPage.bulk.test.title', failed, targets.length);
     setSelectedRows([]);
   };
 
@@ -1173,7 +1242,7 @@ export default function IntegrationsPage() {
       targets.map((i) => toggleMutation.mutateAsync({ id: i.id, enabled: false })),
     );
     const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('IntegrationsPage.bulk.disable.title', failed);
+    summarize('IntegrationsPage.bulk.disable.title', failed, targets.length);
     setSelectedRows([]);
   };
 
@@ -1190,7 +1259,7 @@ export default function IntegrationsPage() {
     if (!ok) return;
     const results = await Promise.allSettled(targets.map((i) => deleteMutation.mutateAsync(i.id)));
     const failed = results.filter((r) => r.status === 'rejected').length;
-    summarize('IntegrationsPage.bulk.delete.title', failed);
+    summarize('IntegrationsPage.bulk.delete.title', failed, targets.length);
     setSelectedRows([]);
   };
 
@@ -1479,7 +1548,7 @@ export default function IntegrationsPage() {
           className="w-full sm:w-auto"
         />
         <Select value={typeFilter} onValueChange={setTypeFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-auto sm:min-w-[160px]">
             <SelectValue placeholder={t('IntegrationsPage.toolbar.allTypes')} />
           </SelectTrigger>
           <SelectContent>
@@ -1494,7 +1563,7 @@ export default function IntegrationsPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-auto sm:min-w-[160px]">
             <SelectValue placeholder={t('IntegrationsPage.toolbar.allStatuses')} />
           </SelectTrigger>
           <SelectContent>
@@ -1511,6 +1580,8 @@ export default function IntegrationsPage() {
         )}
       </PageToolbar>
 
+      <ListCapNote shown={allIntegrations.length} total={data?.total} />
+
       {/* Table */}
       <DataTable
         data={integrations} searchQuery={searchQuery}
@@ -1518,6 +1589,7 @@ export default function IntegrationsPage() {
         isLoading={isLoading}
         selectable
         onSelectionChange={setSelectedRows}
+        selectedRows={selectedRows}
         searchable={false}
         itemName={t('IntegrationsPage.itemNamePlural')}
         getRowId={(i) => i.id}

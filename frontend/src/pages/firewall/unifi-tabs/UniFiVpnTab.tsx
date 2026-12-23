@@ -17,6 +17,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Lock, RefreshCw, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -84,6 +85,8 @@ interface UniFiVpnTabProps {
 
 export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_vpn.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [confirm, setConfirm] = useState<VpnOp | null>(null);
@@ -204,7 +207,7 @@ export function UniFiVpnTab({ controllerId, site, isActive }: UniFiVpnTabProps) 
                           label,
                         })
                       }
-                      disabled={stageMut.isPending}
+                      disabled={!mayWrite || stageMut.isPending}
                       className="text-destructive hover:bg-destructive/10"
                     >
                       <Trash2 className="h-4 w-4" />

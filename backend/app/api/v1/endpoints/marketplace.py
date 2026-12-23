@@ -25,7 +25,7 @@ from app.core.dependencies import CurrentUser, get_current_active_user, is_unsco
 from app.core.http_client import build_async_client
 from app.core.query import MAX_PAGE
 from app.core.security_utils import escape_like
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.models.marketplace import MarketplacePlugin, MarketplacePluginVersion, PluginReview
 from app.models.plugins import InstalledPlugin
@@ -331,8 +331,9 @@ async def browse_plugins(
         query = query.order_by(MarketplacePlugin.rating.desc())
     elif sort == "newest":
         query = query.order_by(MarketplacePlugin.created_at.desc())
-    elif sort == "name":
-        query = query.order_by(MarketplacePlugin.name.asc())
+    # Equal values, as every count is on a new installation, have no order of their own:
+    # a page could repeat a plugin and another one was on no page (E576).
+    query = query.order_by(MarketplacePlugin.name.asc(), MarketplacePlugin.id)
 
     count_result = await session.execute(select(func.count()).select_from(query.subquery()))
     total = count_result.scalar() or 0
@@ -358,7 +359,11 @@ async def featured_plugins(
     result = await session.execute(
         select(MarketplacePlugin)
         .where(MarketplacePlugin.is_featured, MarketplacePlugin.status == "published")
-        .order_by(MarketplacePlugin.download_count.desc())
+        .order_by(
+            MarketplacePlugin.download_count.desc(),
+            MarketplacePlugin.name.asc(),
+            MarketplacePlugin.id,
+        )
         .limit(6)
     )
     return list(result.scalars().all())
@@ -403,16 +408,11 @@ async def plugin_versions(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
     """List version history for a plugin."""
-    plugin_result = await session.execute(
-        select(MarketplacePlugin.id).where(MarketplacePlugin.slug == slug)
-    )
-    plugin_id = plugin_result.scalar_one_or_none()
-    if not plugin_id:
-        raise HTTPException(status_code=404, detail="Plugin not found")
+    plugin = await get_plugin(slug, session)
 
     result = await session.execute(
         select(MarketplacePluginVersion)
-        .where(MarketplacePluginVersion.marketplace_plugin_id == plugin_id)
+        .where(MarketplacePluginVersion.marketplace_plugin_id == plugin.id)
         .order_by(MarketplacePluginVersion.released_at.desc())
     )
     versions = [
@@ -424,6 +424,18 @@ async def plugin_versions(
         }
         for v in result.scalars().all()
     ]
+    if not versions:
+        # The registry's signed catalog names each plugin's current version only, without
+        # a date or a changelog, so nothing writes the rows above. What is known is said,
+        # and what is not stays empty (E577).
+        versions = [
+            {
+                "version": plugin.latest_version,
+                "changelog": None,
+                "min_core_version": plugin.min_core_version,
+                "released_at": "",
+            }
+        ]
     return {"versions": versions}
 
 
@@ -482,7 +494,9 @@ async def _download_and_verify(plugin: MarketplacePlugin) -> bytes:
     except HTTPException:
         raise
     except ValueError as ssrf_exc:
-        raise HTTPException(status_code=400, detail=reply_text(f"Unsafe download URL: {ssrf_exc}"))
+        raise HTTPException(
+            status_code=400, detail=reply_text(f"Unsafe download URL: {exception_text(ssrf_exc)}")
+        )
 
     actual_hash = hashlib.sha256(raw).hexdigest()
     if actual_hash != plugin.checksum_sha256:
@@ -532,9 +546,12 @@ async def install_from_marketplace(
         # until the next API restart -- while the button reported success and
         # the plugin list showed it installed. The upload path had always called
         # this; the marketplace path, which is the one in the UI, never did.
-        from app.api.v1.endpoints.plugins import _start_plugin_everywhere
+        #
+        # Not one that is turned off for everyone, whose files were gone: its row stays
+        # disabled, and it ran all the same.
+        from app.api.v1.endpoints.plugins import _start_unless_disabled
 
-        await _start_plugin_everywhere(record.plugin_id, session, request.app)
+        await _start_unless_disabled(record.plugin_id, session, request.app, record)
 
         # Audit trail for marketplace installs
         try:
@@ -582,7 +599,7 @@ async def install_from_marketplace(
         return {
             "plugin_id": record.plugin_id,
             "version": record.version,
-            "status": "installed",
+            "status": record.status,
             **_reload_note(record.plugin_id),
         }
     except PluginLoadError as exc:
@@ -598,7 +615,7 @@ async def install_from_marketplace(
         # audience here that should not see a plugin diagnostic.
         logger.error("Marketplace plugin install failed for %s: %s", slug, exc, exc_info=True)
         raise HTTPException(
-            status_code=400, detail=reply_text(f"Plugin installation failed: {exc}")
+            status_code=400, detail=reply_text(f"Plugin installation failed: {exception_text(exc)}")
         ) from exc
     except HTTPException:
         raise
@@ -680,10 +697,14 @@ async def upgrade_from_marketplace(
             installed_by_id=current_user.id,
             expected_version=target,
             before_mutation=check_authority,
+            source_url=f"marketplace:{slug}",
         )
-        from app.api.v1.endpoints.plugins import _start_plugin_everywhere
+        from app.api.v1.endpoints.plugins import _start_unless_disabled
 
-        await _start_plugin_everywhere(record.plugin_id, session, request.app, replace_routes=True)
+        # Not one that is turned off for everyone: an upgrade turned it on (E424).
+        await _start_unless_disabled(
+            record.plugin_id, session, request.app, record, replace_routes=True
+        )
 
         try:
             audit = AuditService(session)
@@ -727,7 +748,7 @@ async def upgrade_from_marketplace(
         # actionable by the unscoped super admin this endpoint already requires.
         logger.error("Marketplace plugin upgrade failed for %s: %s", slug, exc, exc_info=True)
         raise HTTPException(
-            status_code=400, detail=reply_text(f"Plugin upgrade failed: {exc}")
+            status_code=400, detail=reply_text(f"Plugin upgrade failed: {exception_text(exc)}")
         ) from exc
     except HTTPException:
         raise
@@ -755,7 +776,7 @@ async def list_reviews(
     result = await session.execute(
         select(PluginReview)
         .where(PluginReview.marketplace_plugin_id == plugin_id)
-        .order_by(PluginReview.created_at.desc())
+        .order_by(PluginReview.created_at.desc(), PluginReview.id)
         .offset((page - 1) * per_page)
         .limit(per_page)
     )
@@ -883,7 +904,9 @@ async def _fetch_registry_catalog(url: str) -> dict[str, Any]:
         else:
             resolved = _resolve_and_validate(parsed.hostname)
     except ValueError as ssrf_err:
-        raise HTTPException(status_code=400, detail=reply_text(f"SSRF blocked: {ssrf_err}"))
+        raise HTTPException(
+            status_code=400, detail=reply_text(f"SSRF blocked: {exception_text(ssrf_err)}")
+        )
 
     port = parsed.port
     is_ipv6 = ":" in resolved
@@ -937,7 +960,7 @@ async def _fetch_registry_catalog(url: str) -> dict[str, Any]:
     except (UnicodeDecodeError, _json.JSONDecodeError) as exc:
         raise HTTPException(
             status_code=502,
-            detail=reply_text(f"Registry returned invalid JSON: {exc}"),
+            detail=reply_text(f"Registry returned invalid JSON: {exception_text(exc)}"),
         )
 
 

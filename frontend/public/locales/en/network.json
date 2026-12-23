@@ -200,10 +200,16 @@
       "qos": {
         "enableRateLimiting": "Enable rate limiting",
         "capBandwidth": "Cap per-client bandwidth",
-        "downloadLimit": "Download limit (mbps)",
-        "uploadLimit": "Upload limit (mbps)"
+        "downloadLimit": "Download limit (Mbps)",
+        "uploadLimit": "Upload limit (Mbps)"
       },
-      "controllerFieldsReadOnly": "This SSID is on a controller. FreeSDN cannot set client isolation, band steering, fast roaming or rate limits there yet; change them on the controller itself."
+      "controllerFieldsReadOnly": "This SSID is on a controller. FreeSDN cannot set client isolation, band steering, fast roaming or rate limits there yet; change them on the controller itself.",
+      "enabledOnController": "This SSID is on a controller, which turns an SSID on or off per access point. Turn it on or off there.",
+      "problems": {
+        "ssid": "Enter a network name.",
+        "vlan": "Enter a VLAN ID from 1 to 4094, or leave it empty.",
+        "password": "Enter a password of 8 to 63 characters."
+      }
     },
     "deleteDialog": {
       "title": "Delete WiFi network?",
@@ -218,7 +224,7 @@
       "noReason": "no reason given",
       "savedUnconfirmedTitle": "Saved in FreeSDN only",
       "savedUnconfirmed": "{{name}} was saved in FreeSDN, but its controller did not confirm the change, so the controller may not match. Check the controller. Reason: {{warning}}",
-      "savedOutcomeUnknown": "{{name}} was saved in FreeSDN, but the controller's answer was lost, so the controller may or may not have the change. Check the controller before trying again: saving it again makes a second entry. Reason: {{warning}}",
+      "savedOutcomeUnknown": "{{name}} was saved in FreeSDN, but the controller's answer was lost, so the controller may or may not have the change. Check the controller before trying again. Reason: {{warning}}",
       "toggleOutcomeUnknownTitle": "Controller's answer lost",
       "toggleOnOutcomeUnknown": "The controller may or may not have turned {{name}} on: its answer was lost, so FreeSDN left its record as it was. Check the controller before switching it again. Reason: {{warning}}",
       "toggleOffOutcomeUnknown": "The controller may or may not have turned {{name}} off: its answer was lost, so FreeSDN left its record as it was. Check the controller before switching it again. Reason: {{warning}}"
@@ -227,13 +233,14 @@
       "bulkDelete": {
         "title_one": "Delete {{count}} WiFi network?",
         "title_other": "Delete {{count}} WiFi networks?",
-        "body": "Each network is deleted from its controller right away, without staging, and every client on it is disconnected. FreeSDN removes its record even if a controller refuses, in which case the network stays on that controller.",
+        "body": "Each network is deleted from its controller right away, without staging, and every client on it is disconnected. If a controller refuses, FreeSDN keeps the network and tells you why.",
         "action_one": "Delete network",
         "action_other": "Delete networks"
       }
     },
     "ppskEditOnController": "PPSK networks are changed on the controller; FreeSDN cannot edit them yet.",
-    "ppskEditShort": "Changed on the controller"
+    "ppskEditShort": "Changed on the controller",
+    "securityEditOnController": "WPA3-only and enterprise networks on a controller are changed on the controller; FreeSDN cannot send these security modes yet."
   },
   "NetworkClientsPage": {
     "header": {
@@ -345,7 +352,8 @@
       "blockTitle_other": "Block {{count}} clients?",
       "blockDescription": "Each client is disconnected by its controller right away and cannot reconnect until it is unblocked.",
       "blockConfirm": "Block clients"
-    }
+    },
+    "partial": "The list has the first {{shown}} clients of {{total}}. Online, wireless and wired count only those."
   },
   "NetworkDashboardPage": {
     "header": {
@@ -491,7 +499,7 @@
       "subnetMask": "Subnet mask",
       "subnetMaskPlaceholder": "e.g., 255.255.255.0",
       "dhcpServer": "DHCP server",
-      "dhcpServerHelp": "Enable DHCP for automatic IP assignment",
+      "dhcpServerHelp": "Record that this VLAN has a DHCP server, and its range",
       "dhcpStart": "DHCP start",
       "dhcpStartPlaceholder": "e.g., 192.168.1.100",
       "dhcpEnd": "DHCP end",
@@ -500,7 +508,8 @@
       "saving": "Saving…",
       "creating": "Creating…",
       "saveChanges": "Save changes",
-      "createSubmit": "Create VLAN"
+      "createSubmit": "Create VLAN",
+      "recordOnlyNote": "The gateway, subnet mask and DHCP settings are kept in FreeSDN only. The controller does not get them; set them there yourself."
     },
     "alignment": {
       "scoreTitle": "VLAN alignment score",
@@ -516,7 +525,10 @@
       "different": "Different",
       "noSubnet": "no subnet",
       "missing": "Missing",
-      "copy": "Copy"
+      "copy": "Copy",
+      "noSiteTitle": "Choose a site",
+      "noSiteDescription": "Alignment compares the VLANs of the controllers at one site. Select a site in the top bar.",
+      "nothingToCopy": "Nothing to copy. “Sync all” only adds VLANs a controller lacks; VLANs whose settings differ stay as they are."
     },
     "deleteDialog": {
       "title": "Delete VLAN?",
@@ -542,13 +554,13 @@
       "noReason": "no reason given",
       "savedUnconfirmedTitle": "Saved in FreeSDN only",
       "savedUnconfirmed": "VLAN {{name}} was saved in FreeSDN, but its controller did not confirm the change, so the controller may not match. Check the controller. Reason: {{warning}}",
-      "savedOutcomeUnknown": "{{name}} was saved in FreeSDN, but the controller's answer was lost, so the controller may or may not have the change. Check the controller before trying again: saving it again makes a second entry. Reason: {{warning}}"
+      "savedOutcomeUnknown": "{{name}} was saved in FreeSDN, but the controller's answer was lost, so the controller may or may not have the change. Check the controller before trying again. Reason: {{warning}}"
     },
     "confirm": {
       "bulkDelete": {
         "title_one": "Delete {{count}} VLAN?",
         "title_other": "Delete {{count}} VLANs?",
-        "body": "Each VLAN is deleted from its controller right away, without staging, and ports and devices that use it lose it. FreeSDN removes its record even if a controller refuses, in which case the VLAN stays on that controller.",
+        "body": "Each VLAN is deleted from its controller right away, without staging, and ports and devices that use it lose it. If a controller refuses, FreeSDN keeps the VLAN and tells you why. A VLAN that FreeSDN cannot match to one on the controller is removed from FreeSDN only.",
         "action_one": "Delete VLAN",
         "action_other": "Delete VLANs"
       },
@@ -575,7 +587,6 @@
       "busy": "The controller is busy. Try again in a moment.",
       "successTitle": "VLAN managed",
       "success": "Edits to VLAN {{vlanId}} now go to {{controller}}.",
-      "thisController": "the controller",
       "reasons": {
         "no_controller": "No controller at this site lists VLANs for FreeSDN.",
         "controller_unreachable": "FreeSDN could not connect to the controller.",
@@ -584,7 +595,15 @@
         "list_unreadable": "The controller's VLAN list could not be read.",
         "controller_listed_none": "The controller listed no VLANs. If it has some, its list could not be read.",
         "no_matching_vlan": "The controller has no VLAN with tag {{vlanId}}."
-      }
+      },
+      "managedUnnamed": "Edits to this VLAN already go to the controller.",
+      "successUnnamed": "Edits to VLAN {{vlanId}} now go to the controller.",
+      "chooseLegendUnnamed": "VLANs on the controller with tag {{vlanId}}"
     }
+  },
+  "SiteField": {
+    "label": "Site",
+    "placeholder": "Choose a site",
+    "help": "The network is made at this site and sent to its controller, if it has one."
   }
 }

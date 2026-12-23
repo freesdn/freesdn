@@ -49,6 +49,7 @@ import { agentsApi } from '@/lib/api/agents';
 import type { AgentTask } from '@/lib/api/types';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
+import { FailedRead } from '@/components/ui/empty-state';
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
@@ -143,7 +144,7 @@ export function RunScanDialog({
     },
   });
 
-  const { data: task } = useQuery({
+  const statusQuery = useQuery({
     queryKey: ['agent-scan-status', agentId, activeTaskId],
     queryFn: async () => {
       const resp = await agentsApi.getScanStatus(agentId, activeTaskId!);
@@ -156,6 +157,7 @@ export function RunScanDialog({
       return 1500;
     },
   });
+  const task = statusQuery.data;
 
   // Fire onScanComplete once when terminal
   useEffect(() => {
@@ -224,10 +226,11 @@ export function RunScanDialog({
             </div>
             <div>
               <Label htmlFor="scan-timeout">{t('RunScanDialog.form.timeoutLabel')}</Label>
+              {/* The agent ends every scan after 600 s, whatever is asked (task_executor.py). */}
               <IntegerInput
                 id="scan-timeout"
                 min={10}
-                max={1800}
+                max={600}
                 value={timeoutSeconds}
                 onValueChange={(n) =>
                   setTimeoutSeconds(n)
@@ -237,7 +240,9 @@ export function RunScanDialog({
           </div>
         ) : (
           <div className="space-y-3 pt-2">
-            <ScanProgressCard task={task} />
+            {statusQuery.isError && !task
+              ? <FailedRead read={statusQuery} />
+              : <ScanProgressCard task={task} />}
             {isTerminal ? (
               <div className="text-xs text-muted-foreground">
                 {t('RunScanDialog.result.discoveredHostsPrefix')}{' '}
@@ -385,6 +390,11 @@ function ScanProgressCard({ task }: ScanProgressCardProps) {
             style={{ width: `${isCompleted ? 100 : task.progress || 0}%` }}
           />
         </div>
+
+        {/* The server's own words: an older agent does a quick scan where a full one was asked for. */}
+        {typeof live.note === 'string' && live.note && (
+          <p className="rounded bg-warning/10 p-2 text-xs text-warning break-words">{live.note}</p>
+        )}
 
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
           <dt className="text-muted-foreground">{t('RunScanDialog.progress.devicesFound')}</dt>

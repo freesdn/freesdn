@@ -31,7 +31,9 @@ def camera_authorization(monkeypatch):
         deleted_at=None,
         site_access=[],
     )
-    camera = SimpleNamespace(id=camera_id, organization_id=org, site_id=site_id, deleted_at=None)
+    camera = SimpleNamespace(
+        id=camera_id, organization_id=org, site_id=site_id, deleted_at=None, nvr_id=None
+    )
     db = MagicMock()
     db.get = AsyncMock(return_value=camera)
     site_row = MagicMock()
@@ -203,6 +205,26 @@ async def test_camera_access_lookup_error_is_fail_closed(
     f.connect.assert_not_awaited()
 
 
+@pytest.mark.parametrize("action_type,permission,flag", CAMERA_ACTIONS)
+async def test_a_rule_leaves_the_cameras_alone_when_their_module_is_off(
+    camera_authorization, monkeypatch, action_type, permission, flag
+):
+    """The module's own routes answer 403 then; a rule still moved, restarted and
+    photographed cameras."""
+    f = camera_authorization
+    switched_off = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.modules.enablement.is_module_explicitly_disabled", switched_off)
+    action = Action(action_type=action_type, params={"camera_id": str(f.camera.id)})
+    result = await f.engine._execute_action(action, f.context)
+    assert result.success is False
+    assert result.error == "the 'cameras' module is disabled for this organization"
+    switched_off.assert_awaited_once_with(f.db, f.camera.organization_id, "cameras")
+    f.connect.assert_not_awaited()
+
+    switched_off.return_value = False
+    assert (await f.engine._execute_action(action, f.context)).success is True
+
+
 async def test_camera_permission_revocation_is_observed_on_next_action(camera_authorization):
     f = camera_authorization
     action = Action(action_type=ActionType.CAMERA_REBOOT, params={"camera_id": str(f.camera.id)})
@@ -327,6 +349,12 @@ async def test_an_alert_created_returns_while_its_session_is_still_closing(monke
     db.__aexit__ = AsyncMock(side_effect=_never_done)
     monkeypatch.setattr("app.db.async_session_factory", MagicMock(return_value=db))
     monkeypatch.setattr(automation, "_system_alert_rule_id", AsyncMock(return_value=uuid4()))
+    # No open alert to count it on, and none before it still suppressed (E128);
+    # announced apart (E126).
+    db.scalar = AsyncMock(return_value=None)
+    db.execute = AsyncMock(return_value=MagicMock(first=MagicMock(return_value=None)))
+    announced = MagicMock()
+    monkeypatch.setattr(automation, "_announce_apart", announced)
     try:
         result = await asyncio.wait_for(
             AutomationEngine()._execute_action(
@@ -340,6 +368,7 @@ async def test_an_alert_created_returns_while_its_session_is_still_closing(monke
         assert result.output["alert_id"] == str(alert.id)
         db.commit.assert_awaited_once()
         db.refresh.assert_not_awaited()
+        announced.assert_called_once_with(alert.id, fired=True)
         assert await _started(db.close)  # closed all the same, apart
     finally:
         for task in list(automation._CLOSING):

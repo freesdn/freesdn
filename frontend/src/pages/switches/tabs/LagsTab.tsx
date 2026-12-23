@@ -10,8 +10,10 @@
 import { Edit, Link2, MoreVertical, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
+import { formatSpeed } from './_formatters';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
   Card,
@@ -34,6 +36,8 @@ export interface LagsTabLAG {
   lag_id: number;
   mode: string;
   member_ports: number[];
+  lacp_mode?: string;
+  lacp_timeout?: string;
   status: string;
   active_ports: number;
   aggregate_speed: number;
@@ -49,10 +53,12 @@ export interface LagsTabProps {
 
 export function LagsTab({ lags, lagsLoading, onCreate, onEdit, onDelete }: LagsTabProps) {
   const { t } = useTranslation('switches');
+  // The server's own rule for every change here (switches.py).
+  const mayWrite = useMayWrite('network:write');
   return (
     <>
       <div className="flex justify-end">
-        <Button onClick={onCreate}>
+        <Button disabled={!mayWrite} onClick={onCreate}>
           <Plus className="mr-2 h-4 w-4" />
           {t('LagsTab.actions.createLag')}
         </Button>
@@ -97,11 +103,11 @@ export function LagsTab({ lags, lagsLoading, onCreate, onEdit, onDelete }: LagsT
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem onClick={() => onEdit(lag)}>
+                      <DropdownMenuItem disabled={!mayWrite} onClick={() => onEdit(lag)}>
                         <Edit className="mr-2 h-4 w-4" />
                         {t('LagsTab.actions.edit')}
                       </DropdownMenuItem>
-                      <DropdownMenuItem className="text-destructive" onClick={() => onDelete(lag)}>
+                      <DropdownMenuItem className="text-destructive" disabled={!mayWrite} onClick={() => onDelete(lag)}>
                         <Trash2 className="mr-2 h-4 w-4" />
                         {t('LagsTab.actions.delete')}
                       </DropdownMenuItem>
@@ -122,11 +128,11 @@ export function LagsTab({ lags, lagsLoading, onCreate, onEdit, onDelete }: LagsT
                 </div>
                 <div>
                   <span className="text-muted-foreground">{t('LagsTab.fields.speed')}</span>
-                  <div className="font-medium">{t('LagsTab.fields.speedValue', { value: lag.aggregate_speed })}</div>
+                  <div className="font-medium">{formatSpeed(lag.aggregate_speed)}</div>
                 </div>
                 <div>
                   <span className="text-muted-foreground">{t('LagsTab.fields.mode')}</span>
-                  <div className="font-medium">{lag.mode}</div>
+                  <div className="font-medium">{lag.mode.toUpperCase()}</div>
                 </div>
               </div>
             </CardContent>

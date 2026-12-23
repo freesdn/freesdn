@@ -387,9 +387,9 @@ async def list_rules(
     """List classification rules (system + org-specific)."""
     org_id = _org_id(user)
 
-    query = select(ApplicationClassificationRule).where(
-        ApplicationClassificationRule.enabled,
-    )
+    # Disabled rules too: a rule switched off left the list and could not be found to
+    # switch it on again (E391). Each answer carries ``enabled``.
+    query = select(ApplicationClassificationRule)
     if system_only:
         query = query.where(ApplicationClassificationRule.is_system)
     else:
@@ -476,6 +476,13 @@ async def update_rule(
     for field, value in data.model_dump(exclude_unset=True).items():
         if field in _ALLOWED_RULE_FIELDS:
             setattr(rule, field, value)
+    # The request alone was checked: one end of the range against the stored other end
+    # was not (E391).
+    first, last = rule.port_range_start, rule.port_range_end
+    if first is not None and last is not None and not 0 <= last - first < 1000:
+        raise HTTPException(
+            422, detail="port_range_end must be >= port_range_start, for at most 1000 ports"
+        )
     await session.flush()
     await session.refresh(rule)
     response = _rule_to_dict(rule)

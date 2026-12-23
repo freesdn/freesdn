@@ -27,9 +27,12 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import json as _json
 import logging
 import re
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from html.parser import HTMLParser
 from typing import Any
 
@@ -40,9 +43,14 @@ from app.adapters.apply_context import (
     answered_as_refused,
     count_device_read,
     count_device_write,
+    write_refused,
 )
+from app.adapters.exceptions import AdapterError
+from app.core.controller_reach import REQUEST_SECONDS, request_time_left
 from app.core.http_client import build_aiohttp_session, checked_connector
+from app.core.transaction_keepalive import keep_alive
 from app.core.url_host import url_host
+from app.core.url_secrets import exception_text, reply_text
 
 from .constants import (
     FREEPBX_AJAX_ENDPOINTS,
@@ -52,10 +60,18 @@ from .constants import (
     REST_RETRY_DELAY,
 )
 from .exceptions import (
+    EXTENSION_NOT_CHANGED,
+    USER_LOST_MARK,
+    AMITimeoutError,
     FreePBXApiError,
     FreePBXAuthError,
     FreePBXConnectionError,
+    FreePBXMayStillChangeError,
+    FreePBXNotChangedError,
+    FreePBXRefusedChangeError,
     FreePBXUnsettledWriteError,
+    FreePBXUserLostError,
+    FreePBXUserNotReadError,
 )
 
 logger = logging.getLogger("freesdn.adapters.freepbx.rest")
@@ -203,16 +219,19 @@ NO_API_WRITE = (
 )
 
 #: Why an extension's SIP secret cannot be staged: FreePBX 17's addExtensionInput has no
-#: extPassword, and updateExtension takes one, answers success and keeps its own (lab
-#: FreePBX 17, 2026-12-08: the stored secret was unchanged after each). FreePBX makes the
-#: secret when the extension is created; FreeSDN reads it for a push to a phone.
+#: extPassword, and updateExtension, which has one, makes the whole extension again (E587).
+#: FreePBX makes the secret when the extension is created; FreeSDN reads it for a push to a
+#: phone.
 EXT_SECRET_NOT_SETTABLE = (
-    "FreePBX's API does not set an extension's SIP secret: FreePBX makes one when the "
-    "extension is created and keeps it (FreePBX 17 ignores one sent). Leave it out; to put "
+    "FreeSDN does not set an extension's SIP secret: FreePBX makes one when the extension "
+    "is created, and its API changes one only by making the extension again. Leave it out; to put "
     "it on a phone, push the phone's SIP settings without a secret and FreeSDN reads "
     "FreePBX's."
 )
 
+#: Why an extension is not switched off: FreePBX has no such switch, so nothing was sent
+#: and only FreeSDN's row said "off" (E204).
+EXTENSION_OFF_REFUSED = "FreeSDN cannot switch an extension off on the PBX; delete it instead"
 
 #: Why a voicemail PIN alone is refused on an extension update: FreePBX sets the PIN
 #: with ``enableVoiceMail``, which also turns voicemail on.
@@ -229,6 +248,384 @@ VM_ON_NEEDS_PIN = (
 )
 
 
+#: Why a new caller ID for an inbound route is refused without the one it has: a DID can
+#: have one route per caller ID, and the change went to the route without one (E203).
+ROUTE_NEEDS_ITS_CALLER_ID = (
+    "To change an inbound route's caller ID, give the one it has now too (old_cidnum, "
+    "blank if it has none): a DID can have a route for each caller ID. Nothing was sent "
+    "to the PBX."
+)
+
+#: Why a change of an inbound route must name its destination (E580).
+ROUTE_NEEDS_ITS_DESTINATION = (
+    "FreePBX does not say where an inbound route goes in the form it takes, so a change "
+    "must name the destination too (destination, for example from-did-direct,100,1). "
+    "Nothing was sent to the PBX."
+)
+
+#: Why a change that blanks a route's number is refused (E580).
+ROUTE_KEEPS_ITS_NUMBER = (
+    "A blank number (extension) would make this inbound route take the calls to every number. "
+    "If that is what you want, create a route without a number and delete this one. Nothing "
+    "was sent to the PBX."
+)
+
+
+def blanks_the_number(did_id: str | None, data: dict[str, Any] | None) -> bool:
+    """Whether a change of the route ``did_id`` ("did/cid" or the DID) takes its number away."""
+    number = (data or {}).get("extension")
+    has_one = bool(str(did_id or "").partition("/")[0].strip())
+    return has_one and isinstance(number, str) and not number.strip()
+
+
+#: Why an extension update that names another field is refused (E587): the only write that
+#: sets it, ``updateExtension``, makes the extension again from what was sent.
+EXTENSION_FIELD_NOT_CHANGEABLE = (
+    "FreeSDN can change an extension's name, outbound caller ID and voicemail, not {fields}: "
+    "FreePBX's API would reset the extension's other settings and its SIP secret. Change it "
+    "in FreePBX. Nothing was sent to the PBX."
+)
+
+#: Why a name or caller ID is not changed when AMI cannot be used (E587).
+EXTENSION_NEEDS_AMI = (
+    "Changing an extension's name or caller ID makes FreePBX reset settings that only "
+    "Asterisk's database holds. FreeSDN puts them back over AMI and could not: {why}. "
+    'Its AMI user needs the write permission "system". Give it that, or make the change in '
+    "FreePBX. Nothing was changed on the PBX."
+)
+
+#: Read only to refuse (E587): an extension that has an emergency caller ID on the PBX is not
+#: changed. The value goes nowhere, and FreeSDN never sends the field.
+_EMERGENCY_CID = "emergencyCid"
+EXTENSION_HAS_EMERGENCY_CID = (
+    "This extension has an emergency caller ID on the PBX, or FreeSDN could not read whether "
+    "it has one. FreeSDN does not touch emergency settings, so it does not {what}. "
+    "Nothing was sent to the PBX."
+)
+_NOT_CHANGED = "change this extension's name or caller ID. Make the change in FreePBX"
+#: FreePBX removes the emergency caller ID with the extension.
+_NOT_DELETED = "delete this extension. Delete it in FreePBX"
+
+#: Why an extension with its own music on hold is not changed (E587).
+EXTENSION_HAS_OWN_MUSIC = (
+    "This extension has its own music on hold class, which FreePBX's API sets back to the "
+    "default with any change of the name or caller ID. Make the change in FreePBX. Nothing "
+    "was sent to the PBX."
+)
+
+#: Stands for the extension's own number in ``_ASTDB_USER_SETTINGS``.
+EXTENSION_NUMBER = "{extension}"
+#: Stands there for a value from FreePBX's Advanced Settings, which each PBX sets itself.
+ADVANCED_SETTING = "{advanced setting}"
+
+#: What ``updateCoreUser`` resets and FreePBX's API neither shows nor takes: the key under
+#: ``AMPUSER/<extension>`` in Asterisk's database, and its name in FreePBX.
+_ASTDB_USER_SETTINGS: dict[str, tuple[str, str | None]] = {
+    "screen": ("call screening", None),
+    "pinless": ("pinless dialing", None),
+    "accountcode": ("account code", ""),
+    "rvolume": ("ringer volume override", ""),
+    "cwtone": ("call waiting tone", "disabled"),
+    "answermode": ("internal auto answer", "disabled"),
+    "intercom": ("intercom mode", "enabled"),
+    "dialopts": ("Asterisk dial options", None),
+    "concurrency_limit": ("outbound concurrency limit", ADVANCED_SETTING),
+    "cfringtimer": ("call forward ring time", ADVANCED_SETTING),
+    "cidnum": ("CID Num Alias", EXTENSION_NUMBER),
+}
+
+#: The same for a new voicemail PIN (``enableVoiceMail``): FreePBX's voicemail module writes
+#: the mailbox as its own form would, with these blank.
+_ASTDB_MAILBOX_SETTINGS: dict[str, tuple[str, str | None]] = {
+    "novmpw": ("Require From Same Extension off", None),
+    "novmstar": ("Disable (*) in Voicemail Menu", None),
+}
+for _mode in ("unavail", "busy", "temp"):
+    _ASTDB_MAILBOX_SETTINGS[f"vmx/{_mode}/state"] = (f"VmX Locater, {_mode}", "blocked")
+    for _part in ("ext", "context", "pri"):
+        _ASTDB_MAILBOX_SETTINGS[f"vmx/{_mode}/0/{_part}"] = (
+            f"VmX Locater press 0, {_mode} {_part}",
+            None,
+        )
+_ASTDB_SETTINGS = _ASTDB_USER_SETTINGS | _ASTDB_MAILBOX_SETTINGS
+
+#: The Advanced Setting behind each ``ADVANCED_SETTING``, and its value as FreePBX ships it.
+_ADVANCED_SETTINGS = {
+    "concurrency_limit": ("CONCURRENCYLIMITDEFAULT", "3"),
+    "cfringtimer": ("CFRINGTIMERDEFAULT", "0"),
+}
+#: How long the PBX's own values of them are waited for once the other reads before a change
+#: are answered. The change does not need them.
+ADVANCED_SETTING_SECONDS = 2.0
+
+#: Seconds before each read after a write whose answer was lost: FreePBX goes on with a
+#: request nobody waits for any more (E587). A user that is gone by then, or could not be read,
+#: is asked for further, at the last interval, until two reads in a row agree.
+LOST_ANSWER_WAITS = (2, 3, 4)
+#: The longest one read after a write is waited for. A PBX that takes longer for a read before
+#: it is sent no write: FreeSDN could not see what became of it.
+READ_SECONDS = 5.0
+#: A write sent this long ago is taken to be over when the user is still gone, and the old
+#: user is written again; that needs this much time.
+WRITE_OVER_SECONDS = 20.0
+WRITE_AGAIN_SECONDS = 8.0
+#: The longest FreeSDN takes to put the settings back. Asterisk answers one in milliseconds.
+PUT_BACK_SECONDS = 6.0
+#: Kept free at the end of a request for the change's record and the answer.
+ANSWER_SECONDS = 4.0
+#: What may follow the sending of a write: its own time limit (15 s), the reads after a lost
+#: answer, the user written again and the settings put back. No write is sent with less left.
+AFTER_SENDING_SECONDS = 37.0
+#: The same for a change of the voicemail alone, after which no user is written again.
+AFTER_VOICEMAIL_SECONDS = 31.0
+#: When the change under way must be over, on the event loop's clock.
+_change_ends: ContextVar[float] = ContextVar("freepbx_change_ends")
+
+PBX_TOO_SLOW = (
+    "The PBX answers too slowly for this change: FreeSDN could not see in time what became of "
+    "it. Nothing was sent to the PBX. Make the change in FreePBX, or here once the PBX answers "
+    "faster."
+)
+_IN_THE_RECORD = "The change's record under Pending changes has this list too."
+SETTINGS_NOT_PUT_BACK = (
+    "FreeSDN could not put back settings FreePBX reset. Set them by hand on extension "
+    "{number}: {settings}. " + _IN_THE_RECORD
+)
+SETTINGS_MAY_STILL_BE_RESET = (
+    "FreePBX may reset settings of extension {number} after FreeSDN looked. Check them there: "
+    "{settings}. " + _IN_THE_RECORD
+)
+#: For the change's record when FreeSDN is stopped in the middle of it (a restart, a time limit).
+EXTENSION_NOT_CHECKED = (
+    "FreeSDN was stopped while FreePBX had this change, and did not check the user of extension "
+    "{number} after it. Look at the extension in FreePBX, and at these settings: {settings}."
+)
+SETTINGS_NOT_CHECKED = (
+    "FreeSDN was stopped while it put back settings FreePBX reset. Check them on extension "
+    "{number}: {settings}."
+)
+USER_LOST = (
+    "The PBX removed the user of extension {number} and did not write it again. Look at the "
+    "extension in FreePBX now."
+)
+USER_NOT_READ = (
+    "A change of extension {number} was sent to FreePBX, and FreeSDN could not read the "
+    "extension after it: its user may be missing. Look at the extension in FreePBX now."
+)
+#: enableVoiceMail writes the mailbox before it resets those settings.
+PIN_PROBABLY_SET = (
+    "FreePBX did not answer the new voicemail PIN of extension {number}, but then reset the "
+    "settings it resets with one: the PIN was probably set. Check it: call *98 (Dial Voicemail) "
+    "and log in to mailbox {number} with the new PIN."
+)
+
+#: Said when a route got another DID or caller ID (E580).
+ROUTE_MOVED = (
+    "Inbound route {old} is now {new}. Settings that other FreePBX modules keep for a route "
+    "(caller ID lookup, fax detection, language, call recording) did not move with it: set "
+    "them again in FreePBX."
+)
+
+#: Said with every new PIN of a mailbox that was there: FreePBX's API writes the mailbox's
+#: options whole and shows four of them (``_mailbox_as_it_is``), so what else was set cannot
+#: be known, kept or named (lab, 2026-12-22: ``nextaftercmd`` and ``maxmsg`` were gone).
+MAILBOX_OPTIONS_RESET = "FreePBX resets other mailbox options such as the message limit."
+#: Said on top of it when AMI could not read ``_ASTDB_MAILBOX_SETTINGS``.
+MAILBOX_NEEDS_AMI = (
+    "Without AMI, FreeSDN could not keep the settings Require From Same Extension, Disable (*) "
+    "in Voicemail Menu and VmX Locater: check them in FreePBX."
+)
+
+#: The longest text FreePBX's tables hold (core's module.xml). It changes a row by deleting
+#: it and adding it again: a longer text would lose the row.
+_LONGEST_USER_TEXT = {"name": 50, "outboundcid": 50}
+_LONGEST_ROUTE_TEXT = {
+    "extension": 50,
+    "cidnum": 50,
+    "description": 100,
+    "destination": 60,
+    "alertinfo": 255,
+    "mohclass": 80,
+    "grppre": 80,
+    "rvolume": 2,
+    "pmmaxretries": 2,
+    "pmminlength": 2,
+}
+
+
+def _time_left(kept: float = 0.0) -> float:
+    """Seconds the change under way has left, with ``kept`` of them for what follows."""
+    return _change_ends.get() - kept - asyncio.get_running_loop().time()
+
+
+async def _within[T](ask: Awaitable[T], seconds: float = READ_SECONDS) -> T:
+    """``ask``'s answer after a write, waited for at most ``seconds`` and never into the time
+    the settings are put back in. None in time is a lost answer."""
+    try:
+        async with asyncio.timeout(min(seconds, _time_left(PUT_BACK_SECONDS))):
+            return await ask
+    except TimeoutError as exc:
+        raise FreePBXConnectionError("FreePBX did not answer in time") from exc
+
+
+async def _before_sending[T](
+    read: Awaitable[T], seconds: float | None = None, kept: float = AFTER_SENDING_SECONDS
+) -> T:
+    """One of the reads before a write, waited for ``seconds``. When they took too long nothing
+    is sent: what is left of the request (``kept``) would not do to check the write."""
+    left = _time_left(kept)
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(left if seconds is None else min(seconds, left)):
+            answer = await read
+            if _time_left(kept) > 0:
+                return answer
+    raise FreePBXApiError(PBX_TOO_SLOW)
+
+
+async def _at_once(
+    kept: float, *reads: Awaitable[Any] | None, spare: Awaitable[Any] | None = None
+) -> list[Any]:
+    """The answers to ``reads`` and then to ``spare``, None for one that is not asked. Asked one
+    after the other on a slow PBX they took the time of the whole change (E587). A read that
+    fails is answered with its error, for the caller to raise in its turn (``_answer``).
+
+    Each has ``READ_SECONDS`` from the answer before it: a PBX may work them off one by one.
+    When one takes longer, or all of them the time that is ``kept`` for what follows, nothing
+    is sent. ``spare`` holds nothing up: it is None when its answer does not come soon after
+    the others.
+    """
+    asked = [None if read is None else asyncio.ensure_future(read) for read in (*reads, spare)]
+    waiting = {read for read in asked if read is not None}
+    try:
+        while waiting - {asked[-1]}:
+            limit = max(0.0, min(READ_SECONDS, _time_left(kept)))
+            done, waiting = await asyncio.wait(
+                waiting, timeout=limit, return_when=asyncio.FIRST_COMPLETED
+            )
+            if not done:
+                raise FreePBXApiError(PBX_TOO_SLOW)
+        if waiting:
+            left = _time_left(kept) - ADVANCED_SETTING_SECONDS
+            await asyncio.wait(waiting, timeout=max(0.0, min(ADVANCED_SETTING_SECONDS, left)))
+    finally:
+        for read in waiting:
+            read.cancel()
+        await asyncio.gather(*(read for read in asked if read is not None), return_exceptions=True)
+    if _time_left(kept) <= 0:
+        raise FreePBXApiError(PBX_TOO_SLOW)
+    return [
+        None if read is None or read.cancelled() else read.exception() or read.result()
+        for read in asked
+    ]
+
+
+def _answer(answer: Any) -> Any:
+    if isinstance(answer, BaseException):
+        raise answer
+    return answer
+
+
+def _own_words[E: FreePBXUnsettledWriteError](error: E) -> E:
+    """``error``, its text marked as FreeSDN's own: a reply shows it whole."""
+    error.by_hand = str(error)
+    return error
+
+
+def _may_go_on(exc: AdapterError) -> bool:
+    """Whether FreePBX may still be at a write that raised ``exc``: its answer was lost, or a
+    proxy did not wait for it (502 to 504). Any other answer comes when FreePBX is done."""
+    if isinstance(exc, FreePBXApiError):
+        return exc.status_code in (502, 503, 504)
+    return not write_refused(exc)
+
+
+def _refuse_too_long(inp: dict[str, Any], longest: dict[str, int]) -> None:
+    for field, most in longest.items():
+        if len(str(inp.get(field, ""))) > most:
+            raise FreePBXRefusedChangeError(
+                f"FreePBX holds at most {most} characters of {field}. Nothing was sent to the PBX."
+            )
+
+
+def _same_setting(sent: Any, read: Any) -> bool:
+    """Whether FreePBX reads back what was sent: it keeps no, 0 and nothing alike."""
+    first, second = ("" if v in (None, False, 0, "0") else str(v).strip() for v in (sent, read))
+    return first == second
+
+
+def _as_written(field: str, value: Any) -> Any:
+    """A user's field as ``updateCoreUser`` takes it (E587).
+
+    FreePBX's Call Waiting module answers ``callwaiting`` as yes or no, and the write takes
+    core's words: sent as it was read, the whole change is refused (lab, 2026-12-22). A PBX
+    without the module answers the word.
+    """
+    if field == "callwaiting" and isinstance(value, bool):
+        return "enabled" if value else "disabled"
+    return value
+
+
+#: Why a change that names an emergency calling setting is refused whole (E567).
+EMERGENCY_REFUSED = (
+    "FreeSDN never changes emergency calling settings: set them in FreePBX itself and "
+    "leave them out here. Nothing was sent to the PBX."
+)
+
+
+def names_emergency_setting(data: Any) -> bool:
+    """Whether a change names an emergency calling setting, in any spelling, at any depth.
+
+    FreeSDN never touches those settings (owner rule): the staging services and this
+    client refuse such a change whole, so no part of it reads as applied.
+    """
+    if isinstance(data, dict):
+        for key, value in data.items():
+            name = re.sub(r"[^a-z0-9]", "", str(key).lower())
+            if "emergency" in name or "e911" in name or names_emergency_setting(value):
+                return True
+        return False
+    return isinstance(data, (list, tuple)) and any(names_emergency_setting(v) for v in data)
+
+
+#: The fields of FreePBX's write inputs that are not text, as its core, ringgroups and
+#: voicemail modules declare them (source of the lab FreePBX 17.0.33, 2026-12-22). Its
+#: GraphQL library converts nothing: a ring time of 20 instead of "20" is refused with
+#: the whole change ("String cannot represent a non string value: 20").
+_BOOLEAN_INPUTS = frozenset(
+    {"umEnable", "vmEnable", "ringing", "pricid", "privacyman", "reversal", "fanswer"}
+)
+_NUMBER_INPUTS = frozenset({"delay_answer"})
+_YES = frozenset({"true", "yes", "on", "1"})
+_NO = frozenset({"false", "no", "off", "0"})
+
+
+def _declared_input(inp: dict[str, Any]) -> dict[str, Any]:
+    """A write input with every value in the type FreePBX declares for its field.
+
+    Every extension, ring group and inbound route write passes here. A value that is not
+    one of that type is refused before anything is sent; the message leaves it out, as it
+    can be a PIN.
+    """
+    typed: dict[str, Any] = {}
+    for field, value in inp.items():
+        word = str(value).strip().lower() if isinstance(value, (str, int)) else ""
+        if field in _BOOLEAN_INPUTS:
+            wanted, fits = "yes or no", word in _YES or word in _NO
+            typed[field] = word in _YES
+        elif field in _NUMBER_INPUTS:
+            wanted, fits = "a whole number", word.isascii() and word.isdecimal()
+            typed[field] = int(word) if fits else None
+        else:
+            wanted = "text"
+            fits = isinstance(value, (str, int)) and not isinstance(value, bool)
+            typed[field] = str(value) if fits else None
+        if not fits:
+            raise FreePBXRefusedChangeError(
+                f"{field} must be {wanted}. Nothing was sent to the PBX."
+            )
+    return typed
+
+
 def _voicemail_of(user: Any) -> dict[str, bool]:
     """``voicemail_enabled`` from FreePBX's ``coreuser.voicemail``: ``novm`` without voicemail,
     its context (``default``) with it (lab FreePBX 17, 2026-12-21). Nothing when the row has
@@ -239,6 +636,15 @@ def _voicemail_of(user: Any) -> dict[str, bool]:
     return {"voicemail_enabled": value != "novm"}
 
 
+def _outbound_cid_of(user: Any) -> dict[str, str]:
+    """``outboundcid`` (the web grid's name) from FreePBX's ``coreuser.outboundCid``, blank
+    when the extension has none. Nothing when the row has no such field, so the stored
+    value is kept."""
+    if not isinstance(user, dict) or "outboundCid" not in user:
+        return {}
+    return {"outboundcid": str(user["outboundCid"] or "")}
+
+
 def _outbound_cid(name: str, number: str) -> str:
     """FreePBX's Outbound CID (``"Name" <number>``, the caller ID its extension reads back)
     from FreeSDN's caller ID name and number.
@@ -247,12 +653,12 @@ def _outbound_cid(name: str, number: str) -> str:
     without a number, or a name holding a quote or an angle bracket.
     """
     if not number:
-        raise FreePBXApiError(
+        raise FreePBXRefusedChangeError(
             "FreePBX keeps an extension's caller ID as one value, name and number: send "
-            "the caller ID number with the name. Nothing was sent."
+            "the caller ID number with the name, or both blank to clear it. Nothing was sent."
         )
     if any(ch in name for ch in '"<>'):
-        raise FreePBXApiError('A caller ID name cannot hold " < or >. Nothing was sent.')
+        raise FreePBXRefusedChangeError('A caller ID name cannot hold " < or >. Nothing was sent.')
     return f'"{name}" <{number}>' if name else f"<{number}>"
 
 
@@ -361,6 +767,9 @@ class FreePBXRestClient:
         self._session: aiohttp.ClientSession | None = None
         self._connected = False
         self._api_available = False
+        #: Why the last ``connect`` left no API or web session (AMI/ARI-only mode); None
+        #: when it made one.
+        self.last_connect_error: Exception | None = None
         # OAuth2 state — populated by ``_oauth2_login`` when M2M
         # credentials are configured. ``_oauth2_token`` is the active
         # Bearer; ``_oauth2_expires_at`` is the monotonic timestamp
@@ -402,10 +811,12 @@ class FreePBXRestClient:
 
         Either path being unreachable falls the client into AMI/ARI-
         only mode rather than failing — the AMI side of the adapter
-        is independent.
+        is independent. ``last_connect_error`` then holds the reason, and
+        ``api_available``, not ``connected``, says whether there is a login.
         """
         if self._connected:
             return
+        self.last_connect_error = None
 
         ssl_ctx: bool | None = None
         if self.use_ssl:
@@ -464,6 +875,7 @@ class FreePBXRestClient:
             )
             self._connected = True
             self._api_available = False
+            self.last_connect_error = exc
 
     async def disconnect(self) -> None:
         """Close the HTTP session."""
@@ -1071,7 +1483,7 @@ class FreePBXRestClient:
             try:
                 data = await self._graphql(
                     "{ fetchAllExtensions { status message totalCount "
-                    "extension { id extensionId user { name voicemail } } } }"
+                    "extension { id extensionId user { name voicemail outboundCid } } } }"
                 )
                 wrapper = data.get("fetchAllExtensions") or {}
                 items = wrapper.get("extension") or []
@@ -1081,6 +1493,7 @@ class FreePBXRestClient:
                         "extension": e.get("extensionId") or e.get("id"),
                         "name": (e.get("user") or {}).get("name", ""),
                         **_voicemail_of(e.get("user")),
+                        **_outbound_cid_of(e.get("user")),
                         **{k: v for k, v in e.items() if k != "user"},
                     }
                     for e in items
@@ -1137,7 +1550,6 @@ class FreePBXRestClient:
     # the staged payload doesn't have to know FreePBX's exact casing.
     _EXTENSION_INPUT_ALIASES = {
         "outboundcid": "outboundCid",
-        "emergencycid": "emergencyCid",
         "callerid": "callerID",
         "channelname": "channelName",
         "vmenable": "vmEnable",
@@ -1160,7 +1572,6 @@ class FreePBXRestClient:
         "channelName",
         "name",
         "outboundCid",
-        "emergencyCid",
         "email",
         "umEnable",
         "umGroups",
@@ -1172,29 +1583,86 @@ class FreePBXRestClient:
         "maxContacts",
     }
 
-    def _extension_input(self, ext_number: str, data: dict[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def _extension_input(
+        cls, ext_number: str, data: dict[str, Any], *, update: bool = False
+    ) -> dict[str, Any]:
         """Build a {add,update}ExtensionInput from a staged payload.
 
         Always sets ``extensionId``. Maps loose keys (e.g. ``outboundcid``) to
         the GraphQL field (``outboundCid``) and drops unknown / empty values so
-        an update never clobbers a field the operator didn't set.
+        an update never clobbers a field the operator didn't set. The one blank an
+        ``update`` sends is ``outboundCid``, by that exact name or as FreeSDN's caller ID
+        number: it clears the caller ID, and used to be dropped while the change read
+        applied (E439). A blank ``outboundcid`` stays dropped, as the page's form sent it
+        with every rename (``FreePBXExtensionsService`` tells the two apart).
         """
+        if names_emergency_setting(data):
+            raise FreePBXRefusedChangeError(EMERGENCY_REFUSED)
         inp: dict[str, Any] = {"extensionId": str(ext_number)}
         for key, val in (data or {}).items():
-            if val is None or val == "":
+            cleared = update and key == "outboundCid" and val == ""
+            if val is None or (val == "" and not cleared):
                 continue
             field = (
                 key
-                if key in self._EXTENSION_INPUT_FIELDS
-                else self._EXTENSION_INPUT_ALIASES.get(key.lower())
+                if key in cls._EXTENSION_INPUT_FIELDS
+                else cls._EXTENSION_INPUT_ALIASES.get(key.lower())
             )
             if field:
                 inp[field] = val
-        cid_name = (data or {}).get("caller_id_name") or ""
-        cid_number = (data or {}).get("caller_id_number") or ""
-        if (cid_name or cid_number) and "outboundCid" not in inp:
-            inp["outboundCid"] = _outbound_cid(str(cid_name), str(cid_number))
-        return inp
+        cid_name = (data or {}).get("caller_id_name")
+        cid_number = (data or {}).get("caller_id_number")
+        if "outboundCid" not in inp:
+            if update and not cid_name and cid_number == "":
+                inp["outboundCid"] = ""
+            elif cid_name or cid_number or (update and cid_name == ""):
+                # A blank name alone is refused in there: its number is not known.
+                inp["outboundCid"] = _outbound_cid(str(cid_name or ""), str(cid_number or ""))
+        return _declared_input(inp)
+
+    @classmethod
+    def unchangeable_extension_fields(cls, data: dict[str, Any] | None) -> list[str]:
+        """The fields of an extension update that FreeSDN cannot change without resetting
+        the rest of the extension (``EXTENSION_FIELD_NOT_CHANGEABLE``)."""
+        changeable = {"name", "outboundCid", "vmEnable", "vmPassword", "extPassword"}
+        named = {
+            key
+            if key in cls._EXTENSION_INPUT_FIELDS
+            else cls._EXTENSION_INPUT_ALIASES.get(str(key).lower())
+            for key, value in (data or {}).items()
+            if value not in (None, "")
+        }
+        return sorted(field for field in named if field and field not in changeable)
+
+    async def _edit_row(
+        self,
+        query: str,
+        inp: dict[str, Any],
+        field: str,
+        still_there: Callable[[], Awaitable[Any]],
+        what: str,
+    ) -> dict[str, Any]:
+        """Send a change FreePBX makes by deleting the row and adding it again.
+
+        An error answer does not mean the row is as it was: when it is gone, the change is
+        not recorded as one the PBX refused (E580, E587)."""
+
+        async def _edit() -> dict[str, Any]:
+            try:
+                result = await self._graphql(query, variables={"input": inp})
+                return self._gql_write_result(result, field)
+            except FreePBXUnsettledWriteError:
+                raise
+            except FreePBXApiError as exc:
+                if await still_there():
+                    raise
+                raise FreePBXUnsettledWriteError(
+                    f"FreePBX refused the change and no longer has {what}: look at it in "
+                    f"FreePBX now. {exc}"
+                ) from exc
+
+        return await count_device_write(_edit())
 
     def _gql_write_result(self, data_block: dict[str, Any] | None, field: str) -> dict[str, Any]:
         """Unwrap a mutation payload, raising on ``status: false``."""
@@ -1219,81 +1687,705 @@ class FreePBXRestClient:
         inp.setdefault("email", "")
         # FreePBX 17's addExtensionInput has no extPassword: sent with the add,
         # GraphQL refused the whole create, and its message (which repeats the
-        # input) was hidden. An update after the add answers success and keeps
-        # FreePBX's own secret (lab, 2026-12-08). Refused before anything is sent.
+        # input) was hidden. An update after the add would make the extension again
+        # (E587). Refused before anything is sent.
         if "extPassword" in inp:
-            raise FreePBXApiError(EXT_SECRET_NOT_SETTABLE)
+            raise FreePBXRefusedChangeError(EXT_SECRET_NOT_SETTABLE)
         # vmEnable without vmPassword is answered success and makes no voicemail (lab
         # FreePBX 17, 2026-12-21): voicemail on needs its PIN.
         if inp.get("vmEnable") is True and not inp.get("vmPassword"):
-            raise FreePBXApiError(VM_ON_NEEDS_PIN)
+            raise FreePBXRefusedChangeError(VM_ON_NEEDS_PIN)
         result = await self._graphql(
             "mutation($input: addExtensionInput!){ addExtension(input:$input){ status message } }",
             variables={"input": inp},
         )
         return self._gql_write_result(result, "addExtension")
 
+    #: What ``updateCoreUser`` writes: the name FreePBX's ``coreuser`` type shows each field
+    #: by, and the one its input takes it by (core 17.0.19, lab PBX, 2026-12-22).
+    _USER_FIELDS = {
+        "password": "password",
+        "name": "name",
+        "voicemail": "voicemail",
+        "ringtimer": "ringtimer",
+        "noanswer": "noanswer",
+        "recording": "recording",
+        "outboundCid": "outboundcid",
+        "sipname": "sipname",
+        "noanswerCid": "noanswer_cid",
+        "busyCid": "busy_cid",
+        "chanunavailCid": "chanunavail_cid",
+        "noanswerDestination": "noanswer_dest",
+        "busyDestination": "busy_dest",
+        "chanunavailDestination": "chanunavail_dest",
+        "mohclass": "mohclass",
+        "callwaiting": "callwaiting",
+        "recording_in_external": "recording_in_external",
+        "recording_out_external": "recording_out_external",
+        "recording_in_internal": "recording_in_internal",
+        "recording_out_internal": "recording_out_internal",
+        "recording_ondemand": "recording_ondemand",
+        "recording_priority": "recording_priority",
+    }
+
+    async def _refuse_with_an_emergency_cid(self, ext_number: str, what: str) -> None:
+        """Refuse an extension that has an emergency caller ID on the PBX, or where that
+        cannot be read (E587, ``EXTENSION_HAS_EMERGENCY_CID``), also when the read fails. One
+        that is not there has none."""
+        failed: AdapterError | None = None
+        data: dict[str, Any] | None = None
+        try:
+            data = await self._graphql(
+                "query($id: ID!){ fetchExtension(extensionId: $id){ status "
+                f"coreDevice {{ {_EMERGENCY_CID} }} }} }}",
+                variables={"id": str(ext_number)},
+                idempotent=True,
+            )
+        except AdapterError as exc:
+            failed = exc
+            logger.warning(
+                "Whether FreeSDN may change or delete extension %s could not be read (%s)",
+                ext_number,
+                type(exc).__name__,
+            )
+        device = ((data or {}).get("fetchExtension") or {}).get("coreDevice")
+        if not isinstance(device, dict) or device.get(_EMERGENCY_CID, "unread"):
+            raise FreePBXRefusedChangeError(
+                EXTENSION_HAS_EMERGENCY_CID.format(what=what), error_code="CONFLICT"
+            ) from failed
+
+    async def _read_user(self, ext_number: str) -> dict[str, Any] | None:
+        """Every field of ``_USER_FIELDS`` as FreePBX has it, None without such a user."""
+        data = await self._graphql(
+            "query($id: ID!){ fetchExtension(extensionId: $id){ status "
+            f"user {{ {' '.join(self._USER_FIELDS)} }} }} }}",
+            variables={"id": str(ext_number)},
+            idempotent=True,
+        )
+        user = ((data or {}).get("fetchExtension") or {}).get("user")
+        # FreePBX answers a user it does not have with every field empty.
+        found = isinstance(user, dict) and any(value is not None for value in user.values())
+        return user if found else None
+
+    def _user_input(self, ext_number: str, user: dict[str, Any]) -> dict[str, Any]:
+        """``user``, as ``_read_user`` gives it, as the input that writes it."""
+        inp: dict[str, Any] = {"extension": ext_number}
+        for shown, field in self._USER_FIELDS.items():
+            inp[field] = "" if user.get(shown) is None else _as_written(field, user[shown])
+        return inp
+
+    def _user_differs(self, sent: dict[str, Any], user: dict[str, Any]) -> str:
+        """The fields FreePBX reads back with another value than ``sent``. The user's PIN
+        is not named."""
+        return ", ".join(
+            "a field FreeSDN does not show" if shown == "password" else shown
+            for shown, field in self._USER_FIELDS.items()
+            if not _same_setting(sent[field], _as_written(field, user.get(shown)))
+        )
+
+    async def _update_user(
+        self,
+        ext_number: str,
+        change: dict[str, str],
+        astdb: Any,
+        read: Any,
+        checked: Any,
+        defaults: dict[str, str],
+    ) -> None:
+        """Change an extension's name or outbound caller ID, and nothing else (E587).
+
+        ``updateExtension`` is never sent: FreePBX deletes the extension and its User
+        Manager account and makes them again from what was sent, with a new SIP secret, no
+        outbound caller ID and no emergency caller ID. ``updateCoreUser`` writes the user's
+        row alone. It gives what was not sent its default too, so every field is read and
+        sent as it is, with the change on top, and read back after. ``read`` and ``checked``
+        are the answers of ``_read_user`` and ``_refuse_with_an_emergency_cid`` (``_at_once``),
+        ``defaults`` that of ``_advanced_defaults``.
+        """
+        stored: dict[str, Any] | None = _answer(read)
+        if stored is None:
+            raise FreePBXRefusedChangeError(
+                f"The PBX lists no user for extension {ext_number}. Nothing was sent to the PBX.",
+                error_code="NOT_FOUND",
+            )
+        inp = self._user_input(ext_number, {**stored, **change})
+        if not self._user_differs(inp, stored):
+            # As the PBX has it. The write would only reset settings, and if its answer were
+            # lost nothing would show whether it was made.
+            return
+        _answer(checked)
+        if stored.get("mohclass") not in (None, "", "default"):
+            raise FreePBXRefusedChangeError(EXTENSION_HAS_OWN_MUSIC, error_code="CONFLICT")
+        _refuse_too_long(inp, _LONGEST_USER_TEXT)
+        settings = await _before_sending(self._astdb_settings(ext_number, astdb))
+        # FreePBX writes the user's row first and Asterisk's database after it: a new value
+        # here shows that it has come to the settings. The name comes after the caller ID.
+        renamed = not _same_setting(inp["name"], stored.get("name"))
+        sign = f"{ext_number}/{'cidname' if renamed else 'outboundcid'}"
+        old_sign = await _before_sending(astdb.database_get("AMPUSER", sign))
+
+        async def _written() -> bool:
+            return bool(await astdb.database_get("AMPUSER", sign) != old_sign)
+
+        after = await count_device_write(
+            self._put_back_after(
+                self._write_user(inp, stored, _written), ext_number, settings, astdb, defaults
+            )
+        )
+        if differs := self._user_differs(inp, after):
+            raise FreePBXApiError(
+                f"FreePBX changed extension {ext_number}, but reads back another value for "
+                f"{differs}. Look at the extension in FreePBX."
+            )
+
+    async def _put_back_after(
+        self,
+        write: Awaitable[dict[str, Any]],
+        ext_number: str,
+        settings: dict[str, str | None],
+        astdb: Any,
+        defaults: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """``write``'s answer, with what it resets in Asterisk's database put back at once,
+        also when it failed. What is not back is named, with the value it had."""
+        from app.services.adapter_staging import never_sent
+
+        after: dict[str, Any] = {}
+        failed: AdapterError | None = None
+        at_risk = self._what_a_reset_loses(ext_number, settings)
+        sent = False
+        try:
+            try:
+                after = await write
+            except AdapterError as exc:
+                if never_sent(exc):
+                    raise  # FreePBX reset nothing
+                failed = exc
+            sent = True
+            not_back = await self._put_astdb_back(ext_number, settings, astdb, defaults)
+        except asyncio.CancelledError as exc:
+            # No time to wait for FreePBX. The log has the names only, the record of the
+            # change (``apply_change`` reads the notes) the values too.
+            logger.warning(
+                "Stopped during a change of extension %s: %s. Settings FreePBX may have reset: %s",
+                ext_number,
+                "its settings were not all put back" if sent else "its user was not checked",
+                ", ".join(_ASTDB_SETTINGS[key][0] for key in at_risk) or "none",
+            )
+            if isinstance(failed, FreePBXUnsettledWriteError) and failed.by_hand:
+                exc.add_note(failed.by_hand)
+            if isinstance(failed, FreePBXUserLostError):
+                setattr(exc, USER_LOST_MARK, True)
+            note = SETTINGS_NOT_CHECKED if sent else EXTENSION_NOT_CHECKED
+            exc.add_note(
+                note.format(number=ext_number, settings=", ".join(at_risk.values()) or "none")
+            )
+            await self._put_astdb_back(ext_number, settings, astdb, defaults)
+            raise
+        unsettled = failed if isinstance(failed, FreePBXUnsettledWriteError) else None
+        if unsettled is not None and unsettled.may_reset:
+            by_hand = SETTINGS_MAY_STILL_BE_RESET.format(
+                number=ext_number, settings=", ".join(at_risk.values())
+            )
+        elif not_back:
+            by_hand = SETTINGS_NOT_PUT_BACK.format(number=ext_number, settings=not_back)
+        elif failed is not None:
+            raise failed
+        else:
+            return after
+        failure = ""
+        if unsettled is not None and unsettled.by_hand:
+            by_hand = f"{unsettled.by_hand} {by_hand}"
+        elif failed is not None:
+            # Another error than FreePBX's own words can hold the login (``_safe_error``).
+            said = isinstance(failed, FreePBXApiError)
+            failure = str(failed) if said else "FreeSDN lost the PBX's answer."
+        error = FreePBXUnsettledWriteError(f"{by_hand} {failure}".strip())
+        error.error_code = getattr(failed, "error_code", None)
+        error.by_hand, error.failure = by_hand, failure
+        raise error from failed
+
+    async def _made_after_all(
+        self, made: Callable[[], Awaitable[bool]], clear: Callable[[], bool] = lambda: True
+    ) -> bool:
+        """Whether the PBX shows a write whose answer was lost, asked while the request has
+        time and with the PBX's turn kept (E587). Put back before FreePBX was done, the
+        settings were reset after it. After ``LOST_ANSWER_WAITS`` it goes on until ``clear``.
+        """
+        more = (LOST_ANSWER_WAITS[-1],) * 9
+        async with keep_alive():
+            for asked, wait in enumerate((*LOST_ANSWER_WAITS, *more)):
+                if asked >= len(LOST_ANSWER_WAITS) and clear():
+                    break
+                if wait >= _time_left(PUT_BACK_SECONDS):
+                    break
+                await asyncio.sleep(wait)
+                with contextlib.suppress(AdapterError):
+                    if await _within(made()):
+                        # The rest of Asterisk's database follows within milliseconds.
+                        await asyncio.sleep(1)
+                        return True
+        return False
+
+    async def _write_user(
+        self,
+        inp: dict[str, Any],
+        stored: dict[str, Any],
+        written: Callable[[], Awaitable[bool]],
+    ) -> dict[str, Any]:
+        """Send ``inp`` and return the user as read back.
+
+        FreePBX deletes the row before it adds the new one: when the add failed the user is
+        gone, whatever the answer was. ``stored`` is then written once, as it was. After a
+        lost answer that waits until the user was gone at two reads in a row, the last of them
+        answered, and the first write must be over: a second one while the first goes on leaves
+        two rows. When there is no time for that the user counts as lost. ``written`` tells
+        whether FreePBX has come to Asterisk's database, which it writes last.
+        """
+        from app.services.adapter_staging import never_sent
+
+        ext_number = inp["extension"]
+        write = (
+            "mutation($input: updateCoreUserInput!){ updateCoreUser(input:$input)"
+            "{ coreuser { name } } }"
+        )
+        before = self._user_input(ext_number, stored)
+        clock = asyncio.get_running_loop().time
+        sent_at = clock()
+        # The user as the last read that was answered shows it, and how many of them in a
+        # row found none. A read that fails says nothing about either: the last one did when
+        # ``unread``.
+        user: dict[str, Any] | None = stored
+        gone = 0
+        unread = True
+
+        async def _look() -> dict[str, Any] | None:
+            nonlocal user, gone, unread
+            unread = True
+            user = await self._read_user(ext_number)
+            unread = False
+            gone = gone + 1 if user is None else 0
+            return user
+
+        async def _answered() -> bool:
+            await _look()
+            return True
+
+        async def _changed() -> bool:
+            now = await _look()
+            return now is not None and bool(self._user_differs(before, now)) and await written()
+
+        async def _there() -> bool:
+            return await _look() is not None
+
+        def _clear() -> bool:
+            return not unread and gone != 1 and clock() - sent_at >= WRITE_OVER_SECONDS
+
+        try:
+            failed: AdapterError | None = None
+            try:
+                await self._graphql(write, variables={"input": inp})
+            except AdapterError as exc:
+                if never_sent(exc):
+                    raise  # the PBX is as it was, whatever the next read would say
+                failed = exc
+            going_on = failed is not None and _may_go_on(failed)
+            if going_on:
+                if await self._made_after_all(_changed, _clear) and user is not None:
+                    return user
+            else:
+                with contextlib.suppress(AdapterError):
+                    await _within(_look())
+                if unread:
+                    await self._made_after_all(_answered, _clear)
+            if user is not None:
+                differs = self._user_differs(before, user)
+                if unread and not differs:
+                    # Whether the user is there is not known: not for whoever asked alone.
+                    not_read = FreePBXUserNotReadError(USER_NOT_READ.format(number=ext_number))
+                    not_read.may_reset = going_on
+                    raise _own_words(not_read) from failed
+                if going_on:
+                    raise _own_words(
+                        FreePBXMayStillChangeError(
+                            f"FreePBX made the change of extension {ext_number}, but had not "
+                            "finished it when FreeSDN last looked."
+                            if differs
+                            else f"FreePBX did not answer the change of extension {ext_number}, "
+                            "and FreeSDN did not see it made. FreePBX may still make this "
+                            "change: look at the extension."
+                        )
+                    ) from failed
+                if failed is not None:
+                    raise failed
+                return user
+            if (going_on and not _clear()) or _time_left(PUT_BACK_SECONDS) < WRITE_AGAIN_SECONDS:
+                # Not written again: FreePBX may still be about to, and then resets.
+                lost = FreePBXUserLostError(USER_LOST.format(number=ext_number))
+                lost.may_reset = going_on
+                raise _own_words(lost) from failed
+
+            unanswered = False
+            try:
+                # With time for a read after it.
+                again = self._graphql(write, variables={"input": before})
+                await _within(again, _time_left(PUT_BACK_SECONDS) - READ_SECONDS / 2)
+            except AdapterError as exc:
+                unanswered = _may_go_on(exc)
+            with contextlib.suppress(AdapterError):
+                await _within(_look())
+            if user is None and (unanswered or unread):
+                await self._made_after_all(_there)
+        except asyncio.CancelledError as exc:
+            if user is None:
+                setattr(exc, USER_LOST_MARK, True)
+                exc.add_note(USER_LOST.format(number=ext_number))
+            raise
+        after = user
+        if after is None:
+            lost = FreePBXUserLostError(USER_LOST.format(number=ext_number))
+            lost.may_reset = unanswered
+            raise _own_words(lost) from failed
+        differs = self._user_differs(before, after)
+        said = (
+            f"FreePBX removed the user of extension {ext_number} instead of changing it. "
+            f"FreeSDN wrote it again as it was, except {differs}. Look at the extension in "
+            "FreePBX."
+            if differs
+            else f"FreePBX did not take the change of extension {ext_number} and removed its "
+            "user. FreeSDN wrote the user again as it was: the extension is not changed."
+        )
+        if unanswered:
+            # Nothing shows whether FreePBX has come to Asterisk's database this time.
+            may_reset = FreePBXMayStillChangeError(said)
+            may_reset.error_code = None if differs else EXTENSION_NOT_CHANGED
+            raise _own_words(may_reset) from failed
+        raise (FreePBXUnsettledWriteError if differs else FreePBXNotChangedError)(said) from failed
+
+    async def _astdb_settings(self, ext_number: str, astdb: Any) -> dict[str, str | None]:
+        """What a write to the user's row resets in Asterisk's database, None for no entry
+        (E587).
+
+        Refused unless it can be read and written over AMI: an entry is written as it is
+        first, as only a write shows that the AMI user may write.
+        """
+        if astdb is None or not astdb.connected:
+            why = "AMI is not connected"
+        else:
+            try:
+                settings = {
+                    key: await astdb.database_get("AMPUSER", f"{ext_number}/{key}")
+                    for key in _ASTDB_USER_SETTINGS
+                }
+                there = {key: value for key, value in settings.items() if value is not None}
+                if not there:
+                    why = "it lists none of this extension's settings"
+                elif any("\r" in value or "\n" in value for value in there.values()):
+                    why = "one of them has a line break, which AMI cannot carry"
+                else:
+                    key, value = there.popitem()
+                    await astdb.database_put("AMPUSER", f"{ext_number}/{key}", value)
+                    return settings
+            except AdapterError as exc:
+                why = exception_text(exc)[:120]
+        raise FreePBXRefusedChangeError(EXTENSION_NEEDS_AMI.format(why=why), error_code="CONFLICT")
+
+    @staticmethod
+    def _reset_value(ext_number: str, key: str) -> str | None:
+        """What FreePBX resets this setting to, ``ADVANCED_SETTING`` where only the PBX knows."""
+        reset = _ASTDB_SETTINGS[key][1]
+        return ext_number if reset == EXTENSION_NUMBER else reset
+
+    @staticmethod
+    def _setting_said(value: str | None) -> str:
+        """A setting's value for a reply. One that may hold a credential is not shown; judged
+        alone, so that it hides neither its setting's name nor the other settings."""
+        if value is None:
+            return "not set"
+        return f'"{value}"' if reply_text(value) == value else "a value that is not shown"
+
+    def _what_a_reset_loses(
+        self, ext_number: str, settings: dict[str, str | None]
+    ) -> dict[str, str]:
+        """The settings a reset by FreePBX changes, each with its name and its value now."""
+        return {
+            key: f"{_ASTDB_SETTINGS[key][0]} (was {self._setting_said(value)})"
+            for key, value in settings.items()
+            if value != self._reset_value(ext_number, key)
+        }
+
+    async def _put_astdb_back(
+        self,
+        ext_number: str,
+        settings: dict[str, str | None],
+        astdb: Any,
+        defaults: dict[str, str] | None = None,
+    ) -> str:
+        """Put back what FreePBX reset, and read it back: "" when every setting is as it
+        was, else what is not, with the value it had.
+
+        A value that is neither the old one nor FreePBX's was set by somebody else in
+        between: it stays, and is named. An entry that was not there is removed, not left
+        empty: empty dial options are not the system's. When Asterisk stops answering, the rest
+        is named. ``defaults`` is the answer of ``_advanced_defaults``.
+        """
+        left = self._what_a_reset_loses(ext_number, settings)
+        with contextlib.suppress(TimeoutError, AMITimeoutError):
+            async with asyncio.timeout(PUT_BACK_SECONDS):
+                for key, before in settings.items():
+                    try:
+                        default = (defaults or {}).get(key)
+                        said = await self._put_one_back(ext_number, key, before, astdb, default)
+                    except AMITimeoutError:
+                        raise  # the next question waits as long
+                    except AdapterError:
+                        continue
+                    if said:
+                        left[key] = said
+                    else:
+                        left.pop(key, None)
+        return ", ".join(left.values())
+
+    async def _put_one_back(
+        self, ext_number: str, key: str, before: str | None, astdb: Any, default: str | None
+    ) -> str:
+        """One setting of ``_put_astdb_back``: "" when it is as it was, else what it is."""
+        entry = f"{ext_number}/{key}"
+        reset = self._reset_value(ext_number, key)
+        was = f"{_ASTDB_SETTINGS[key][0]} (was {self._setting_said(before)}"
+        now = await astdb.database_get("AMPUSER", entry)
+        if now not in (before, reset) and not (
+            reset == ADVANCED_SETTING and self._may_be_the_default(key, now, default)
+        ):
+            return f"{was}, is now {self._setting_said(now)})"
+        if now != before:
+            if before is None:
+                await astdb.database_delete("AMPUSER", entry)
+            else:
+                await astdb.database_put("AMPUSER", entry, before)
+            now = await astdb.database_get("AMPUSER", entry)
+        return "" if now == before else f"{was})"
+
+    @staticmethod
+    def _may_be_the_default(key: str, value: str | None, default: str | None) -> bool:
+        """Whether FreePBX may have reset one of ``_ADVANCED_SETTINGS`` to ``value``: to the
+        default it ships, or to the one this PBX has.
+
+        Also when ``default`` is not known: FreePBX resets the setting with every change
+        FreeSDN makes, and that somebody sets the same one in the same seconds is rare. Left
+        alone, an extension's own value was lost with each rename (E587).
+        """
+        return default is None or value in (None, _ADVANCED_SETTINGS[key][1], default)
+
+    async def _advanced_defaults(self) -> dict[str, str]:
+        """This PBX's own values of ``_ADVANCED_SETTINGS``, without one it does not say: its
+        API application may not read them. Read before a change, as a slow PBX has no time for
+        it while the settings are put back."""
+        declared = ", ".join(f"${key}: String!" for key in _ADVANCED_SETTINGS)
+        asked = " ".join(
+            f"{key}: fetchAdvanceSetting(keyword: ${key}){{ value }}" for key in _ADVANCED_SETTINGS
+        )
+        try:
+            data = await self._graphql(
+                f"query({declared}){{ {asked} }}",
+                variables={key: keyword for key, (keyword, _) in _ADVANCED_SETTINGS.items()},
+                idempotent=True,
+            )
+        except AdapterError as exc:
+            logger.info("FreePBX's Advanced Settings could not be read (%s)", type(exc).__name__)
+            return {}
+        found = {key: (data.get(key) or {}).get("value") for key in _ADVANCED_SETTINGS}
+        return {key: str(value) for key, value in found.items() if value is not None}
+
+    async def _mailbox_as_it_is(self, ext_number: str) -> dict[str, Any]:
+        """The settings of the extension's mailbox, to send with a new PIN (E587).
+
+        ``enableVoiceMail`` writes the mailbox whole: without them its e-mail address, its
+        pager and its options were blank after a new PIN. Its other options are not shown
+        and are lost (``MAILBOX_OPTIONS_RESET``). Asked only for an extension whose voicemail
+        is on: without a mailbox FreePBX answers HTTP 400 and no reason (lab, 2026-12-22).
+        """
+        data = await self._graphql(
+            "query($id: ID!){ fetchVoiceMail(extensionId: $id){ status context name email "
+            "pager attach saycid envelope delete } }",
+            variables={"id": str(ext_number)},
+            idempotent=True,
+        )
+        box = (data or {}).get("fetchVoiceMail") or {}
+        if not box.get("status"):
+            raise FreePBXApiError(
+                f"FreePBX did not show the mailbox of extension {ext_number}, so a new PIN "
+                "could lose its settings. Nothing was sent to the PBX."
+            )
+        if box.get("context") not in (None, "", "default"):
+            raise FreePBXRefusedChangeError(
+                f"The mailbox of extension {ext_number} is not in FreePBX's default voicemail "
+                "context, where its API writes. Change it in FreePBX. Nothing was sent to the PBX.",
+                error_code="CONFLICT",
+            )
+        kept: dict[str, Any] = {k: box[k] for k in ("name", "email", "pager") if box.get(k)}
+        for option in ("attach", "saycid", "envelope", "delete"):
+            if box.get(option) is not None:
+                kept[option] = str(box[option]).lower() == "yes"
+        return kept
+
+    @staticmethod
+    async def _mailbox_settings(ext_number: str, astdb: Any) -> dict[str, str | None]:
+        """What a new PIN resets in Asterisk's database, None for no entry (E587)."""
+        return {
+            key: await astdb.database_get("AMPUSER", f"{ext_number}/{key}")
+            for key in _ASTDB_MAILBOX_SETTINGS
+        }
+
+    async def _new_pin(
+        self, ext_number: str, pin: Any, mailbox: dict[str, Any] | None, astdb: Any
+    ) -> str:
+        """Turn voicemail on with ``pin``: what the reply says about it, "" for a mailbox that
+        is new. ``mailbox`` holds the settings of the one that is there, sent with the PIN;
+        what the write resets in Asterisk's database is put back over AMI (E587)."""
+        settings: dict[str, str | None] = {}
+        notes: list[str] = []
+        if mailbox is not None:
+            notes.append(MAILBOX_OPTIONS_RESET)
+            try:
+                if astdb is None or not astdb.connected:
+                    raise FreePBXApiError("AMI is not connected")
+                settings = await _within(self._mailbox_settings(ext_number, astdb))
+            except AdapterError:
+                notes.append(MAILBOX_NEEDS_AMI)
+
+        at_risk = self._what_a_reset_loses(ext_number, settings)
+
+        async def _reset() -> bool:
+            for key in at_risk:
+                if await astdb.database_get("AMPUSER", f"{ext_number}/{key}") != settings[key]:
+                    return True
+            return False
+
+        async def _enable() -> dict[str, Any]:
+            vm_input = {"extensionId": ext_number, **(mailbox or {}), "password": str(pin)}
+            try:
+                result = await self._graphql(
+                    "mutation($input: enableVoiceMailInput!){ enableVoiceMail(input:$input)"
+                    "{ status message } }",
+                    variables={"input": vm_input},
+                )
+            except AdapterError as exc:
+                if not (at_risk and _may_go_on(exc)):
+                    raise
+                if await self._made_after_all(_reset):
+                    raise _own_words(
+                        FreePBXUnsettledWriteError(PIN_PROBABLY_SET.format(number=ext_number))
+                    ) from exc
+                raise _own_words(
+                    FreePBXMayStillChangeError(
+                        f"FreePBX did not answer the new voicemail PIN of extension {ext_number}, "
+                        "and FreeSDN did not see it set. FreePBX may still make this change: "
+                        "look at the mailbox."
+                    )
+                ) from exc
+            return self._gql_write_result(result, "enableVoiceMail")
+
+        await self._put_back_after(_enable(), ext_number, settings, astdb)
+        return " ".join(notes)
+
     async def update_extension(
-        self, ext_number: str, data: dict[str, Any]
+        self, ext_number: str, data: dict[str, Any], *, astdb: Any = None
     ) -> dict[str, Any] | None:
-        """Update an extension via the FreePBX Admin API (GraphQL updateExtension)."""
+        """Change an extension's name, outbound caller ID or voicemail, and nothing else.
+
+        ``astdb`` is the PBX's AMI client: a name or caller ID needs it (``_update_user``).
+        All of it ends inside the request it is made in (``REQUEST_SECONDS``).
+        """
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Extension update requires the FreePBX Admin API (OAuth2)")
-        inp = self._extension_input(ext_number, data)
-        # updateExtensionInput lists extPassword, but FreePBX 17 answers success
-        # and keeps its own secret (lab, 2026-12-08): never report it as set.
+        left = request_time_left()
+        left = REQUEST_SECONDS if left is None else left
+        _change_ends.set(asyncio.get_running_loop().time() + left - ANSWER_SECONDS)
+        ext_number = str(ext_number).strip()
+        if not (ext_number.isascii() and ext_number.isdecimal()):
+            raise FreePBXRefusedChangeError(
+                "An extension number is digits only. Nothing was sent to the PBX."
+            )
+        inp = self._extension_input(ext_number, data, update=True)
+        # Only FreePBX's own extension update takes a SIP secret, and FreeSDN never sends
+        # that one (``_update_user``).
         if "extPassword" in inp:
-            raise FreePBXApiError(EXT_SECRET_NOT_SETTABLE)
+            raise FreePBXRefusedChangeError(EXT_SECRET_NOT_SETTABLE)
+        if others := self.unchangeable_extension_fields(data):
+            raise FreePBXRefusedChangeError(
+                EXTENSION_FIELD_NOT_CHANGEABLE.format(fields=", ".join(others))
+            )
         # It also answers success to vmEnable false and keeps voicemail on (lab,
         # 2026-12-21): voicemail on and off are their own mutations, the PIN goes with on.
         voicemail = inp.pop("vmEnable", None)
         pin = inp.pop("vmPassword", None)
         asked_voicemail = voicemail is not None or pin is not None
         if pin is not None and voicemail is not True:
-            raise FreePBXApiError(VM_PIN_NEEDS_VOICEMAIL_ON)
+            raise FreePBXRefusedChangeError(VM_PIN_NEEDS_VOICEMAIL_ON)
+        change = {field: inp[field] for field in ("name", "outboundCid") if field in inp}
+        if not change and not asked_voicemail:
+            raise FreePBXRefusedChangeError(
+                "The change names nothing FreeSDN can change on an extension. Nothing was sent "
+                "to the PBX."
+            )
+        # Read before anything is written, as a read that fails must leave nothing half done.
+        kept = AFTER_SENDING_SECONDS if change else AFTER_VOICEMAIL_SECONDS
+        on, user, checked, defaults = await _at_once(
+            kept,
+            self._voicemail_is_on(ext_number) if asked_voicemail else None,
+            self._read_user(ext_number) if change else None,
+            self._refuse_with_an_emergency_cid(ext_number, _NOT_CHANGED) if change else None,
+            spare=self._advanced_defaults() if change else None,
+        )
+        is_on = _answer(on)
+        mailbox: dict[str, Any] | None = None
         if voicemail is True and pin is None:
             # enableVoiceMail requires a PIN: without one, only voicemail that is on
             # already can stay as it is.
-            if not await self._voicemail_is_on(ext_number):
-                raise FreePBXApiError(VM_ON_NEEDS_PIN)
+            if not is_on:
+                raise FreePBXRefusedChangeError(VM_ON_NEEDS_PIN)
             voicemail = None
-        answer: dict[str, Any] | None = None
-        if len(inp) > 1 or not asked_voicemail:
-            result = await self._graphql(
-                "mutation($input: updateExtensionInput!){ updateExtension(input:$input)"
-                "{ status message } }",
-                variables={"input": inp},
+        elif voicemail is True and is_on:
+            mailbox = await _before_sending(self._mailbox_as_it_is(ext_number), READ_SECONDS, kept)
+        elif voicemail is False and is_on is False:
+            # FreePBX refuses to turn off what is off, and the name was changed by then.
+            voicemail = None
+        note = ""
+        if change:
+            await self._update_user(
+                ext_number, change, astdb, user, checked, _answer(defaults) or {}
             )
-            answer = self._gql_write_result(result, "updateExtension")
+            if voicemail is not None and _time_left(AFTER_VOICEMAIL_SECONDS) <= 0:
+                raise FreePBXApiError(
+                    f"Extension {ext_number} has its new name or caller ID. The PBX answered too "
+                    "slowly to change its voicemail in the same request: make that change again."
+                )
         if voicemail is False:
             result = await self._graphql(
                 "mutation($input: disableVoiceMailInput!){ disableVoiceMail(input:$input)"
                 "{ status message } }",
                 variables={"input": {"extensionId": str(ext_number)}},
             )
-            answer = self._gql_write_result(result, "disableVoiceMail")
+            self._gql_write_result(result, "disableVoiceMail")
         elif voicemail is True:
-            vm_input: dict[str, Any] = {"extensionId": str(ext_number)}
-            if pin is not None:
-                vm_input["password"] = str(pin)
-            result = await self._graphql(
-                "mutation($input: enableVoiceMailInput!){ enableVoiceMail(input:$input)"
-                "{ status message } }",
-                variables={"input": vm_input},
-            )
-            answer = self._gql_write_result(result, "enableVoiceMail")
-        return answer
+            note = await self._new_pin(ext_number, pin, mailbox, astdb)
+        elif not change:
+            return None
+        message = f"Extension {ext_number} updated"
+        return {"status": True, "message": f"{message}. {note}" if note else message}
 
-    async def _voicemail_is_on(self, ext_number: str) -> bool:
+    async def _voicemail_is_on(self, ext_number: str) -> bool | None:
         """Whether the extension has voicemail: FreePBX's ``coreuser.voicemail`` reads
-        ``novm`` without it and the voicemail context (``default``) with it (lab)."""
+        ``novm`` without it and the voicemail context (``default``) with it (lab). None for
+        an extension the PBX does not have."""
         data = await self._graphql(
             "query($id: ID!){ fetchExtension(extensionId: $id){ status user { voicemail } } }",
             variables={"id": str(ext_number)},
             idempotent=True,
         )
         user = ((data or {}).get("fetchExtension") or {}).get("user") or {}
-        return str(user.get("voicemail") or "novm") != "novm"
+        return _voicemail_of(user).get("voicemail_enabled")
 
     async def get_extension_secret(self, ext_number: str) -> str | None:
         """The extension's SIP secret as FreePBX holds it (``coreuser.extPassword``).
@@ -1316,9 +2408,11 @@ class FreePBXRestClient:
         return value if isinstance(value, str) and value else None
 
     async def delete_extension(self, ext_number: str) -> None:
-        """Delete an extension via the FreePBX Admin API (GraphQL deleteExtension)."""
+        """Delete an extension via the FreePBX Admin API (GraphQL deleteExtension). Refused
+        for one with an emergency caller ID, which goes with it (owner rule, E587)."""
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Extension deletion requires the FreePBX Admin API (OAuth2)")
+        await self._refuse_with_an_emergency_cid(ext_number, _NOT_DELETED)
         result = await self._graphql(
             "mutation($input: deleteExtensionInput!){ deleteExtension(input:$input){ status message } }",
             variables={"input": {"extensionId": str(ext_number)}},
@@ -1489,29 +2583,14 @@ class FreePBXRestClient:
 
     @staticmethod
     def _derive_trunk_status(trunk: dict[str, Any]) -> str:
-        """Derive a human-readable status from trunk configuration fields.
+        """``disabled`` or ``configured``: what a trunk's configuration can say.
 
-        Priority:
-        1. ``disabled == "on"`` → ``"disabled"``
-        2. ``registration == "send"`` (outbound) → ``"registered"``
-        3. ``registration == "receive"`` → ``"online"``
-        4. Everything else → ``"configured"``
-
-        NOTE: This is a *config-derived* status, not a live registration
-        check. A future enhancement could query AMI
-        ``PJSIPShowRegistrations`` for true live state.
+        Never whether it is registered: FreeSDN does not read that (it needs AMI's
+        ``PJSIPShowRegistrationsOutbound``). A trunk set to register was called
+        "registered", and one set to receive "online", with the provider down (E438).
         """
         disabled = str(trunk.get("disabled", trunk.get("disabletrunk", "")))
-        if disabled.lower() in ("on", "yes", "1", "true"):
-            return "disabled"
-
-        reg = str(trunk.get("registration", "")).lower()
-        if reg == "send":
-            return "registered"
-        if reg == "receive":
-            return "online"
-
-        return "configured"
+        return "disabled" if disabled.lower() in ("on", "yes", "1", "true") else "configured"
 
     async def list_trunks_with_details(self) -> list[dict[str, Any]]:
         """List all trunks with full PJSIP detail (grid + config page).
@@ -1610,6 +2689,7 @@ class FreePBXRestClient:
         "grplist": "extensionList",
         "extension_list": "extensionList",
         "ringtime": "ringTime",
+        "grptime": "ringTime",
         "grppre": "groupPrefix",
         "group_prefix": "groupPrefix",
     }
@@ -1626,10 +2706,14 @@ class FreePBXRestClient:
         "fixedcid",
     }
 
-    def _ringgroup_input(self, data: dict[str, Any]) -> dict[str, Any]:
+    def _ringgroup_input(self, data: dict[str, Any], *, update: bool = False) -> dict[str, Any]:
+        """The fields to send. A blank is left out, except the description of an
+        ``update``: dropped, FreePBX kept the old one and the change read applied (E439)."""
+        if names_emergency_setting(data):
+            raise FreePBXRefusedChangeError(EMERGENCY_REFUSED)
         inp: dict[str, Any] = {}
         for key, val in (data or {}).items():
-            if val is None or val == "":
+            if val is None or (val == "" and not (update and key == "description")):
                 continue
             field = (
                 key
@@ -1638,15 +2722,19 @@ class FreePBXRestClient:
             )
             if field:
                 inp[field] = val
-        return inp
+        return _declared_input(inp)
 
     async def create_ring_group(self, data: dict[str, Any]) -> dict[str, Any] | None:
         """Create a ring group via the FreePBX Admin API (GraphQL addRingGroup)."""
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Ring group creation requires the FreePBX Admin API (OAuth2)")
+        inp = self._ringgroup_input(data)
+        # Without one FreePBX's own code sets the prefix to "ringall", which then stands in
+        # front of every caller's name (``$input['groupPrefix'] ?? 'ringall'``).
+        inp.setdefault("groupPrefix", "")
         result = await self._graphql(
             "mutation($input: addRingGroupInput!){ addRingGroup(input:$input){ status message } }",
-            variables={"input": self._ringgroup_input(data)},
+            variables={"input": inp},
         )
         return self._gql_write_result(result, "addRingGroup")
 
@@ -1654,7 +2742,7 @@ class FreePBXRestClient:
         """Update a ring group via the FreePBX Admin API (GraphQL updateRingGroup)."""
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Ring group update requires the FreePBX Admin API (OAuth2)")
-        inp = self._ringgroup_input(data)
+        inp = self._ringgroup_input(data, update=True)
         inp["groupNumber"] = str(grpnum)
         result = await self._graphql(
             "mutation($input: updateRingGroupInput!){ updateRingGroup(input:$input){ status message } }",
@@ -1758,14 +2846,12 @@ class FreePBXRestClient:
         """
         if self._auth_mode == "oauth2":
             try:
-                data = await self._graphql(
-                    "{ allInboundRoutes { inboundRoutes { id extension cidnum "
-                    "description privacyman alertinfo ringing mohclass } "
-                    "totalCount } }",
-                    idempotent=True,
-                )
-                wrapper = data.get("allInboundRoutes") or {}
-                return wrapper.get("inboundRoutes") or []
+                try:
+                    return await self._read_dids("destinationConnection")
+                except FreePBXApiError:
+                    # FreePBX's modules do not all declare this field alike (announcements:
+                    # an object), and a query that does not fit is refused whole.
+                    return await self._read_dids()
             except (FreePBXApiError, FreePBXConnectionError) as exc:
                 logger.debug(
                     "allInboundRoutes GraphQL failed (%s); falling back to AJAX",
@@ -1779,6 +2865,25 @@ class FreePBXRestClient:
             return result.get("data", result.get("dids", []))
         return []
 
+    async def _read_dids(self, *more: str) -> list[dict[str, Any]]:
+        """Every inbound route with every field FreePBX takes back, and ``more``. An update
+        sends back what is read here (E580), so a read that fails raises."""
+        fields = ["id", *sorted(self._DID_INPUT_FIELDS - {"destination"}), *more]
+        data = await self._graphql(
+            f"{{ allInboundRoutes {{ inboundRoutes {{ {' '.join(fields)} }} totalCount }} }}",
+            idempotent=True,
+        )
+        return ((data or {}).get("allInboundRoutes") or {}).get("inboundRoutes") or []
+
+    @staticmethod
+    def _did_of(routes: list[dict[str, Any]], extension: str, cidnum: str) -> dict | None:
+        """The route FreePBX keeps for this DID and caller ID, blank for any."""
+        for route in routes:
+            key = (str(route.get("extension") or ""), str(route.get("cidnum") or ""))
+            if key == (extension, cidnum):
+                return route
+        return None
+
     # GraphQL {add,update}InboundRouteInput fields (snake/lower already match
     # the schema for most). Inbound routes are keyed by (extension, cidnum);
     # update therefore also needs oldExtension/oldCidnum to find the row.
@@ -1791,6 +2896,8 @@ class FreePBXRestClient:
         "mohclass",
         "grppre",
         "delay_answer",
+        "pmmaxretries",
+        "pmminlength",
         "pricid",
         "privacyman",
         "reversal",
@@ -1799,49 +2906,161 @@ class FreePBXRestClient:
         "destination",
     }
 
-    def _did_input(self, data: dict[str, Any]) -> dict[str, Any]:
-        return {
-            k: v
-            for k, v in (data or {}).items()
-            if k in self._DID_INPUT_FIELDS and v not in (None, "")
-        }
+    #: What FreePBX makes of a blank in these fields: sent so, it reads back the same.
+    _DID_BLANKS: dict[str, Any] = {
+        "pmmaxretries": "3",
+        "pmminlength": "10",
+        "delay_answer": 0,
+        **dict.fromkeys(_BOOLEAN_INPUTS, False),
+    }
+
+    def _did_input(self, data: dict[str, Any], *, update: bool = False) -> dict[str, Any]:
+        """The fields to send. A blank is left out of a new route. In an ``update`` it clears
+        the field, as FreePBX's own page does: left out, the field stayed as it was and the
+        change read as applied (E580)."""
+        if names_emergency_setting(data):
+            raise FreePBXRefusedChangeError(EMERGENCY_REFUSED)
+        inp = _declared_input(
+            {
+                k: self._DID_BLANKS.get(k, "") if v == "" else v
+                for k, v in (data or {}).items()
+                if k in self._DID_INPUT_FIELDS and v is not None and (update or v != "")
+            }
+        )
+        for field in ("extension", "cidnum"):
+            if field in inp:
+                inp[field] = inp[field].strip()
+                if any(ch in inp[field] for ch in "/<>"):
+                    # FreePBX drops < and >, and its id for a route ends at the second "/".
+                    raise FreePBXRefusedChangeError(
+                        f"{field} cannot hold / < or >. Nothing was sent to the PBX."
+                    )
+        _refuse_too_long(inp, _LONGEST_ROUTE_TEXT)
+        return inp
 
     async def create_did(self, data: dict[str, Any]) -> dict[str, Any] | None:
         """Create an inbound route via the FreePBX Admin API (addInboundRoute)."""
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Inbound route creation requires the FreePBX Admin API (OAuth2)")
+        return await self._add_did(self._did_input(data))
+
+    async def _add_did(self, inp: dict[str, Any]) -> dict[str, Any]:
         result = await self._graphql(
             "mutation($input: addInboundRouteInput!){ addInboundRoute(input:$input){ status message } }",
-            variables={"input": self._did_input(data)},
+            variables={"input": inp},
         )
         return self._gql_write_result(result, "addInboundRoute")
 
     async def update_did(self, did_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
-        """Update an inbound route via the FreePBX Admin API (updateInboundRoute).
+        """Change an inbound route and nothing else on it (updateInboundRoute, E580).
 
         Inbound routes have no surrogate id — they're keyed by
         (extension, cidnum). ``did_id`` is the current ``extension/cidnum``
         ("did/cid" form, or just the DID) and the payload carries the new
-        values. We thread oldExtension/oldCidnum from ``did_id`` so FreePBX
-        can locate the existing row.
+        values. FreePBX deletes the route and adds it again from what was sent,
+        with its default for all that was not: the route is read first, sent back
+        whole with the change on top, and read again after. Its destination cannot
+        be read in the form FreePBX takes, so the payload must name it.
         """
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Inbound route update requires the FreePBX Admin API (OAuth2)")
-        old_ext, _, old_cid = str(did_id).partition("/")
-        inp = self._did_input(data)
-        inp.setdefault("extension", old_ext)
-        inp["oldExtension"] = old_ext
-        inp["oldCidnum"] = old_cid or data.get("cidnum") or ""
-        result = await self._graphql(
+        old_ext, named, old_cid = str(did_id).partition("/")
+        if blanks_the_number(did_id, data):
+            raise FreePBXRefusedChangeError(ROUTE_KEEPS_ITS_NUMBER)
+        change = self._did_input(data, update=True)
+        if change.get("cidnum") and not named:
+            raise FreePBXRefusedChangeError(ROUTE_NEEDS_ITS_CALLER_ID)
+        if not change.get("destination"):
+            raise FreePBXRefusedChangeError(ROUTE_NEEDS_ITS_DESTINATION)
+        routes = await self._read_dids()
+        before = self._did_of(routes, old_ext, old_cid)
+        if before is None:
+            raise FreePBXRefusedChangeError(
+                f"The PBX has no inbound route {old_ext}/{old_cid}. Nothing was sent to the PBX.",
+                error_code="NOT_FOUND",
+            )
+        whole = {
+            field: before.get(field) or self._DID_BLANKS.get(field, "")
+            for field in self._DID_INPUT_FIELDS - {"destination"} - _BOOLEAN_INPUTS
+        }
+        whole.update({field: bool(before.get(field)) for field in _BOOLEAN_INPUTS & before.keys()})
+        inp = {**_declared_input(whole), **change}
+        pair = (inp["extension"], inp["cidnum"])
+        if pair != (old_ext, old_cid):
+            return await self._move_did(old_ext, old_cid, inp, routes)
+        # The route as it is now. With the new caller ID here, FreePBX looked for a route
+        # that does not exist yet when one was added to a route without (E203).
+        answer = await self._edit_row(
             "mutation($input: updateInboundRouteInput!){ updateInboundRoute(input:$input){ status message } }",
-            variables={"input": inp},
+            {**inp, "oldExtension": old_ext, "oldCidnum": old_cid},
+            "updateInboundRoute",
+            lambda: self._did_now(*pair),
+            f"the inbound route {old_ext}/{old_cid}",
         )
-        return self._gql_write_result(result, "updateInboundRoute")
+        await self._confirm_did(inp)
+        return answer
+
+    async def _did_now(self, extension: str, cidnum: str) -> dict[str, Any] | None:
+        return self._did_of(await self._read_dids(), extension, cidnum)
+
+    async def _confirm_did(self, sent: dict[str, Any], note: str = "") -> None:
+        """Read the route back and name what differs from what was sent (E580)."""
+        name = f"{sent['extension']}/{sent['cidnum']}"
+        now = await self._did_now(sent["extension"], sent["cidnum"])
+        if now is None:
+            raise FreePBXApiError(
+                f"FreePBX answered that it wrote the inbound route {name}, but does not list "
+                f"it.{note} Look at it in FreePBX."
+            )
+        differs = [k for k in sorted(sent) if k in now and not _same_setting(sent[k], now[k])]
+        if differs:
+            raise FreePBXApiError(
+                f"FreePBX wrote the inbound route {name}, but reads back another value for "
+                f"{', '.join(differs)}.{note} Look at it in FreePBX."
+            )
+
+    async def _move_did(
+        self, old_ext: str, old_cid: str, inp: dict[str, Any], routes: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Give a route another DID or caller ID: add the new one, read it back, and only
+        then remove the old one (E580).
+
+        FreePBX's own update deletes the old route first. When another route has the new
+        pair it adds nothing, and still answers success; and a route without a caller ID it
+        cannot find by its old name at all.
+        """
+        old, new = f"{old_ext}/{old_cid}", f"{inp['extension']}/{inp['cidnum']}"
+        if "/" in old_ext or "/" in old_cid:
+            raise FreePBXRefusedChangeError(
+                "FreePBX's API cannot remove an inbound route with a / in its DID or caller ID. "
+                "Rename it in FreePBX. Nothing was sent to the PBX."
+            )
+        if self._did_of(routes, inp["extension"], inp["cidnum"]) is not None:
+            raise FreePBXRefusedChangeError(
+                f"The PBX has an inbound route {new} already. Nothing was sent to the PBX.",
+                error_code="CONFLICT",
+            )
+        await self._add_did(inp)
+        await self._confirm_did(inp, f" The route {old} was not removed.")
+        try:
+            await self.delete_did(old)
+        except AdapterError as exc:
+            raise FreePBXApiError(
+                f"The inbound route {new} was made, but {old} could not be removed: both exist "
+                f"now. Remove {old} in FreePBX."
+            ) from exc
+        return {"status": True, "message": ROUTE_MOVED.format(old=old, new=new)}
 
     async def delete_did(self, did_id: str) -> None:
         """Delete an inbound route via the FreePBX Admin API (removeInboundRoute, by id)."""
         if self._auth_mode != "oauth2":
             raise FreePBXApiError("Inbound route deletion requires the FreePBX Admin API (OAuth2)")
+        if str(did_id).count("/") > 1:
+            # FreePBX reads the id up to the second "/": it would delete another route.
+            raise FreePBXRefusedChangeError(
+                "FreePBX's API cannot name an inbound route with a / in its DID or caller ID. "
+                "Delete it in FreePBX. Nothing was sent to the PBX."
+            )
         result = await self._graphql(
             "mutation($input: removeInboundRouteInput!){ removeInboundRoute(input:$input){ status message } }",
             variables={"input": {"id": str(did_id)}},

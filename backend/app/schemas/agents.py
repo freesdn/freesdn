@@ -12,7 +12,14 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from app.models.agents import AgentStatus, AgentTaskStatus, AgentTaskType, AgentType
 from app.schemas.discovery import (
@@ -241,6 +248,50 @@ class HeartbeatResponse(BaseSchema):
 # =============================================================================
 
 
+#: As many as InteractiveScanRequest.targets takes.
+_MAX_TARGETS = 256
+
+
+def _checked_targets(targets: list[str]) -> list[str]:
+    """validate every target via the same SSRF/size guards used
+    by the discovery AgentScanRequest, and enforce the aggregate host-count
+    cap so a batch of /16 CIDRs can't DoS the scanner."""
+    validated = [_validate_scan_target(t) for t in targets]
+    total = sum(_estimate_target_hosts(t) for t in validated)
+    if total > MAX_SCAN_HOSTS_TOTAL:
+        raise ValueError(
+            f"total hosts across targets exceeds {MAX_SCAN_HOSTS_TOTAL} "
+            f"(currently: {total}). Break your scan into smaller batches."
+        )
+    return validated
+
+
+def _checked_single_ip(v: str) -> str:
+    """One routable IP address, not a block or a range."""
+    v = v.strip()
+    if not v:
+        raise ValueError("ip_address must be a non-empty string")
+    # Reject CIDR notation: fingerprint operates on a single host only.
+    if "/" in v:
+        raise ValueError("ip_address must be a single IP, not a CIDR block")
+    # Reject hyphen range notation.
+    if "-" in v:
+        raise ValueError("ip_address must be a single IP, not a range")
+    try:
+        ip = ipaddress.ip_address(v)
+    except ValueError as exc:
+        raise ValueError(f"invalid ip_address {v!r}: {exc}") from exc
+    _reject_unsafe_scan_ip(ip)
+    return str(ip)
+
+
+_ADDRESS_TASKS = {
+    AgentTaskType.FINGERPRINT_DEVICE,
+    AgentTaskType.GET_DEVICE_STATUS,
+    AgentTaskType.COLLECT_METRICS,
+}
+
+
 class TaskCreate(BaseSchema):
     """Create a task for an agent."""
 
@@ -249,6 +300,23 @@ class TaskCreate(BaseSchema):
     priority: int = Field(default=5, ge=1, le=10)
     scheduled_at: datetime | None = None
     max_retries: int = Field(default=3, ge=0, le=10)
+
+    @model_validator(mode="after")
+    def _validate_task_targets(self) -> "TaskCreate":
+        """The scan and fingerprint routes' refusals, for the tasks whose handler in the
+        agent scans ``targets`` or ``ip_address`` as they come, whichever route sent them.
+        In any other task the two are only data."""
+        targets = self.task_data.get("targets")
+        if targets is not None and self.task_type == AgentTaskType.SCAN_NETWORK:
+            if not isinstance(targets, list) or len(targets) > _MAX_TARGETS:
+                raise ValueError(f"targets must be a list of at most {_MAX_TARGETS} entries")
+            self.task_data = {**self.task_data, "targets": _checked_targets(targets)}
+        address = self.task_data.get("ip_address")
+        if address is not None and self.task_type in _ADDRESS_TASKS:
+            if not isinstance(address, str):
+                raise ValueError("ip_address must be a single IP")
+            self.task_data = {**self.task_data, "ip_address": _checked_single_ip(address)}
+        return self
 
 
 class TaskUpdate(BaseSchema):
@@ -310,24 +378,13 @@ class InteractiveScanRequest(BaseSchema):
             "Optional CIDR / host list. When omitted, the agent scans its auto-detected interfaces."
         ),
     )
-    timeout_seconds: int = Field(default=300, ge=10, le=1800)
+    # The agent ends a scan after 600 s, whatever is asked.
+    timeout_seconds: int = Field(default=300, ge=10, le=600)
 
     @field_validator("targets")
     @classmethod
     def _validate_targets(cls, v: list[str] | None) -> list[str] | None:
-        """validate every target via the same SSRF/size guards used
-        by the discovery AgentScanRequest, and enforce the aggregate host-count
-        cap so a batch of /16 CIDRs can't DoS the scanner."""
-        if v is None:
-            return v
-        validated = [_validate_scan_target(t) for t in v]
-        total = sum(_estimate_target_hosts(t) for t in validated)
-        if total > MAX_SCAN_HOSTS_TOTAL:
-            raise ValueError(
-                f"total hosts across targets exceeds {MAX_SCAN_HOSTS_TOTAL} "
-                f"(currently: {total}). Break your scan into smaller batches."
-            )
-        return validated
+        return None if v is None else _checked_targets(v)
 
 
 class InteractiveScanResponse(BaseSchema):
@@ -354,21 +411,7 @@ class AgentFingerprintRequest(BaseSchema):
     @field_validator("ip_address")
     @classmethod
     def _validate_ip(cls, v: str) -> str:
-        v = v.strip()
-        if not v:
-            raise ValueError("ip_address must be a non-empty string")
-        # Reject CIDR notation — fingerprint operates on a single host only.
-        if "/" in v:
-            raise ValueError("ip_address must be a single IP, not a CIDR block")
-        # Reject hyphen range notation.
-        if "-" in v:
-            raise ValueError("ip_address must be a single IP, not a range")
-        try:
-            ip = ipaddress.ip_address(v)
-        except ValueError as exc:
-            raise ValueError(f"invalid ip_address {v!r}: {exc}") from exc
-        _reject_unsafe_scan_ip(ip)
-        return str(ip)
+        return _checked_single_ip(v)
 
 
 # =============================================================================

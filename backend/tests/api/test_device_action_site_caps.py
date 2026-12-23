@@ -202,6 +202,8 @@ def action_adapter_patch(f):
             f.closed += 1
 
         def __getattr__(self, method):
+            if method == "set_active_site":  # Omada's alone
+                raise AttributeError(method)
             assert method in {a[3] for a in ACTIONS.values() if a[3]}
 
             async def action(mac, *args):

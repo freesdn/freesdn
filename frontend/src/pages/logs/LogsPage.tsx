@@ -25,7 +25,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
   ScrollText, Download, RefreshCw, AlertTriangle, AlertCircle,
-  Info, CheckCircle, Bug, Clock, Server, User, Globe, Database,
+  Info, CheckCircle, Bug, Clock, Server, User, Globe,
   Shield, Activity, TrendingUp, ChevronDown, ChevronRight,
   Pause, Play, X, Eye, ShieldAlert, Flame, Lock,
   HeartPulse, Gauge, ArrowUpRight, ArrowDownRight,
@@ -36,6 +36,7 @@ import { cn } from '@/lib/utils';
 import { SearchBar } from '@/components/ui/search-bar';
 import { useToast } from '@/hooks/use-toast';
 import { CopyButton } from '@/components/ui/copy-button';
+import { useAuthStore } from '@/stores/authStore';
 import { api } from '@/lib/api';
 import { parseISO, isValid } from 'date-fns';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -65,7 +66,6 @@ const LOG_SOURCES = {
   api:       { labelKey: 'sources.api',       icon: Globe,    color: 'text-blue-500' },
   auth:      { labelKey: 'sources.auth',      icon: Shield,   color: 'text-purple-500' },
   device:    { labelKey: 'sources.device',    icon: Server,   color: 'text-cyan-500' },
-  database:  { labelKey: 'sources.database',  icon: Database, color: 'text-amber-500' },
   system:    { labelKey: 'sources.system',    icon: Activity, color: 'text-green-500' },
   user:      { labelKey: 'sources.user',      icon: User,     color: 'text-indigo-500' },
   network:   { labelKey: 'sources.network',   icon: Globe,    color: 'text-teal-500' },
@@ -88,6 +88,23 @@ const SEVERITY_COLORS: Record<string, string> = {
   error:    'text-destructive bg-destructive/10 border-destructive/30',
   info:     'text-muted-foreground bg-muted border-border',
 };
+
+// The most rows one export of an older server holds (50 pages of 200). It cut the file there without a word; a newer
+// one holds more and says with the header X-Export-Truncated that it ended early.
+const EXPORT_MAX_ROWS = 10_000;
+
+/** The rows in an exported file. A CSV message may hold line breaks: only those outside quotes end a row. */
+async function exportedRows(file: Blob, fmt: string): Promise<number> {
+  const text = await file.text();
+  if (fmt === 'json') return (JSON.parse(text) as unknown[]).length;
+  let lines = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '"') quoted = !quoted;
+    else if (text[i] === '\n' && !quoted) lines += 1;
+  }
+  return lines - 1; // the header
+}
 
 // ----------------------------------------------------------------
 // Interfaces
@@ -121,7 +138,8 @@ interface LogListResponse {
   pages: number;
 }
 
-interface HourlyCount { hour: string; count: number; errors: number }
+/** `start` (ISO, with its zone) names the day too; older servers send only the hour. */
+interface HourlyCount { hour: string; start?: string | null; count: number; errors: number }
 
 interface LogStatsResponse {
   total: number;
@@ -139,8 +157,9 @@ interface SystemHealth {
   warning_count_24h: number;
   critical_count_24h: number;
   success_rate: number;
-  failed_logins_24h: number;
-  active_ip_blocks: number;
+  /** null: kept from this account. */
+  failed_logins_24h: number | null;
+  active_ip_blocks: number | null;
   unresolved_anomalies: number;
   open_incidents: number;
   event_trend: number;
@@ -273,14 +292,16 @@ function DailyChart({ data, height = 100 }: { data: { date: string; total: numbe
   if (!data?.length) return <div className="text-sm text-muted-foreground text-center py-4">{t('LogsPage.charts.noData')}</div>;
   const maxCount = Math.max(...data.map(d => d.total), 1);
   return (
-    <div className="flex items-end gap-1.5" style={{ height }}>
+    // The height is the bars'; the dates stand below them. Inside one box of that height the bars were pushed up into the legend.
+    <div className="flex items-end gap-1.5">
       {data.map((item, i) => {
         const barH = (item.total / maxCount) * height;
         const errH = (item.errors / maxCount) * height;
         const warnH = ((item.warnings || 0) / maxCount) * height;
-        const dayLabel = (item.date ?? '').slice(5);
+        const day = parseISO(item.date ?? '');
+        const dayLabel = isValid(day) ? formatDateTime(day, 'dayMonth') : item.date;
         return (
-          <div key={i} className="flex-1 flex flex-col items-center group relative">
+          <div key={i} className="min-w-0 flex-1 flex flex-col items-center group relative">
             {/* Centred over the first or last bars the label ran off a phone's screen: those anchor to the inner edge. */}
             <div
               className={cn(
@@ -299,7 +320,7 @@ function DailyChart({ data, height = 100 }: { data: { date: string; total: numbe
                 <div className="w-full bg-warning/30 absolute rounded-t" style={{ height: warnH, bottom: errH }} />
               )}
             </div>
-            <span className="text-[9px] text-muted-foreground mt-1">{dayLabel}</span>
+            <span className="mt-1 whitespace-nowrap text-[9px] text-muted-foreground">{dayLabel}</span>
           </div>
         );
       })}
@@ -307,20 +328,50 @@ function DailyChart({ data, height = 100 }: { data: { date: string; total: numbe
   );
 }
 
-/** Hourly bar chart */
-function HourlyChart({ data, height = 60 }: { data: HourlyCount[]; height?: number }) {
+/** The hour of a bar as the server names it (UTC), with its day where the server says which one it is. */
+function hourLabel({ hour, start }: HourlyCount): string {
+  const at = start ? parseISO(start) : null;
+  if (!at || !isValid(at)) return hour;
+  return `${at.toLocaleDateString(formatLocale(), { month: 'short', day: 'numeric', timeZone: 'UTC' })}, ${hour}`;
+}
+
+interface ActivityBar { label: string; count: number; errors: number }
+
+/** Over more than three days, one bar for each day of the viewer's time zone: 30 days are up to 720 hours. */
+function dayBars(data: HourlyCount[] | undefined): ActivityBar[] | null {
+  const hours = (data ?? []).map((bar) => ({ ...bar, at: bar.start ? parseISO(bar.start) : null }));
+  const times = hours.flatMap(({ at }) => (at && isValid(at) ? [at.getTime()] : []));
+  if (!times.length || times.length < hours.length || Math.max(...times) - Math.min(...times) <= 72 * 3_600_000) return null;
+  const days = new Map<string, ActivityBar>();
+  for (const { at, count, errors } of hours) {
+    const label = formatDateTime(at!, 'dayMonth');
+    const day = days.get(label) ?? { label, count: 0, errors: 0 };
+    days.set(label, { label, count: day.count + count, errors: day.errors + errors });
+  }
+  return [...days.values()];
+}
+
+/** Bars of activity, one for each hour or day */
+function ActivityChart({ data, height = 60 }: { data: ActivityBar[]; height?: number }) {
   const { t } = useTranslation('logs');
   if (!data?.length) return <div className="text-sm text-muted-foreground text-center py-4">{t('LogsPage.charts.noData')}</div>;
   const maxCount = Math.max(...data.map(d => d.count), 1);
   return (
-    <div className="flex items-end gap-0.5" style={{ height }}>
+    // Three days are up to 72 bars: the gaps between them alone would take much of the card.
+    <div className={cn('flex items-end', data.length <= 48 && 'gap-0.5')} style={{ height }}>
       {data.map((item, i) => {
         const barH = (item.count / maxCount) * height;
         const errH = (item.errors / maxCount) * height;
         return (
-          <div key={i} className="flex-1 group relative">
-            <div className="absolute -top-6 left-1/2 -translate-x-1/2 bg-popover border border-border rounded px-1.5 py-0.5 text-[10px] font-mono opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-10">
-              {item.count}
+          <div key={i} className="min-w-0 flex-1 group relative">
+            {/* As in the day chart: over the first or last bars the label anchors to the inner edge. */}
+            <div
+              className={cn(
+                'absolute -top-6 bg-popover border border-border rounded px-1.5 py-0.5 text-[10px] font-mono opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-10',
+                i < data.length / 3 ? 'left-0' : i >= (data.length * 2) / 3 ? 'right-0' : 'left-1/2 -translate-x-1/2',
+              )}
+            >
+              {item.label} · {t('common:Counted.events', { count: item.count })}
             </div>
             <div className="w-full flex flex-col-reverse" style={{ height }}>
               <div className="w-full bg-primary/30 rounded-t transition-all group-hover:bg-primary/50" style={{ height: barH }} />
@@ -331,6 +382,14 @@ function HourlyChart({ data, height = 60 }: { data: HourlyCount[]; height?: numb
       })}
     </div>
   );
+}
+
+/**
+ * Whether the bars are hours one after the other. Older servers add all days up by the hour of the day, so their hours
+ * only ever rise; one that comes again, or falls back to 00:00, is an hour of its own. So is one that has a start.
+ */
+function hoursInOrder(data: HourlyCount[] | undefined): boolean {
+  return (data ?? []).some((bar, i, all) => !!bar.start || (i > 0 && bar.hour <= all[i - 1].hour));
 }
 
 /** Level distribution horizontal bars */
@@ -369,6 +428,7 @@ function OverviewTab() {
   useMinuteTick();
   const { t } = useTranslation('logs');
   const navigate = useNavigate();
+  const seesPlatform = useAuthStore((s) => s.user?.is_superuser === true);
   // Overview is intrinsically org-scoped: several metrics (FailedLoginRecord,
   // SecurityEventRecord) have no site_id column to filter on, so /logs/health
   // returns org-wide data regardless of the selected site. Keep the global site
@@ -397,11 +457,16 @@ function OverviewTab() {
   }
 
   const attentionItems = health.needs_attention || [];
+  // The server keeps failed sign-ins and IP blocks from everyone but platform admins and sends 0 or null for them.
+  const { failed_logins_24h: failedLogins, active_ip_blocks: ipBlocks } = health;
+  const withheld = seesPlatform ? undefined : t('LogsPage.overview.kpi.platformOnly');
 
   // Route helpers for attention items
   const navForType = (type: string) => {
     switch (type) {
-      case 'security': return '/alerts';
+      // These are security events, which only the security page lists.
+      case 'security': return '/security';
+      case 'error':    return '/logs/all-logs?level=error';
       case 'incident': return '/incidents';
       case 'anomaly':  return '/security';
       default:         return undefined;
@@ -428,11 +493,11 @@ function OverviewTab() {
         <MetricCard title={t('LogsPage.overview.kpi.openIncidents')} value={health.open_incidents} icon={Flame}
           color={health.open_incidents > 0 ? 'error' : 'success'}
           onClick={() => navigate('/incidents')} />
-        <MetricCard title={t('LogsPage.overview.kpi.failedLogins24h')} value={health.failed_logins_24h} icon={Lock}
-          color={health.failed_logins_24h > 10 ? 'error' : health.failed_logins_24h > 0 ? 'warning' : 'success'}
+        <MetricCard title={t('LogsPage.overview.kpi.failedLogins24h')} value={withheld ? '-' : failedLogins ?? '-'} subtitle={withheld} icon={Lock}
+          color={withheld || failedLogins == null ? 'muted' : failedLogins > 10 ? 'error' : failedLogins > 0 ? 'warning' : 'success'}
           onClick={() => navigate('/security')} />
-        <MetricCard title={t('LogsPage.overview.kpi.ipBlocksActive')} value={health.active_ip_blocks} icon={Ban}
-          color={health.active_ip_blocks > 0 ? 'warning' : 'muted'}
+        <MetricCard title={t('LogsPage.overview.kpi.ipBlocksActive')} value={withheld ? '-' : ipBlocks ?? '-'} subtitle={withheld} icon={Ban}
+          color={!withheld && ipBlocks != null && ipBlocks > 0 ? 'warning' : 'muted'}
           onClick={() => navigate('/security')} />
         <MetricCard title={t('LogsPage.overview.kpi.avgResponse')} value={health.avg_response_ms != null ? formatElapsedMs(health.avg_response_ms) : t('LogsPage.common.na')} icon={Zap}
           color="primary" subtitle={health.p95_response_ms ? t('LogsPage.overview.kpi.p95Subtitle', { ms: formatElapsedMs(health.p95_response_ms) }) : undefined} />
@@ -566,7 +631,7 @@ function OverviewTab() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">{t('LogsPage.overview.pulse.activeIpBlocks')}</span>
-                <span className="text-sm font-medium">{health.active_ip_blocks}</span>
+                <span className="text-sm font-medium">{withheld ?? ipBlocks ?? '-'}</span>
               </div>
             </div>
           </CardContent>
@@ -580,7 +645,7 @@ function OverviewTab() {
           <CardContent>
             <div className="space-y-2">
               {[
-                { label: t('LogsPage.overview.quickLinks.securityOps'), icon: Shield, path: '/security', count: health.failed_logins_24h + health.active_ip_blocks + health.unresolved_anomalies },
+                { label: t('LogsPage.overview.quickLinks.securityOps'), icon: Shield, path: '/security', count: (failedLogins ?? 0) + (ipBlocks ?? 0) + health.unresolved_anomalies },
                 { label: t('LogsPage.overview.quickLinks.incidentMgmt'), icon: Flame, path: '/incidents', count: health.open_incidents },
                 { label: t('LogsPage.overview.quickLinks.alertTriage'), icon: AlertTriangle, path: '/alerts' },
                 { label: t('LogsPage.overview.quickLinks.analyticsDashboard'), icon: Activity, path: '/analytics' },
@@ -623,14 +688,15 @@ function LogEntryRow({ entry }: { entry: LogEntry }) {
         onClick={() => setExpanded(!expanded)}
       >
         {expanded ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />}
-        <span className="text-[11px] text-muted-foreground font-mono w-[140px] flex-shrink-0">
+        <span className="text-[11px] text-muted-foreground font-mono flex-shrink-0 sm:w-[140px]">
           {entry.timestamp && isValid(parseISO(entry.timestamp)) ? formatDateTime(parseISO(entry.timestamp), 'logStamp') : ''}
         </span>
         <LevelBadge level={entry.level} />
         <SourceBadge source={entry.source} />
         <span title={entry.message} className="order-last basis-full pl-6 text-sm truncate min-w-0 sm:order-none sm:basis-0 sm:flex-1 sm:pl-0">{entry.message}</span>
         {entry.duration_ms != null && (
-          <span className="text-[10px] text-muted-foreground font-mono flex-shrink-0">{formatElapsedMs(entry.duration_ms)}</span>
+          // On a phone it fell alone onto a second line; the opened row has it.
+          <span className="hidden text-[10px] text-muted-foreground font-mono flex-shrink-0 sm:inline">{formatElapsedMs(entry.duration_ms)}</span>
         )}
       </button>
       {expanded && (
@@ -659,6 +725,9 @@ function LogEntryRow({ entry }: { entry: LogEntry }) {
             {entry.site_name && (
               <div><span className="text-muted-foreground">{t('LogsPage.entry.site')}</span> <span className="font-medium">{entry.site_name}</span></div>
             )}
+            {entry.duration_ms != null && (
+              <div><span className="text-muted-foreground">{t('LogsPage.entry.duration')}</span> <span className="font-mono">{formatElapsedMs(entry.duration_ms)}</span></div>
+            )}
           </div>
           {entry.details && Object.keys(entry.details).length > 0 && (
             <div className="bg-muted/50 rounded-lg p-3 font-mono text-[11px] max-h-[200px] overflow-auto">
@@ -680,6 +749,24 @@ function LogEntryRow({ entry }: { entry: LogEntry }) {
 // Tab 2 · All Logs (Unified Stream)
 // ================================================================
 
+/** An active filter with a button that removes it. */
+function FilterChip({ label, onRemove }: { label: string; onRemove: () => void }) {
+  const { t } = useTranslation('logs');
+  return (
+    <Badge variant="outline" className="gap-1 pr-0.5 text-[10px]">
+      {label}
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={t('LogsPage.allLogs.filters.remove', { filter: label })}
+        className="rounded-sm p-1 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </Badge>
+  );
+}
+
 function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
   initialLevel?: string | null;
   initialSource?: string | null;
@@ -695,6 +782,9 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
   const [page, setPage] = useRememberedState<number>('page', 1);
   const [liveMode, setLiveMode] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
+
+  const filterName = (names: Record<string, { labelKey: string }>, key: string) =>
+    names[key] ? t(`LogsPage.${names[key].labelKey}`) : key;
 
   const hours = TIME_RANGES.find(t => t.value === timeRange)?.hours || 24;
   const startDate = useMemo(() => {
@@ -721,6 +811,8 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
     queryFn: () => fetchStats(hours, selectedSiteId || undefined),
     refetchInterval: liveMode ? 10000 : false,
   });
+  const days = dayBars(stats?.by_hour);
+  const activity = days ? 'eachDay' : hoursInOrder(stats?.by_hour) ? 'eachHour' : 'hourlyActivity';
 
   // Reset to page 1 whenever the level filter or search query changes (not on mount: a page remembered for Back
   // or reload must hold).
@@ -752,7 +844,19 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
       a.download = 'freesdn_logs.'+fmt;
       a.click();
       URL.revokeObjectURL(url);
-      toast({ title: t('common:success') });
+      const matching = logs?.total ?? 0;
+      if (resp.headers['x-export-truncated'] === 'true') {
+        toast({ title: t('LogsPage.allLogs.exportCut.early'), description: t('LogsPage.allLogs.exportCut.earlyDescription') });
+      } else if (matching > EXPORT_MAX_ROWS && (await exportedRows(resp.data, fmt)) === EXPORT_MAX_ROWS) {
+        toast({
+          title: t('LogsPage.allLogs.exportCut.title', {
+            max: EXPORT_MAX_ROWS.toLocaleString(formatLocale()), total: matching.toLocaleString(formatLocale()),
+          }),
+          description: t('LogsPage.allLogs.exportCut.description'),
+        });
+      } else {
+        toast({ title: t('common:success') });
+      }
     } catch (err) {
       const detail = getApiErrorMessage(err, t('LogsPage.allLogs.loadError'));
       toast({
@@ -763,7 +867,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
     } finally {
       setExporting(null);
     }
-  }, [levelFilter, sourceFilter, search, startDate, selectedSiteId, toast, t]);
+  }, [levelFilter, sourceFilter, search, startDate, selectedSiteId, logs?.total, toast, t]);
 
   return (
     <div className="space-y-4">
@@ -793,10 +897,11 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
         <div className="grid md:grid-cols-3 gap-4">
           <Card className="border-border/50 md:col-span-2">
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm">{t('LogsPage.allLogs.charts.hourlyActivity')}</CardTitle>
+              <CardTitle className="text-sm">{t(`LogsPage.allLogs.charts.${activity}`)}</CardTitle>
+              <CardDescription className="text-xs">{t(`LogsPage.allLogs.charts.${activity === 'hourlyActivity' ? 'hourlyHelp' : `${activity}Help`}`)}</CardDescription>
             </CardHeader>
             <CardContent>
-              <HourlyChart data={stats.by_hour} height={60} />
+              <ActivityChart data={days ?? (stats.by_hour ?? []).map((bar) => ({ ...bar, label: hourLabel(bar) }))} height={60} />
             </CardContent>
           </Card>
           <Card className="border-border/50">
@@ -813,7 +918,7 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex-1 min-w-[200px] max-w-sm">
-          <SearchBar value={search} onChange={setSearch} placeholder={t('LogsPage.allLogs.searchPlaceholder')} resultCount={logs?.total ?? 0} resultsPending={logsLoading} />
+          <SearchBar value={search} onChange={setSearch} placeholder={t('LogsPage.allLogs.searchPlaceholder')} resultCount={logsError && !logs ? undefined : logs?.total ?? 0} resultsPending={logsLoading} />
         </div>
 
         {/* Level filter (wraps: the six Spanish names ran past a phone screen) */}
@@ -880,22 +985,16 @@ function AllLogsTab({ initialLevel, initialSource, initialSearch }: {
 
       {/* Active filters */}
       {(levelFilter || sourceFilter || search) && (
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-muted-foreground">{t('LogsPage.allLogs.filters.label')}</span>
           {levelFilter && (
-            <Badge variant="outline" className="gap-1 text-[10px]">
-              {t('LogsPage.allLogs.filters.level', { value: levelFilter })} <X className="h-3 w-3 cursor-pointer" onClick={() => setLevelFilter(null)} />
-            </Badge>
+            <FilterChip label={t('LogsPage.allLogs.filters.level', { value: filterName(LOG_LEVELS, levelFilter) })} onRemove={() => setLevelFilter(null)} />
           )}
           {sourceFilter && (
-            <Badge variant="outline" className="gap-1 text-[10px]">
-              {t('LogsPage.allLogs.filters.source', { value: sourceFilter })} <X className="h-3 w-3 cursor-pointer" onClick={() => setSourceFilter(null)} />
-            </Badge>
+            <FilterChip label={t('LogsPage.allLogs.filters.source', { value: filterName(LOG_SOURCES, sourceFilter) })} onRemove={() => { setSourceFilter(null); setPage(1); }} />
           )}
           {search && (
-            <Badge variant="outline" className="gap-1 text-[10px]">
-              {t('LogsPage.allLogs.filters.search', { value: search })} <X className="h-3 w-3 cursor-pointer" onClick={() => setSearch('')} />
-            </Badge>
+            <FilterChip label={t('LogsPage.allLogs.filters.search', { value: search })} onRemove={() => setSearch('')} />
           )}
           <button className="text-muted-foreground hover:text-foreground text-[10px] underline"
             onClick={() => { setLevelFilter(null); setSourceFilter(null); setSearch(''); setPage(1); }}>

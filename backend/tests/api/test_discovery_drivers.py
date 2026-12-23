@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import Counter
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -255,3 +256,63 @@ def test_the_scan_shows_the_driver_adopt_picks(
         fingerprint_data={"vendor": vendor, "hostname": None},
     )
     assert (shown.driver_id if shown else "generic") == picked
+
+
+@pytest.mark.parametrize("with_controller", [False, True])
+async def test_a_device_adopted_without_a_controller_is_online(
+    db_session: Any, with_controller: bool
+) -> None:
+    """E550: nothing reads a device without a controller, so nothing ended its
+    "adopting"; adopted in bulk it was online. On a controller the next sync ends it."""
+    from uuid import uuid4
+
+    from sqlalchemy import select
+
+    from app.api.v1.endpoints.discovery import AdoptDeviceRequest, adopt_device
+    from app.core.dependencies import CurrentUser
+    from app.models.core import Controller, Organization, Site, User
+    from app.models.devices import Device
+
+    org = Organization(name="adopt org", slug=uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    site = Site(name="adopt site", slug=uuid4().hex, organization_id=org.id)
+    db_session.add(site)
+    await db_session.flush()
+    ctrl = Controller(
+        name="c", controller_type="omada", host="192.0.2.1", port=8043, site_id=site.id
+    )
+    db_session.add(ctrl)
+    await db_session.flush()
+    user = CurrentUser(
+        user=User(
+            id=uuid4(),
+            email=f"{uuid4().hex[:10]}@example.com",
+            organization_id=org.id,
+            role="org_admin",
+            hashed_password="x",
+            is_active=True,
+        ),
+        permissions=["*"],
+    )
+
+    answer = await adopt_device(
+        AdoptDeviceRequest(
+            ip_address="192.0.2.78",
+            name="door",
+            site_id=site.id,
+            driver_id="generic",
+            controller_id=ctrl.id if with_controller else None,
+        ),
+        user,
+        db_session,
+    )
+
+    row = (
+        await db_session.execute(
+            select(Device.status, Device.last_seen).where(Device.id == answer.device_id)
+        )
+    ).one()
+    expected = "adopting" if with_controller else "online"
+    assert (answer.status, row.status) == (expected, expected)
+    assert (row.last_seen is None) is with_controller

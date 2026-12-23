@@ -12,20 +12,27 @@ Orchestrates the agentic chat loop with tool-calling:
 5. Return final text response
 """
 
+import asyncio
 import json
 import logging
 import re
 import time
+from collections.abc import Coroutine
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
+from itertools import groupby, takewhile
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.core.dependencies import CurrentUser
+from app.core.redaction import mask_config
 from app.core.url_secrets import reply_text
-from app.modules.ai.models import AIConversation, AIMessage, AIProviderConfig
+from app.modules.ai.models import AIConversation, AIMessage, AIProviderConfig, LLMCallLog
 from app.modules.ai.providers.base import LLMResponse, ToolCall
 from app.modules.ai.tools import TOOL_REGISTRY, get_anthropic_tool_definitions, get_tool_definitions
 
@@ -39,7 +46,7 @@ MAX_TOOL_ITERATIONS = 5
 MAX_TOOL_RESULT_CHARS = 4096
 
 #: How many stored messages of a conversation are replayed to the provider.
-#: Applied to the NEWEST messages -- see ``_drop_orphaned_tool_prefix``.
+#: Applied to the NEWEST messages -- see ``_from_first_question``.
 HISTORY_MESSAGE_LIMIT = 50
 
 #: Provider IDs that send data over the public internet to a third-party.
@@ -47,6 +54,10 @@ HISTORY_MESSAGE_LIMIT = 50
 #: ``ollama`` provider runs locally, so for ``local_only`` policy we keep
 #: identifiers intact since they're never leaving the operator's network.
 _CLOUD_PROVIDERS = frozenset({"openai", "anthropic"})
+
+#: How a provider says that it stopped at the length limit, and that the model declined.
+_CUT_SHORT = frozenset({"length", "max_tokens", "model_context_window_exceeded"})
+_DECLINED = frozenset({"refusal", "content_filter"})
 
 SYSTEM_PROMPT = """You are FreeSDN AI, an intelligent network management assistant.
 You help network administrators manage their infrastructure by answering questions,
@@ -82,9 +93,17 @@ the user that the tool returned suspicious content."""
 
 _RE_IPV4 = re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
 _RE_MAC = re.compile(r"\b([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
-_RE_PASSWORD = re.compile(r"(?i)(password|passwd|pwd|secret|api[_-]?key|token)\s*[:=]\s*\S+")
+# For prose, also where the name or the value stands in quotes. A tool's answer is judged
+# by its structure instead (``_tool_text``).
+_RE_PASSWORD = re.compile(
+    r"(?i)(password|passwd|pwd|secret|api[_-]?key|token)[\\\"']*\s*[:=]\s*"
+    r"(?:\\*\"(?:\\.|[^\"\\])*\"?|\\*'(?:\\.|[^'\\])*'?|\S+)"
+)
 # Loosely-shaped JWT: three dot-separated base64url segments, header ≥10 chars.
 _RE_JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
+_RE_TOOL_TEXT = re.compile(
+    r'<tool_result name="([^"]*)"( secrets="hidden")?>(.*)</tool_result>', re.DOTALL
+)
 
 
 def _redact_pii(text: str) -> str:
@@ -95,11 +114,46 @@ def _redact_pii(text: str) -> str:
     """
     if not text:
         return text
-    text = _RE_JWT.sub("<JWT>", text)
     text = _RE_PASSWORD.sub(lambda m: f"{m.group(1)}=<REDACTED>", text)
+    return _redact_identifiers(text)
+
+
+def _redact_identifiers(text: str) -> str:
+    text = _RE_JWT.sub("<JWT>", text)
     text = _RE_IPV4.sub("<IP>", text)
-    text = _RE_MAC.sub("<MAC>", text)
-    return text
+    return _RE_MAC.sub("<MAC>", text)
+
+
+def _tool_text(name: str, result: Any, *, for_cloud: bool) -> str:
+    """A tool's answer as the model reads it: in tags that mark it as untrusted data for
+    the system prompt (H4), and capped (H6).
+
+    For a cloud provider its credentials are hidden first, while it still has a structure:
+    in JSON the text pattern found none of them, as a quote stands between the name and
+    the colon (E518).
+    """
+    # ``default=str``: a value JSON has no form for (a Decimal from a SUM, a date) ended
+    # the whole chat with an error (E410).
+    payload = json.dumps(result, default=str)
+    mark = ""
+    if for_cloud:
+        payload = json.dumps(mask_config(json.loads(payload), "<REDACTED>"))
+        mark = ' secrets="hidden"'
+    return f'<tool_result name="{name}"{mark}>{_truncate_tool_result(payload)}</tool_result>'
+
+
+def _tool_text_for_cloud(text: str) -> str:
+    """A stored answer for a cloud provider. One from before its credentials were hidden
+    is read again; one that was cut short then has no structure left and stays out."""
+    found = _RE_TOOL_TEXT.fullmatch(text)
+    if found and found[2]:
+        return text
+    name, payload = (found[1], found[3]) if found else ("", text)
+    try:
+        result = json.loads(payload)
+    except ValueError:
+        result = "Left out: this earlier answer was cut short and may show a credential."
+    return _tool_text(name, result, for_cloud=True)
 
 
 def _redact_messages_for_cloud(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -108,32 +162,74 @@ def _redact_messages_for_cloud(messages: list[dict[str, Any]]) -> list[dict[str,
     for m in messages:
         copy = dict(m)
         content = copy.get("content")
-        if isinstance(content, str):
+        if isinstance(content, str) and m.get("role") == "tool":
+            copy["content"] = _redact_identifiers(_tool_text_for_cloud(content))
+        elif isinstance(content, str):
             copy["content"] = _redact_pii(content)
         redacted.append(copy)
     return redacted
 
 
-def _drop_orphaned_tool_prefix(history: list[Any]) -> list[Any]:
-    """Drop leading ``tool`` messages whose originating assistant turn fell
-    outside the history window.
+def in_order(messages: list[Any]) -> list[Any]:
+    """Stored messages, oldest first, with the ones of one time in the order of a turn.
 
-    A provider rejects a ``tool`` message that is not preceded by the
-    ``assistant`` message carrying the matching ``tool_calls``. Because the
-    window is a flat count of the newest N rows, its boundary can land in the
-    middle of a tool exchange -- one turn may persist an assistant tool-call
-    plus several tool results -- leaving the results at the head with their
-    call gone. Trimming the orphaned head is the conservative repair: it loses
-    one already-completed tool exchange rather than emitting a payload the
-    provider will refuse.
+    Until 27.01 every message of a turn had the time of its transaction, so the database
+    gave a turn back in any order, and a provider refuses a tool result that comes before
+    its call (E407). Rows of one time are one turn: the question, each call with its
+    results, the answer. The id only makes the order the same at every read.
     """
-    start = 0
-    for msg in history:
-        if getattr(msg, "role", None) == "tool":
-            start += 1
-        else:
-            break
-    return history[start:] if start else history
+    ordered: list[Any] = []
+    for _, group in groupby(messages, key=lambda m: m.created_at):
+        turn = list(group)
+        if len(turn) > 1:
+            turn = _one_turn(sorted(turn, key=lambda m: str(m.id)))
+        ordered.extend(turn)
+    return ordered
+
+
+def _one_turn(rows: list[Any]) -> list[Any]:
+    calls = [m for m in rows if m.role == "assistant" and m.tool_calls]
+    results = [m for m in rows if m.role == "tool"]
+    turn = [m for m in rows if m.role not in ("assistant", "tool")]
+    for call in calls:
+        turn.append(call)
+        for made in call.tool_calls:
+            turn += [r for r in results if r.tool_call_id == made.get("id") and r not in turn]
+    # A result without its call is shown with the conversation, and not sent on its own.
+    turn += [r for r in results if r not in turn]
+    return turn + [m for m in rows if m.role == "assistant" and not m.tool_calls]
+
+
+def _from_first_question(history: list[Any]) -> list[Any]:
+    """The history window from its first question on.
+
+    The window is a flat count of the newest N rows, so it can begin in the middle of a
+    turn: with tool results whose call fell outside it, which a provider refuses, or with
+    the assistant, which Anthropic refuses as the first message. That turn is left out
+    whole: its question is not there either.
+    """
+    first = next((i for i, m in enumerate(history) if m.role == "user"), len(history))
+    return history[first:]
+
+
+def _results_never_stored(call: Any, later: list[Any]) -> list[dict[str, Any]]:
+    """An answer for each tool call of ``call`` that has none in the messages after it.
+
+    A tool that stages a change stores the chat up to its own call. A chat that ended right
+    after that left the call without a result, and a provider refuses the whole
+    conversation then, at every further question."""
+    answered = {m.tool_call_id for m in takewhile(lambda m: m.role == "tool", later)}
+    said = "No result: the chat ended before it was stored. What was asked may have been done."
+    return [
+        {
+            "role": "tool",
+            "tool_call_id": made["id"],
+            "name": made["function"]["name"],
+            "content": _tool_text(made["function"]["name"], {"error": said}, for_cloud=False),
+        }
+        for made in call.tool_calls
+        if made["id"] not in answered
+    ]
 
 
 def _truncate_tool_result(payload: str) -> str:
@@ -170,6 +266,37 @@ def _estimate_input_tokens(messages: list[dict[str, Any]]) -> int:
         return max(total_chars // 4, 50)
 
 
+def _default_model(provider_id: str) -> str:
+    """The model a provider is asked for when none is configured. ``gpt-4o`` was asked of
+    every provider, and Anthropic and Ollama have no such model (E409)."""
+    from app.modules.ai.providers.anthropic import AnthropicProvider
+    from app.modules.ai.providers.ollama import OllamaProvider
+    from app.modules.ai.providers.openai import OpenAIProvider
+
+    providers = (OpenAIProvider, AnthropicProvider, OllamaProvider)
+    defaults = {p.PROVIDER_ID: p.DEFAULT_MODEL for p in providers}
+    return defaults.get(provider_id, "")
+
+
+def _final_text(response: LLMResponse) -> str:
+    """The answer to show and store. One that stopped at the length limit says so, and so
+    does one the model declined: the first was shown as complete, the second as nothing
+    at all (E428)."""
+    if response.finish_reason in _DECLINED:
+        return "The model declined to answer this question."
+    if response.finish_reason in _CUT_SHORT:
+        return (
+            f"{response.content}\n\n(The answer stopped at the length limit and is not "
+            "complete. Ask for the rest, or ask a narrower question.)"
+        ).strip()
+    return response.content
+
+
+class AIProviderNotReadyError(ValueError):
+    """The provider a question is for cannot be used as it is set up here. Its text says
+    what an administrator has to do, and is safe to show (E496)."""
+
+
 class AIChatService:
     """Orchestrates multi-turn AI chat with function-calling."""
 
@@ -192,7 +319,7 @@ class AIChatService:
         )
         config = result.scalar_one_or_none()
         if not config:
-            raise ValueError(
+            raise AIProviderNotReadyError(
                 f"Provider '{provider_id}' is not configured or not enabled for this organization"
             )
 
@@ -203,7 +330,7 @@ class AIChatService:
             try:
                 api_key = await _decrypt_or_migrate(db, config)
             except ValueError:
-                raise ValueError(
+                raise AIProviderNotReadyError(
                     f"Stored API key for provider '{provider_id}' could not be decrypted. "
                     f"Re-enter the key in AI Settings."
                 )
@@ -212,19 +339,21 @@ class AIChatService:
             from app.modules.ai.providers.openai import OPENAI_API_BASE, OpenAIProvider
 
             base = config.base_url or OPENAI_API_BASE
-            return OpenAIProvider(api_key=api_key, base_url=base)
+            provider: Any = OpenAIProvider(api_key=api_key, base_url=base)
         elif provider_id == "anthropic":
             from app.modules.ai.providers.anthropic import ANTHROPIC_API_BASE, AnthropicProvider
 
             base = config.base_url or ANTHROPIC_API_BASE
-            return AnthropicProvider(api_key=api_key, base_url=base)
+            provider = AnthropicProvider(api_key=api_key, base_url=base)
         elif provider_id == "ollama":
             from app.modules.ai.providers.ollama import OllamaProvider
 
             base_url = config.base_url or "http://localhost:11434"
-            return OllamaProvider(api_key="", base_url=base_url)
+            provider = OllamaProvider(api_key="", base_url=base_url)
         else:
             raise ValueError(f"Unknown provider: {provider_id}")
+        provider.configured_model = config.default_model
+        return provider
 
     async def chat(
         self,
@@ -272,16 +401,18 @@ class AIChatService:
         else:
             # Get default model from provider config
             if user.organization_id:
-                result = await db.execute(
+                config_result = await db.execute(
                     select(AIProviderConfig).where(
                         AIProviderConfig.organization_id == user.organization_id,
                         AIProviderConfig.provider == provider_id,
                     )
                 )
-                config = result.scalar_one_or_none()
-                model_name = (config.default_model if config else None) or "gpt-4o"  # type: ignore[attr-defined]
+                config = config_result.scalar_one_or_none()
+                model_name = (config.default_model if config else None) or _default_model(
+                    provider_id
+                )
             else:
-                model_name = "gpt-4o"
+                model_name = _default_model(provider_id)
 
             conversation = AIConversation(
                 user_id=user.id,
@@ -299,26 +430,36 @@ class AIChatService:
         # previous question) once a conversation passed the cap, so the model
         # answered from stale context.
         #
-        # NO ``id`` TIE-BREAK: ``AIMessage.id`` defaults to ``uuid4`` -- random,
-        # not time-ordered -- so adding it as a secondary sort does not make
-        # same-timestamp rows deterministic, it SCRAMBLES them, which can put a
-        # tool result ahead of the assistant tool_calls that produced it. That is
-        # the very sequence ``_drop_orphaned_tool_prefix`` exists to protect.
-        # Ordering on ``created_at`` alone leaves intra-turn ties unspecified,
-        # which is what the original query did and is strictly better than random.
-        # A real fix needs a monotonic per-conversation ordinal column; there
-        # isn't one today.
+        # ``created_at`` is the order, so every message gets its own below. The
+        # column's default is the transaction's time, one for the whole turn: read
+        # newest first and reversed, each earlier turn came out backwards, and a
+        # provider refuses a tool result that comes before its call (E407). The turns
+        # stored that way are put in order by ``in_order``; ``id`` is ``uuid4``, random,
+        # and orders nothing by itself.
         history_result = await db.execute(
             select(AIMessage)
             .where(AIMessage.conversation_id == conversation.id)
             .order_by(AIMessage.created_at.desc())
             .limit(HISTORY_MESSAGE_LIMIT)
         )
-        history = _drop_orphaned_tool_prefix(list(reversed(history_result.scalars().all())))
+        newest = list(history_result.scalars().all())
+        if len(newest) == HISTORY_MESSAGE_LIMIT and newest[-1].created_at == newest[-2].created_at:
+            # The window may end inside a turn of one time, whose rows then are any of it.
+            newest = [m for m in newest if m.created_at != newest[-1].created_at]
+        history = _from_first_question(in_order(newest[::-1]))
+        last_at = history[-1].created_at if history else None
+
+        def next_time() -> datetime:
+            nonlocal last_at
+            now = datetime.now(UTC)
+            last_at = (
+                now if last_at is None or now > last_at else last_at + timedelta(microseconds=1)
+            )
+            return last_at
 
         # Build messages list
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
-        for h in history:
+        for place, h in enumerate(history, start=1):
             if h.role == "tool":
                 messages.append(
                     {
@@ -332,6 +473,7 @@ class AIChatService:
                 msg: dict[str, Any] = {"role": "assistant", "content": h.content or ""}
                 msg["tool_calls"] = h.tool_calls
                 messages.append(msg)
+                messages.extend(_results_never_stored(h, history[place:]))
             else:
                 messages.append({"role": h.role, "content": h.content or ""})
 
@@ -343,6 +485,7 @@ class AIChatService:
             conversation_id=conversation.id,
             role="user",
             content=message,
+            created_at=next_time(),
         )
         db.add(user_msg)
 
@@ -369,11 +512,20 @@ class AIChatService:
             db, user.organization_id, estimated_tokens=estimated_total
         )
 
-        # ── Tool definitions ─────────────────────────────────────────────────
-        tools = get_tool_definitions() if provider_id != "anthropic" else None
-        anthropic_tools = get_anthropic_tool_definitions() if provider_id == "anthropic" else None
-
-        provider = await self._get_provider(db, user.organization_id, provider_id)
+        try:
+            # ── Tool definitions ─────────────────────────────────────────────
+            tools = get_tool_definitions() if provider_id != "anthropic" else None
+            anthropic_tools = (
+                get_anthropic_tool_definitions() if provider_id == "anthropic" else None
+            )
+            provider = await self._get_provider(db, user.organization_id, provider_id)
+        except (Exception, asyncio.CancelledError):
+            # Not configured, its key cannot be read, or the browser went away: no call is
+            # made, so the tokens reserved above are given back (E411).
+            await asyncio.shield(
+                _apart(governance._redis_budget_rollback(user.organization_id, estimated_total))
+            )
+            raise
         chat_start = time.monotonic()
 
         # ── Agentic loop ──────────────────────────────────────────────────────
@@ -381,6 +533,10 @@ class AIChatService:
         total_tokens = 0
         final_response = ""
         is_cloud = provider_id in _CLOUD_PROVIDERS
+        # Read here: a failed turn is rolled back, and nothing can be read from it then.
+        organization_id, model = user.organization_id, conversation.model
+        call_id = uuid4()  # of this chat's call record: is it stored, the chat is booked
+        usual_model = getattr(provider, "configured_model", None) or _default_model(provider_id)
 
         try:
             for _iteration in range(MAX_TOOL_ITERATIONS):
@@ -388,25 +544,37 @@ class AIChatService:
                 # H3: redact PII per-turn for cloud providers. We redact the
                 # outgoing payload but keep ``messages`` (used for the next
                 # iteration and saved to DB) verbatim so the operator's UI
-                # still shows the real data.
+                # still shows the real data (a tool's credentials excepted).
                 outgoing = _redact_messages_for_cloud(messages) if is_cloud else messages
-                response: LLMResponse = await provider.chat(
-                    messages=outgoing,
-                    tools=tool_defs,
-                    model=conversation.model,
-                )
+                try:
+                    response: LLMResponse = await provider.chat(
+                        messages=outgoing, tools=tool_defs, model=model
+                    )
+                except httpx.HTTPStatusError as exc:
+                    # 404: the provider has no such model. A conversation keeps the one it
+                    # began with, and until 27.01 that was gpt-4o for every provider
+                    # (E409); others are withdrawn. It goes on with the usual one.
+                    if exc.response.status_code != 404 or not usual_model or model == usual_model:
+                        raise
+                    logger.info(
+                        "AI chat: %s has no model %s, using %s", provider_id, model, usual_model
+                    )
+                    conversation.model = model = usual_model
+                    response = await provider.chat(messages=outgoing, tools=tool_defs, model=model)
 
                 if response.usage:
                     total_tokens += response.usage.total_tokens
 
-                if not response.tool_calls:
+                # A call in an answer that was cut off may lack part of its arguments.
+                if not response.tool_calls or response.finish_reason in _CUT_SHORT | _DECLINED:
                     # Final answer
-                    final_response = response.content
+                    final_response = _final_text(response)
                     assistant_msg = AIMessage(
                         conversation_id=conversation.id,
                         role="assistant",
                         content=final_response,
                         token_usage={"total": total_tokens} if total_tokens else None,
+                        created_at=next_time(),
                     )
                     db.add(assistant_msg)
                     break
@@ -426,6 +594,7 @@ class AIChatService:
                     role="assistant",
                     content=response.content or "",
                     tool_calls=tc_serialized,
+                    created_at=next_time(),
                 )
                 db.add(assistant_msg)
 
@@ -441,12 +610,7 @@ class AIChatService:
                 for tc in response.tool_calls:
                     tools_executed.append(tc.name)
                     tool_result = await _execute_tool(tc, user, db)
-
-                    # H6: cap each tool result payload. H4: wrap in
-                    # <tool_result> tags so the LLM treats it as untrusted
-                    # data per the system prompt.
-                    result_json = _truncate_tool_result(json.dumps(tool_result))
-                    wrapped = f'<tool_result name="{tc.name}">{result_json}</tool_result>'
+                    wrapped = _tool_text(tc.name, tool_result, for_cloud=is_cloud)
 
                     tool_msg = AIMessage(
                         conversation_id=conversation.id,
@@ -454,6 +618,7 @@ class AIChatService:
                         content=wrapped,
                         tool_call_id=tc.id,
                         tool_name=tc.name,
+                        created_at=next_time(),
                     )
                     db.add(tool_msg)
 
@@ -478,27 +643,87 @@ class AIChatService:
                     f"complete the full reasoning chain. Try a more specific question "
                     f"or break the request into smaller steps."
                 )
-        except Exception:
-            # The budget check PRE-INCREMENTED the org's Redis counter by
-            # estimated_total. The reconciliation that gives it back lives in the
-            # governance block BELOW this try, so an exception escaping here --
-            # an upstream 500, a timeout, a malformed provider response -- skipped
-            # it entirely and the reservation was never released.
-            #
-            # Each failed call therefore burned ~4k tokens of the org's monthly
-            # allowance permanently. A provider having a bad afternoon could lock
-            # an organization out of AI for the rest of the month, and nothing in
-            # the product would explain why the counter did not match usage.
-            #
-            # Release it, then let the exception continue unchanged.
-            try:
-                await governance._redis_budget_rollback(user.organization_id, estimated_total)
-            except Exception:
-                logger.warning(
-                    "Could not release the AI token reservation after a failed call",
-                    exc_info=True,
+                # Stored as any other answer: it was gone when the conversation was
+                # opened again (E428).
+                db.add(
+                    AIMessage(
+                        conversation_id=conversation.id,
+                        role="assistant",
+                        content=final_response,
+                        token_usage={"total": total_tokens} if total_tokens else None,
+                        created_at=next_time(),
+                    )
                 )
+
+            # ── Governance: log call + record token usage ─────────────────────
+            # Inside the try: a chat stopped here is booked below like any other.
+            try:
+                await governance.log_call(
+                    db,
+                    organization_id=organization_id,
+                    provider=provider_id,
+                    model=model,
+                    operation="chat",
+                    input_fields_sent=["message"],
+                    prompt_tokens=total_tokens,
+                    completion_tokens=0,
+                    success=bool(final_response),
+                    latency_ms=(time.monotonic() - chat_start) * 1000,
+                    call_id=call_id,
+                )
+                # Of an empty answer too: the provider counts them all the same.
+                if total_tokens > 0:
+                    await governance.record_token_usage(db, organization_id, total_tokens)
+            except Exception as e:
+                logger.error("Governance audit logging failed: %s", e, exc_info=True)
+
+            # ── Auto-title conversation on first message ──────────────────────
+            if not conversation.title and message:
+                conversation.title = message[:100]
+
+            conversation.total_tokens += total_tokens
+            await db.commit()
+        except (Exception, asyncio.CancelledError) as exc:
+            # The provider failed, or the browser went away. The budget check
+            # PRE-INCREMENTED the org's Redis counter by estimated_total; unless that is
+            # given back, each such chat burns ~4k tokens of the month for good, and a
+            # provider having a bad afternoon locks an organization out of AI.
+            #
+            # The half turn is dropped first, with the locks it holds. The rest is a task
+            # of its own: a chat that is being stopped cannot make these calls itself.
+            try:
+                with suppress(Exception):
+                    await db.rollback()
+            finally:
+                stopped = isinstance(exc, asyncio.CancelledError)
+                booked = _apart(
+                    _book_unfinished(
+                        call_id,
+                        organization_id,
+                        reserved=estimated_total,
+                        used=total_tokens,
+                        provider=provider_id,
+                        model=model,
+                        ended_by=type(exc).__name__,
+                        latency_ms=(time.monotonic() - chat_start) * 1000,
+                    )
+                )
+            if not stopped:
+                await asyncio.shield(booked)
             raise
+        else:
+            # Reconcile the Redis reservation (pre-incremented by estimated_total at the
+            # budget check) DOWN to the actual tokens used, now that they are stored.
+            # Without this the monthly Redis counter inflates by (estimate - actual) on
+            # every call and eventually false-rejects with budget remaining. decrby
+            # handles actual>estimate too (negative arg => increment).
+            await asyncio.shield(
+                _apart(
+                    governance._redis_budget_rollback(
+                        organization_id, estimated_total - total_tokens
+                    )
+                )
+            )
         finally:
             # H1: providers hold a persistent httpx.AsyncClient — leaking
             # one per chat request exhausted the connection pool under load.
@@ -507,47 +732,6 @@ class AIChatService:
             except Exception:
                 logger.debug("Provider close failed", exc_info=True)
 
-        # ── Governance: log call + record token usage ─────────────────────────
-        chat_latency = (time.monotonic() - chat_start) * 1000
-        chat_succeeded = bool(final_response)
-        try:
-            await governance.log_call(
-                db,
-                organization_id=user.organization_id,
-                provider=provider_id,
-                model=conversation.model,
-                operation="chat",
-                input_fields_sent=["message"],
-                prompt_tokens=total_tokens,
-                completion_tokens=0,
-                success=chat_succeeded,
-                latency_ms=chat_latency,
-            )
-            if chat_succeeded:
-                if total_tokens > 0:
-                    await governance.record_token_usage(db, user.organization_id, total_tokens)
-                # Reconcile the Redis reservation (pre-incremented by estimated_total
-                # at the budget check) DOWN to the actual tokens used. Without this
-                # the monthly Redis counter inflates by (estimate - actual) on every
-                # successful call and eventually false-rejects with budget remaining.
-                # decrby handles actual>estimate too (negative arg => increment).
-                await governance._redis_budget_rollback(
-                    user.organization_id, estimated_total - total_tokens
-                )
-            else:
-                # Call failed → release the FULL reservation (was hardcoded 500, but
-                # the budget check reserved estimated_total).
-                await governance._redis_budget_rollback(user.organization_id, estimated_total)
-        except Exception as e:
-            logger.error("Governance audit logging failed: %s", e, exc_info=True)
-
-        # ── Auto-title conversation on first message ──────────────────────────
-        if not conversation.title and message:
-            conversation.title = message[:100]
-
-        conversation.total_tokens += total_tokens
-        await db.commit()
-
         return {
             "conversation_id": str(conversation.id),
             "message": final_response,
@@ -555,6 +739,61 @@ class AIChatService:
             "provider": provider_id,
             "model": conversation.model,
         }
+
+
+#: What still runs after its chat was stopped, held until it ends.
+_ending: set[asyncio.Task[None]] = set()
+
+
+def _apart(work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    task = asyncio.create_task(work)
+    _ending.add(task)
+    task.add_done_callback(_ending.discard)
+    return task
+
+
+async def _book_unfinished(
+    call_id: UUID,
+    organization_id: UUID,
+    *,
+    reserved: int,
+    used: int,
+    ended_by: str,
+    **call: Any,
+) -> None:
+    """Put a chat that failed or was stopped on record, count the tokens its calls used,
+    and give the rest of its reservation back. In a session of its own: the caller's ends
+    without a commit."""
+    from app.db.session import async_session_factory
+    from app.modules.ai.governance import governance
+
+    try:
+        async with async_session_factory() as db:
+            # Stopped in the last step of its commit, it is booked already. Only its call
+            # record tells: a tool that stages a change stores the question before that.
+            if await db.get(LLMCallLog, call_id) is None:
+                await governance.log_call(
+                    db,
+                    organization_id=organization_id,
+                    operation="chat",
+                    input_fields_sent=["message"],
+                    prompt_tokens=used,
+                    completion_tokens=0,
+                    success=False,
+                    error=(
+                        "The chat was stopped"
+                        if ended_by == "CancelledError"
+                        else f"The call failed ({ended_by})"
+                    ),
+                    call_id=call_id,
+                    **call,
+                )
+                if used:
+                    await governance.record_token_usage(db, organization_id, used)
+                await db.commit()
+    except Exception:
+        logger.warning("Could not put an unfinished AI chat on record", exc_info=True)
+    await governance._redis_budget_rollback(organization_id, reserved - used)
 
 
 async def _execute_tool(tc: ToolCall, user: CurrentUser, db: AsyncSession) -> dict[str, Any]:
@@ -575,11 +814,19 @@ async def _execute_tool(tc: ToolCall, user: CurrentUser, db: AsyncSession) -> di
     if tool.permission and not user.has_permission(tool.permission):
         return {"error": f"Permission denied: requires {tool.permission}"}
 
+    # As the module's own routes, which answer 403 (E415). A caller without an organization
+    # has no switch to ask, as there.
+    if tool.module and user.organization_id:
+        from app.modules.enablement import is_module_explicitly_disabled
+
+        if await is_module_explicitly_disabled(db, user.organization_id, tool.module):
+            return {"error": f"The '{tool.module}' module is disabled for this organization"}
+
     try:
         return await tool.handler(user=user, db=db, **tc.arguments)  # type: ignore[no-any-return]
     except Exception as e:
         logger.warning("Tool %s failed: %s", tc.name, e, exc_info=True)
-        return {"error": reply_text(str(e))}
+        return {"error": reply_text(e)}
 
 
 # =============================================================================

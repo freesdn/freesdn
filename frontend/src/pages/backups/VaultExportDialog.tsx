@@ -12,7 +12,7 @@ import { beginVaultExport, type VaultFactorRequirements } from '@/lib/api/vaultE
 import { openVaultIdentityWindow } from '@/lib/api/vaultIdentityWindow';
 
 export type OwnedVaultScope = ReturnType<typeof beginVaultExport>;
-export type VaultExportResult = { kind: 'created'; id: string; status: string }
+export type VaultExportResult = { kind: 'created'; id: string; status: string; incomplete?: boolean }
   | { kind: 'downloaded'; artifact_integrity: 'verified' | 'legacy_unverified' };
 
 /** The caller captures the scope on a user action, before displaying this
@@ -29,6 +29,7 @@ export function VaultExportDialog({ scope, kind, onClose, onComplete }: {
   const [ack, setAck] = useState(false); const [externalReady, setExternalReady] = useState(false);
   const [busy, setBusy] = useState(false); const [ended, setEnded] = useState(false);
   const [error, setError] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const mounted = useRef(false); const generation = useRef({ value: 0 }); const inFlight = useRef(false);
   const popup = useRef<ReturnType<typeof openVaultIdentityWindow> | null>(null);
   const close = () => { scope.dispose(); popup.current?.cancel(); setPassword(''); setMfa(''); onClose(); };
@@ -52,7 +53,11 @@ export function VaultExportDialog({ scope, kind, onClose, onComplete }: {
     inFlight.current = true; setBusy(true);
     void (async () => {
       try { scope.assertCurrent(); await work(); }
-      catch { scope.dispose(); popup.current?.cancel(); if (mounted.current) { setError(true); setEnded(true); } }
+      catch (cause: unknown) {
+        scope.dispose(); popup.current?.cancel();
+        const why = (cause as { refusal?: unknown } | null)?.refusal;
+        if (mounted.current) { setRefusal(typeof why === 'string' ? why : null); setError(true); setEnded(true); }
+      }
       finally { inFlight.current = false; if (mounted.current) { setPassword(''); setMfa(''); setBusy(false); } }
     })();
   };
@@ -112,7 +117,11 @@ export function VaultExportDialog({ scope, kind, onClose, onComplete }: {
         <Label className="flex items-center gap-2"><Checkbox checked={ack} disabled={busy || !!requirements || ended} onCheckedChange={v => setAck(v === true)} />
           {t('vaultConfirmation.legacyAck', 'I understand the legacy archive limitation.')}</Label>
       </div>}
-      {error && <p role="alert">{t('vaultConfirmation.unconfirmed', 'Confirmation ended or the outcome is unconfirmed. Inspect the backup catalogue before starting another operation. Do not assume a failed response rolled back a backup.')}</p>}
+      {error && refusal !== null && <div role="alert" className="space-y-1">
+        <p className="break-words">{refusal}</p>
+        <p>{t('vaultConfirmation.refused', 'The server stopped this request. Check the backup list before you start another backup.')}</p>
+      </div>}
+      {error && refusal === null && <p role="alert">{t('vaultConfirmation.unconfirmed', 'Confirmation ended or the outcome is unconfirmed. Inspect the backup catalogue before starting another operation. Do not assume a failed response rolled back a backup.')}</p>}
       {requirements && !ended && <div className="space-y-3">
         {requirements.method !== 'oidc' && <div><Label htmlFor="vault-current-password">{t('vaultConfirmation.password', 'Current account password')}</Label>
           <Input id="vault-current-password" type="password" autoComplete="current-password" maxLength={1024} value={password} disabled={busy} onChange={e => setPassword(e.target.value)} /></div>}

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, PropertyMock
 
@@ -117,10 +118,12 @@ def mock_client(
 
     # Switch
     client.get_switch_ports = AsyncMock(return_value=mock_switch_ports)
-    client.update_switch_port = AsyncMock(return_value={})
+    client.change_switch_port = AsyncMock(return_value={})
+    client.read_switch_ports = AsyncMock(
+        return_value=SimpleNamespace(rows={1: {"port": 1, "supportPoe": True, "poe": 1}})
+    )
+    client.settings_from_profile = AsyncMock(return_value=None)
     client.get_port_statistics = AsyncMock(return_value={"port": 1, "rxBytes": 1024, "txBytes": 512})
-    client.set_port_poe = AsyncMock(return_value={})
-    client.cycle_port_poe = AsyncMock(return_value={})
 
     # VLANs / Networks
     client.get_networks = AsyncMock(return_value=mock_vlans)
@@ -151,7 +154,7 @@ def mock_client(
     client.get_aps = AsyncMock(return_value=[mock_devices[1]])
     client.get_ap = AsyncMock(return_value=mock_devices[1])
     client.update_ap = AsyncMock(return_value={})
-    client.set_ap_led = AsyncMock(return_value={})
+    client.locate_device = AsyncMock(return_value={})
 
     # Gateways
     client.get_gateways = AsyncMock(return_value=[mock_devices[2]])

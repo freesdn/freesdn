@@ -75,6 +75,7 @@ export interface SiteFactory {
   controller_count: number;
   device_count: number;
   online_device_count: number;
+  unknown_device_count?: number;
   created_at: string;
   updated_at: string;
 }

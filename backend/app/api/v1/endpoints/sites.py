@@ -27,7 +27,7 @@ from app.core.security_utils import escape_like
 from app.core.tenancy import tenant_filter
 from app.db import get_session
 from app.models import Controller, Organization, Site, User, UserRole
-from app.models.devices import Device
+from app.models.devices import STATE_NOT_KNOWN, Device
 from app.schemas import (
     PaginatedResponse,
     SiteCreate,
@@ -150,11 +150,22 @@ async def list_sites(
         .scalar_subquery()
         .label("online_device_count")
     )
+    unknown_count = (
+        select(func.count())
+        .where(
+            Device.site_id == Site.id,
+            Device.deleted_at.is_(None),
+            Device.status.in_(STATE_NOT_KNOWN),
+        )
+        .correlate(Site)
+        .scalar_subquery()
+        .label("unknown_device_count")
+    )
 
     # Canonical tenant scoping (org filter + per-user site grant in one call;
     # a site-limited user lists ONLY granted sites — the count
     # below derives from this query, so it's covered too).
-    query = select(Site, ctrl_count, dev_count, online_count).where(
+    query = select(Site, ctrl_count, dev_count, online_count, unknown_count).where(
         Site.deleted_at.is_(None), tenant_filter(Site, current_user)
     )
 
@@ -190,8 +201,9 @@ async def list_sites(
             controller_count=c_count or 0,
             device_count=d_count or 0,
             online_device_count=o_count or 0,
+            unknown_device_count=u_count or 0,
         )
-        for site, c_count, d_count, o_count in rows
+        for site, c_count, d_count, o_count, u_count in rows
     ]
 
     return PaginatedResponse.create(
@@ -357,11 +369,24 @@ async def get_site(
         )
     ).scalar_one()
 
+    unknown_count = (
+        await session.execute(
+            select(func.count())
+            .select_from(Device)
+            .where(
+                Device.site_id == site_id,
+                Device.deleted_at.is_(None),
+                Device.status.in_(STATE_NOT_KNOWN),
+            )
+        )
+    ).scalar_one()
+
     return SiteWithStats(
         **SiteResponse.model_validate(site).model_dump(),
         controller_count=ctrl_count,
         device_count=dev_count,
         online_device_count=online_count,
+        unknown_device_count=unknown_count,
     )
 
 
@@ -422,13 +447,31 @@ async def delete_site(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_active_user)],
 ) -> None:
-    """Soft-delete a site (admin required)."""
+    """Soft-delete a site (admin required).
 
+    Refused while something still belongs to it. Controllers and devices stayed behind,
+    still polled with their logins and on no page (E488). Deleting them along would take
+    their history and stored logins on one confirmation that does not say how many there
+    are, and a site has no restore; so the answer names them and leaves that step to the
+    operator."""
+    from app.core.site_access import reachable_site_ids
+    from app.services.site_contents import what_keeps_a_site
+
+    # Locked before it is searched: a controller or a device being added holds the site
+    # shared, so it is either found here or finds the site deleted.
     site = (
-        await session.execute(select(Site).where(Site.id == site_id, Site.deleted_at.is_(None)))
+        await session.execute(
+            select(Site)
+            .where(Site.id == site_id, Site.deleted_at.is_(None))
+            .with_for_update(of=Site)
+        )
     ).scalar_one_or_none()
 
     site = await _check_site_access(session, current_user, site, require_admin=True)
+
+    limited = reachable_site_ids(current_user) is not None
+    if reason := await what_keeps_a_site(session, site, site_limited=limited):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=reason)
 
     site.deleted_at = datetime.now(UTC)
     site.updated_by = current_user.id

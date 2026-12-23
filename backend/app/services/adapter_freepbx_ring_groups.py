@@ -164,6 +164,7 @@ class FreePBXRingGroupsService(FreePBXServiceBase):
             method_name = method_map.get(c.feature)
             if method_name is None:
                 raise HTTPException(400, detail=f"no applier for feature={c.feature!r}")
+            self._refuse_emergency_settings(c.payload)
 
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)

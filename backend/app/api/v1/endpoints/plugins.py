@@ -30,7 +30,7 @@ from app.core.dependencies import (
     is_unscoped_superuser,
 )
 from app.core.http_client import build_async_client
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.models.plugins import InstalledPlugin, PluginOrganizationState, PluginSetting
 from app.plugins.capabilities import (
@@ -679,7 +679,7 @@ async def _validate_plugin_config(plugin_id: str, organization_id: Any) -> str |
     except PluginNotReady as exc:
         # Worth reporting and NOT worth treating as a bad configuration: the
         # settings may be perfect and the remote merely down.
-        return reply_text(f"Could not check: {exc.reason}")
+        return reply_text(f"Could not check: {exception_text(exc)}")
     except PluginQuarantined:
         return None
     except TimeoutError:
@@ -766,7 +766,7 @@ async def _download_plugin_archive(url: str) -> bytes:
             resolved = _resolve_and_validate(parsed.hostname)
     except ValueError as ssrf_err:
         raise HTTPException(
-            status_code=400, detail=reply_text(f"SSRF blocked: {ssrf_err}")
+            status_code=400, detail=reply_text(f"SSRF blocked: {exception_text(ssrf_err)}")
         ) from ssrf_err
 
     # Build IP-pinned URL preserving port/path/query/fragment.
@@ -859,7 +859,7 @@ async def get_plugin_supervision(
 
     return PluginSupervisionResponse(
         quarantined=supervisor.quarantined_plugins(),
-        plugins=supervisor.snapshot(),
+        plugins=reply_text(supervisor.snapshot()),
     )
 
 
@@ -876,9 +876,15 @@ async def reset_plugin_supervision(
     or restarting the API.
     """
     _require_org_admin(current_user)
-    from app.plugins.supervision import supervisor
+    from app.plugins.supervision import share_reset, supervisor
 
     supervisor.reset(plugin_id)
+    try:
+        await share_reset(plugin_id)
+    except Exception:  # noqa: BLE001 - lifted here either way
+        logger.warning(
+            "Plugin %s: the reset did not reach the other API workers", plugin_id, exc_info=True
+        )
     logger.info("Supervision state reset for plugin %s by %s", plugin_id, current_user.id)
 
 
@@ -984,7 +990,7 @@ async def install_plugin(
         # and the person who can fix it is the person reading the response.
         logger.error("Plugin install failed: %s", exc, exc_info=True)
         raise HTTPException(
-            status_code=400, detail=reply_text(f"Plugin installation failed: {exc}")
+            status_code=400, detail=reply_text(f"Plugin installation failed: {exception_text(exc)}")
         )
     except HTTPException:
         raise
@@ -1067,7 +1073,7 @@ async def install_plugin_from_url(
     except PluginLoadError as exc:
         logger.error("Plugin install-url failed: %s", exc, exc_info=True)
         raise HTTPException(
-            status_code=400, detail=reply_text(f"Plugin installation failed: {exc}")
+            status_code=400, detail=reply_text(f"Plugin installation failed: {exception_text(exc)}")
         )
     except HTTPException:
         raise
@@ -1196,6 +1202,10 @@ async def enable_plugin(
         # itself, they already counted it, and the plugin ran though disabled.
         decided = plugin_loader.stop_marks_of(plugin_id)
         if _is_global_scope(current_user):
+            if plugin.status == "uninstalled":
+                # Its row stays after an uninstall, its files do not: marked installed,
+                # it failed to start and refused the next install (E424).
+                raise HTTPException(status_code=404, detail="Plugin not found")
             plugin.is_active = True
             plugin.status = "installed"
             await session.commit()
@@ -1315,6 +1325,8 @@ async def disable_plugin(
     async with plugin_loader.lifecycle_lock(plugin_id):
         await check_authority()
         if _is_global_scope(current_user):
+            if plugin.status == "uninstalled":
+                raise HTTPException(status_code=404, detail="Plugin not found")
             plugin.is_active = False
             plugin.status = "disabled"
             await session.commit()
@@ -1406,7 +1418,9 @@ async def upgrade_plugin(
         return _with_reload_note(record, unsigned=True)
     except PluginLoadError as exc:
         logger.error("Plugin upgrade failed for %s: %s", plugin_id, exc, exc_info=True)
-        raise HTTPException(status_code=400, detail=reply_text(f"Plugin upgrade failed: {exc}"))
+        raise HTTPException(
+            status_code=400, detail=reply_text(f"Plugin upgrade failed: {exception_text(exc)}")
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -1706,14 +1720,17 @@ async def get_plugin_health(
         # Covers a quarantined plugin, a timeout and anything the plugin raises.
         # A health endpoint that 500s because the thing it reports on is broken
         # is the least useful possible behaviour.
-        details = {"status": "unhealthy", "error": reply_text(f"{type(exc).__name__}: {exc}")[:300]}
+        details = {
+            "status": "unhealthy",
+            "error": reply_text(f"{type(exc).__name__}: {exception_text(exc)}")[:300],
+        }
     normalized_details = details if isinstance(details, dict) else {"result": details}
 
     # What SUPERVISION knows, which is the part the plugin cannot self-report:
     # its error rate, its latency, and whether the platform has stopped calling
     # it. A plugin quarantined for failing every event will happily answer
     # "status: ok" to its own health check.
-    supervision = supervisor.snapshot(plugin_id)
+    supervision = reply_text(supervisor.snapshot(plugin_id))
     normalized_details["supervision"] = supervision
     if supervision.get("state") == "quarantined":
         normalized_details["status"] = "quarantined"
@@ -1809,7 +1826,9 @@ async def _schedule_infos(
                     if enabled and running
                     else None
                 ),
-                last_run=await plugin_scheduler.last_run(plugin_id, organization_id, sched.name),
+                last_run=reply_text(
+                    await plugin_scheduler.last_run(plugin_id, organization_id, sched.name)
+                ),
                 runs_this_worker=int(stat.get("runs", 0)),
                 failures_this_worker=int(stat.get("failures", 0)),
                 blocked_this_worker=stat.get("blocked"),

@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from app.adapters.mikrotik.adapter import MikroTikAdapter
 from app.adapters.mikrotik.client import MikroTikClient
 from app.adapters.mikrotik.rule_clears import (
     PartialRuleEdit,
@@ -123,6 +124,42 @@ async def test_ports_go_before_a_move_to_a_protocol_without_ports() -> None:
         ("unset", "src-port"),
         ("patch", {"protocol": "icmp"}),
     ]
+
+
+@pytest.mark.parametrize("disabled", ["false", "true", None])
+async def test_a_gateway_page_s_rule_is_off_while_it_matches_more(disabled: str | None) -> None:
+    """E529: between the two steps a drop of tcp port 23 on its way to icmp dropped all of
+    tcp. A rule that is on is off for them; one that is off stays as it is."""
+    router = _Router()
+    row = {".id": "*5", "protocol": "tcp", "dst-port": "23"}
+
+    async def rule(_rid: str) -> dict[str, Any]:
+        return row if disabled is None else {**row, "disabled": disabled}
+
+    router.get_firewall_filter_rule = rule  # type: ignore[attr-defined]
+    adapter = MikroTikAdapter(host="192.0.2.1", username="u", password="")
+    adapter._api = router  # type: ignore[assignment]
+    out = await adapter.update_firewall_rule_clearing("*5", {"protocol": "icmp"}, ["dst-port"])
+    assert out.success, out.error
+    steps = [("unset", "dst-port"), ("patch", {"protocol": "icmp"})]
+    if disabled != "true":
+        steps = [
+            ("patch", {"disabled": "true"}),
+            ("unset", "dst-port"),
+            ("patch", {"disabled": "false", "protocol": "icmp"}),
+        ]
+    assert router.calls == steps
+
+
+async def test_a_rule_left_off_by_a_refused_step_is_said_to_be() -> None:
+    """E529: the rule the operator had on is off then."""
+    router = _Router(refuse="dst-port")
+    with pytest.raises(PartialRuleEdit) as partial:
+        await apply_rule_edit(
+            router, "filter", "*5", {"protocol": "icmp"}, ["dst-port"], off_first=True
+        )
+    assert "switched the rule off" in str(partial.value)
+    assert "clearing dst-port" in str(partial.value)
 
 
 async def test_clears_alone_answer_what_was_cleared() -> None:

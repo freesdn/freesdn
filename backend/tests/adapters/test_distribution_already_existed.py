@@ -172,6 +172,7 @@ def _opnsense(rows: list[dict[str, Any]]) -> tuple[OPNsenseAdapter, MagicMock]:
     api = MagicMock()
     api.get_aliases = AsyncMock(return_value={"rows": rows})
     api.add_alias = AsyncMock(return_value={"result": "saved", "uuid": "u1"})
+    api.config_restore_point = AsyncMock(return_value=None)
     api.apply_alias_changes = AsyncMock(return_value={})
     adapter._api = api  # type: ignore[assignment]
     return adapter, api

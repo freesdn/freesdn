@@ -15,9 +15,29 @@ import binascii
 import json
 import re
 
+#: What a configuration restore stores for an account it creates: no password at all.
+NO_PASSWORD_HASH = "!"
+#: What makes such an account usable. No page sets a password for somebody else, and a
+#: reset link is refused for an account without one.
+ACCOUNT_SETUP_STEPS = (
+    "To let one sign in, set a password for it on the server (python scripts/manage.py "
+    "reset-password), give it its sites, then activate it. Or delete it and create the "
+    "user again."
+)
+
 
 class AccountSecurityFormatError(ValueError):
     """Fixed, secret-free diagnostic for an unsupported security record."""
+
+
+class ActiveAccountWithoutPassword(AccountSecurityFormatError):
+    """An active account nobody can sign in to; the text names it, never a secret."""
+
+    def __init__(self, username: str) -> None:
+        super().__init__(
+            f"The account {username} is active and has no password, so nobody can sign in "
+            "to it. Deactivate or delete it, then retry the backup."
+        )
 
 
 # FreeSDN's current and documented previous password configuration is Argon2id
@@ -74,7 +94,7 @@ def require_password_hash(
         raise AccountSecurityFormatError(
             "External account marker requires a valid provider binding."
         )
-    if value == "!":
+    if value == NO_PASSWORD_HASH:
         if not active and not external_binding_validated:
             return value
         raise AccountSecurityFormatError("Disabled profile marker cannot enable an account.")

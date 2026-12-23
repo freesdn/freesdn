@@ -5,6 +5,8 @@
 import re
 from datetime import datetime
 
+from app.core.tls_errors import tls_words_in
+
 CONTROLLER_ERROR = "Controller operation failed. Check connectivity, credentials and configuration."
 CONNECTION_FAILED = "Connection failed"
 CONNECTION_SUCCEEDED = "Connection successful"
@@ -46,6 +48,11 @@ def public_controller_error(value: object) -> str | None:
             return value
         if re.fullmatch(r"Proxmox API request failed \(HTTP [1-5][0-9]{2}\)\.", value):
             return value
+        # A certificate that was not accepted (E88): its fixed sentence, nothing else
+        # of the text.
+        words = tls_words_in(value)
+        if words:
+            return f"{CONNECTION_FAILED}. {words}"
     return CONTROLLER_ERROR
 
 

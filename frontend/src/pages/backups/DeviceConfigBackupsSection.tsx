@@ -17,6 +17,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { CalendarClock, History, Loader2, Network, RefreshCw } from 'lucide-react';
+import { useSiteAllows } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -32,7 +33,8 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { DisabledReason } from '@/components/ui/disabled-reason';
-import { getApiErrorMessage } from '@/lib/api';
+import { ErrorState } from '@/components/ui/empty-state';
+import { getApiErrorMessage, parseApiError } from '@/lib/api';
 import {
   configBackupApi,
   type ConfigBackupTarget,
@@ -258,7 +260,8 @@ export function DeviceConfigBackupsSection() {
   const { t } = useTranslation('backup');
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const canManage = useAuthStore((s) => s.hasPermission('firewall.manage_rules'));
+  const canManageRole = useAuthStore((s) => s.hasPermission('firewall.manage_rules'));
+  const canManage = useSiteAllows('write') && canManageRole;
   const manageReason = canManage ? undefined : t('DeviceConfigBackups.permission.manage');
   const [historyFor, setHistoryFor] = useState<ConfigBackupTarget | null>(null);
   const [scheduleFor, setScheduleFor] = useState<ConfigBackupTarget | null>(null);
@@ -282,8 +285,8 @@ export function DeviceConfigBackupsSection() {
     },
   });
 
-  // Users without firewall.view get a 403: show nothing rather than an error.
-  if (targets.isError) return null;
+  // Users without firewall.view get a 403: show nothing rather than an error. Any other failure is said.
+  if (targets.isError && parseApiError(targets.error).status === 403) return null;
 
   return (
     <Card data-testid="device-config-backups">
@@ -296,6 +299,7 @@ export function DeviceConfigBackupsSection() {
       </CardHeader>
       <CardContent>
         {targets.isLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+        {targets.isError && <ErrorState error={targets.error} onRetry={() => void targets.refetch()} variant="compact" />}
         {targets.isSuccess && targets.data.length === 0 && (
           <p className="text-sm text-muted-foreground">{t('DeviceConfigBackups.empty')}</p>
         )}

@@ -27,6 +27,7 @@ import {
 import { FormDialog } from '@/components/ui/form-dialog';
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -38,10 +39,28 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { discoveryApi, credentialsApi } from '@/lib/api';
+import { discoveryApi, credentialsApi, devicesApi } from '@/lib/api';
+import { useSameDevice } from './useSameDevice';
 import DriverSelector, { type DriverInfo } from './DriverSelector';
 import type { DiscoveredDevice } from './DiscoveredDeviceCard';
 import { vendorLabel } from '@/components/ui/type-badge';
+import { FailedRead } from '@/components/ui/empty-state';
+
+/** What the list of devices says of one that has the host's address. */
+interface DeviceAtAddress {
+  id: string;
+  name: string;
+  ip_address?: string | null;
+  mac_address?: string | null;
+  controller_id?: string | null;
+  external_id?: string | null;
+}
+
+const bareMac = (mac: string) => mac.toLowerCase().replace(/[^0-9a-f]/g, '');
+
+/** The server gives a device no other MAC address, nor one that its controller or module reports (`_keeps_its_mac`). */
+const takesMac = (known: DeviceAtAddress, mac: string) =>
+  !known.controller_id && !known.external_id && (!known.mac_address || bareMac(known.mac_address) === bareMac(mac));
 
 interface AdoptDeviceDialogProps {
   device: DiscoveredDevice | null;
@@ -80,7 +99,11 @@ const FALLBACK_DRIVERS: DriverInfo[] = [
 // Cross-field validation: enforce credential requirements based on mode +
 // driver selection. The driver itself isn't a form input (it's chosen via the
 // custom <DriverSelector>) so we surface a refinement-level error if missing.
-const buildSchema = (t: TFunction) =>
+/** The generic driver only lists the device, so it needs no credential. */
+const GENERIC = 'generic';
+const NO_CREDENTIAL = 'none';
+
+const buildSchema = (t: TFunction, mayListCredentials: boolean) =>
   z
     .object({
       deviceName: z.string(),
@@ -93,7 +116,7 @@ const buildSchema = (t: TFunction) =>
     })
     .superRefine((data, ctx) => {
       if (data.credentialMode === 'existing') {
-        if (!data.selectedCredentialId) {
+        if (mayListCredentials && data.driverId !== GENERIC && ['', NO_CREDENTIAL].includes(data.selectedCredentialId)) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['selectedCredentialId'], message: t('AdoptDeviceDialog.validation.selectCredential') });
         }
       } else {
@@ -126,8 +149,12 @@ export default function AdoptDeviceDialog({
   drivers,
 }: AdoptDeviceDialogProps) {
   const { t } = useTranslation('common');
+  // Saving a new credential has a permission of its own (credentials.py).
+  const mayAddCredential = useMayWrite('settings:write');
+  // Without the list no credential can be chosen; the server adopts without one, and it can be assigned later.
+  const mayListCredentials = useMayWrite('settings:read');
   const queryClient = useQueryClient();
-  const schema = buildSchema(t);
+  const schema = buildSchema(t, mayListCredentials);
   const [step, setStep] = useState(0);
   // Prefer the live registry passed from the page; fall back only if absent.
   const availableDrivers = drivers && drivers.length > 0 ? drivers : FALLBACK_DRIVERS;
@@ -136,15 +163,15 @@ export default function AdoptDeviceDialog({
   const canProceedRef = useRef<() => boolean>(() => false);
 
   // Fetch existing credentials
-  const { data: credentialsData } = useQuery({
+  const credentialsQuery = useQuery({
     queryKey: ['credentials'],
     queryFn: async () => {
       const res = await credentialsApi.list();
       return res.data;
     },
-    enabled: open,
+    enabled: open && mayListCredentials,
   });
-  const credentials = credentialsData ?? [];  // backend returns a bare array
+  const credentials = credentialsQuery.data ?? [];  // backend returns a bare array
 
   // Adopt mutation · server errors propagate via FormDialog's banner.
   const adoptMutation = useMutation({
@@ -159,8 +186,25 @@ export default function AdoptDeviceDialog({
     },
   });
 
+  // The server adds no second device at an address that one of the site has already.
+  const { data: atAddress = [] } = useQuery({
+    queryKey: ['devices', 'at-address', siteId, device?.ip],
+    queryFn: async () => {
+      const res = await devicesApi.getAll({ site_id: siteId, search: device?.ip, per_page: 500 });
+      const items: DeviceAtAddress[] = res.data?.items ?? [];
+      return items.filter((d) => d.ip_address === device?.ip);
+    },
+    enabled: open && !!siteId && !!device,
+  });
+  const sameDevice = useSameDevice(() => {
+    onOpenChange(false);
+    onAdopted?.();
+    setStep(0);
+  });
+
   if (!device) return null;
 
+  const { mac } = device;
   const recommendedDriverId = device.driver_match?.driver_id;
   const isFinalStep = step === WIZARD_STEPS.length - 1;
 
@@ -175,14 +219,16 @@ export default function AdoptDeviceDialog({
       schema={schema}
       defaultValues={initialValues}
       submitLabel={t('AdoptDeviceDialog.submitLabel')}
-      submitDisabled={!isFinalStep}
+      submitDisabled={!isFinalStep || atAddress.length > 0}
       contentClassName="max-w-lg"
       onSubmit={async (values) => {
         if (!isFinalStep) return;
         const driver = availableDrivers.find((d) => d.id === values.driverId);
         if (!driver) throw new Error(t('AdoptDeviceDialog.errors.driverNotSelected'));
 
-        let credentialId = values.credentialMode === 'existing' ? values.selectedCredentialId : undefined;
+        let credentialId = values.credentialMode === 'existing' && values.selectedCredentialId !== NO_CREDENTIAL
+          ? values.selectedCredentialId || undefined
+          : undefined;
 
         // If creating new credential, create it first.
         if (values.credentialMode === 'new') {
@@ -244,13 +290,15 @@ export default function AdoptDeviceDialog({
         const deviceName = form.watch('deviceName');
 
         const selectedDriver = availableDrivers.find((d) => d.id === driverId) ?? null;
+        const generic = driverId === GENERIC;
+        const chosenCredential = credentials.find((c: { id: string; name: string }) => c.id === selectedCredentialId);
 
         // Bridge form state (only readable inside this render-prop) into the
         // Next button rendered in `footerExtra` via the ref.
         canProceedRef.current = () => {
           if (step === 0) return !!driverId;
           if (step === 1) {
-            if (credentialMode === 'existing') return !!selectedCredentialId;
+            if (credentialMode === 'existing') return !mayListCredentials || generic || !!chosenCredential;
             return !!(newCredUsername.trim() && newCredPassword.trim());
           }
           return true;
@@ -258,6 +306,25 @@ export default function AdoptDeviceDialog({
 
         return (
           <>
+            {atAddress.length > 0 && (
+              <div className="space-y-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm">
+                <p>{t('AdoptDeviceDialog.taken', { ip: device.ip, names: atAddress.map((d) => d.name).join(', ') })}</p>
+                {mac && sameDevice.allowed && atAddress.filter((d) => takesMac(d, mac)).map((d) => (
+                  <Button
+                    key={d.id}
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="h-auto min-h-8 max-w-full whitespace-normal text-left"
+                    disabled={sameDevice.isPending}
+                    onClick={() => void sameDevice.ask({ ip: device.ip, mac, siteId }, d)}
+                  >
+                    {t('SameDevice.action', { name: d.name })}
+                  </Button>
+                ))}
+              </div>
+            )}
+
             {/* Step indicator */}
             <div className="flex items-center gap-3 mb-1">
               {WIZARD_STEPS.map((s, i) => {
@@ -272,7 +339,7 @@ export default function AdoptDeviceDialog({
                     )}>
                       <Icon className="h-4 w-4" />
                     </div>
-                    <span className={cn('text-xs', i === step ? 'font-medium' : 'text-muted-foreground')}>
+                    <span className={cn('text-xs', i === step ? 'font-medium' : 'text-muted-foreground max-sm:sr-only')}>
                       {t(`AdoptDeviceDialog.${s.labelKey}`)}
                     </span>
                     {i < WIZARD_STEPS.length - 1 && (
@@ -332,13 +399,16 @@ export default function AdoptDeviceDialog({
                       <TabsTrigger value="existing">
                         <Key className="h-3.5 w-3.5 mr-1.5" /> {t('AdoptDeviceDialog.credentials.useExisting')}
                       </TabsTrigger>
-                      <TabsTrigger value="new">
+                      <TabsTrigger value="new" disabled={!mayAddCredential}>
                         <Plus className="h-3.5 w-3.5 mr-1.5" /> {t('AdoptDeviceDialog.credentials.createNew')}
                       </TabsTrigger>
                     </TabsList>
 
                     <TabsContent value="existing" className="space-y-3 mt-3">
-                      <FormField
+                      {!mayListCredentials && (
+                        <p className="text-sm text-muted-foreground">{t('AdoptDeviceDialog.credentials.notListed')}</p>
+                      )}
+                      {mayListCredentials && <FormField
                         control={form.control}
                         name="selectedCredentialId"
                         render={({ field: credField }) => (
@@ -346,10 +416,11 @@ export default function AdoptDeviceDialog({
                             <Select value={credField.value} onValueChange={credField.onChange}>
                               <FormControl>
                                 <SelectTrigger>
-                                  <SelectValue placeholder={t('AdoptDeviceDialog.credentials.selectPlaceholder')} />
+                                  <SelectValue placeholder={t(generic ? 'AdoptDeviceDialog.credentials.none' : 'AdoptDeviceDialog.credentials.selectPlaceholder')} />
                                 </SelectTrigger>
                               </FormControl>
                               <SelectContent>
+                                {generic && <SelectItem value={NO_CREDENTIAL}>{t('AdoptDeviceDialog.credentials.none')}</SelectItem>}
                                 {credentials.map((c: { id: string; name: string; vendor?: string }) => (
                                   <SelectItem key={c.id} value={c.id}>
                                     <div className="flex items-center gap-2">
@@ -364,8 +435,12 @@ export default function AdoptDeviceDialog({
                             <FormMessage />
                           </FormItem>
                         )}
-                      />
-                      {credentials.length === 0 && (
+                      />}
+                      {mayListCredentials && generic && (
+                        <p className="text-sm text-muted-foreground">{t('AdoptDeviceDialog.credentials.optional')}</p>
+                      )}
+                      {mayListCredentials && <FailedRead read={credentialsQuery} />}
+                      {mayListCredentials && !generic && credentialsQuery.data?.length === 0 && (
                         <p className="text-xs text-muted-foreground text-center py-4">
                           {t('AdoptDeviceDialog.credentials.noneFound')}
                         </p>
@@ -438,7 +513,7 @@ export default function AdoptDeviceDialog({
                     <span className="text-muted-foreground">{t('AdoptDeviceDialog.review.credentials')}</span>
                     <span>
                       {credentialMode === 'existing'
-                        ? credentials.find((c: { id: string; name: string }) => c.id === selectedCredentialId)?.name || '-'
+                        ? chosenCredential?.name ?? t('AdoptDeviceDialog.credentials.none')
                         : t('AdoptDeviceDialog.review.newCredential', { name: newCredName || t('AdoptDeviceDialog.review.autoNamed') })
                       }
                     </span>

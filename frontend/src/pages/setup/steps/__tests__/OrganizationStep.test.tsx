@@ -92,4 +92,28 @@ describe('OrganizationStep', () => {
     ).toBeInTheDocument();
     expect(onNext).not.toHaveBeenCalled();
   });
+
+  it('keeps the region settings for the next step, and shows them again on the way back', async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderWithProviders(<OrganizationStep onNext={vi.fn()} onPrevious={vi.fn()} />);
+    await fillIn(user, screen.getByLabelText(/organization name/i), 'My Company');
+    await user.click(screen.getByRole('combobox', { name: /timezone/i }));
+    await user.click(await screen.findByRole('option', { name: 'Europe/Madrid' }));
+    await user.click(screen.getByRole('combobox', { name: /date format/i }));
+    await user.click(await screen.findByRole('option', { name: /DD\/MM\/YYYY/ }));
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    unmount();
+
+    renderWithProviders(<OrganizationStep onNext={vi.fn()} onPrevious={vi.fn()} />);
+    expect(screen.getByLabelText(/organization name/i)).toHaveValue('My Company');
+    expect(screen.getByLabelText(/url slug/i)).toHaveValue('my-company');
+    expect(screen.getByRole('combobox', { name: /timezone/i })).toHaveTextContent('Europe/Madrid');
+    expect(screen.getByRole('combobox', { name: /date format/i })).toHaveTextContent('DD/MM/YYYY');
+  });
+
+  it('shows the time zone of the browser, also when it is not in the list', () => {
+    vi.spyOn(Intl, 'DateTimeFormat').mockReturnValueOnce({ resolvedOptions: () => ({ timeZone: 'Europe/Vienna' }) } as Intl.DateTimeFormat);
+    renderWithProviders(<OrganizationStep onNext={vi.fn()} onPrevious={vi.fn()} />);
+    expect(screen.getByRole('combobox', { name: /timezone/i })).toHaveTextContent('Europe/Vienna');
+  });
 });

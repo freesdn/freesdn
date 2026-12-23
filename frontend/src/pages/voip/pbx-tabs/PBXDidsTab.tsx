@@ -9,6 +9,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useTranslation } from 'react-i18next';
 import { Phone, RefreshCw, Plus } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/ui/empty-state';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -34,6 +35,8 @@ export function PBXDidsTab({
   onRetryLoad,
 }: PBXDidsTabProps) {
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
@@ -42,7 +45,7 @@ export function PBXDidsTab({
           <p className="text-sm text-muted-foreground">{t('PBXDidsTab.routesConfigured', { count: dids.length })}</p>
         </div>
         {onCreate && (
-          <Button size="sm" onClick={onCreate}>
+          <Button disabled={!mayWrite} size="sm" onClick={onCreate}>
             <Plus className="h-4 w-4 mr-2" /> {t('PBXDidsTab.create')}
           </Button>
         )}
@@ -60,7 +63,7 @@ export function PBXDidsTab({
           <div className="flex flex-col items-center gap-3 py-12">
             <Phone className="h-12 w-12 text-muted-foreground/30" />
             <p className="text-muted-foreground">{t('PBXDidsTab.emptyText')}</p>
-            <Button variant="outline" size="sm" onClick={onSync}>
+            <Button disabled={!mayWrite} variant="outline" size="sm" onClick={onSync}>
               <RefreshCw className="h-3.5 w-3.5 mr-1.5" /> {t('PBXDidsTab.syncFromPbx')}
             </Button>
           </div>

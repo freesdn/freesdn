@@ -19,9 +19,10 @@ import { GatewayLiveReadNotice } from './GatewayLiveReadNotice';
 import { isDeviceBusyReason } from '@/lib/api/liveRead';
 import { formatDateTime } from '@/lib/formatLocale';
 import { statusText } from '@/lib/statusText';
-import { formatUnit } from '@/lib/duration';
 import { formatDecimal, formatPercent } from '@/lib/number';
 import { ObjectView } from '@/components/object-view/ObjectView';
+import { useSyncFloor } from '@/hooks/useSyncFloor';
+import { syncIntervalText } from '@/lib/syncFloor';
 import { liveStatusRest, liveSystemRows } from './liveSystem';
 
 export interface GatewayOverviewTabProps {
@@ -54,6 +55,7 @@ export function GatewayOverviewTab({
   liveStatus,
 }: GatewayOverviewTabProps) {
   const { t } = useTranslation('firewall');
+  const syncFloor = useSyncFloor('gateway');
   const unknown = t('GatewayOverviewTab.common.unknown');
   const systemRows = liveSystemRows(liveStatus?.system, t('GatewayOverviewTab.common.yes'), t('GatewayOverviewTab.common.no'));
   const liveRest = liveStatus && typeof liveStatus === 'object' ? liveStatusRest(liveStatus, systemRows.length > 0) : {};
@@ -200,7 +202,7 @@ export function GatewayOverviewTab({
               {[
                 ...firmwareRows,
                 [t('GatewayOverviewTab.firmware.autoSync'), gw.sync_enabled ? t('GatewayOverviewTab.common.enabled') : t('GatewayOverviewTab.common.disabled')],
-                [t('GatewayOverviewTab.firmware.interval'), formatUnit(gw.sync_interval_seconds, 'second')],
+                [t('GatewayOverviewTab.firmware.interval'), syncIntervalText(gw.sync_interval_seconds, 'gateway', t, syncFloor)],
                 [t('GatewayOverviewTab.firmware.syncStatus'), statusText(t, gw.sync_status)],
                 [t('GatewayOverviewTab.firmware.lastSync'), gw.last_sync_at ? formatDateTime(new Date(gw.last_sync_at)) : t('GatewayOverviewTab.firmware.never')],
                 // A sync skipped because the gateway was busy ("Device busy: ...")
@@ -208,9 +210,9 @@ export function GatewayOverviewTab({
                 [isDeviceBusyReason(gw.last_sync_error) ? t('GatewayOverviewTab.firmware.lastSkipped') : t('GatewayOverviewTab.firmware.lastError'), gw.last_sync_error || '-'],
                 [t('GatewayOverviewTab.firmware.lastSeen'), gw.last_seen_at ? formatDateTime(new Date(gw.last_seen_at)) : '-'],
               ].map(([label, val]) => (
-                <div key={label} className="flex justify-between">
-                  <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="font-medium text-right max-w-[60%] truncate" title={typeof val === 'string' ? val : undefined}>{val}</dd>
+                <div key={label} className="flex justify-between gap-4">
+                  <dt className="shrink-0 text-muted-foreground">{label}</dt>
+                  <dd className="font-medium text-right min-w-0 wrap-anywhere">{val}</dd>
                 </div>
               ))}
             </dl>

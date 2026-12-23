@@ -26,6 +26,25 @@ describe('olderChangeFirst', () => {
     expect(olderChangeFirst(older, [base, older])).toBeNull();
   });
 
+  it('tells the same service on two nodes and the same port number on two switches apart', () => {
+    const on = (change: OrderedChange, feature: string, payload?: Record<string, unknown>) => ({ ...change, feature, payload });
+    const node = 'proxmox.node.service_action';
+    expect(olderChangeFirst(on(base, node, { node: 'pve1' }), [on(older, node, { node: 'pve2' })])).toBeNull();
+    expect(olderChangeFirst(on(base, node, { node: 'pve1' }), [on(older, node, { node: 'pve1' })])?.id).toBe('old');
+    const port = 'switch.port.poe';
+    expect(olderChangeFirst(on(base, port, { port_index: 3 }), [on(older, port, { port_index: 4 })])).toBeNull();
+    expect(olderChangeFirst(on(base, port, { port_index: 3 }), [on(older, port, { port_index: '3' })])?.id).toBe('old');
+    // A number that is missing or not written plainly may be the same port: the newer change is held.
+    for (const index of ['03', 3.5, '', null, undefined])
+      expect(olderChangeFirst(on(base, port, { port_index: 4 }), [on(older, port, { port_index: index })])?.id).toBe('old');
+    // A name is compared as written.
+    expect(olderChangeFirst(on(base, node, { node: 'pve1' }), [on(older, node)])).toBeNull();
+    // A missing key equals an empty one; other features are not told apart by their payload.
+    const route = 'pbx.inbound_route.delete';
+    expect(olderChangeFirst(on(base, route, { cidnum: '' }), [on(older, route)])?.id).toBe('old');
+    expect(olderChangeFirst(on(base, 'firewall.rule', { node: 'a' }), [on(older, 'firewall.rule', { node: 'b' })])?.id).toBe('old');
+  });
+
   it('never holds a create, a direct write or a change without a controller', () => {
     expect(olderChangeFirst({ ...base, target_id: null }, [older])).toBeNull();
     expect(olderChangeFirst({ ...base, feature: 'direct.x' }, [{ ...older, feature: 'direct.x' }])).toBeNull();

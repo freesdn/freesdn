@@ -60,6 +60,7 @@ _NON_CHAT_MARKERS = (
 class OpenAIProvider(BaseLLMProvider):
     PROVIDER_ID = "openai"
     PROVIDER_NAME = "OpenAI"
+    DEFAULT_MODEL = "gpt-4o"
 
     def __init__(self, api_key: str, base_url: str = OPENAI_API_BASE):
         self.api_key = api_key
@@ -126,7 +127,7 @@ class OpenAIProvider(BaseLLMProvider):
         max_tokens: int = 4096,
     ) -> LLMResponse:
         payload: dict[str, Any] = {
-            "model": model or "gpt-4o",
+            "model": self._model(model),
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -175,7 +176,7 @@ class OpenAIProvider(BaseLLMProvider):
         max_tokens: int = 4096,
     ) -> AsyncIterator[LLMStreamChunk]:
         payload: dict[str, Any] = {
-            "model": model or "gpt-4o",
+            "model": self._model(model),
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,

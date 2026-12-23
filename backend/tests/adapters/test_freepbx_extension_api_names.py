@@ -20,6 +20,7 @@ from app.adapters.freepbx.exceptions import FreePBXApiError
 from app.adapters.freepbx.rest_client import EXT_SECRET_NOT_SETTABLE
 from app.modules.voip.schemas import ExtensionCreate
 from app.modules.voip.service import _with_stored_caller_id
+from tests.adapters._freepbx_fake import FakeFreePbx, client_of
 from tests.adapters.test_freepbx_transport import _oauth_client
 
 API_CREATE = {
@@ -76,23 +77,25 @@ async def test_a_minimal_create_makes_the_extension_without_voicemail():
 
 
 async def test_voicemail_off_on_an_update_is_its_own_mutation():
-    """updateExtension answers success to vmEnable false and keeps voicemail on (lab
-    FreePBX 17, 2026-12-21)."""
-    client, rec = _oauth_client()
-    await client.update_extension("7921", {"display_name": "Lobby", "voicemail_enabled": False})
-    (first, first_vars), (second, second_vars) = rec.calls
-    assert "updateExtension(input:$input)" in first
-    assert first_vars == {"input": {"extensionId": "7921", "name": "Lobby"}}
-    assert "disableVoiceMail(input:$input)" in second
-    assert second_vars == {"input": {"extensionId": "7921"}}
+    """FreePBX's extension update answers success to vmEnable false and keeps voicemail on
+    (lab FreePBX 17, 2026-12-21)."""
+    pbx = FakeFreePbx()
+    pbx.add_user("7921", name="Desk", voicemail="default")
+    pbx.mailboxes["7921"] = {"context": "default"}
+    await client_of(pbx).update_extension(
+        "7921", {"display_name": "Lobby", "voicemail_enabled": False}, astdb=pbx.astdb
+    )
+    assert pbx.users["7921"]["name"] == "Lobby" and pbx.mailboxes == {}
+    assert pbx.sent[1:] == [("disableVoiceMail", {"extensionId": "7921"})]
 
 
 async def test_voicemail_on_with_a_pin_is_one_enable():
-    client, rec = _oauth_client()
-    await client.update_extension("7921", {"voicemail_enabled": True, "voicemail_pin": "4821"})
-    assert len(rec.calls) == 1
-    assert "enableVoiceMail(input:$input)" in rec.last_query
-    assert rec.last_vars == {"input": {"extensionId": "7921", "password": "4821"}}
+    pbx = FakeFreePbx()
+    pbx.add_user("7921", name="Desk")
+    await client_of(pbx).update_extension(
+        "7921", {"voicemail_enabled": True, "voicemail_pin": "4821"}
+    )
+    assert pbx.sent == [("enableVoiceMail", {"extensionId": "7921", "password": "4821"})]
 
 
 def _voicemail_reads(state: str, calls: list[tuple[str, dict | None]]):
@@ -120,7 +123,8 @@ async def test_voicemail_on_without_a_pin_is_refused_when_it_is_off():
     change = {"display_name": "Lobby", "voicemail_enabled": True}
     with pytest.raises(FreePBXApiError, match="only with a PIN"):
         await client.update_extension("7921", change)
-    assert len(calls) == 1  # the read; the name was not sent either
+    # The reads alone, asked at once; the name was not sent either.
+    assert calls and not any("mutation" in query for query, _variables in calls)
 
 
 async def test_a_pin_without_voicemail_on_is_refused_unsent():
@@ -135,9 +139,12 @@ async def test_a_pin_without_voicemail_on_is_refused_unsent():
 
 
 async def test_a_caller_id_number_alone_is_sent_without_a_name():
-    client, rec = _oauth_client()
-    await client.update_extension("7921", {"caller_id_number": "5550107921"})
-    assert rec.last_vars["input"]["outboundCid"] == "<5550107921>"
+    pbx = FakeFreePbx()
+    pbx.add_user("7921", name="Desk")
+    await client_of(pbx).update_extension(
+        "7921", {"caller_id_number": "5550107921"}, astdb=pbx.astdb
+    )
+    assert pbx.users["7921"]["outboundcid"] == "<5550107921>"
 
 
 @pytest.mark.parametrize(
@@ -200,15 +207,107 @@ async def test_the_extension_list_reads_voicemail_on_and_off():
     async def _graphql(query, variables=None, *, operation_name=None, idempotent=False):
         seen.append(query)
         rows = [
-            {"id": "7920", "extensionId": "7920", "user": {"name": "a", "voicemail": "novm"}},
-            {"id": "7921", "extensionId": "7921", "user": {"name": "b", "voicemail": "default"}},
+            {
+                "id": "7920",
+                "extensionId": "7920",
+                "user": {"name": "a", "voicemail": "novm", "outboundCid": '"Desk" <5550107920>'},
+            },
+            {
+                "id": "7921",
+                "extensionId": "7921",
+                "user": {"name": "b", "voicemail": "default", "outboundCid": None},
+            },
             {"id": "7922", "extensionId": "7922", "user": {"name": "c"}},
         ]
         return {"fetchAllExtensions": {"status": True, "totalCount": 3, "extension": rows}}
 
     client._graphql = _graphql  # type: ignore[assignment]
     rows = {row["extension"]: row for row in await client.list_extensions()}
-    assert "user { name voicemail }" in seen[0]
+    assert "user { name voicemail outboundCid }" in seen[0]
     assert rows["7920"]["voicemail_enabled"] is False
     assert rows["7921"]["voicemail_enabled"] is True
     assert "voicemail_enabled" not in rows["7922"]
+    # E439: the caller ID the edit form starts from; blank when the PBX says it has none
+    assert rows["7920"]["outboundcid"] == '"Desk" <5550107920>'
+    assert rows["7921"]["outboundcid"] == ""
+    assert "outboundcid" not in rows["7922"]
+    # and never the caller ID for emergency calls
+    assert "emergency" not in seen[0].lower()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"outboundCid": ""}, {"caller_id_name": "", "caller_id_number": ""}, {"caller_id_number": ""}],
+)
+async def test_a_blanked_caller_id_is_sent_blank(change):
+    """E439: the blank was dropped, FreePBX kept the old caller ID and the change read
+    applied."""
+    pbx = FakeFreePbx()
+    pbx.add_user("7921", name="Desk", outboundcid='"Desk" <5550107921>')
+    await client_of(pbx).update_extension("7921", {"name": "Lobby", **change}, astdb=pbx.astdb)
+    assert (pbx.users["7921"]["name"], pbx.users["7921"]["outboundcid"]) == ("Lobby", "")
+
+
+async def test_a_blank_name_without_its_number_is_refused_unsent():
+    """E439: FreeSDN does not know the number, so it can neither keep nor clear it."""
+    client, rec = _oauth_client()
+    with pytest.raises(FreePBXApiError, match="send the caller ID number with the name"):
+        await client.update_extension("7921", {"caller_id_name": "", "caller_id_number": None})
+    assert rec.calls == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "Lobby"},
+        # the page's old form: the field with every rename, blank when it was never read
+        {"name": "Lobby", "outboundcid": ""},
+        {"name": "Lobby", "email": "", "callerid": ""},
+    ],
+)
+async def test_a_rename_changes_the_name_and_nothing_else(change):
+    """E439: every other blank stays dropped."""
+    pbx = FakeFreePbx()
+    pbx.add_user("7921", name="Desk", outboundcid='"Desk" <5550107921>')
+    expected = {**pbx.users["7921"], "name": "Lobby"}
+    await client_of(pbx).update_extension("7921", change, astdb=pbx.astdb)
+    assert pbx.users["7921"] == expected and pbx.writes == ["updateCoreUser"]
+
+
+@pytest.mark.parametrize("key", ["emergencycid", "emergencyCid", "emergency_cid", "E911-CID"])
+async def test_an_emergency_setting_is_never_sent(key):
+    """E567: the client passed an emergency caller ID on. It refuses the whole change, so
+    the rest of it does not read as applied either."""
+    client, rec = _oauth_client()
+    for write in (
+        client.create_extension("7921", {"name": "Lobby", key: "5550100"}),
+        client.update_extension("7921", {"name": "Lobby", key: ""}),
+        client.update_extension("7921", {"name": "Lobby", "settings": {key: "5550100"}}),
+        client.create_ring_group({"grpnum": "600", key: "5550100"}),
+        client.update_ring_group("600", {"description": "x", key: "5550100"}),
+        client.create_did({"extension": "5550107911", key: "5550100"}),
+        client.update_did("5550107911/", {"description": "x", key: "5550100"}),
+    ):
+        with pytest.raises(FreePBXApiError, match="never changes emergency calling settings"):
+            await write
+    assert rec.calls == []
+
+
+async def test_a_create_sends_no_blank_caller_id():
+    client, rec = _oauth_client()
+    await client.create_extension("7921", {"name": "Lobby", "outboundCid": ""})
+    assert "outboundCid" not in rec.last_vars["input"]
+
+
+async def test_a_blanked_description_is_sent_blank():
+    """E439: a ring group and an inbound route kept the old description. E580, review: a
+    route's music on hold is cleared as well, FreePBX then plays its default."""
+    client, rec = _oauth_client()
+    await client.update_ring_group("600", {"description": "", "strategy": ""})
+    assert rec.last_vars == {"input": {"groupNumber": "600", "description": ""}}
+    pbx = FakeFreePbx()
+    pbx.add_route("5550107911", description="Main", mohclass="jazz")
+    route = {"description": "", "mohclass": "", "destination": "from-did-direct,201,1"}
+    await client_of(pbx).update_did("5550107911/", route)
+    stored = pbx.routes[("5550107911", "")]
+    assert (stored["description"], stored["mohclass"]) == ("", "")

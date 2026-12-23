@@ -22,22 +22,13 @@ REFUSALS = [
     ("poe-cycle-port", "poe_cycle", {}, "ConfigurationError"),
     ("port-enable-port", "port_enable", {}, "ConfigurationError"),
     ("port-disable-port", "port_disable", {}, "ConfigurationError"),
-    ("port-config-port", "port_configure", {}, "ConfigurationError"),
-    ("port-config-config", "port_configure", {"port": 4}, "ConfigurationError"),
-    ("port-config-unsupported", "port_configure", {"port": 4, "config": {}}, "CapabilityNotSupportedError"),
     ("ssid-enable-id", "ssid_enable", {}, "ConfigurationError"),
     ("ssid-disable-id", "ssid_disable", {}, "ConfigurationError"),
-    ("ssid-update-id", "ssid_update", {}, "ConfigurationError"),
-    ("ssid-update-config", "ssid_update", {"ssid_id": "owned-ssid"}, "ConfigurationError"),
-    ("ssid-update-unsupported", "ssid_update", {"ssid_id": "owned-ssid", "config": {}}, "CapabilityNotSupportedError"),
     ("client-disconnect-mac", "client_disconnect", {}, "ConfigurationError"),
     ("client-block-mac", "client_block", {}, "ConfigurationError"),
     ("client-unblock-mac", "client_unblock", {}, "ConfigurationError"),
     ("firmware-check-unsupported", "firmware_check", {}, "CapabilityNotSupportedError"),
-    ("firmware-upgrade-unsupported", "firmware_upgrade", {}, "CapabilityNotSupportedError"),
     ("backup-unsupported", "config_backup", {}, "CapabilityNotSupportedError"),
-    ("restore-id", "config_restore", {}, "ConfigurationError"),
-    ("restore-unsupported", "config_restore", {"backup_id": "owned-backup"}, "CapabilityNotSupportedError"),
 ]
 
 

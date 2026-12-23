@@ -17,11 +17,13 @@ import {
   Play, Square, Power, RotateCcw, Trash2, ArrowRightLeft,
   Loader2, CheckCircle, XCircle, X,
 } from 'lucide-react';
+import { useMayOperate } from '../../useMayOperate';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { FormDialog } from '@/components/ui/form-dialog';
 import { DeleteGuestDialog } from './DeleteGuestDialog';
+import { RefusedReceipt } from '../RefusedReceipt';
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -33,6 +35,8 @@ import type { BulkTarget } from '../types';
 import { getApiErrorMessage } from '@/lib/api/errors';
 
 type PowerAction = 'start' | 'shutdown' | 'stop' | 'reboot';
+/** `failure_reason` says why a target was refused, since 27.01. */
+type BulkReceipt = BulkActionResult & { failure_reason?: string | null };
 
 interface BulkActionBarProps {
   controllerId: string;
@@ -50,6 +54,7 @@ interface MigrateFormValues {
 
 export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }: BulkActionBarProps) {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   const { toast } = useToast();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -64,7 +69,7 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
   const [migrateOpen, setMigrateOpen] = useState(false);
   // Keep IDs through response loss and manual resubmission of this dialog.
   const migrationIds = useRef(new Map<string, string>());
-  const [results, setResults] = useState<BulkActionResult[] | null>(null);
+  const [results, setResults] = useState<BulkReceipt[] | null>(null);
   // Bulk-delete is irreversible; gate behind the typed-confirm dialog
   // instead of native confirm().
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -153,32 +158,32 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
   return (
     <>
       {/* Floating bar */}
-      <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-background border rounded-lg shadow-lg px-4 py-3 flex items-center gap-3">
+      <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-1rem)] bg-background border rounded-lg shadow-lg px-4 py-3 flex flex-wrap items-center justify-center gap-2 sm:gap-3">
         <Badge variant="secondary" className="text-sm">
           {t('BulkActionBar.selectedCount', { count })}
         </Badge>
 
-        <div className="h-6 border-l" />
+        <div className="hidden h-6 border-l sm:block" />
 
-        <Button size="sm" variant="outline" disabled={isPending} onClick={() => runPowerAction('start')}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => runPowerAction('start')}>
           <Play className="h-3.5 w-3.5 mr-1 text-success" /> {t('BulkActionBar.actions.start')}
         </Button>
-        <Button size="sm" variant="outline" disabled={isPending} onClick={() => runPowerAction('shutdown')}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => runPowerAction('shutdown')}>
           <Power className="h-3.5 w-3.5 mr-1 text-warning" /> {t('BulkActionBar.actions.shutdown')}
         </Button>
-        <Button size="sm" variant="outline" disabled={isPending} onClick={() => runPowerAction('stop')}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => runPowerAction('stop')}>
           <Square className="h-3.5 w-3.5 mr-1 text-destructive" /> {t('BulkActionBar.actions.forceStop')}
         </Button>
-        <Button size="sm" variant="outline" disabled={isPending} onClick={() => runPowerAction('reboot')}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => runPowerAction('reboot')}>
           <RotateCcw className="h-3.5 w-3.5 mr-1 text-info" /> {t('BulkActionBar.actions.reboot')}
         </Button>
-        <Button size="sm" variant="outline" disabled={isPending} onClick={() => { migrationIds.current.clear(); setMigrateOpen(true); }}>
+        <Button size="sm" variant="outline" disabled={!mayOperate || isPending} onClick={() => { migrationIds.current.clear(); setMigrateOpen(true); }}>
           <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> {t('BulkActionBar.actions.migrate')}
         </Button>
         <Button
           size="sm"
           variant="outline"
-          disabled={isPending}
+          disabled={!mayOperate || isPending}
           className="text-destructive"
           onClick={() => setDeleteConfirmOpen(true)}
         >
@@ -187,7 +192,7 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
 
         {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
 
-        <div className="h-6 border-l" />
+        <div className="hidden h-6 border-l sm:block" />
 
         <Button aria-label={t('common:clearSelection')} title={t('common:clearSelection')} size="sm" variant="ghost" onClick={onClear}>
           <X className="h-3.5 w-3.5" />
@@ -209,7 +214,8 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
           </DialogHeader>
           <div className="space-y-2 max-h-[50vh] overflow-y-auto">
             {results?.map((r) => (
-              <div key={`${r.node}-${r.vmid}`} className="flex items-center gap-2 text-sm">
+              <div key={`${r.node}-${r.vmid}`} className="space-y-1">
+              <div className="flex items-center gap-2 text-sm">
                 {r.success ? (
                   <CheckCircle className="h-4 w-4 text-success shrink-0" />
                 ) : (
@@ -219,6 +225,9 @@ export function BulkActionBar({ controllerId, selectedTargets, nodes, onClear }:
                 <span className="text-muted-foreground text-xs">{r.node}</span>
                 {r.change_id && <span className="text-xs text-muted-foreground" title={r.change_id}>{t('BulkActionBar.results.tracked')}</span>}
                 {r.error && <span className="text-xs text-destructive min-w-0 break-words">{r.error}</span>}
+              </div>
+              {/* `failure_reason` says why since 27.01; an older answer only says that it failed, and the change has the reason. */}
+              {r.status === 'failed' && r.change_id && <RefusedReceipt controllerId={controllerId} receipt={{ status: r.status, change_id: r.change_id, failure_reason: r.failure_reason }} />}
               </div>
             ))}
           </div>

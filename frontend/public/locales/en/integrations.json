@@ -104,7 +104,10 @@
         "label": "Delete",
         "title": "Bulk delete",
         "description": "Please delete integrations individually for safety."
-      }
+      },
+      "noneEnabled": "None of the selected integrations is enabled.",
+      "allDone": "{{total}} of {{total}} done",
+      "someFailed": "{{failed}} of {{total}} failed"
     },
     "validation": {
       "typeRequired": "Please choose an integration type",
@@ -136,8 +139,7 @@
         "secret": {
           "label": "HMAC secret (optional)",
           "placeholder": "Shared secret for request signature verification",
-          "descPrefix": "FreeSDN signs each delivery with HMAC-SHA256. Verify the",
-          "descSuffix": "header in your endpoint."
+          "signed": "With a secret, FreeSDN signs each delivery with HMAC-SHA256. Verify the <code>X-Webhook-Signature</code> header in your endpoint; it also covers the time in <code>X-Webhook-Timestamp</code>."
         },
         "description": {
           "label": "Description (optional)",
@@ -151,7 +153,9 @@
         "choosePrefix": "Choose which events to send to",
         "defaultsPreselected": "Defaults for this integration type are pre-selected.",
         "selectedCount": "{{count}} event type selected",
-        "selectedCountPlural": "{{count}} event types selected"
+        "selectedCountPlural": "{{count}} event types selected",
+        "noneMeansAll": "With none ticked, every event except progress updates is sent.",
+        "noneMeansDefaults": "With none ticked, the defaults are used: {{events}}."
       },
       "success": {
         "heading": "{{name}} created!",
@@ -179,6 +183,60 @@
       "replayed": "Replayed: {{time}}"
     },
     "needsPlugin": "Needs a plugin",
-    "useNotifications": "Use notifications"
+    "useNotifications": "Use notifications",
+    "sendsAll": "Sends every event except progress updates.",
+    "types": {
+      "n8n": {
+        "label": "n8n",
+        "description": "Send FreeSDN events to an n8n workflow through its webhook trigger."
+      },
+      "slack": {
+        "label": "Slack",
+        "description": "An integration sends the raw event payload, which Slack rejects. Use Settings, Notifications for Slack, which formats the message properly."
+      },
+      "teams": {
+        "label": "Microsoft Teams",
+        "description": "An integration sends the raw event payload, which Teams rejects. Use Settings, Notifications for Teams, which formats the message properly."
+      },
+      "pagerduty": {
+        "label": "PagerDuty",
+        "description": "Creating and resolving incidents needs a PagerDuty routing key and its Events API payload, neither of which a webhook can carry. Install the PagerDuty plugin."
+      },
+      "jira": {
+        "label": "Jira",
+        "description": "Opening issues needs Jira credentials and its own issue payload, neither of which a webhook can carry. Install the Jira plugin."
+      },
+      "servicenow": {
+        "label": "ServiceNow",
+        "description": "Creating incidents needs ServiceNow credentials and its Table API payload, neither of which a webhook can carry. Install the ServiceNow plugin."
+      },
+      "webhook": {
+        "label": "Generic webhook",
+        "description": "Send FreeSDN events to any HTTPS endpoint."
+      }
+    },
+    "eventGroups": {
+      "device": "Device events",
+      "service": "Service events",
+      "alert": "Alert events",
+      "observability": "Observability events",
+      "controller": "Controller events",
+      "gateway": "Gateway events",
+      "discovery": "Discovery events",
+      "adoption": "Adoption events",
+      "network": "Network events",
+      "vpn": "VPN events",
+      "security": "Security events"
+    },
+    "templates": {
+      "n8n-device-monitor": {
+        "name": "n8n device monitor",
+        "description": "Send device status changes to an n8n workflow."
+      },
+      "security-event-stream": {
+        "name": "All events",
+        "description": "For a SIEM, a log aggregator or any other HTTPS endpoint."
+      }
+    }
   }
 }

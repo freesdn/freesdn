@@ -15,6 +15,7 @@ import { demoCapabilityMaturity } from './capabilityMaturity';
 import { demoAdapterMaturity } from './adapterMaturity';
 import * as vpnFx from './vpnFixtures';
 import * as fwFx from './firmwareFixtures';
+import { demoPbxConfigSections } from './pbxConfigFixtures';
 import { mikrotikRead } from './mikrotikFixtures';
 import { openwrtRead } from './openwrtFixtures';
 import * as adminFx from './adminFixtures';
@@ -23,6 +24,11 @@ import * as entFx from './enterpriseFixtures';
 import { orchestrationRoutes } from './gatewayOrchFixtures';
 import { demoGatewayDiagnostic } from './diagnosticsFixtures';
 import * as agentFx from './agentFixtures';
+import { pluginRead } from './pluginFixtures';
+import { wifiRead } from './wifiFixtures';
+import { demoScanRead, demoScanWrite } from './discoveryScan';
+import { demoSdnInspectionReply } from './sdnInspection';
+import { demoComparisonReply, demoEnterpriseReply, demoSummaryReply } from './analyticsReplies';
 
 // The version the demo reports, derived -- never written down here. This was
 // hardcoded twice ('26.06.1-demo', then '26.10.0-demo') and both times Settings
@@ -104,6 +110,7 @@ import {
   demoHypervisorTasks,
   demoIds,
   demoIvrs,
+  demoLogCounts,
   demoLogHourly,
   demoNvrHolidays,
   demoNvrNetwork,
@@ -133,7 +140,6 @@ import {
   demoVoipPhones,
   demoVoipTemplates,
   devices,
-  enterpriseAnalytics,
   filterPendingChanges,
   firewallGatewaySummary,
   firewallGateways,
@@ -267,6 +273,11 @@ function demoWriteResponse(config: InternalAxiosRequestConfig) {
 
 function findById<T extends { id: string }>(items: T[], id: string | undefined) {
   return items.find((item) => item.id === id) || items[0] || null;
+}
+
+/** An Omada controller's own site, as mapped when it was added. */
+function demoSiteMappings(controller: AnyRecord | null | undefined): Record<string, string> {
+  return controller?.controller_type === 'omada' && controller.site_id ? { 'demo-omada-site-1': String(controller.site_id) } : {};
 }
 
 function switchPorts(deviceId: string) {
@@ -444,40 +455,6 @@ function hypervisorFleetDashboard() {
     }],
   };
 }
-
-const installedPlugins = [{
-  plugin_id: 'plugin-n8n',
-  name: 'n8n Bridge',
-  version: '1.0.0',
-  description: 'Sample automation bridge for the static demo.',
-  author: 'FreeSDN',
-  license: 'AGPL-3.0-only',
-  homepage: 'https://freesdn.org',
-  is_active: true,
-  status: 'installed',
-  plugin_dir: 'n8n-bridge',
-  manifest_cache: { capabilities: ['automation.triggers', 'automation.actions'] },
-  installed_from: 'demo-fixture',
-}];
-
-const marketplacePlugins = [{
-  plugin_id: 'plugin-n8n',
-  slug: 'n8n-bridge',
-  name: 'n8n Bridge',
-  short_description: 'Connect FreeSDN events to n8n workflows.',
-  author_name: 'FreeSDN',
-  category: 'automation',
-  tags: ['automation', 'webhooks'],
-  latest_version: '1.0.0',
-  icon_url: null,
-  download_count: 1280,
-  rating: 4.7,
-  rating_count: 18,
-  is_verified: true,
-  is_featured: true,
-  status: 'published',
-}];
-
 
 /* ==== demo: network fleet (devices, switch ports, VLANs, WiFi/SSIDs, clients, topology) ==== */
 /* ── NETWORK FLEET · module-level helpers (place ABOVE `routeGet`) ────────── */
@@ -664,6 +641,40 @@ function fleetPorts(deviceId: string) {
       last_status_change: iso(p.i * 37),
     };
   });
+}
+
+/** What the pages may offer for a device, by its type, in the shape of `GET /devices/:id/capabilities`. */
+function deviceCapabilities(id: string) {
+  const d = networkDevices.find((x) => x.id === id);
+  const isSwitch = d?.device_type === 'switch';
+  const hasPorts = isSwitch || d?.device_type === 'firewall';
+  const can: Record<string, boolean> = {
+    can_poe_control: isSwitch && d.poe_budget > 0,
+    can_poe_status: isSwitch && d.poe_budget > 0,
+    can_port_control: hasPorts,
+    can_port_status: hasPorts,
+    can_port_config: hasPorts,
+    can_vlan_config: hasPorts,
+    can_ssid_control: d?.device_type === 'access_point',
+    can_client_list: !!d,
+    can_firmware_update: !!d,
+    can_backup: !!d,
+    can_reboot: true,
+  };
+  const caps = Object.fromEntries(Object.entries(can).map(([k, v]) => [k.replace('can_', ''), { supported: v, can_write: v }]));
+  return {
+    device_id: id,
+    model: d?.model ?? '',
+    vendor: d?.vendor ?? '',
+    firmware_version: d?.firmware_version ?? null,
+    driver_base_caps: caps,
+    profile_restrictions: {},
+    effective_caps: caps,
+    ...can,
+    total_capabilities: Object.keys(can).length,
+    supported_capabilities: Object.values(can).filter(Boolean).length,
+    restricted_capabilities: 0,
+  };
 }
 
 function switchSummary(d: FleetDevice) {
@@ -906,6 +917,11 @@ function discoveryTopology(siteId: unknown) {
   return { nodes: [{ ...subnet, type: 'subnet' as const }, ...nodes], edges, subnets: [subnet] };
 }
 
+/** Staged features the server applies only with a confirmation, besides every delete (adapter_preflight_common.py). */
+const demoConfirmedFeatures = new Set([
+  'firmware.upgrade', 'pfsense.system.firmware_update', 'proxmox.backup.prune', 'proxmox.backup.restore',
+]);
+
 async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   const q = params(config);
 
@@ -933,7 +949,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     };
   }
   if (/^\/devices\/[^/]+\/ports/.test(path)) return fleetPorts(path.split('/')[2]);
-  if (/^\/devices\/[^/]+\/capabilities$/.test(path)) return { device_id: path.split('/')[2], capabilities: ['reboot', 'locate', 'poe', 'status'], actions: [] };
+  if (/^\/devices\/[^/]+\/capabilities$/.test(path)) return deviceCapabilities(path.split('/')[2]);
   if (path === '/devices') return paginated(fleetDevices(q).map(fresh), Number(q.page || 1), Number(q.per_page || 500));
   if (/^\/devices\/[^/]+$/.test(path)) {
     const raw = networkDevices.find((d) => d.id === path.split('/')[2]);
@@ -1170,12 +1186,16 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   // serves a real queue. Applying/discarding are POSTs and hit the demo
   // read-only guard, which is the same wall an operator meets with
   // ADAPTER_READ_ONLY=true.
+  const stagedChanges = [...pendingChanges, ...demoStagedChanges].map((change) => ({
+    ...change,
+    requires_confirmation: change.operation === 'delete' || demoConfirmedFeatures.has(change.feature),
+  }));
 
   // Batched fast path: PendingChangesDrawer + PendingChangesBadge
   // (listChangesForGateway). The gateway id doubles as the controller id.
   const changesByGateway = path.match(/^\/gateway-vpn\/changes\/by-gateway\/([^/]+)$/);
   if (changesByGateway) {
-    return filterPendingChanges(pendingChanges, {
+    return filterPendingChanges(stagedChanges, {
       controllerId: changesByGateway[1],
       status: typeof q.status === 'string' ? q.status : 'all',
     });
@@ -1188,7 +1208,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     /^\/gateway-(vpn|firmware|profiles|firewall|wifi|switch-advanced|routing|hotspot|bulk|system|storage)\/([^/]+)(?:\/sites\/([^/]+))?\/changes$/,
   );
   if (changesByDomain) {
-    return filterPendingChanges(pendingChanges, {
+    return filterPendingChanges(stagedChanges, {
       controllerId: changesByDomain[2],
       siteId: changesByDomain[3],
       featurePrefixes: pendingChangeDomainPrefixes[changesByDomain[1]],
@@ -1202,7 +1222,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     /^\/gateway-(mikrotik|pfsense|opnsense|openwrt|unifi|freepbx|proxmox)-[a-z-]+\/([^/]+)\/changes$/,
   );
   if (changesByVendor) {
-    return filterPendingChanges(pendingChanges, {
+    return filterPendingChanges(stagedChanges, {
       controllerId: changesByVendor[2],
       featurePrefixes: [`${changesByVendor[1]}.`],
       status: typeof q.status === 'string' ? q.status : 'pending',
@@ -1305,6 +1325,11 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       rows = rows.filter((c) => `${c.name} ${c.location} ${c.ip_address} ${c.model}`.toLowerCase().includes(needle));
     }
     return { ...paginated(rows.slice(offset, offset + limit).map(cameraResponse), 1, limit), total: rows.length };
+  }
+  if (path === '/cameras/stats') {
+    const rows = q.site_id ? demoCameras.filter((c) => c.site_id === q.site_id) : demoCameras;
+    const count = (status: string) => rows.filter((c) => c.status === status).length;
+    return { total: rows.length, online: count('online'), offline: count('offline'), recording: null, error: count('error') };
   }
   if (path === '/cameras/streams/stats') return { active_streams: 0, target_fps: 0, frame_interval_ms: 0, per_nvr: {}, overloaded_nvrs: [], snapshot_cache_channels: demoCameras.length };
   if (path === '/cameras/events/unacknowledged/count') return { count: demoCameraEvents.filter((e) => !e.is_acknowledged).length };
@@ -1469,10 +1494,11 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     const base = demoCameraHealth.find((h) => h.camera_id === cameraId) ?? demoCameraHealth[0];
     return {
       camera_id: cameraId,
-      snapshots: Array.from({ length: 48 }, (_, i) => ({
+      // One reading every 10 minutes: the 24 hour timeline has a slot per 15 minutes, and a wider step left gaps.
+      snapshots: Array.from({ length: 144 }, (_, i) => ({
         ...base,
         bitrate_kbps: base.bitrate_kbps === null ? null : Math.round(base.bitrate_kbps * (0.88 + ((i * 7) % 25) / 100)),
-        captured_at: iso((47 - i) * 30),
+        captured_at: iso((143 - i) * 10),
       })),
     };
   }
@@ -1485,10 +1511,10 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     const hik = cam?.vendor === 'hikvision';
     return { motion_detection: true, line_crossing: hik, intrusion_detection: hik, privacy_mask: hik, face_detection: hik, vehicle_detection: true, person_detection: true };
   }
-  if (/^\/cameras\/[^/]+\/motion-detection$/.test(path)) return { enabled: true, sensitivity_level: 60, grid_map: 'ffffffffffffffffffffff' };
+  if (/^\/cameras\/[^/]+\/motion-detection$/.test(path)) return { enabled: true, sensitivity_level: 60, grid_map: 'fffffc'.repeat(18) };
   if (/^\/cameras\/[^/]+\/privacy-masks$/.test(path)) return { enabled: false, regions: [] };
-  if (/^\/cameras\/[^/]+\/line-crossing$/.test(path)) return { enabled: true, rules: [{ id: 1, enabled: true, sensitivity: 50, direction: 'both', coordinates: [{ x: 120, y: 540 }, { x: 880, y: 540 }] }] };
-  if (/^\/cameras\/[^/]+\/intrusion-detection$/.test(path)) return { enabled: true, rules: [{ id: 1, enabled: true, sensitivity: 55, time_threshold: 5, coordinates: [{ x: 180, y: 220 }, { x: 820, y: 220 }, { x: 820, y: 780 }, { x: 180, y: 780 }] }] };
+  if (/^\/cameras\/[^/]+\/line-crossing$/.test(path)) return { enabled: true, rules: [{ id: 1, enabled: true, sensitivity: 50, direction: 'both', coordinates: [{ x: 1200, y: 5400 }, { x: 8800, y: 5400 }] }] };
+  if (/^\/cameras\/[^/]+\/intrusion-detection$/.test(path)) return { enabled: true, rules: [{ id: 1, enabled: true, sensitivity: 55, time_threshold: 5, coordinates: [{ x: 1800, y: 2200 }, { x: 8200, y: 2200 }, { x: 8200, y: 7800 }, { x: 1800, y: 7800 }] }] };
   if (/^\/cameras\/[^/]+\/face-detection$/.test(path)) return { enabled: false, sensitivity: 50, snap_interval: 2, generation_speed: 3, min_width: 64, min_height: 64, max_width: 1024, max_height: 1024 };
   if (/^\/cameras\/[^/]+\/recording-schedule$/.test(path)) {
     return {
@@ -1768,14 +1794,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       ivrs: demoIvrs.filter((i) => i.pbx_id === pbx.id),
       dids: demoDids.filter((d) => d.pbx_id === pbx.id),
       voicemail_boxes: demoVoicemailBoxes.filter((b) => b.pbx_id === pbx.id),
-      outbound_routes: [],
-      followme: [],
-      announcements: [],
-      paging_groups: [],
-      daynight: [],
-      blacklist: [],
-      certificates: [],
-      admin_users: [],
+      ...demoPbxConfigSections(pbx.id),
     };
   }
   if (/^\/voip\/pbx\/[^/]+\/(outbound-routes|followme|announcements|paging|daynight|blacklist|certificates|admin-users)$/.test(path)) {
@@ -1909,6 +1928,8 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     if (rest === '/sdn/zones') return demoHypervisorSdnZones;
     if (rest === '/sdn/vnets') return demoHypervisorSdnVnets;
     if (rest === '/sdn/controllers') return demoHypervisorSdnControllers;
+    const sdnReply = demoSdnInspectionReply(path.split('/')[3], rest);
+    if (sdnReply) return sdnReply;
     if (rest === '/nodes') return demoHypervisorNodes;
     if (rest === '/vms') {
       return q.type ? demoHypervisorGuests.filter((g) => g.vm_type === q.type) : demoHypervisorGuests;
@@ -1986,18 +2007,6 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   }
   if (/^\/backups\/[^/]+$/.test(path)) return findById(demoBackups, path.split('/')[2]);
   if (path.startsWith('/backups')) return emptyList();
-
-  // ── Staged writes awaiting review (Pending Changes drawer / badge) ─────
-  // Shared route: every gateway vendor's drawer reads it, filtered by ?vendor.
-  if (/^\/gateway-vpn\/changes\/by-gateway\/[^/]+$/.test(path)) {
-    const gatewayId = path.split('/')[4];
-    return demoStagedChanges
-      .filter((c) => c.controller_id === gatewayId)
-      .filter((c) => !q.status || q.status === 'all' || c.status === q.status);
-  }
-  if (/^\/gateway-storage\/[^/]+\/changes$/.test(path)) {
-    return demoStagedChanges.filter((c) => c.controller_id === path.split('/')[2]);
-  }
 
   /* ==== demo: Dashboard, alerts, analytics, security audit, notifications (the first screens a visitor sees) ==== */
   if (path === '/analytics/alerts' || path === '/analytics/alerts/') {
@@ -2113,10 +2122,11 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     };
   }
   if (path === '/audit/logs') {
-    const action = q.action ? String(q.action) : '';
+    // The page names an action by both names it is recorded under; the demo's rows all carry the longer kind.
+    const actions = [q.actions ?? q.action ?? []].flat().map((a) => String(a).split('.').pop()!);
     const search = q.search ? String(q.search).toLowerCase() : '';
     const filtered = auditLogs.filter((l) => (
-      (!action || l.action.includes(action))
+      (!actions.length || actions.some((a) => l.action.includes(a)))
       && (!q.site_id || l.site_id === q.site_id)
       && (
         !search
@@ -2183,18 +2193,19 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     const buckets = demoLogHourly.slice(-hours);
     const total = buckets.reduce((sum, b) => sum + b.count, 0);
     const share = (fraction: number) => Math.round(total * fraction);
+    // The same errors, warnings and criticals as the overview (demoLogCounts), and what is left is info.
+    const { errors: error, warnings: warning, critical } = demoLogCounts(buckets);
+    const [debug, success] = [share(0.246), share(0.0055)];
     return {
       total,
-      by_level: {
-        debug: share(0.246), info: share(0.583), warning: share(0.11),
-        error: share(0.053), critical: share(0.0025), success: share(0.0055),
-      },
+      by_level: { debug, info: total - debug - success - warning - error - critical, warning, error, critical, success },
       by_source: {
         device: share(0.309), api: share(0.291), auth: share(0.128),
-        system: share(0.101), user: share(0.087), database: share(0.084),
+        system: share(0.185), user: share(0.087),
       },
-      by_hour: buckets,
-      error_rate: 5.3,
+      // Each hour on its own, with the time it starts (UTC).
+      by_hour: buckets.map((b) => ({ hour: b.hour.slice(11), start: `${b.hour}:00Z`, count: b.count, errors: b.errors })),
+      error_rate: Math.round(((error + critical) / Math.max(total, 1)) * 10_000) / 100,
       avg_duration_ms: 214,
     };
   }
@@ -2260,6 +2271,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     };
   }
   if (path === '/system/info') return { app: 'FreeSDN', version: DEMO_VERSION, environment: 'demo', demo: true };
+  if (path === '/system/sync-intervals') return { controller_min_seconds: 600, gateway_min_seconds: 1800 };
   if (path === '/system/frontend-versions') return { react: '19', vite: '8', demo: 'true' };
   // The demo refuses every write, so it is read-only, and must say so: the
   // generic list stub had no `read_only` key, and Settings > Access then
@@ -2278,6 +2290,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   // Users: the generic stub left Settings > Users at "No users found" while
   // the demo admin was signed in. Same people the rest of the demo refers to.
   if (path === '/users' || path === '/users/') return paginated(adminFx.demoUsers);
+  if (/^\/users\/1[0-9a-f-]{35}$/.test(path)) return adminFx.demoUsers.find((u) => u.id === path.split('/')[2]) ?? null;
   if (path === '/adapters/maturity') return demoAdapterMaturity;
   if (path === '/capabilities/maturity') return demoCapabilityMaturity;
   if (path.startsWith('/capabilities/maturity/')) {
@@ -2302,15 +2315,17 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       controller_count: controllers.length,
       device_count: devices.length,
       online_device_count: devices.filter((d) => d.status === 'online').length,
+      unknown_device_count: devices.filter((d) => d.status === 'unknown').length,
       recent_sites: sites.slice(0, 3).map((s) => ({
         id: s.id, name: s.name, slug: s.slug, description: null, address: s.address || null,
         city: null, country: null, timezone: s.timezone, is_active: s.is_active,
         organization_id: s.organization_id, controller_count: s.controller_count,
-        device_count: s.device_count, online_device_count: Math.max(1, s.device_count - 2),
+        device_count: s.device_count, online_device_count: s.online_device_count, unknown_device_count: s.unknown_device_count,
         created_at: s.created_at, updated_at: s.updated_at,
       })),
     };
   }
+  if (/^\/organizations\/[^/]+\/site-access$/.test(path)) return adminFx.siteAccess(q.user_id);
   if (path.startsWith('/organizations/')) return findById(organizations, path.split('/')[2]);
 
   if (path === '/sites' || path === '/sites/') return paginated(sites, Number(q.page || 1), Number(q.per_page || 100));
@@ -2325,7 +2340,8 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     // The list endpoint filters by site and type (GET /controllers?site_id=&controller_type=): Storage asks for
     // truenas only and used to list every controller as a storage appliance.
     const list = (controllers as AnyRecord[]).filter(
-      (c) => (!q.site_id || c.site_id === q.site_id) && (!q.controller_type || c.controller_type === q.controller_type),
+      (c) => (!q.site_id || c.site_id === q.site_id) && (!q.controller_type || c.controller_type === q.controller_type)
+        && (q.is_active == null || String(c.is_active) === String(q.is_active)),
     );
     return paginated(list, Number(q.page || 1), Number(q.per_page || 100));
   }
@@ -2379,8 +2395,20 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       poe_budget: { total_budget_watts: poeBudget, total_consumed_watts: poeUsed, total_remaining_watts: poeBudget - poeUsed, switches_with_poe: poeSwitches.length },
       firmware: { total_devices: owned.length, up_to_date: owned.length - needsUpgrade, needs_upgrade: needsUpgrade, devices: owned.map((d) => ({ mac: d.mac_address, name: d.name, current: d.firmware_version || null, latest: d.update_available ? null : d.firmware_version || null, needs_upgrade: Boolean(d.update_available) })) },
       sync: { last_sync: controller?.last_sync_at, last_sync_duration_seconds: 12.5, last_error: null, error_history: [] },
-      site_mappings: {},
+      site_mappings: demoSiteMappings(controller),
       devices: owned.map((d) => ({ id: d.id, name: d.name, type: d.device_type, status: d.status, mac: d.mac_address, ip: d.ip_address, model: d.model, firmware_version: d.firmware_version, cpu_usage: d.cpu_usage, memory_usage: d.memory_usage, uptime: d.uptime, poe_budget_watts: null, poe_consumed_watts: null, radios: null, clients: null })),
+    };
+  }
+  const wifi = wifiRead(path);
+  if (wifi !== undefined) return wifi;
+  if (/^\/controllers\/[^/]+\/remote-sites$/.test(path)) {
+    const controller = findById(controllers, path.split('/')[2]) as AnyRecord | null;
+    const own = (sites as AnyRecord[]).filter((s) => s.id === controller?.site_id);
+    return {
+      controller_id: controller?.id,
+      remote_sites: own.map((s, i) => ({ id: `demo-omada-site-${i + 1}`, name: s.name })),
+      freesdn_sites: (sites as AnyRecord[]).map((s) => ({ id: s.id, name: s.name })),
+      current_mappings: demoSiteMappings(controller),
     };
   }
   if (path.startsWith('/controllers/')) return findById(controllers, path.split('/')[2]);
@@ -2413,22 +2441,10 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   }
   if (path.startsWith('/devices/')) return findById(devices, path.split('/')[2]);
 
-  if (path === '/analytics/dashboard/summary') return dashboardSummary;
-  if (path === '/analytics/dashboard/enterprise') return enterpriseAnalytics;
+  if (path === '/analytics/dashboard/summary') return demoSummaryReply(q);
+  if (path === '/analytics/dashboard/enterprise') return demoEnterpriseReply(q);
   if (path === '/analytics/alerts') return alerts.filter((a) => !q.status || a.status === q.status);
-  if (path === '/analytics/sites/comparison') return {
-    sites: sites.map((site) => ({
-      site_id: site.id,
-      name: site.name,
-      slug: site.slug,
-      devices: { total: site.device_count, online: Math.max(1, site.device_count - 2), online_pct: 94, switches: 4, access_points: 6, cameras: 3, firewalls: 1, phones: 8 },
-      phones: { total: 8, sip_registered: 7, managed: 8 },
-      alerts: { open: alerts.filter((a) => a.site_id === site.id && a.status === 'active').length, critical_open: 0, last_24h: 3, last_7d: 9 },
-      controllers: { total: site.controller_count, connected: site.controller_count },
-      firmware: { tracked: site.device_count, compliant: site.device_count - 1, compliance_pct: 96 },
-    })),
-    summary: { total_sites: sites.length, total_devices: devices.length, total_online_devices: dashboardSummary.devices_online, total_phones: 22, total_alerts_open: 2, total_critical_open: 0, total_controllers: controllers.length, generated_at: new Date().toISOString() },
-  };
+  if (path === '/analytics/sites/comparison') return demoComparisonReply();
   if (path.startsWith('/analytics/')) return emptyList();
 
   if (path === '/cameras' || path === '/cameras/') return paginated(cameras);
@@ -2450,10 +2466,11 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (path === '/modules' || path === '/modules/') return modulesEnvelope();
   if (path === '/modules/states') return { states: modules.map((m) => ({ module_id: m.id, state: 'running', started_orgs: [demoIds.org] })) };
   if (path.includes('/modules/org/') && path.endsWith('/navigation')) return { items: moduleNavItems };
-  if (path.includes('/modules/org/')) return { modules: modules.map((m) => ({ module_id: m.id, is_enabled: true, enabled_at: new Date().toISOString(), settings: {}, manifest: m })) };
+  if (path.includes('/modules/org/')) return { modules: modules.map((m) => ({ module_id: m.id, is_enabled: !m.coming_soon, enabled_at: m.coming_soon ? null : new Date().toISOString(), settings: {}, manifest: m })) };
 
   if (path === '/notifications/in-app') return { ...paginated(alerts.map((a) => ({ id: a.id, title: a.title, body: a.message, category: a.alert_type, severity: a.severity, action_url: null, read: a.status !== 'active', created_at: a.triggered_at }))), unread_count: 2 };
   if (path === '/notifications/unread-count') return { total: 2 };
+  if (path === '/notifications/preferences') return { enabled_channels: ['email', 'in_app'], quiet_hours: { start: 22, end: 6 }, category_settings: {} };
   if (path.startsWith('/notifications')) return emptyList();
 
   if (path === '/network/summary') return networkSummary();
@@ -2512,16 +2529,15 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (path.startsWith('/backups')) return paginated([{ id: 'backup-1', name: 'HQ nightly config snapshot', status: 'success', created_at: new Date().toISOString(), size_bytes: 842_000 }]);
 
   if (path.startsWith('/enterprise/health/') || path === '/enterprise/health') {
-    // Per-device health as recompute_device_health scores it today: only reachability (weight 30; 100 up, 0 down)
-    // and config drift (weight 20; 100 or 0) are observed. Latency, error rate, utilization and firmware have no
-    // collector and stay null (the page marks them preview and shows them as not available). The score is the
-    // weighted average of what was observed, with DeviceHealth.compute_status tiers. Every aggregate below is
-    // counted from these rows, so the summary cards, site cards and ranking agree with the device table.
+    // Per-device health as recompute_device_health scores it today: only reachability (100 up, 0 down) is measured.
+    // Config drift needs a recorded running configuration, which nothing writes, and latency, error rate, utilization
+    // and firmware have no collector: all stay null (the page marks them preview and shows them as not available).
+    // The tiers are DeviceHealth.compute_status. Every aggregate below is counted from these rows, so the summary
+    // cards, site cards and ranking agree with the device table.
     const tier = (score: number) => (score >= 90 ? 'healthy' : score >= 70 ? 'warning' : score >= 50 ? 'degraded' : 'critical');
-    const healthRows = devices.map((d, idx) => {
+    const healthRows = devices.map((d) => {
       const reachability = d.status === 'online' ? 100 : 0;
-      const drift = idx % 9 === 4 ? 0 : 100;
-      const score = Math.round((reachability * 30 + drift * 20) / 50);
+      const score = reachability;
       return {
         device_id: d.id,
         device_name: d.name,
@@ -2533,7 +2549,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
         health_status: tier(score),
         reachability_score: reachability,
         latency_score: null,
-        drift_score: drift,
+        drift_score: null,
         error_score: null,
         utilization_score: null,
         firmware_score: null,
@@ -2558,7 +2574,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
       site_id: s.id,
       site_name: s.name,
       ...tally(healthRows.filter((r) => r.site_id === s.id)),
-      uptime_percent: s.status === 'healthy' ? 99.9 : 99.2,
+      uptime_percent: null, // not measured by the server
     });
 
     if (path === '/enterprise/health/devices') {
@@ -2566,6 +2582,15 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
         .filter((r) => !q.site_id || r.site_id === q.site_id)
         .filter((r) => !q.device_type || r.device_type === q.device_type)
         .filter((r) => !q.health_status || r.health_status === q.health_status);
+      // Rows without a value come last in both directions, as the server's nulls_last() does.
+      const asked = String(q.sort_by ?? '');
+      const by = (healthRows[0] && asked in healthRows[0] ? asked : 'health_score') as keyof (typeof healthRows)[number];
+      const dir = q.sort_dir === 'desc' ? -1 : 1;
+      rows.sort((a, b) => {
+        const [x, y] = [a[by], b[by]];
+        if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1;
+        return (x < y ? -1 : x > y ? 1 : 0) * dir;
+      });
       const limit = Number(q.limit || 50);
       const offset = Number(q.offset || 0);
       return { devices: rows.slice(offset, offset + limit), total: rows.length };
@@ -2580,14 +2605,11 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
         .filter((r) => r.health_status !== 'healthy')
         .sort((x, y) => x.health_score - y.health_score)
         .slice(0, Number(q.limit || 10))
-        .map((r) => {
-          const worst = r.reachability_score <= r.drift_score ? 'reachability' : 'drift';
-          return {
-            device_id: r.device_id, device_name: r.device_name, device_type: r.device_type, site_name: r.site_name,
-            site_id: r.site_id, health_score: r.health_score, health_status: r.health_status, worst_component: worst,
-            worst_component_score: worst === 'reachability' ? r.reachability_score : r.drift_score,
-          };
-        });
+        .map((r) => ({
+          device_id: r.device_id, device_name: r.device_name, device_type: r.device_type, site_name: r.site_name,
+          site_id: r.site_id, health_score: r.health_score, health_status: r.health_status, worst_component: 'reachability',
+          worst_component_score: r.reachability_score,
+        }));
       return { issues };
     }
     if (path === '/enterprise/health/site-ranking') {
@@ -2650,25 +2672,41 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
   if (path === '/sla/breaches' || path === '/sla/breaches/') return entFx.slaBreachList(q);
   if (path === '/enterprise/site-groups') return entFx.siteGroups;
   if (/^\/enterprise\/site-groups\/[^/]+$/.test(path)) return entFx.siteGroups.find((g) => g.id === path.split('/')[3]) ?? null;
+  if (/^\/enterprise\/site-groups\/[^/]+\/sites$/.test(path)) return entFx.siteGroupSites(path.split('/')[3]);
   if (path === '/enterprise/device-groups') return entFx.filterDeviceGroups(q);
   if (/^\/enterprise\/device-groups\/[^/]+$/.test(path)) return entFx.deviceGroups.find((g) => g.id === path.split('/')[3]) ?? null;
   if (path === '/enterprise/templates') return entFx.filterTemplates(q);
   if (/^\/enterprise\/templates\/[^/]+$/.test(path)) return entFx.configTemplates.find((t) => t.id === path.split('/')[3]) ?? null;
+  if (/^\/enterprise\/devices\/[^/]+\/config$/.test(path)) {
+    const device = devices.find((d) => d.id === path.split('/')[3]);
+    return device ? entFx.deviceConfig(device) : null;
+  }
   if (/^\/enterprise\/devices\/[^/]+\/config\/resolved$/.test(path)) {
     const device = networkDevices.find((d) => d.id === path.split('/')[3]);
     return device ? entFx.resolvedConfig(device) : null;
   }
   if (path === '/enterprise/bulk-operations') return entFx.filterBulkOperations(q);
-  if (/^\/enterprise\/bulk-operations\/[^/]+$/.test(path)) return entFx.bulkOperations.find((b) => b.job_id === path.split('/')[3]) ?? null;
+  if (/^\/enterprise\/bulk-operations\/[^/]+$/.test(path)) return entFx.bulkOperation(path.split('/')[3], networkDevices);
   // The SLA Reports tab reads these envelopes; the generic list stub had no
   // `reports` / `schedules` key and the tab crashed in the demo.
   if (path === '/sla/reports' || path === '/sla/reports/') return { reports: [], total: 0 };
   if (path === '/sla/report-schedules' || path === '/sla/report-schedules/') return { schedules: [], total: 0 };
+  // Enabled, verified, SMTP or Gmail, the default one first, by name alone.
+  if (path === '/sla/report-schedules/email-providers' || path === '/sla/report-schedules/email-providers/') {
+    return notificationProviders
+      .filter((p) => p.is_enabled && p.is_verified && ['smtp', 'gmail_smtp'].includes(p.provider_type))
+      .sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.name.localeCompare(b.name))
+      .map(({ id, name, is_default }) => ({ id, name, is_default }));
+  }
   if (/^\/sla\/reports\/[^/]+\/deliveries$/.test(path)) return [];
   if (path.startsWith('/enterprise') || path.startsWith('/sla') || path.startsWith('/alert-rules') || path.startsWith('/topology') || path.startsWith('/correlation')) return emptyList();
 
   if (path === '/discovery/topology') return discoveryTopology(config.params?.site_id);
-  if (path === '/agents/stats') return { total: 1, online: 1, offline: 0, error: 0, pending_approval: 0, by_type: { site: 1 }, by_platform: { linux: 1 } };
+  if (path.startsWith('/discovery/scan')) {
+    const scan = demoScanRead(path);
+    if (scan !== undefined) return scan;
+  }
+  if (path === '/agents/stats') return { total: 1, online: 1, offline: 0, error: 0, pending_approval: 0, by_type: { scanner: 1 }, by_platform: { linux: 1 } };
   if (path === '/agents/fleet/overview') return { agents_total: 1, agents_online: 1, agents_offline: 0, schedules_total: 2, schedules_enabled: 1, runs_24h: 5, runs_24h_failed: 0, discovered_hosts_total: 12, discovered_hosts_unadopted: 3, last_run_at: iso(10) };
   if (path === '/agents/fleet/runs') return [
     { id: 'run-1', schedule_id: 'sched-1', schedule_name: 'HQ Network Scan', agent_id: 'agent-branch', agent_name: 'Branch scanner', site_id: demoIds.branch, site_name: 'Branch Office', status: 'completed', device_count: 12, duration_seconds: 245, error_message: null, started_at: iso(60), completed_at: iso(40) },
@@ -2725,21 +2763,13 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     const agentId = path.split('/')[2];
     // The site page lists agent-hq too; its detail page showed the branch agent's name and site.
     const hq = agentId === 'agent-hq';
-    return { id: agentId, name: hq ? 'HQ Scanner' : 'Branch scanner', status: 'online', site_id: hq ? demoIds.hq : demoIds.branch, site_name: hq ? 'HQ Campus' : 'Branch Office', last_seen: new Date().toISOString(), agent_type: 'scanner', version: agentFx.AGENT_LATEST, is_approved: true, last_heartbeat: iso(2), description: hq ? 'Demo agent at the HQ campus' : 'Demo agent at the branch office', capabilities: { scan_types: ['network', 'devices'] }, notification_channels: {}, offline_threshold_seconds: 180, created_at: iso(10080), updated_at: iso(2) };
+    return { id: agentId, name: hq ? 'HQ Scanner' : 'Branch scanner', status: 'online', site_id: hq ? demoIds.hq : demoIds.branch, site_name: hq ? 'HQ Campus' : 'Branch Office', last_seen: new Date().toISOString(), agent_type: 'scanner', version: agentFx.AGENT_LATEST, is_approved: true, is_enabled: true, last_ip: hq ? '10.10.0.40' : '10.30.10.20', last_heartbeat: iso(2), description: hq ? 'Demo agent at the HQ campus' : 'Demo agent at the branch office', capabilities: { scan_types: ['network', 'devices'] }, notification_channels: {}, offline_threshold_seconds: 180, created_at: iso(10080), updated_at: iso(2) };
   }
-  if (path.startsWith('/agents')) return paginated([{ id: 'agent-branch', name: 'Branch scanner', status: 'online', site_id: demoIds.branch, last_seen: new Date().toISOString() }]);
-  if (path === '/plugins' || path === '/plugins/') return installedPlugins;
-  if (path === '/marketplace/plugins' || path === '/marketplace/plugins/') return { plugins: marketplacePlugins, total: marketplacePlugins.length, page: 1, per_page: 24, pages: 1 };
-  if (/^\/marketplace\/plugins\/[^/]+\/reviews$/.test(path)) return { reviews: [
-    { id: 'review-1', rating: 5, title: 'Excellent automation tool', body: 'Works perfectly with FreeSDN. Highly recommended!', created_at: iso(1440) },
-    { id: 'review-2', rating: 4, title: 'Good, but needs docs', body: 'Does what it says, but could use more documentation.', created_at: iso(2880) },
-  ] };
-  if (/^\/marketplace\/plugins\/[^/]+\/versions$/.test(path)) return { versions: [
-    { version: '1.0.0', changelog: 'Initial release: full n8n integration, webhook triggers, action nodes for FreeSDN events.', min_core_version: '26.0.0', released_at: iso(7200) },
-    { version: '0.9.0', changelog: 'Beta release for community testing.', min_core_version: '25.0.0', released_at: iso(10080) },
-  ] };
-  if (/^\/marketplace\/plugins\/[^/]+$/.test(path)) return { plugin_id: 'plugin-n8n', slug: 'n8n-bridge', name: 'n8n Bridge', short_description: 'Connect FreeSDN events to n8n workflows.', description: 'The n8n Bridge plugin enables seamless integration between FreeSDN and the n8n automation platform: trigger n8n workflows from FreeSDN events, query network data from workflows, and build complex automations. Event-triggered workflows, bidirectional sync, pre-built nodes, webhook support, OAuth2.', author_name: 'FreeSDN', author_url: 'https://freesdn.org', category: 'automation', tags: ['automation', 'webhooks', 'n8n', 'integration'], latest_version: '1.0.0', min_core_version: '26.0.0', icon_url: null, banner_url: null, screenshots: [], download_url: 'https://marketplace.freesdn.org/plugins/n8n-bridge/1.0.0/package.tar.gz', checksum_sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', package_size: 245000, download_count: 1280, rating: 4.7, rating_count: 18, is_verified: true, is_featured: true };
-  if (path.startsWith('/marketplace')) return { plugins: marketplacePlugins, total: marketplacePlugins.length, page: 1, per_page: 24, pages: 1 };
+  if (path.startsWith('/agents')) return paginated([{ id: 'agent-branch', name: 'Branch scanner', agent_type: 'scanner', status: 'online', site_id: demoIds.branch, site_name: 'Branch Office', last_ip: '10.30.10.20', last_heartbeat: iso(2), is_approved: true, is_enabled: true }]);
+  if (path.startsWith('/plugins') || path.startsWith('/marketplace')) {
+    const reply = pluginRead(path, q);
+    if (reply !== undefined) return reply;
+  }
   if (path === '/firmware' || path.startsWith('/firmware/')) {
     if (path === '/firmware') return fwFx.firmwareList(q);
     if (path === '/firmware/summary') return fwFx.firmwareSummary(q.site_id ? String(q.site_id) : undefined);
@@ -2820,7 +2850,7 @@ async function routeGet(path: string, config: InternalAxiosRequestConfig) {
     docker_services: [], stack_info: [],
   };
   if (path === '/collector/status') return { services: { snmp_trap: { running: true, port: 162 }, syslog: { running: true, port: 514 }, netflow: { running: false, port: 2055 } } };
-  if (path === '/collector/config') return { snmp_enabled: true, snmp_port: 162, snmp_community: 'public', syslog_enabled: true, syslog_port: 514, netflow_enabled: false, netflow_port: 2055, log_retention_days: 90, flow_retention_days: 30, allowed_source_ips: ['10.0.0.0/8', '192.168.0.0/16'] };
+  if (path === '/collector/config') return { snmp_enabled: true, snmp_port: 162, snmp_community: '***', snmp_community_set: true, syslog_enabled: true, syslog_port: 514, netflow_enabled: false, netflow_port: 2055, log_retention_days: 90, flow_retention_days: 30, allowed_source_ips: ['10.0.0.0/8', '192.168.0.0/16'] };
   if (path === '/collector/logs/stats') return { total: 1847, hours: 24, by_severity: [{ severity: 'critical', count: 12 }, { severity: 'error', count: 48 }, { severity: 'warning', count: 310 }, { severity: 'info', count: 1477 }], by_source_type: [{ source_type: 'snmp_trap', count: 1124 }, { source_type: 'syslog', count: 723 }], top_sources: [{ source_ip: '10.10.0.2', count: 412 }, { source_ip: '10.20.0.11', count: 284 }, { source_ip: '10.10.0.1', count: 156 }] };
   if (path === '/collector/logs' || path === '/collector/logs/') {
     const logs = [
@@ -2897,6 +2927,9 @@ function routeVpn(path: string, q: AnyRecord): unknown {
 }
 
 /** Automation, config backups, drivers, AI and Fabric connections; undefined when not covered. */
+/** The drivers the API offers: UniFi Protect is in the registry but hidden (maturity.py, HIDDEN_ADAPTERS). */
+const offeredDrivers = opsFx.demoDrivers.filter((d) => d.adapter_type !== 'unifi_protect');
+
 function routeOps(path: string, q: AnyRecord): unknown {
   const seg = path.split('/');
   switch (path) {
@@ -2908,7 +2941,7 @@ function routeOps(path: string, q: AnyRecord): unknown {
     case '/automation/triggers/types': return { trigger_types: opsFx.automationTriggerTypes };
     case '/automation/meta/trigger-types': return opsFx.automationTriggerTypes.map((t) => t.value);
     case '/config-backups': return opsFx.configBackupTargets;
-    case '/discovery/drivers': return opsFx.demoDrivers.map(({ supported_models: _m, config_schema: _c, documentation_url: _d, ...d }) => d);
+    case '/discovery/drivers': return offeredDrivers.map(({ supported_models: _m, config_schema: _c, documentation_url: _d, ...d }) => d);
     case '/ai/providers': return opsFx.aiProviders;
     case '/ai/conversations': return opsFx.aiConversations;
     case '/ai/governance/usage': return opsFx.aiGovernanceUsage;
@@ -2916,6 +2949,7 @@ function routeOps(path: string, q: AnyRecord): unknown {
     case '/fabric/connections': return { connections: opsFx.fabricConnections, total: opsFx.fabricConnections.length };
     default: break;
   }
+  if (/^\/ai\/conversations\/[^/]+$/.test(path)) return opsFx.aiConversation(seg[3]);
   // Ollama is keyless and lists what the host has pulled; keyed providers have no key in the demo.
   if (/^\/ai\/providers\/[^/]+\/models$/.test(path)) {
     return seg[2] === 'ollama'
@@ -2927,7 +2961,8 @@ function routeOps(path: string, q: AnyRecord): unknown {
   if (/^\/config-backups\/[^/]+\/versions$/.test(path)) return opsFx.configBackupVersions(seg[2]);
   if (/^\/config-backups\/[^/]+\/versions\/\d+\/diff$/.test(path)) return opsFx.configBackupDiff(seg[2], Number(seg[4]));
   if (/^\/config-backups\/[^/]+\/versions\/\d+$/.test(path)) return opsFx.configBackupContent(seg[2], Number(seg[4]));
-  if (/^\/discovery\/drivers\/[^/]+$/.test(path)) return opsFx.demoDrivers.find((d) => d.id === seg[3]) ?? null;
+  if (/^\/discovery\/drivers\/[^/]+$/.test(path)) return offeredDrivers.find((d) => d.id === seg[3]) ?? null;
+  if (/^\/fabric\/connections\/[^/]+\/runs$/.test(path)) return opsFx.fabricRuns(seg[3], Number(q.limit) || 50);
   if (/^\/fabric\/connections\/[^/]+$/.test(path) && seg[3] !== 'suggest') return opsFx.fabricConnections.find((c) => c.id === seg[3]) ?? null;
   return undefined;
 }
@@ -3036,6 +3071,9 @@ export const demoAxiosAdapter: AxiosAdapter = async (config) => {
     // A reachability check, not a write: answered from the site's VPN configuration.
     const preflight = /^\/vpn\/preflight\/site\/([^/]+)$/.exec(path);
     if (preflight) return response(config, vpnFx.sitePreflight(decodeURIComponent(preflight[1])));
+    // A network scan writes nothing either: it finds the demo's own devices.
+    const scan = demoScanWrite(path, config.data);
+    if (scan) return response(config, scan);
   }
 
   if (!['get', 'head', 'options'].includes(method)) {

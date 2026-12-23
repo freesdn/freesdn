@@ -7,10 +7,15 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from app.adapters import io_policy
+from app.adapters.apply_context import counting_device_writes, write_refused
 from app.adapters.base import (
+    NOT_SENT,
+    OUTCOME_UNKNOWN,
     AdapterDevice,
     AdapterManifest,
     AdapterResult,
@@ -22,8 +27,20 @@ from app.adapters.capabilities import Capability
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
+    AdapterError,
+    AdapterOutcomeUnknownError,
+    AdapterOutOfTimeError,
 )
-from app.adapters.omada.client import OmadaApiClient, OmadaClientConfig
+from app.adapters.omada.client import (
+    OmadaApiClient,
+    OmadaClientConfig,
+    controller_gone,
+    port_as_in_force,
+    profile_tagged_mode,
+    radio_channel,
+    radio_width,
+    ssid_vlan,
+)
 from app.adapters.omada.constants import (
     DEVICE_STATUS_CATEGORY_MAP,
     DEVICE_STATUS_MAP,
@@ -35,10 +52,17 @@ from app.adapters.omada.exceptions import (
     OmadaApiError,
     OmadaAuthError,
     OmadaAuthorizationError,
+    OmadaLoginCutShortError,
     OmadaNotFoundError,
+    OmadaNotKeptError,
+    OmadaNotSentError,
+    OmadaPartialListError,
+    OmadaPortUnknownError,
     OmadaRateLimitError,
     OmadaReadOnlyError,
+    OmadaRefusedError,
     OmadaSessionExpiredError,
+    OmadaSiteNotNamedError,
     OmadaTimeoutError,
     OmadaUnsupportedEndpointError,
     OmadaValidationError,
@@ -73,10 +97,45 @@ from app.adapters.omada.models import (
     OmadaDeviceMetrics,
 )
 from app.adapters.omada.utils import normalize_mac
+from app.core.device_slot import begin_cooldown, end_cooldown
 from app.core.url_host import url_host
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 
 logger = logging.getLogger(__name__)
+
+#: After the first try, how long a PoE cycle waits before each further try to switch the
+#: port on again (seconds).
+_POE_ON_RETRY_WAITS = (2, 5)
+#: What a device of a batch still has to have of a time limit to be looked up and given its
+#: command (seconds).
+_COMMAND_SECONDS = 8.0
+#: How long a controller that left a request without an answer has to answer another one.
+_STILL_ANSWERS_SECONDS = 4.0
+
+#: Said of a port that followed its port profile before its PoE was switched off.
+OWN_SETTINGS_NOW = "it has settings of its own now and no longer follows its port profile"
+
+#: In no Omada version is a LAG or a mirror an object of its own that can be made: it is
+#: a mode of its ports, sent with all their settings (E571: both were sent to addresses
+#: that do not exist, or as a part of a LAG that is replaced whole).
+_LAG_AND_MIRROR = (
+    "FreeSDN cannot make or change a LAG or a port mirror on an Omada switch yet: they are "
+    "modes of the ports, and all settings of each port have to go along. Nothing was sent. "
+    "Do it on the controller."
+)
+
+#: The controller's numbers for a port's speed and duplex.
+_LINK_SPEEDS = {"auto": 0, "10m": 1, "100m": 2, "1g": 3, "2.5g": 4, "5g": 6, "10g": 5}
+_DUPLEX = {"auto": 0, "half": 1, "full": 2}
+
+
+#: What of a port's change is an id of the controller's, which one site gives.
+_IDS_OF_A_SITE = {"profile_id", "native_network_id", "tagged_network_ids", "voice_network_id"}
+
+
+def _names_ids(change: dict[str, Any]) -> bool:
+    """Whether a port's change names a network or a profile by its id (not "all" or none)."""
+    return any(change.get(key) not in (None, "all", []) for key in _IDS_OF_A_SITE)
 
 
 def _compute_snr(rssi: int | float | None, noise_floor: int | float | None) -> int | None:
@@ -90,12 +149,20 @@ def _compute_snr(rssi: int | float | None, noise_floor: int | float | None) -> i
         return None
 
 
+def _awaits_adoption(raw_data: dict[str, Any]) -> bool:
+    """Whether a site lists a device that waits to be adopted: 2 is "pending", as the status
+    of older controllers and as the ``statusCategory`` of newer ones."""
+    return 2 in (raw_data.get("status"), raw_data.get("statusCategory"))
+
+
 def _resolve_device_status(raw_data: dict[str, Any]) -> str:
     """Resolve device status while tolerating inconsistent statusCategory payloads."""
     status = DEVICE_STATUS_MAP.get(raw_data.get("status"), "unknown")
     status_category = raw_data.get("statusCategory")
     category_status = DEVICE_STATUS_CATEGORY_MAP.get(status_category)
     if category_status == "offline" and status == "online":
+        return status
+    if status == "adoption_failed":  # its category says "pending" only
         return status
     return category_status or status
 
@@ -454,6 +521,22 @@ class OmadaAdapter(BaseAdapter):
             )
         )
         self._site_id: str | None = kwargs.get("site_id")
+        #: Whether that is only the first of the controller's sites (``_ensure_site_id``).
+        self._site_is_a_guess = False
+        #: The site each device was found in, by MAC, for the writes to it.
+        self._site_of_device: dict[str, str] = {}
+        #: Told a device's MAC and the site it was found in. Only an adapter that was built
+        #: for a device has it (``build_adapter_for_controller`` keeps the site with the
+        #: device), and only that one looks for a device outside its own site.
+        self.on_site_found: Callable[[str, str], Awaitable[None]] | None = None
+        #: Whether a site of the controller is the FreeSDN site of the device that is to be
+        #: adopted (``choose_site_to_adopt``). None: whoever asks named the site.
+        self.is_site_of_device: Callable[[str], bool] | None = None
+        #: The controller's mapped sites, when nobody said into which one the device is to be
+        #: adopted: then it is the only one of them that lists it. None: somebody said it.
+        self.sites_nobody_chose: Collection[str] | None = None
+        #: The sites whose devices the last read of the inventory could not get.
+        self.sites_not_read: set[str] = set()
         self._last_reboot_by_device: dict[str, float] = {}
 
     @property
@@ -476,7 +559,9 @@ class OmadaAdapter(BaseAdapter):
             )
         except Exception as e:
             logger.error("Connection test failed: %s", e)
-            return AdapterResult.fail(str(e), error_code="CONNECTION_FAILED", message=reply_text(e))
+            return AdapterResult.fail(
+                exception_text(e), error_code="CONNECTION_FAILED", message=reply_text(e)
+            )
 
     async def connect(self) -> bool:
         """Connect to Omada controller (local session or cloud OAuth2)."""
@@ -494,7 +579,9 @@ class OmadaAdapter(BaseAdapter):
         except Exception as e:
             logger.error("Failed to connect to Omada controller: %s", e)
             self._connected = False
-            raise AdapterConnectionError(f"Omada connection failed: {e}", adapter_id="omada")
+            own = isinstance(e, AdapterOutOfTimeError)
+            kind = OmadaLoginCutShortError if own else AdapterConnectionError
+            raise kind(f"Omada connection failed: {e}", adapter_id="omada")
 
     async def disconnect(self) -> None:
         """Logout and close session."""
@@ -532,43 +619,51 @@ class OmadaAdapter(BaseAdapter):
         default_message: str | None = None,
     ) -> AdapterResult:
         """Translate Omada/client exceptions into stable adapter error results."""
-        if isinstance(exc, OmadaReadOnlyError):
+        text = exception_text(exc)
+        if isinstance(exc, OmadaRefusedError):
+            # FreeSDN's own refusal: its text is the reason.
+            code = "NO_SITE" if isinstance(exc, OmadaSiteNotNamedError) else "CONFLICT"
+            error = message = text
+        elif isinstance(exc, OmadaReadOnlyError):
             # Read-only mode's refusal, not the controller's (403, not 502).
             code = "READ_ONLY"
             error = "read_only"
-            message = default_message or str(exc)
+            message = default_message or text
         elif isinstance(exc, OmadaValidationError):
             code = "VALIDATION_ERROR"
             error = "invalid_configuration"
-            message = default_message or str(exc)
+            message = default_message or text
         elif isinstance(exc, OmadaAuthorizationError):
             code = "PERMISSION_DENIED"
             error = "insufficient_permissions"
-            message = default_message or str(exc)
+            message = default_message or text
         elif isinstance(exc, (OmadaAuthError, OmadaSessionExpiredError)):
             code = "AUTHENTICATION_FAILED"
             error = "authentication_failed"
-            message = default_message or str(exc)
+            message = default_message or text
         elif isinstance(exc, OmadaNotFoundError):
             code = "NOT_FOUND"
             error = "resource_not_found"
-            message = default_message or str(exc)
+            message = default_message or text
         elif isinstance(exc, OmadaRateLimitError):
             code = "RATE_LIMITED"
             error = "rate_limited"
-            message = default_message or str(exc)
+            message = default_message or text
         elif isinstance(exc, (OmadaTimeoutError, OmadaClientConnectionError)):
             code = "CONNECTION_ERROR"
             error = "controller_unreachable"
-            message = default_message or str(exc)
+            message = default_message or text
+        elif isinstance(exc, OmadaNotKeptError):
+            code = default_error_code
+            error = message = text
         elif isinstance(exc, OmadaApiError):
             code = default_error_code
             error = "controller_error"
-            message = default_message or str(exc)
+            message = default_message or text
         else:
             code = default_error_code
-            error = str(exc)
-            message = default_message or str(exc)
+            error = text
+            message = default_message or text
 
         logger.warning(
             "adapter.omada.error_translated",
@@ -595,6 +690,16 @@ class OmadaAdapter(BaseAdapter):
             {"id": site.get("siteId") or site.get("id"), "name": site.get("name")} for site in sites
         ]
 
+    async def still_answers(self) -> bool:
+        """Whether the controller answers anything, asked after a request that had no
+        answer: one switch that hangs is not a controller that is gone."""
+        try:
+            with io_policy.time_limit(_STILL_ANSWERS_SECONDS):
+                await self._client.get_sites(fresh=True)
+        except AdapterError as exc:
+            return not controller_gone(exc)
+        return True
+
     async def _ensure_site_id(self) -> str | None:
         """Resolve active site ID, defaulting to first discovered site."""
         if self._site_id:
@@ -602,11 +707,22 @@ class OmadaAdapter(BaseAdapter):
         sites = await self.get_sites()
         if sites:
             self._site_id = sites[0].get("id")
+            self._site_is_a_guess = len(sites) > 1
+            self._client.assumed_site = self._site_id if self._site_is_a_guess else None
         return self._site_id
 
-    def set_active_site(self, site_id: str) -> None:
-        """Explicitly set the active site for all subsequent operations."""
+    def _drop_the_guess(self) -> None:
+        """A device is looked for in every site, and the one it is found in is no guess."""
+        if self._site_is_a_guess:
+            self._site_id, self._site_is_a_guess = None, False
+            self._client.assumed_site = None
+
+    def set_active_site(self, site_id: str | None) -> None:
+        """Explicitly set the active site for all subsequent operations. None: no site is
+        named, and only a device that is found in one can be changed."""
         self._site_id = site_id
+        self._site_is_a_guess = False
+        self._client.assumed_site = None
         logger.info("adapter.omada.site_changed", extra={"site_id": site_id})
 
     def get_active_site_id(self) -> str | None:
@@ -615,63 +731,177 @@ class OmadaAdapter(BaseAdapter):
 
     async def _find_device_site(self, device_id: str) -> tuple[str, dict[str, Any]] | None:
         """
-        Find device across sites by MAC address.
+        Find device by MAC address: in the active site, else in the controller's others
+        (it can have been moved there on the controller). Not in others when the site was
+        set for whoever asks: a user who may use one site of the controller names any MAC.
+        Several sites can list a device that waits to be adopted, which says nothing of the
+        one it belongs to: only the site it is known in counts then, or the only one.
 
         Returns:
             (site_id, raw_device) tuple when found.
         """
         target = normalize_mac(device_id)
-        sites = await self.get_sites()
-        for site in sites:
-            site_id = site.get("id")
-            if not site_id:
+        self._drop_the_guess()
+        own = self._site_id
+        row = await self._device_in_site(own, target) if own else None
+        if row is not None and not _awaits_adoption(row):
+            return await self._site_was_found(target, own), row
+        waiting = (own, row) if own and row is not None else None
+        if own and self.on_site_found is None:
+            return waiting
+        sites = [site["id"] for site in await self.get_sites() if site.get("id")]
+        for site_id in sites:
+            if site_id == own:
                 continue
-            if self._site_id and site_id != self._site_id:
-                continue
-            try:
-                rows = await self._client.get_devices(site_id)
-            except Exception as exc:
-                logger.warning("Failed to enumerate devices for site %s: %s", site_id, exc)
-                continue
-            for row in rows:
-                row_mac = normalize_mac(row.get("mac"))
-                if row_mac == target:
-                    return site_id, row
+            row = await self._device_in_site(site_id, target)
+            if row is not None and not _awaits_adoption(row):
+                return await self._site_was_found(target, site_id), row
+            if row is not None and waiting is None:
+                waiting = (site_id, row)
+        return waiting if waiting and (waiting[0] == own or len(sites) == 1) else None
 
-        return None
+    async def _device_in_site(self, site_id: str, target: str) -> dict[str, Any] | None:
+        """The device ``target`` (a normalized MAC) as this site lists it, or None."""
+        try:
+            rows = await self._client.get_devices(site_id)
+        except Exception as exc:
+            if controller_gone(exc):
+                raise  # the next site would be asked in vain, for as long
+            logger.warning("Failed to enumerate devices for site %s: %s", site_id, exc)
+            return None
+        return next((row for row in rows if normalize_mac(row.get("mac")) == target), None)
+
+    async def _site_was_found(self, target: str, site_id: str) -> str:
+        if self.on_site_found is not None:
+            await self.on_site_found(target, site_id)  # may refuse it: not remembered then
+        self._site_of_device[target] = site_id
+        return site_id
+
+    async def _enter_site_of(self, target: str, site_id: str) -> str:
+        """:meth:`_site_was_found`, and what is asked next is asked there."""
+        await self._site_was_found(target, site_id)
+        self.set_active_site(site_id)
+        return site_id
+
+    async def _site_to_write(self, device_mac: str, *, names_ids: bool = False) -> str | None:
+        """The site a write to this device goes to: the one it is in, else the one that is
+        stored with it, else the only one the controller has; None without any.
+
+        Never a guess: a device stored without its site was written to in the first of the
+        controller's sites. ``names_ids``: the write names networks, profiles or SSIDs by
+        the controller's ids, which were looked up for the site the device was known in, so
+        it is refused when the device is in another.
+        """
+        target = normalize_mac(device_mac)
+        self._drop_the_guess()
+        known = self._site_id
+        site_id = self._site_of_device.get(target)
+        if site_id is None:
+            try:
+                found = await self._find_device_site(target)
+            except AdapterError as exc:
+                if known is None or controller_gone(exc) or isinstance(exc, OmadaRefusedError):
+                    raise
+                found = None
+            site_id = found[0] if found else known
+        if site_id is not None and (site_id == known or not names_ids):
+            return site_id
+        sites = [site["id"] for site in await self.get_sites() if site.get("id")]
+        if len(sites) < 2:
+            return site_id or next(iter(sites), None)
+        if site_id is None:
+            raise OmadaRefusedError(
+                "FreeSDN does not know in which site of the controller this device is, and "
+                "could not find it in any of them. Nothing was sent. Run a sync and try again."
+            )
+        raise OmadaRefusedError(
+            "This device is in another site of the controller than FreeSDN knew, and the "
+            "networks and profiles of this change were looked up for that one. Nothing was "
+            "sent. FreeSDN knows the site now: try again."
+        )
+
+    async def _site_to_adopt(self, device_mac: str) -> str | None:
+        """:meth:`_site_to_write` for a device that waits for its adoption, which several
+        sites can list: the active site if it lists the device, else the only one that does
+        and is the device's site in FreeSDN, too. When neither tells, the active one, which
+        somebody named, or none at all. ``sites_nobody_chose``: the only mapped one that
+        lists it.
+        """
+        target = normalize_mac(device_mac)
+        self._drop_the_guess()
+        named = self._site_id
+        sites = [site["id"] for site in await self.get_sites() if site.get("id")]
+        if len(sites) < 2:
+            return next(iter(sites), named)
+        if named and self.on_site_found is None:  # set for whoever asks
+            return await self._enter_site_of(target, named)
+        listing: list[str] = []
+        for site_id in sorted(sites, key=lambda one: one != named):  # the named one first
+            # A site that cannot be read ends it: that one may list the device as well.
+            rows = await self._client.get_devices(site_id)
+            row = next((r for r in rows if normalize_mac(r.get("mac")) == target), None)
+            if row is not None and (site_id == named or not _awaits_adoption(row)):
+                return await self._enter_site_of(target, site_id)  # it has a site by now
+            if row is not None:
+                listing.append(site_id)
+        is_its_site = self.is_site_of_device or (lambda _site_id: named is None)
+        own = [site_id for site_id in listing if is_its_site(site_id)]
+        if self.sites_nobody_chose is not None:
+            mapped = [one for one in listing if one in self.sites_nobody_chose] or listing
+            own = [one for one in mapped if one in own] or own
+            if len(own) == 1 and own != mapped:
+                raise OmadaSiteNotNamedError(OmadaSiteNotNamedError.NOBODY_CHOSE)
+        if len(own) == 1:
+            return await self._enter_site_of(target, own[0])
+        if named:
+            return await self._enter_site_of(target, named)
+        if len(listing) > 1:
+            raise OmadaSiteNotNamedError(OmadaSiteNotNamedError.SEVERAL_LIST_IT)
+        if listing:
+            raise OmadaSiteNotNamedError
+        return await self._site_to_write(device_mac)  # says that no site has it
 
     async def discover_devices(self) -> list[DiscoveredDevice]:
         """Discover all devices managed by Omada controller.
 
         Each discovered device's ``raw_data`` includes ``_omada_site_id`` and
         ``_omada_site_name`` so the caller can resolve site mappings.
+
+        Raises when the controller could not be read: an empty list there made a
+        failed discovery a success with no devices. One site that fails leaves the
+        others' devices.
         """
-        devices = []
-
-        try:
-            sites = await self.get_sites()
-
-            for site in sites:
-                site_id = site.get("id")
-                site_name = site.get("name", "")
-                if self._site_id and site_id != self._site_id:
-                    continue
-
-                try:
-                    site_devices = await self._client.get_devices(site_id)
-
-                    for device_data in site_devices:
-                        # Tag device with its Omada site origin
-                        device_data["_omada_site_id"] = site_id
-                        device_data["_omada_site_name"] = site_name
-                        device = self._normalize_to_discovered(device_data)
-                        devices.append(device)
-                except Exception as e:
-                    logger.error("Failed to get devices for site %s: %s", site_id, e)
-        except Exception as e:
-            logger.exception("Failed to get devices: %s", e)
-
+        devices, failure = await self._read_inventory()
+        if failure is not None and not devices:
+            raise failure
         return devices
+
+    async def _read_inventory(self) -> tuple[list[DiscoveredDevice], Exception | None]:
+        """The devices of every site that answered, and the failure of one that did not."""
+        devices: list[DiscoveredDevice] = []
+        failure: Exception | None = None
+        self.sites_not_read = set()
+        for site in await self.get_sites():
+            site_id = site.get("id")
+            site_name = site.get("name", "")
+            if self._site_id and site_id != self._site_id:
+                continue
+
+            try:
+                site_devices = await self._client.get_devices(site_id)
+
+                for device_data in site_devices:
+                    # Tag device with its Omada site origin
+                    device_data["_omada_site_id"] = site_id
+                    device_data["_omada_site_name"] = site_name
+                    device = self._normalize_to_discovered(device_data)
+                    devices.append(device)
+            except Exception as e:
+                logger.error("Failed to get devices for site %s: %s", site_id, e)
+                failure = e
+                self.sites_not_read.add(str(site_id))
+
+        return devices, failure
 
     async def get_device_status(self, device_id: str) -> dict[str, Any]:
         """Get current status of a device."""
@@ -681,8 +911,11 @@ class OmadaAdapter(BaseAdapter):
         """The status of each of ``device_ids`` (a MAC or a serial, as
         :meth:`get_device_status` takes it) from one read of the inventory, by the id it
         was asked by. Each lookup read and normalized the whole inventory: 300 devices
-        on a controller made 90,000 normalizations a status pass (baseline review B35)."""
-        devices = await self.discover_devices()
+        on a controller made 90,000 normalizations a status pass (baseline review B35).
+        An id not found while a site could not be read is left out: it may be there."""
+        devices, failure = await self._read_inventory()
+        if failure is not None and not devices:
+            raise failure
         by_mac: dict[str, int] = {}
         by_serial: dict[str, int] = {}
         for index, device in enumerate(devices):
@@ -696,26 +929,34 @@ class OmadaAdapter(BaseAdapter):
                 for index in (by_mac.get(normalize_mac(device_id)), by_serial.get(device_id))
                 if index is not None
             ]
-            statuses[device_id] = self._status_of(devices[min(found)] if found else None)
+            if found or failure is None:
+                statuses[device_id] = self._status_of(devices[min(found)] if found else None)
         return statuses
 
     @staticmethod
     def _status_of(device: DiscoveredDevice | None) -> dict[str, Any]:
         if device:
+            # "adopting" is said of a device the controller adopts and of one that waits to
+            # be adopted (DEVICE_STATUS_MAP). The second one needs somebody to ask for it.
+            waiting = device.raw_data.get("status") in (20, 21)
             return {
                 "status": device.status,
                 "ip_address": device.ip_address,
                 "mac_address": device.mac_address,
+                **({"waits_for_adoption": True} if waiting else {}),
             }
         return {"status": "unknown"}
 
     async def get_device_info(self, device_id: str) -> DiscoveredDevice | None:
-        """Get detailed info about specific device."""
+        """Get detailed info about specific device; None when the controller does not
+        list it. Raises when that could not be read."""
         target = normalize_mac(device_id)
-        devices = await self.discover_devices()
+        devices, failure = await self._read_inventory()
         for device in devices:
             if device.mac_address == target or device.serial_number == device_id:
                 return device
+        if failure is not None:
+            raise failure
         return None
 
     def _normalize_to_discovered(self, raw_data: dict) -> DiscoveredDevice:
@@ -784,7 +1025,7 @@ class OmadaAdapter(BaseAdapter):
     @staticmethod
     def _normalize_port(raw: dict[str, Any]) -> NormalizedPort:
         """Normalize a single Omada port dict to cross-vendor representation."""
-        poe_raw = raw.get("poe", {})
+        poe_raw = raw.get("poe")
         operation = (raw.get("operation") or "switching").lower()
         port_type_int = raw.get("type")
         if isinstance(port_type_int, str):
@@ -820,7 +1061,7 @@ class OmadaAdapter(BaseAdapter):
 
         # PoE: Omada returns poe as an int (0=disabled, 1=enabled) or a dict
         if isinstance(poe_raw, dict):
-            poe_enabled = poe_raw.get("enable", False)
+            poe_enabled = poe_raw.get("enable")
             poe_max_power = poe_raw.get("maxPower")
             poe_power = poe_raw.get("power", port_status.get("poePower", 0.0) or 0.0)
         elif isinstance(poe_raw, int):
@@ -829,15 +1070,21 @@ class OmadaAdapter(BaseAdapter):
             poe_max_power = None
             poe_power = port_status.get("poePower", 0.0) or 0.0
         else:
-            poe_enabled = False
+            poe_enabled = None
             poe_max_power = None
             poe_power = port_status.get("poePower", 0.0) or 0.0
 
+        # Port based or VLAN based: one switch in FreeSDN.
+        loops = [raw.get(f"loopbackDetect{kind}Enable") for kind in ("", "VlanBased")]
+
+        # A key the read does not have is not known. As "off", the sync recorded it, and
+        # the page asked to confirm switching off what may be on (E571).
         return NormalizedPort(
             port_number=raw.get("port", 0),
             port_id=raw.get("id") or raw.get("portId"),
             name=raw.get("name"),
-            enabled=raw.get("enable", True),
+            # The controller's word is ``disable``: read as ``enable``, every port was on.
+            enabled=not raw["disable"] if raw.get("disable") is not None else raw.get("enable"),
             status="up" if link_status_raw else "down",
             speed=negotiated_speed,
             duplex=raw.get("duplex"),
@@ -853,24 +1100,25 @@ class OmadaAdapter(BaseAdapter):
             # VLAN
             native_vlan=raw.get("pvid") or raw.get("nativeVlan"),
             tagged_vlans=raw.get("taggedVlans", []),
+            tagged_mode=raw.get("taggedMode"),
             native_network_id=raw.get("nativeNetworkId"),
-            tagged_network_ids=raw.get("tagNetworkIds", []),
-            untagged_network_ids=raw.get("untagNetworkIds", []),
+            tagged_network_ids=raw.get("tagNetworkIds") or [],
+            untagged_network_ids=raw.get("untagNetworkIds") or [],
             # Profile
             profile_id=raw.get("profileId"),
             profile_name=raw.get("profileName"),
             profile_override_enabled=raw.get("profileOverrideEnable", False),
             # L2 features
-            stp_enabled=raw.get("spanningTreeEnable", False),
+            stp_enabled=raw.get("spanningTreeEnable"),
             stp_discarding=stp_discarding,
-            lldp_med_enabled=raw.get("lldpMedEnable", False),
-            loopback_detect_enabled=raw.get("loopbackDetectEnable", False),
-            port_isolation_enabled=raw.get("portIsolationEnable", False),
-            flow_control_enabled=raw.get("flowControlEnable", False),
-            eee_enabled=raw.get("eeeEnable", False),
+            lldp_med_enabled=raw.get("lldpMedEnable"),
+            loopback_detect_enabled=True if any(loops) else loops[0],
+            port_isolation_enabled=raw.get("portIsolationEnable"),
+            flow_control_enabled=raw.get("flowControlEnable"),
+            eee_enabled=raw.get("eeeEnable"),
             dot1x_mode=raw.get("dot1x"),
             # Voice VLAN
-            voice_vlan_enabled=raw.get("voiceNetworkEnable", False),
+            voice_vlan_enabled=raw.get("voiceNetworkEnable"),
             voice_vlan_id=raw.get("voiceNetworkId"),
             # Bandwidth/storm
             bandwidth_limit_mode=raw.get("bandWidthCtrlType"),
@@ -927,9 +1175,21 @@ class OmadaAdapter(BaseAdapter):
             dns2 = dhcp_settings.get("secondaryDns") or dhcp_settings.get("dnsServer2")
             if dns1:
                 dhcp_dns_servers = [s for s in [dns1, dns2] if s]
-            # Pool range
-            dhcp_pool_start = dhcp_settings.get("startIp")
-            dhcp_pool_end = dhcp_settings.get("endIp")
+            # The range is ipaddrStart/ipaddrEnd, and ipRangePool lists every range with
+            # those same names (6.2 and 6.3).
+            pools = [
+                (pool.get("ipaddrStart"), pool.get("ipaddrEnd"))
+                for pool in dhcp_settings.get("ipRangePool") or []
+                if isinstance(pool, dict) and pool.get("ipaddrStart") and pool.get("ipaddrEnd")
+            ]
+            dhcp_pool_start, dhcp_pool_end = (
+                (dhcp_settings.get("ipaddrStart"), dhcp_settings.get("ipaddrEnd"))
+                if dhcp_settings.get("ipaddrStart")
+                else next(iter(pools), (dhcp_settings.get("startIp"), dhcp_settings.get("endIp")))
+            )
+            if len(pools) > 1 and not dhcp_range:
+                # The start and end above are the first range's; all of them are kept here.
+                dhcp_range = ", ".join(f"{start}-{end}" for start, end in pools)
         # Parse range string "start-end" if no structured pool
         if not dhcp_pool_start and isinstance(dhcp_range, str) and "-" in dhcp_range:
             parts = dhcp_range.split("-", 1)
@@ -1031,15 +1291,7 @@ class OmadaAdapter(BaseAdapter):
         )
 
         # --- VLAN ---
-        vlan_id = None
-        if raw.get("vlanEnable"):
-            vlan_id = raw.get("vlanId")
-        vs = raw.get("vlanSetting") or {}
-        if not vlan_id and vs.get("mode") == 1:
-            # 6.3 keeps it as ``customConfig.vlanId`` (lab 6.3.0.111, 2026-12-15); read as
-            # no VLAN, a rename in FreeSDN sent the SSID's VLAN off.
-            custom = vs.get("customConfig") or {}
-            vlan_id = vs.get("currentVlanId") or vs.get("vlanId") or custom.get("vlanId")
+        vlan_id = ssid_vlan(raw)
 
         return NormalizedSsid(
             id=raw.get("id"),
@@ -1175,6 +1427,12 @@ class OmadaAdapter(BaseAdapter):
                     return value
             return None
 
+        poe_enabled = _flag("poe", "poeEnable")
+        if poe_enabled is None and raw.get("poe") in (0, 1):
+            poe_enabled = raw["poe"] == 1  # 2 is "use the device's settings": neither
+        # Switched off, a network can still be there.
+        voice = raw.get("voiceNetworkId") if raw.get("voiceNetworkEnable") is not False else None
+        mode = profile_tagged_mode(raw)
         profile_type = raw.get("type")
         bandwidth = raw.get("bandwidthLimit") or raw.get("rateLimit")
         return NormalizedPortProfile(
@@ -1182,9 +1440,13 @@ class OmadaAdapter(BaseAdapter):
             name=raw.get("name"),
             native_vlan=raw.get("nativeVlan") or raw.get("pvid"),
             tagged_vlans=raw.get("taggedVlans", []),
+            tagged_mode=mode,
             untagged_vlans=raw.get("untaggedVlans", []),
+            native_network_id=raw.get("nativeNetworkId") or None,
+            tagged_network_ids={"list": raw.get("tagNetworkIds") or [], "none": []}.get(mode or ""),
+            voice_network_id=voice or None,
             type=None if profile_type is None else str(profile_type),
-            poe_enabled=_flag("poe", "poeEnable"),
+            poe_enabled=poe_enabled,
             stp_enabled=_flag("stpEnable", "spanningTreeEnable"),
             lldp_enabled=_flag("lldpMedEnable"),
             bandwidth_limit=bandwidth if isinstance(bandwidth, dict) else None,
@@ -1275,6 +1537,11 @@ class OmadaAdapter(BaseAdapter):
                         net_id_to_vlan[str(nid)] = int(vid)
             except Exception:
                 logger.debug("Could not fetch networks for VLAN resolution")
+            try:
+                profiles = {p.get("id"): p for p in await self._client.get_port_profiles(site_id)}
+            except Exception:
+                logger.debug("Could not fetch port profiles for the VLANs of their ports")
+                profiles = {}
 
             # Also try to get LLDP neighbor info from the switch detail
             lldp_by_port: dict[int, dict[str, str]] = {}
@@ -1308,7 +1575,8 @@ class OmadaAdapter(BaseAdapter):
 
             result = []
             for raw_port in raw_ports:
-                np = self._normalize_port(raw_port)
+                profile = profiles.get(raw_port.get("profileId")) or {}
+                np = self._normalize_port(port_as_in_force(raw_port, profile))
                 d = np.model_dump()
 
                 # Resolve nativeNetworkId → native_vlan integer
@@ -1327,16 +1595,14 @@ class OmadaAdapter(BaseAdapter):
                             resolved_tags.append(vid)
                     d["tagged_vlans"] = resolved_tags
 
-                # Determine vlan_mode from profile or tagged VLANs
-                profile_name = (d.get("profile_name") or "").lower()
-                if (
-                    profile_name == "all"
-                    or len(d.get("tagged_vlans", [])) > 0
-                    or len(tag_net_ids) > 0
-                ):
-                    d["vlan_mode"] = "trunk"
-                else:
-                    d["vlan_mode"] = "access"
+                # From what the port tags, never from its profile's name (E571: a port that
+                # allows all was an access port under any other name).
+                tags = bool(tag_net_ids or d["tagged_vlans"])
+                d["vlan_mode"] = {
+                    "all": "trunk",
+                    "none": "access",
+                    "list": "trunk" if tags else "access",
+                }.get(d["tagged_mode"] or "")
 
                 # Inject LLDP neighbor data
                 port_num = d.get("port_number")
@@ -1366,48 +1632,123 @@ class OmadaAdapter(BaseAdapter):
             logger.error("Failed to get port statistics: %s", e)
             return {}
 
-    async def configure_switch_port(
-        self,
-        device_mac: str,
-        port: int,
-        config: dict[str, Any],
+    async def change_switch_port(
+        self, device_mac: str, port: int, change: dict[str, Any]
     ) -> AdapterResult:
-        """Configure switch port from arbitrary config payload."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site available", error_code="NO_SITE")
+        """Change settings of one switch port, the only way a port is written.
+
+        ``change`` is in FreeSDN's words, each optional: name, enabled, profile_id,
+        native_network_id, tagged_network_ids (a list, or "all"), voice_network_id,
+        poe_enabled, spanning_tree, loopback_detection, port_isolation, lldp_med,
+        flow_control, eee, dot1x, link_speed, duplex, rate_limit, storm_control (their
+        values: ``OmadaApiClient.change_switch_port``). Any other key is refused.
+        """
         try:
-            data = await self._client.update_switch_port(
-                site_id,
-                normalize_mac(device_mac),
-                port,
-                config,
+            site_id = await self._site_to_write(device_mac, names_ids=_names_ids(change))
+            if not site_id:
+                return AdapterResult.fail("No site available", error_code="NO_SITE")
+            after = await self._client.change_switch_port(
+                site_id, normalize_mac(device_mac), port, change
             )
-            return AdapterResult.ok(data, message="Port updated")
+            return self._port_result(port, change, after)
         except Exception as e:
-            logger.error("Failed to configure port: %s", e)
-            return self._fail_from_exception(e, default_error_code="PORT_UPDATE_FAILED")
+            logger.error("Failed to change port: %s", e)
+            return self._port_failed(e)
+
+    async def change_switch_ports(
+        self, device_mac: str, changes: dict[int, dict[str, Any]], seen: Any = None
+    ) -> dict[int, AdapterResult]:
+        """:meth:`change_switch_port` for many ports of one switch, read and read back
+        together; the result of each. ``seen``: what :meth:`read_switch_ports` gave. One
+        that failed because the controller gave no answer says so in its data
+        (``controller_gone``), and so does one FreeSDN had no time left for (``time_over``):
+        that is no failure of the switch or the controller."""
+        try:
+            if not changes:
+                return {}
+            site_id = await self._site_to_write(
+                device_mac, names_ids=any(map(_names_ids, changes.values()))
+            )
+            if not site_id:
+                none = AdapterResult.fail("No site available", error_code="NO_SITE")
+                return dict.fromkeys(changes, none)
+            done = await self._client.change_switch_ports(
+                site_id, normalize_mac(device_mac), changes, seen
+            )
+        except AdapterError as e:
+            done = dict.fromkeys(changes, e)
+        results: dict[int, AdapterResult] = {}
+        for port, after in done.items():
+            if not isinstance(after, AdapterError):
+                results[port] = self._port_result(port, changes[port], after)
+                continue
+            results[port] = self._port_failed(after)
+            why: BaseException | None = after
+            while why is not None:
+                if isinstance(why, AdapterOutOfTimeError) or (
+                    isinstance(why, OmadaNotSentError) and why.__cause__ is None
+                ):
+                    results[port].data = {"time_over": True}
+                    break
+                if controller_gone(why):
+                    results[port].data = {"controller_gone": True}
+                    break
+                why = why.__cause__
+        return results
+
+    def _port_failed(self, exc: Exception) -> AdapterResult:
+        """Why a port is not as asked: not sent, unknown (its answer was lost, or it was
+        taken and the port does not show it), else refused, with the controller's reason in
+        ``message``: a reply shows ``error``."""
+        result = self._fail_from_exception(exc, default_error_code="PORT_UPDATE_FAILED")
+        if isinstance(exc, OmadaNotSentError):
+            result.error_code = NOT_SENT
+        elif isinstance(exc, (AdapterOutcomeUnknownError, OmadaNotKeptError)):
+            result.error_code = OUTCOME_UNKNOWN
+        if isinstance(exc, (OmadaNotSentError, OmadaPortUnknownError)):
+            result.error = result.message  # FreeSDN's own words, none of the controller's
+        return result
+
+    @staticmethod
+    def _port_result(port: int, change: dict[str, Any], after: Any) -> AdapterResult:
+        """A changed port's result: one that was to follow its profile again and does not
+        says so."""
+        if "follow_again" in change and after.get("profileOverrideEnable") is True:
+            return AdapterResult.ok(
+                {"port": port, "own_settings": True}, message=f"Port {port}: {OWN_SETTINGS_NOW}"
+            )
+        return AdapterResult.ok({"port": port}, message="Port updated")
+
+    async def read_switch_ports(
+        self, device_mac: str, ports: list[int]
+    ) -> tuple[Any, dict[int, dict[str, Any]]]:
+        """Ports as they are now, for :meth:`change_switch_ports`, and what each of those
+        that follow their port profile has from it (``follow_again``)."""
+        site_id = await self._site_to_write(device_mac)
+        if not site_id:
+            raise AdapterConnectionError("No site available", adapter_id="omada")
+        seen = await self._client.read_switch_ports(site_id, normalize_mac(device_mac), ports)
+        follows: dict[int, dict[str, Any]] = {}
+        for port in ports:
+            # A port whose profile was not answered is refused with that when it is written.
+            with contextlib.suppress(AdapterError):
+                left = await self._client.settings_from_profile(site_id, seen, port)
+                if left is not None:
+                    follows[port] = left
+        return seen, follows
+
+    async def configure_switch_port(
+        self, device_mac: str, port: int, config: dict[str, Any]
+    ) -> AdapterResult:
+        """:meth:`change_switch_port` under its older name."""
+        return await self.change_switch_port(device_mac, port, config)
 
     async def set_port_enabled(self, device_id: str, port: int, enabled: bool) -> AdapterResult:
         """Enable or disable a switch port."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site available", error_code="NO_SITE")
-
-        try:
-            await self._client.update_switch_port(
-                site_id,
-                normalize_mac(device_id),
-                port,
-                {"enable": enabled},
-            )
-            return AdapterResult.ok(
-                {"port": port, "enabled": enabled},
-                message="Port updated",
-            )
-        except Exception as e:
-            logger.error("Failed to set port state: %s", e)
-            return self._fail_from_exception(e, default_error_code="PORT_UPDATE_FAILED")
+        result = await self.change_switch_port(device_id, port, {"enabled": enabled})
+        if not result.success:
+            return result
+        return AdapterResult.ok({"port": port, "enabled": enabled}, message="Port updated")
 
     async def set_port_poe(
         self,
@@ -1416,19 +1757,10 @@ class OmadaAdapter(BaseAdapter):
         enabled: bool,
     ) -> AdapterResult:
         """Enable or disable PoE on a switch port."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site available", error_code="NO_SITE")
-
-        try:
-            await self._client.set_port_poe(site_id, normalize_mac(device_id), port, enabled)
-            return AdapterResult.ok(
-                {"port": port, "poe_enabled": enabled},
-                message="PoE updated",
-            )
-        except Exception as e:
-            logger.error("Failed to set PoE: %s", e)
-            return self._fail_from_exception(e, default_error_code="POE_FAILED")
+        result = await self.change_switch_port(device_id, port, {"poe_enabled": enabled})
+        if not result.success:
+            return result
+        return AdapterResult.ok({"port": port, "poe_enabled": enabled}, message="PoE updated")
 
     async def cycle_poe_port(
         self,
@@ -1436,16 +1768,60 @@ class OmadaAdapter(BaseAdapter):
         port: int,
         duration: int = 5,
     ) -> AdapterResult:
-        """Cycle PoE power on a switch port."""
+        """Cycle PoE power on a switch port.
+
+        Once it was switched off (or may have been: its answer was lost) the port is
+        switched on again, more than once if need be: one failed write left what hangs
+        on the port without power, and the error did not say so.
+
+        A port that follows its port profile has settings of its own while it is off, and
+        follows the profile again after; where the controller does not let it, the message
+        of the result says so.
+        """
         try:
-            result = await self.set_port_poe(device_id, port, False)
-            if not result.success:
-                return result
+            site_id = await self._site_to_write(device_id)
+            if not site_id:
+                return AdapterResult.fail("No site available", error_code="NO_SITE")
+            seen, follows = await self.read_switch_ports(device_id, [port])
+            now = seen.rows.get(port) or {}
+            if now.get("supportPoe") is False or (
+                now.get("supportPoe") is None and now.get("poe") is None
+            ):
+                return AdapterResult.fail(
+                    f"Port {port} has no PoE. Nothing was sent.", error_code="CONFLICT"
+                )
+            back: dict[str, Any] = {"poe_enabled": True}
+            if port in follows:
+                back["follow_again"] = follows[port]
+            switched_off = "was"
+            with counting_device_writes() as sent:
+                off = await self.set_port_poe(device_id, port, False)
+            if not off.success:
+                # Asked of what was sent: a result does not tell a change that was taken
+                # and not confirmed, or one whose answer was lost, from one never sent.
+                if not sent.took_any():
+                    return off
+                switched_off = "may have been"
 
-            await asyncio.sleep(duration)
-
-            result = await self.set_port_poe(device_id, port, True)
-            return result
+            for wait in (duration, *_POE_ON_RETRY_WAITS):
+                await asyncio.sleep(wait)
+                on = await self.change_switch_port(device_id, port, back)
+                if not on.success:
+                    continue
+                if switched_off == "was":
+                    return on
+                return AdapterResult.fail(
+                    f"Port {port} has PoE power, but the controller did not confirm that it "
+                    "was switched off before: what is connected may not have restarted",
+                    error_code=OUTCOME_UNKNOWN,
+                )
+            return AdapterResult.fail(
+                f"Port {port} {switched_off} switched off and could not be switched on "
+                "again; it may have no PoE power now, switch it on: "
+                f"{on.error or on.message}",
+                error_code=on.error_code,
+                message=on.message,
+            )
         except Exception as e:
             return self._fail_from_exception(e, default_error_code="POE_CYCLE_FAILED")
 
@@ -1574,48 +1950,28 @@ class OmadaAdapter(BaseAdapter):
         self, device_mac: str, port_id: int, enabled: bool
     ) -> AdapterResult:
         """Enable / disable STP on a single switch port."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.set_switch_port_stp(
-                site_id, normalize_mac(device_mac), port_id, enabled
-            )
-            return AdapterResult.ok(data, message=f"STP {'enabled' if enabled else 'disabled'}")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="STP_FAILED")
+        result = await self.change_switch_port(device_mac, port_id, {"spanning_tree": enabled})
+        if result.success:
+            result.message = f"STP {'enabled' if enabled else 'disabled'}"
+        return result
 
     async def set_switch_port_lldp(
         self, device_mac: str, port_id: int, enabled: bool
     ) -> AdapterResult:
         """Enable / disable LLDP-MED on a single switch port."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.set_switch_port_lldp(
-                site_id, normalize_mac(device_mac), port_id, enabled
-            )
-            return AdapterResult.ok(data, message=f"LLDP {'enabled' if enabled else 'disabled'}")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="LLDP_FAILED")
+        result = await self.change_switch_port(device_mac, port_id, {"lldp_med": enabled})
+        if result.success:
+            result.message = f"LLDP {'enabled' if enabled else 'disabled'}"
+        return result
 
     async def set_switch_port_isolation(
         self, device_mac: str, port_id: int, enabled: bool
     ) -> AdapterResult:
         """Enable / disable port isolation."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.set_switch_port_isolation(
-                site_id, normalize_mac(device_mac), port_id, enabled
-            )
-            return AdapterResult.ok(
-                data, message=f"Port isolation {'enabled' if enabled else 'disabled'}"
-            )
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="PORT_ISOLATION_FAILED")
+        result = await self.change_switch_port(device_mac, port_id, {"port_isolation": enabled})
+        if result.success:
+            result.message = f"Port isolation {'enabled' if enabled else 'disabled'}"
+        return result
 
     async def set_switch_port_speed_duplex(
         self,
@@ -1625,16 +1981,20 @@ class OmadaAdapter(BaseAdapter):
         duplex: str = "auto",
     ) -> AdapterResult:
         """Set link speed / duplex on a switch port."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.set_switch_port_speed_duplex(
-                site_id, normalize_mac(device_mac), port_id, speed, duplex
+        numbers = {
+            "link_speed": _LINK_SPEEDS.get(speed.strip().lower()),
+            "duplex": _DUPLEX.get(duplex.strip().lower()),
+        }
+        if None in numbers.values():
+            return AdapterResult.fail(
+                f"A port's speed is one of {', '.join(_LINK_SPEEDS)}, and its duplex "
+                f"{', '.join(_DUPLEX)}. Nothing was sent.",
+                error_code="INVALID_CONFIG",
             )
-            return AdapterResult.ok(data, message=f"Speed/duplex set to {speed}/{duplex}")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="SPEED_DUPLEX_FAILED")
+        result = await self.change_switch_port(device_mac, port_id, numbers)
+        if result.success:
+            result.message = f"Speed/duplex set to {speed}/{duplex}"
+        return result
 
     async def get_switch_stp_config(self) -> dict[str, Any]:
         """Get site-level STP / RSTP global config."""
@@ -1643,9 +2003,8 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_switch_stp_config(site_id)
-        except Exception as e:
-            logger.error("Failed to get STP config: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError:
+            return {}  # this firmware has none; any other failure is raised
 
     async def update_switch_stp_config(self, config: dict[str, Any]) -> AdapterResult:
         """Update site-level STP config (mode, priority, hello, max_age)."""
@@ -1665,42 +2024,25 @@ class OmadaAdapter(BaseAdapter):
             return []
         try:
             return await self._client.get_switch_lag_groups(site_id, normalize_mac(device_mac))
-        except Exception as e:
-            logger.error("Failed to get LAG groups: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError:
+            return []  # this firmware has none; any other failure is raised
 
     async def create_switch_lag(self, device_mac: str, config: dict[str, Any]) -> AdapterResult:
-        """Create a LAG group on a switch."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.create_switch_lag(site_id, normalize_mac(device_mac), config)
-            return AdapterResult.ok(data, message="LAG created")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="LAG_CREATE_FAILED")
+        """Refused: see ``_LAG_AND_MIRROR``."""
+        return AdapterResult.fail(_LAG_AND_MIRROR, error_code="NOT_SUPPORTED")
 
     async def update_switch_lag(
         self, device_mac: str, lag_id: int, config: dict[str, Any]
     ) -> AdapterResult:
-        """Update a LAG group on a switch."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.update_switch_lag(
-                site_id, normalize_mac(device_mac), lag_id, config
-            )
-            return AdapterResult.ok(data, message="LAG updated")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="LAG_UPDATE_FAILED")
+        """Refused: see ``_LAG_AND_MIRROR``."""
+        return AdapterResult.fail(_LAG_AND_MIRROR, error_code="NOT_SUPPORTED")
 
     async def delete_switch_lag(self, device_mac: str, lag_id: int) -> AdapterResult:
         """Delete a LAG group from a switch."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.delete_switch_lag(site_id, normalize_mac(device_mac), lag_id)
             return AdapterResult.ok(data, message="LAG deleted")
         except Exception as e:
@@ -1713,24 +2055,16 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_switch_mirror_config(site_id, normalize_mac(device_mac))
-        except Exception as e:
-            logger.error("Failed to get mirror config: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError:
+            return {}  # this firmware has none; any other failure is raised
 
     async def update_switch_mirror_config(
         self, device_mac: str, config: dict[str, Any]
     ) -> AdapterResult:
-        """Update port mirror config (session/source/dest)."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.update_switch_mirror_config(
-                site_id, normalize_mac(device_mac), config
-            )
-            return AdapterResult.ok(data, message="Mirror config updated")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="MIRROR_FAILED")
+        """Refused: see ``_LAG_AND_MIRROR``."""
+        return AdapterResult.fail(
+            _LAG_AND_MIRROR, error_code="NOT_SUPPORTED", message=_LAG_AND_MIRROR
+        )
 
     # =========================================================================
     # Gateway / WAN / LAN Port Methods
@@ -1878,10 +2212,10 @@ class OmadaAdapter(BaseAdapter):
         ipv6: bool = False,
     ) -> AdapterResult:
         """Connect/disconnect a WAN port on gateway (IPv4 or IPv6)."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site available", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site available", error_code="NO_SITE")
             data = await self._client.set_gateway_wan_port_connect_state(
                 site_id, normalize_mac(device_mac), port_number, connect, ipv6=ipv6
             )
@@ -1897,10 +2231,10 @@ class OmadaAdapter(BaseAdapter):
         self, device_mac: str, port_number: int, enabled: bool
     ) -> AdapterResult:
         """Enable/disable PoE on a gateway port."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site available", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site available", error_code="NO_SITE")
             data = await self._client.set_gateway_port_settings(
                 site_id,
                 normalize_mac(device_mac),
@@ -1935,6 +2269,8 @@ class OmadaAdapter(BaseAdapter):
         try:
             raw = await self._client.get_ap(site_id, normalize_mac(device_mac))
             lan_settings = raw.get("lanPortSettings") or raw.get("lanPort") or {}
+            if isinstance(lan_settings, list) and len(lan_settings) == 1:
+                lan_settings = lan_settings[0]  # a row per port, and FreeSDN shows one
             radios = raw.get("radioConfig") or raw.get("radios") or []
             if isinstance(radios, dict):
                 radios = [radios]
@@ -1964,15 +2300,15 @@ class OmadaAdapter(BaseAdapter):
                 ip=raw.get("ip"),
                 status=DEVICE_STATUS_MAP.get(raw.get("status"), "unknown"),
                 firmware_version=raw.get("firmwareVersion"),
-                clients=raw.get("clientNum", 0),
+                clients=raw.get("clientNum"),
                 radios=[
                     {
                         "band": r.get("band"),
-                        "channel": r.get("channel"),
-                        "channel_width": r.get("channelWidth"),
+                        "channel": radio_channel(r),
+                        "channel_width": radio_width(r.get("channelWidth")),
                         "tx_power": r.get("txPower"),
                         "tx_power_mode": r.get("txPowerMode"),
-                        "clients": r.get("clients", 0),
+                        "clients": r.get("clients", raw.get(f"clientNum{r.get('band')}")),
                     }
                     for r in radios
                 ],
@@ -1986,16 +2322,15 @@ class OmadaAdapter(BaseAdapter):
                 lan_port_vlan_id=lan_settings.get("localVlanId")
                 if isinstance(lan_settings, dict)
                 else None,
-                lan_port_poe_enabled=lan_settings.get("poeEnable")
+                lan_port_poe_enabled=lan_settings.get("poeOutEnable", lan_settings.get("poeEnable"))
                 if isinstance(lan_settings, dict)
                 else None,
                 uptime=raw.get("uptimeLong"),
                 cpu_usage=raw.get("cpuUtil"),
                 memory_usage=raw.get("memUtil"),
             ).model_dump()
-        except Exception as e:
-            logger.error("Failed to get AP detail for %s: %s", device_mac, e)
-            return {}
+        except OmadaUnsupportedEndpointError:
+            return {}  # this firmware has none; any other failure is raised
 
     async def get_ap_lan_port(self, device_mac: str) -> dict[str, Any]:
         """Get AP LAN port settings (VLAN, PoE passthrough)."""
@@ -2004,16 +2339,15 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_ap_lan_port(site_id, normalize_mac(device_mac))
-        except Exception as e:
-            logger.error("Failed to get AP LAN port: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError:
+            return {}  # this firmware has none; any other failure is raised
 
     async def configure_ap_lan_port(self, device_mac: str, config: dict[str, Any]) -> AdapterResult:
         """Configure AP LAN port (VLAN tagging, PoE passthrough)."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site available", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site available", error_code="NO_SITE")
             data = await self._client.update_ap_lan_port(site_id, normalize_mac(device_mac), config)
             return AdapterResult.ok(data, message="AP LAN port updated")
         except Exception as e:
@@ -2027,21 +2361,20 @@ class OmadaAdapter(BaseAdapter):
             return []
         try:
             return await self._client.get_ap_radios(site_id, normalize_mac(device_mac))
-        except Exception as e:
-            logger.error("Failed to get AP radios: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError:
+            return []  # this firmware has none; any other failure is raised
 
     async def update_ap_radio(
         self, device_mac: str, radio_band: str, config: dict[str, Any]
     ) -> AdapterResult:
         """Update radio settings for a specific band (2g, 5g, 5g2, 6g)."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         # Normalize whatever band identifier the caller produced (human label,
         # hyphenated 5g-2, etc.) to the canonical key the controller expects.
         radio_band = _canonical_radio_band(radio_band)
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.update_ap_radio(
                 site_id, normalize_mac(device_mac), radio_band, config
             )
@@ -2056,18 +2389,17 @@ class OmadaAdapter(BaseAdapter):
             return []
         try:
             return await self._client.get_ap_ssid_overrides(site_id, normalize_mac(device_mac))
-        except Exception as e:
-            logger.error("Failed to get AP SSID overrides: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError:
+            return []  # this firmware has none; any other failure is raised
 
     async def update_ap_ssid_override(
         self, device_mac: str, overrides: list[dict[str, Any]]
     ) -> AdapterResult:
         """Set per-AP SSID overrides."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac, names_ids=True)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.update_ap_ssid_override(
                 site_id, normalize_mac(device_mac), overrides
             )
@@ -2081,30 +2413,43 @@ class OmadaAdapter(BaseAdapter):
         if not site_id:
             return []
         try:
-            return await self._client.get_ap_clients(site_id, normalize_mac(device_mac))
+            rows = await self._client.get_ap_clients(site_id, normalize_mac(device_mac))
+        except OmadaUnsupportedEndpointError:
+            return []  # this firmware has none; any other failure is raised
+        clients = [self._normalize_client(row).model_dump() for row in rows]
+        for client in clients:
+            # The access point page shows dBm: Omada's own signal is a percentage.
+            if client["rssi"] is not None:
+                client["signal"] = client["rssi"]
+        return clients
+
+    async def update_ap_name(self, device_mac: str, name: str) -> AdapterResult:
+        """Rename an AP on the controller."""
+        try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
+            data = await self._client.update_ap(site_id, normalize_mac(device_mac), {"name": name})
+            return AdapterResult.ok(data, message="Name updated")
         except Exception as e:
-            logger.error("Failed to get AP clients: %s", e)
-            return []
+            return self._fail_from_exception(e, default_error_code="AP_RENAME_FAILED")
 
     async def set_ap_mesh(self, device_mac: str, enabled: bool) -> AdapterResult:
-        """Enable / disable mesh networking on an AP."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.set_ap_mesh(site_id, normalize_mac(device_mac), enabled)
-            return AdapterResult.ok(data, message=f"Mesh {'enabled' if enabled else 'disabled'}")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="MESH_FAILED")
+        """Refused: ``meshEnabled`` was dropped by the controller and shown as done (E571)."""
+        why = (
+            "Omada has no mesh switch for one access point: mesh is a setting of the site. "
+            "Nothing was sent. Change it on the controller."
+        )
+        return AdapterResult.fail(why, error_code="NOT_SUPPORTED", message=why)
 
     async def set_ap_location(
         self, device_mac: str, latitude: float, longitude: float
     ) -> AdapterResult:
         """Set AP geographical location."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.set_ap_location(
                 site_id, normalize_mac(device_mac), latitude, longitude
             )
@@ -2185,7 +2530,10 @@ class OmadaAdapter(BaseAdapter):
 
     async def set_device_led(self, device_id: str, setting: int = 1) -> AdapterResult:
         """Set device LED mode (0=off, 1=on, 2=site_settings). Works for any device type."""
-        found = await self._find_device_site(device_id)
+        try:
+            found = await self._find_device_site(device_id)
+        except OmadaRefusedError as e:
+            return self._fail_from_exception(e, default_error_code="LED_FAILED")
         if not found:
             return AdapterResult.fail("Device not found", error_code="NOT_FOUND")
         site_id, raw = found
@@ -2207,10 +2555,10 @@ class OmadaAdapter(BaseAdapter):
         ``device_id`` is a MAC here, but the parameter keeps the BaseAdapter
         name so a vendor-neutral caller can pass it by keyword.
         """
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site available", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_adopt(device_id)
+            if not site_id:
+                return AdapterResult.fail("No site available", error_code="NO_SITE")
             mac = normalize_mac(device_id)
             await self._client.adopt_device(site_id, mac)
             return AdapterResult.ok(
@@ -2223,10 +2571,10 @@ class OmadaAdapter(BaseAdapter):
 
     async def forget_device(self, device_mac: str) -> AdapterResult:
         """Forget (remove) a device from the controller."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site available", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site available", error_code="NO_SITE")
             mac = normalize_mac(device_mac)
             await self._client.forget_device(site_id, mac)
             return AdapterResult.ok(
@@ -2242,16 +2590,15 @@ class OmadaAdapter(BaseAdapter):
     # =========================================================================
 
     async def get_vlans(self, site_id: str | None = None) -> list[dict[str, Any]]:
-        """Get VLAN/network definitions from active site."""
+        """Get VLAN/network definitions from active site: all of them, or it raises. The
+        sync takes a VLAN that is not in the list for one that is gone."""
         site = site_id or await self._ensure_site_id()
         if not site:
-            return []
-        try:
-            rows = await self._client.get_networks(site)
-            return [self._normalize_vlan(row).model_dump() for row in rows]
-        except Exception as e:
-            logger.error("Failed to get VLANs: %s", e)
-            return []
+            raise OmadaApiError("The controller lists no site to read the VLANs of")
+        rows = await self._client.get_networks(site, whole=True)
+        # The site goes along, as in a discovered device: a switch port takes only the
+        # networks of its own site.
+        return [{**self._normalize_vlan(row).model_dump(), "_omada_site_id": site} for row in rows]
 
     @staticmethod
     def _written_back(row: dict[str, Any]) -> dict[str, Any]:
@@ -2345,7 +2692,12 @@ class OmadaAdapter(BaseAdapter):
             payload = {"vlan": vlan_id, "name": name, **kwargs}
             target_vlan = int(vlan_id)
 
-        existing = await self.get_vlans(site_id)
+        try:
+            existing = await self.get_vlans(site_id)
+        except Exception as e:
+            # Not created without knowing whether it is there already.
+            logger.error("Failed to create VLAN: %s", e)
+            return self._fail_from_exception(e, default_error_code="VLAN_CREATE_FAILED")
         existing_match = next(
             (row for row in existing if int(row.get("vlan_id") or -1) == target_vlan),
             None,
@@ -2408,62 +2760,60 @@ class OmadaAdapter(BaseAdapter):
     # =========================================================================
 
     async def get_clients(self, site_id: str | None = None) -> list[dict[str, Any]]:
-        """Get connected clients with full WiFi detail for wireless clients."""
+        """Get connected clients with full WiFi detail for wireless clients. Raises when
+        they could not be read: an empty list says that nobody is connected."""
         site = site_id or await self._ensure_site_id()
         if not site:
-            return []
-
-        try:
-            get_clients_enriched = getattr(self._client, "get_clients_enriched", None)
-            rows: Any = None
-            if callable(get_clients_enriched):
-                rows = await get_clients_enriched(site)
-            if not isinstance(rows, list):
-                rows = await self._client.get_clients(site)
-            return [self._normalize_client(c).model_dump() for c in rows]
-        except Exception as e:
-            logger.error("Failed to get clients: %s", e)
-            return []
+            raise OmadaApiError("The controller lists no site to read the clients of")
+        get_clients_enriched = getattr(self._client, "get_clients_enriched", None)
+        rows: Any = None
+        if callable(get_clients_enriched):
+            rows = await get_clients_enriched(site)
+        if not isinstance(rows, list):
+            rows = await self._client.get_clients(site, or_raise=True)
+        return [self._normalize_client(c).model_dump() for c in rows]
 
     async def get_ssids(self, site_id: str | None = None) -> list[dict[str, Any]]:
-        """Get all SSIDs across all WLAN groups."""
+        """Get all SSIDs across all WLAN groups: all of them, or it raises. The error for a
+        WLAN group that could not be read holds the other groups' SSIDs
+        (:class:`OmadaPartialListError`)."""
         site = site_id or await self._ensure_site_id()
         if not site:
-            return []
-
+            raise OmadaApiError("The controller lists no site to read the SSIDs of")
         try:
-            rows = await self._client.get_ssids(site)
-            results = []
-            for s in rows:
-                normalized = self._normalize_ssid(s).model_dump()
-                # Carry through Omada-specific metadata for sync
-                normalized["_raw"] = s
-                normalized["wlan_group_id"] = s.get("_wlanGroupId")
-                normalized["wlan_group_name"] = s.get("_wlanGroupName")
-                normalized["fast_roaming"] = bool(s.get("enable11r", False))
-                normalized["schedule_enabled"] = bool(s.get("wlanScheduleEnable", False))
-                normalized["mac_filter_enabled"] = bool(s.get("macFilterEnable", False))
-                normalized["portal_enabled"] = bool(s.get("portalEnable", False))
-                # Rate limit info
-                rl = s.get("rateLimit") or {}
-                ssid_rl = s.get("ssidRateLimit") or {}
-                normalized["rate_limit_enabled"] = bool(
-                    rl.get("upLimitEnable")
-                    or rl.get("downLimitEnable")
-                    or ssid_rl.get("upLimitEnable")
-                    or ssid_rl.get("downLimitEnable")
-                )
-                normalized["rate_limit_up"] = (
-                    rl.get("upLimitKbps") if rl.get("upLimitEnable") else None
-                )
-                normalized["rate_limit_down"] = (
-                    rl.get("downLimitKbps") if rl.get("downLimitEnable") else None
-                )
-                results.append(normalized)
-            return results
-        except Exception as e:
-            logger.error("Failed to get SSIDs: %s", e)
-            return []
+            return self._ssid_rows(await self._client.get_ssids(site))
+        except OmadaPartialListError as exc:
+            exc.rows = self._ssid_rows(exc.rows)
+            raise
+
+    def _ssid_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The controller's SSIDs as the sync and the WiFi pages read them."""
+        results = []
+        for s in rows:
+            normalized = self._normalize_ssid(s).model_dump()
+            # Carry through Omada-specific metadata for sync
+            normalized["_raw"] = s
+            normalized["wlan_group_id"] = s.get("_wlanGroupId")
+            normalized["wlan_group_name"] = s.get("_wlanGroupName")
+            normalized["fast_roaming"] = bool(s.get("enable11r", False))
+            normalized["schedule_enabled"] = bool(s.get("wlanScheduleEnable", False))
+            normalized["mac_filter_enabled"] = bool(s.get("macFilterEnable", False))
+            normalized["portal_enabled"] = bool(s.get("portalEnable", False))
+            # Rate limit info
+            rl = s.get("rateLimit") or {}
+            ssid_rl = s.get("ssidRateLimit") or {}
+            normalized["rate_limit_enabled"] = bool(
+                rl.get("upLimitEnable")
+                or rl.get("downLimitEnable")
+                or ssid_rl.get("upLimitEnable")
+                or ssid_rl.get("downLimitEnable")
+            )
+            normalized["rate_limit_up"] = rl.get("upLimitKbps") if rl.get("upLimitEnable") else None
+            normalized["rate_limit_down"] = (
+                rl.get("downLimitKbps") if rl.get("downLimitEnable") else None
+            )
+            results.append(normalized)
+        return results
 
     async def toggle_ssid(self, ssid_id: str, enabled: bool) -> AdapterResult:
         """Enable or disable an SSID."""
@@ -2492,18 +2842,21 @@ class OmadaAdapter(BaseAdapter):
         # Idempotency: reject duplicate SSID name
         ssid_name = config.get("name") or config.get("ssid")
         if ssid_name:
+            existing: list[dict[str, Any]] = []
             try:
                 existing = await self._client.get_ssids(site_id)
-                for row in existing:
-                    existing_name = row.get("name") or row.get("ssid")
-                    if existing_name and existing_name.lower() == ssid_name.lower():
-                        return AdapterResult.fail(
-                            "duplicate_name",
-                            error_code="DUPLICATE_SSID",
-                            message=f"SSID '{ssid_name}' already exists",
-                        )
+            except OmadaPartialListError as exc:
+                existing = exc.rows  # the groups that were read
             except Exception:
                 pass  # proceed anyway — Omada will reject duplicates too
+            for row in existing:
+                existing_name = row.get("name") or row.get("ssid")
+                if existing_name and existing_name.lower() == ssid_name.lower():
+                    return AdapterResult.fail(
+                        "duplicate_name",
+                        error_code="DUPLICATE_SSID",
+                        message=f"SSID '{ssid_name}' already exists",
+                    )
 
         try:
             data = await self._client.create_ssid(site_id, config, wlan_id=wlan_id)
@@ -2621,7 +2974,10 @@ class OmadaAdapter(BaseAdapter):
 
     async def reboot_device(self, device_id: str) -> AdapterResult:
         """Reboot a device."""
-        found = await self._find_device_site(device_id)
+        try:
+            found = await self._find_device_site(device_id)
+        except OmadaRefusedError as e:
+            return self._fail_from_exception(e, default_error_code="REBOOT_FAILED")
         if not found:
             return AdapterResult.fail("Device not found", error_code="NOT_FOUND")
         site_id, raw = found
@@ -2629,20 +2985,24 @@ class OmadaAdapter(BaseAdapter):
 
         now = time.monotonic()
         last_reboot = self._last_reboot_by_device.get(normalized_mac)
+        too_soon = AdapterResult.fail(
+            "reboot_rate_limited",
+            error_code="RATE_LIMITED",
+            message="Device reboot requested too recently",
+        )
         if last_reboot is not None and (now - last_reboot) < REBOOT_COOLDOWN_SECONDS:
-            return AdapterResult.fail(
-                "reboot_rate_limited",
-                error_code="RATE_LIMITED",
-                message="Device reboot requested too recently",
-            )
+            return too_soon
 
         endpoint = DEVICE_TYPE_ENDPOINT.get(DEVICE_TYPE_MAP.get(raw.get("type"), raw.get("type")))
         if not endpoint:
             return AdapterResult.fail("Unknown device type", error_code="NOT_SUPPORTED")
 
+        # Every request has an adapter of its own: the next one learns it from Valkey.
+        box = f"omada:{self.controller_id or self.host}:{normalized_mac}"
+        if not await begin_cooldown(box, "reboot", REBOOT_COOLDOWN_SECONDS):
+            return too_soon
         try:
-            omada_type = str(raw.get("type") or "")
-            await self._client.reboot_device(site_id, normalized_mac, omada_type)
+            await self._client.reboot_device(site_id, normalized_mac)
             self._last_reboot_by_device[normalized_mac] = now
             return AdapterResult.ok(
                 {"device_id": normalized_mac, "action": "reboot"},
@@ -2650,11 +3010,32 @@ class OmadaAdapter(BaseAdapter):
             )
         except Exception as e:
             logger.error("Failed to reboot device: %s", e)
-            return self._fail_from_exception(e, default_error_code="REBOOT_FAILED")
+            failed = self._command_failed(e, default_error_code="REBOOT_FAILED")
+            if failed.error_code == OUTCOME_UNKNOWN:
+                self._last_reboot_by_device[normalized_mac] = now
+            else:
+                await end_cooldown(box, "reboot")
+            return failed
+
+    def _command_failed(self, exc: Exception, *, default_error_code: str) -> AdapterResult:
+        """Why a device did not take a command. One whose answer was lost it may have taken:
+        read as a failure it was given again, and the device restarted twice."""
+        result = self._fail_from_exception(exc, default_error_code=default_error_code)
+        if not write_refused(exc):
+            result.error_code = OUTCOME_UNKNOWN
+            result.error = result.message = (
+                "The controller gave no clear answer: the device may have taken the command. "
+                "Look at the device before you give it again."
+            )
+        return result
 
     async def locate_device(self, device_id: str, duration: int = 30) -> AdapterResult:
-        """Flash LEDs to locate a device (APs only)."""
-        found = await self._find_device_site(device_id)
+        """Let an access point's LED blink. It blinks until somebody ends that: the
+        controller has on and off, and no ``duration``."""
+        try:
+            found = await self._find_device_site(device_id)
+        except OmadaRefusedError as e:
+            return self._fail_from_exception(e, default_error_code="LOCATE_FAILED")
         if not found:
             return AdapterResult.fail("Device not found", error_code="NOT_FOUND")
         site_id, raw = found
@@ -2668,10 +3049,10 @@ class OmadaAdapter(BaseAdapter):
             )
 
         try:
-            await self._client.set_ap_led(site_id, normalized_mac, True, duration)
+            await self._client.locate_device(site_id, normalized_mac)
             return AdapterResult.ok(
-                {"device_id": normalized_mac, "action": "locate", "duration": duration},
-                message="Locate initiated",
+                {"device_id": normalized_mac, "action": "locate"},
+                message="The LED blinks until Locate is ended on the controller",
             )
         except Exception as e:
             logger.error("Failed to locate device: %s", e)
@@ -2682,20 +3063,30 @@ class OmadaAdapter(BaseAdapter):
     # =========================================================================
 
     async def get_port_profiles(self) -> list[dict[str, Any]]:
-        """Get switch port profiles for active site."""
+        """Get switch port profiles for active site.
+
+        Raises when they could not be read, or the networks they name: without those the
+        sync would take the VLANs of every stored profile for unknown.
+        """
         site_id = await self._ensure_site_id()
         if not site_id:
-            return []
+            raise OmadaApiError("The controller lists no site to read the port profiles of")
         try:
             rows = await self._client.get_port_profiles(site_id)
-            return [self._normalize_port_profile(r).model_dump() for r in rows]
+            profiles = [self._normalize_port_profile(r).model_dump() for r in rows]
         except OmadaUnsupportedEndpointError as e:
             # The client already logged this once at INFO and stopped asking.
             logger.debug("Port profiles not served by this controller: %s", e)
             return []
-        except Exception as e:
-            logger.error("Failed to get port profiles: %s", e)
-            return []
+        if any("nativeNetworkId" in r or "tagNetworkIds" in r for r in rows):
+            networks = map(self._normalize_vlan, await self._client.get_networks_fresh(site_id))
+            vlans = {network.id: network.vlan_id for network in networks}
+            for p in profiles:
+                p["native_vlan"] = p["native_vlan"] or vlans.get(p["native_network_id"])
+                p["voice_vlan"] = vlans.get(p["voice_network_id"])
+                if tags := p["tagged_network_ids"]:
+                    p["tagged_vlans"] = [vlans[t] for t in tags if vlans.get(t)]
+        return profiles
 
     async def create_port_profile(self, config: dict[str, Any]) -> AdapterResult:
         """Create switch port profile."""
@@ -2750,15 +3141,12 @@ class OmadaAdapter(BaseAdapter):
             return {}
 
     async def get_dhcp_config(self) -> dict[str, Any]:
-        """Get DHCP settings for active site."""
+        """Get DHCP settings for active site. Raises when they could not be read: an empty
+        answer showed a site with DHCP as one without."""
         site_id = await self._ensure_site_id()
         if not site_id:
             return {}
-        try:
-            return await self._client.get_dhcp_config(site_id)
-        except Exception as e:
-            logger.error("Failed to get DHCP config: %s", e)
-            return {}
+        return await self._client.get_dhcp_config(site_id)
 
     async def get_firewall_rules(self) -> list[dict[str, Any]]:
         """Get firewall rules for active site."""
@@ -2825,7 +3213,10 @@ class OmadaAdapter(BaseAdapter):
 
     async def upgrade_firmware(self, device_id: str) -> AdapterResult:
         """Trigger firmware upgrade for a device (``device_id`` is a MAC)."""
-        found = await self._find_device_site(device_id)
+        try:
+            found = await self._find_device_site(device_id)
+        except OmadaRefusedError as e:
+            return self._fail_from_exception(e, default_error_code="FIRMWARE_UPGRADE_FAILED")
         if not found:
             return AdapterResult.fail("Device not found", error_code="NOT_FOUND")
         site_id, raw = found
@@ -2837,7 +3228,7 @@ class OmadaAdapter(BaseAdapter):
             return AdapterResult.ok(data, message="Firmware upgrade initiated")
         except Exception as e:
             logger.error("Failed to upgrade firmware: %s", e)
-            return self._fail_from_exception(e, default_error_code="FIRMWARE_UPGRADE_FAILED")
+            return self._command_failed(e, default_error_code="FIRMWARE_UPGRADE_FAILED")
 
     async def get_device_metrics(self, device_mac: str) -> dict[str, Any]:
         """Get CPU/memory/traffic metrics from cached device payload."""
@@ -2859,16 +3250,46 @@ class OmadaAdapter(BaseAdapter):
 
     async def batch_reboot(self, device_macs: list[str]) -> list[AdapterResult]:
         """Batch reboot devices sequentially."""
-        results: list[AdapterResult] = []
-        for mac in device_macs:
-            results.append(await self.reboot_device(mac))
-        return results
+        return await self._one_by_one(device_macs, self.reboot_device, "REBOOT_FAILED")
 
     async def batch_firmware_upgrade(self, device_macs: list[str]) -> list[AdapterResult]:
         """Batch firmware upgrades sequentially."""
+        return await self._one_by_one(device_macs, self.upgrade_firmware, "FIRMWARE_UPGRADE_FAILED")
+
+    async def _one_by_one(
+        self,
+        device_macs: list[str],
+        command: Callable[[str], Awaitable[AdapterResult]],
+        error_code: str,
+    ) -> list[AdapterResult]:
+        """``command`` for each device, and what became of each. One that could not be looked
+        up ended the batch without a word of those before it, which had taken the command:
+        whoever tried again made them restart, or upgrade, twice. So did a page whose answer
+        came too late: with a time limit (``io_policy.time_limit``) the last are not begun."""
         results: list[AdapterResult] = []
+        gone = False
         for mac in device_macs:
-            results.append(await self.upgrade_firmware(mac))
+            left = io_policy.time_left()
+            stopped = ""
+            if gone:
+                stopped = "The controller had stopped answering before its turn."
+            elif left is not None and left < _COMMAND_SECONDS:
+                stopped = "The time for one request was over before its turn."
+            if stopped:
+                results.append(
+                    AdapterResult.fail(f"{stopped} Nothing was sent to it.", error_code=NOT_SENT)
+                )
+                continue
+            try:
+                results.append(await command(mac))
+            except Exception as exc:  # the lookup's: a command that fails is a result
+                gone = controller_gone(exc)
+                why = f"It could not be looked up ({exception_text(exc)}). Nothing was sent to it."
+                results.append(
+                    self._fail_from_exception(
+                        exc, default_error_code=error_code, default_message=why
+                    )
+                )
         return results
 
     async def run_compatibility_probe(self) -> dict[str, Any]:
@@ -2885,6 +3306,9 @@ class OmadaAdapter(BaseAdapter):
                 await call
                 checks[name] = {"ok": True}
             except Exception as exc:
+                if isinstance(exc, OmadaPartialListError) and not exc.read_failed:
+                    checks[name] = {"ok": True}  # answered: a part it does not serve is no fault
+                    return
                 checks[name] = {
                     "ok": False,
                     "error": exc.__class__.__name__,
@@ -2981,20 +3405,19 @@ class OmadaAdapter(BaseAdapter):
             },
         }
 
-        try:
-            if device_type == "switch":
-                config.update(await self._get_switch_config(mac))
-            elif device_type == "access_point":
-                config.update(await self._get_ap_config(mac))
-            elif device_type == "gateway":
-                config.update(await self._get_gateway_config(mac))
-        except Exception as e:
-            logger.error("get_running_config error for %s (%s): %s", mac, device_type, e)
+        # The VLANs, and an access point's SSIDs, are read or the whole read fails: a copy
+        # without them reads as a device that has none.
+        if device_type == "switch":
+            config.update(await self._get_switch_config(mac))
+        elif device_type == "access_point":
+            config.update(await self._get_ap_config(mac))
+        elif device_type == "gateway":
+            config.update(await self._get_gateway_config(mac))
 
         # Shared config sections (site-level)
         try:
             config["vlans"] = await self.get_vlans()
-        except Exception:
+        except OmadaUnsupportedEndpointError:
             config["vlans"] = []
 
         try:
@@ -3080,7 +3503,11 @@ class OmadaAdapter(BaseAdapter):
 
         try:
             sections["ssids"] = await self.get_ssids()
-        except Exception:
+        except OmadaPartialListError as exc:
+            if exc.read_failed:
+                raise  # a copy without its SSIDs reads as an access point that has none
+            sections["ssids"] = exc.rows
+        except OmadaUnsupportedEndpointError:
             sections["ssids"] = []
 
         # Enterprise enrichments
@@ -3730,7 +4157,11 @@ class OmadaAdapter(BaseAdapter):
             except Exception:
                 logger.debug("Could not fetch switch detail for downlink AP discovery")
 
-            all_clients = await self.get_clients(site_id)
+            try:
+                all_clients = await self.get_clients(site_id)
+            except AdapterError as e:  # the MAC table below still names what is there
+                logger.warning("Clients of switch %s not listed: %s", mac, e)
+                all_clients = []
             norm_switch = normalize_mac(mac)
 
             # Build a MAC→client lookup for cross-referencing
@@ -3881,18 +4312,17 @@ class OmadaAdapter(BaseAdapter):
             return {}
         try:
             return await self._client.get_switch_igmp_config(site_id, normalize_mac(device_mac))
-        except Exception as e:
-            logger.error("Failed to get IGMP config: %s", e)
-            return {}
+        except OmadaUnsupportedEndpointError:
+            return {}  # this firmware has none; any other failure is raised
 
     async def update_switch_igmp_config(
         self, device_mac: str, config: dict[str, Any]
     ) -> AdapterResult:
         """Update IGMP snooping config for a switch."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.update_switch_igmp_config(
                 site_id, normalize_mac(device_mac), config
             )
@@ -3925,17 +4355,16 @@ class OmadaAdapter(BaseAdapter):
                 ).model_dump()
                 for r in rows
             ]
-        except Exception as e:
-            logger.error("Failed to get ACL rules: %s", e)
-            return []
+        except OmadaUnsupportedEndpointError:
+            return []  # this firmware has none; any other failure is raised
 
     async def create_switch_acl_rule(
         self, device_mac: str, config: dict[str, Any]
     ) -> AdapterResult:
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.create_switch_acl_rule(
                 site_id, normalize_mac(device_mac), config
             )
@@ -3946,10 +4375,10 @@ class OmadaAdapter(BaseAdapter):
     async def update_switch_acl_rule(
         self, device_mac: str, rule_id: str, config: dict[str, Any]
     ) -> AdapterResult:
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.update_switch_acl_rule(
                 site_id, normalize_mac(device_mac), rule_id, config
             )
@@ -3958,10 +4387,10 @@ class OmadaAdapter(BaseAdapter):
             return self._fail_from_exception(e, default_error_code="ACL_UPDATE_FAILED")
 
     async def delete_switch_acl_rule(self, device_mac: str, rule_id: str) -> AdapterResult:
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             await self._client.delete_switch_acl_rule(site_id, normalize_mac(device_mac), rule_id)
             return AdapterResult.ok(None, message="ACL rule deleted")
         except Exception as e:
@@ -4843,93 +5272,77 @@ class OmadaAdapter(BaseAdapter):
         self, device_mac: str, port_id: int, enabled: bool
     ) -> AdapterResult:
         """Enable / disable loopback detection on a switch port."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.set_switch_port_loopback_detect(
-                site_id, normalize_mac(device_mac), port_id, enabled
-            )
-            return AdapterResult.ok(
-                data,
-                message=f"Loopback detection {'enabled' if enabled else 'disabled'}",
-            )
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="LOOPBACK_DETECT_FAILED")
+        result = await self.change_switch_port(device_mac, port_id, {"loopback_detection": enabled})
+        if result.success:
+            result.message = f"Loopback detection {'enabled' if enabled else 'disabled'}"
+        return result
 
     async def set_switch_port_flow_control(
         self, device_mac: str, port_id: int, enabled: bool
     ) -> AdapterResult:
         """Enable / disable 802.3x flow control on a switch port."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.set_switch_port_flow_control(
-                site_id, normalize_mac(device_mac), port_id, enabled
-            )
-            return AdapterResult.ok(
-                data,
-                message=f"Flow control {'enabled' if enabled else 'disabled'}",
-            )
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="FLOW_CONTROL_FAILED")
+        result = await self.change_switch_port(device_mac, port_id, {"flow_control": enabled})
+        if result.success:
+            result.message = f"Flow control {'enabled' if enabled else 'disabled'}"
+        return result
 
     async def set_switch_port_bandwidth(
         self, device_mac: str, port_id: int, config: dict[str, Any]
     ) -> AdapterResult:
         """Set bandwidth control (rate limiting) on a switch port.
 
-        config keys: bandWidthCtrlType (0=off, 1=rate_limit), bandCtrl (dict with ingressRate, egressRate in kbps)
+        config keys: bandWidthCtrlType (0=off, 1=rate_limit), bandCtrl (dict with
+        ingressRate, egressRate in kbps)
         """
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.update_switch_port_profile(
-                site_id, normalize_mac(device_mac), port_id, config
+        rates = config.get("bandCtrl") or {}
+        limit = {
+            f"{way}_kbps": rates[f"{way}Rate"]
+            for way in ("ingress", "egress")
+            if rates.get(f"{way}Rate") is not None
+        }
+        if config.get("bandWidthCtrlType", 1) not in (0, 1) or (
+            config.get("bandWidthCtrlType") != 0 and not limit
+        ):
+            return AdapterResult.fail(
+                "Bandwidth control is 0 for off, or 1 with an ingress or egress rate in kbps. "
+                "Nothing was sent.",
+                error_code="INVALID_CONFIG",
             )
-            return AdapterResult.ok(data, message="Bandwidth control updated")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="BANDWIDTH_CTRL_FAILED")
+        off = config.get("bandWidthCtrlType") == 0
+        result = await self.change_switch_port(
+            device_mac, port_id, {"rate_limit": None if off else limit}
+        )
+        if result.success:
+            result.message = "Bandwidth control updated"
+        return result
 
     async def set_switch_port_storm_control(
         self, device_mac: str, port_id: int, config: dict[str, Any]
     ) -> AdapterResult:
-        """Set storm control thresholds on a switch port.
+        """Switch storm control off on a switch port.
 
-        config keys: stormCtrl (dict with broadcastEnable, broadcastRate, multicastEnable, multicastRate,
-        unknownUnicastEnable, unknownUnicastRate — rates in pps or kbps)
+        config keys: broadcastEnable, multicastEnable, unknownUnicastEnable, and
+        broadcastRate, multicastRate, unknownUnicastRate in packets per second, a unit an
+        Omada switch does not have: with one of them on, nothing is sent.
         """
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.update_switch_port_profile(
-                site_id, normalize_mac(device_mac), port_id, {"stormCtrl": config}
+        switches = ("broadcastEnable", "multicastEnable", "unknownUnicastEnable")
+        if any(config.get(key, True) for key in switches):
+            return AdapterResult.fail(
+                "FreeSDN can only switch storm control off on an Omada port, all three kinds "
+                "together: Omada takes these limits in units of its own (kbps or percent), not "
+                "in packets per second. Nothing was sent. Set them on the controller.",
+                error_code="NOT_SUPPORTED",
             )
-            return AdapterResult.ok(data, message="Storm control updated")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="STORM_CTRL_FAILED")
+        result = await self.change_switch_port(device_mac, port_id, {"storm_control": None})
+        if result.success:
+            result.message = "Storm control updated"
+        return result
 
     async def update_switch_port_overrides(
         self, device_mac: str, port_id: int, overrides: dict[str, Any]
     ) -> AdapterResult:
-        """Apply arbitrary port-profile overrides to a switch port.
-
-        This is the generic wrapper for _client.update_switch_port_profile().
-        Use for OUI VLAN assignment, CLI profile application, etc.
-        """
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
-        try:
-            data = await self._client.update_switch_port_profile(
-                site_id, normalize_mac(device_mac), port_id, overrides
-            )
-            return AdapterResult.ok(data, message="Port overrides applied")
-        except Exception as e:
-            return self._fail_from_exception(e, default_error_code="PORT_OVERRIDE_FAILED")
+        """:meth:`change_switch_port` under its older name."""
+        return await self.change_switch_port(device_mac, port_id, overrides)
 
     # ═══════════════════════════════════════════════════════════════════════
     # Diagnostics (cable test, ping, traceroute)
@@ -4937,10 +5350,10 @@ class OmadaAdapter(BaseAdapter):
 
     async def run_cable_test(self, device_mac: str, port: int) -> AdapterResult:
         """Run cable diagnostic test on a switch port."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.run_cable_test(site_id, normalize_mac(device_mac), port)
             return AdapterResult.ok(data, message="Cable test initiated")
         except Exception as e:
@@ -4948,10 +5361,10 @@ class OmadaAdapter(BaseAdapter):
 
     async def run_ping(self, device_mac: str, target: str, count: int = 5) -> AdapterResult:
         """Run ping from a device to a target host."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.run_ping(site_id, normalize_mac(device_mac), target, count)
             return AdapterResult.ok(data, message="Ping test completed")
         except Exception as e:
@@ -4961,10 +5374,10 @@ class OmadaAdapter(BaseAdapter):
         self, device_mac: str, target: str, max_hops: int = 30
     ) -> AdapterResult:
         """Run traceroute from a device to a target host."""
-        site_id = await self._ensure_site_id()
-        if not site_id:
-            return AdapterResult.fail("No site", error_code="NO_SITE")
         try:
+            site_id = await self._site_to_write(device_mac)
+            if not site_id:
+                return AdapterResult.fail("No site", error_code="NO_SITE")
             data = await self._client.run_traceroute(
                 site_id, normalize_mac(device_mac), target, max_hops
             )

@@ -7,13 +7,13 @@
       "auditLogs": "Audit logs"
     },
     "actions": {
-      "export": "Export"
+      "export": "Export audit log"
     },
     "export": {
       "successTitle": "Export complete",
-      "successDescription": "Your audit log export has been downloaded.",
+      "successDescription": "The audit log has been downloaded. The action filter applies to it, the search and the site do not.",
       "truncatedTitle": "Export truncated",
-      "truncatedDescription": "Exported the first {{limit}} of {{total}} matching rows. Narrow the date range to export the rest.",
+      "truncatedDescription": "Exported the first {{limit}} of {{total}} matching rows. Choose one action on the Audit logs tab to export fewer rows.",
       "errorTitle": "Export failed",
       "errorDescription": "Could not export audit logs."
     },
@@ -24,7 +24,9 @@
       "totalEvents": "Total events",
       "critical": "Critical",
       "highSeverity": "High severity",
-      "unreviewed": "Unreviewed"
+      "failed": "Failed",
+      "amongShown_one": "In the {{count}} event shown",
+      "amongShown_other": "Among the {{count}} events shown"
     },
     "severity": {
       "all": "All severity",
@@ -46,11 +48,10 @@
       "severityPlaceholder": "Severity",
       "emptyTitle": "No security events",
       "emptyDescription": "No security events have been recorded yet.",
-      "unreviewed": "Unreviewed",
-      "reviewed": "Reviewed",
-      "pendingReview": "Pending review",
       "eventFrom": "Event from {{source}}",
-      "unknownSource": "unknown"
+      "unknownSource": "unknown",
+      "failed": "Failed",
+      "succeeded": "Succeeded"
     },
     "audit": {
       "searchPlaceholder": "Search audit logs…",

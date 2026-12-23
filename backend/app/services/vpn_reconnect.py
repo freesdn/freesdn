@@ -11,16 +11,15 @@ Called by Celery task ``vpn.auto_reconnect`` every 1 minute.
 
 import asyncio
 import logging
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.url_secrets import reply_text
 from app.models.vpn import (
-    SiteVPNConfiguration,
     VPNConnectionRecord,
     VPNReconnectState,
     VPNReconnectStatus,
@@ -45,18 +44,33 @@ TAILSCALE_NEEDS_LOGIN = (
 
 class VPNReconnectService:
     """
-    State machine for auto-reconnecting failed VPN connections.
+    State machine for reconnecting a dropped Tailscale connection.
+
+    Who may bring a saved connection back up:
+
+    * The user's Disconnect always wins. It sets the record to "disconnected", and
+      nothing retries a disconnected record: not this service, not the status sync,
+      not the VPN sidecar (its desired-state marker is gone).
+    * "error" is a connection the user wants up and whose daemon says it is down.
+      ``PersistentVPNService.sync_live_connections`` sets it and sends the one down
+      alert, for every type.
+    * OpenVPN and WireGuard: the VPN sidecar starts a wanted tunnel again itself.
+      This service runs in a worker without NET_ADMIN or systemd and cannot.
+    * NetBird: its daemon reconnects by itself until it is told to go down.
+    * Tailscale: its daemon does too, except for a node stopped outside FreeSDN. A
+      bare ``tailscale up`` brings that one back; it is the only retry made here.
+
+    One provider coming up never makes another provider's record "connected".
 
     Backoff schedule: 30s → 60s → 120s → 240s → 480s → 960s → 1920s → 3600s (cap)
-    After MAX_ATTEMPTS failures → state='exhausted', CRITICAL alert.
+    After MAX_ATTEMPTS failures → state='exhausted', CRITICAL alert. The state starts
+    afresh when the connection is up again or its user connects or disconnects it.
     """
 
     INITIAL_BACKOFF = 30
     MAX_BACKOFF = 3600
     MAX_ATTEMPTS = 10
     BACKOFF_MULTIPLIER = 2
-    # Defensive: validate names/interfaces before passing to subprocess
-    _SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][\w\-]{0,62}$")
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -72,11 +86,11 @@ class VPNReconnectService:
         failed = 0
         exhausted_count = 0
 
-        # Find connections in ERROR/DISCONNECTED with auto_connect site configs
+        await self._forget_settled_attempts()
         conns = await self._get_reconnectable_connections()
 
         # Pre-fetch all reconnect states in bulk (avoid N+1)
-        conn_ids = [c.id for c, _ in conns]
+        conn_ids = [c.id for c in conns]
         states_by_conn: dict[UUID, VPNReconnectState] = {}
         if conn_ids:
             state_result = await self._session.execute(
@@ -85,10 +99,10 @@ class VPNReconnectService:
             for s in state_result.scalars().all():
                 states_by_conn[s.connection_id] = s
 
-        for conn, site_config in conns:
+        for conn in conns:
             state = states_by_conn.get(conn.id)
             if not state:
-                state = await self._get_or_create_state(conn.id, site_config)
+                state = await self._get_or_create_state(conn.id)
                 states_by_conn[conn.id] = state
 
             # Skip exhausted connections
@@ -112,6 +126,11 @@ class VPNReconnectService:
 
             # Attempt reconnect
             success, error = await self._attempt_reconnect(conn)
+
+            # The attempt takes up to 30 s. What the user did meanwhile wins.
+            await self._session.refresh(conn, with_for_update=True)
+            if conn.status != VPNStatus.ERROR:
+                continue
 
             if success:
                 succeeded += 1
@@ -140,25 +159,13 @@ class VPNReconnectService:
                 state.backoff_seconds = new_backoff
                 state.next_retry_at = now + timedelta(seconds=new_backoff)
 
-                # Check if exhausted — try failover before giving up
                 if state.attempt_count >= state.max_attempts:
-                    # Attempt provider failover before marking exhausted
-                    failover = await self.try_failover(conn, state)
-                    if failover.get("success"):
-                        state.state = VPNReconnectStatus.SUCCESS
-                        state.attempt_count = 0
-                        state.backoff_seconds = self.INITIAL_BACKOFF
-                        state.next_retry_at = None
-                        state.last_error = None
-                        succeeded += 1
-                        failed -= 1  # undo the failed count
-                    else:
-                        state.state = VPNReconnectStatus.EXHAUSTED
-                        state.next_retry_at = None
-                        exhausted_count += 1
+                    state.state = VPNReconnectStatus.EXHAUSTED
+                    state.next_retry_at = None
+                    exhausted_count += 1
 
-                        if alert_svc:
-                            await alert_svc.on_reconnect_exhausted(conn, state.attempt_count)
+                    if alert_svc:
+                        await alert_svc.on_reconnect_exhausted(conn, state.attempt_count)
 
             state.updated_at = now
             await self._session.flush()
@@ -214,92 +221,10 @@ class VPNReconnectService:
             "next_retry_at": state.next_retry_at.isoformat() if state.next_retry_at else None,
             "backoff_seconds": state.backoff_seconds,
             "state": state.state,
-            "last_error": state.last_error,
+            "last_error": reply_text(state.last_error),
         }
 
     # ── internal helpers ─────────────────────────────────────────────────
-
-    async def try_failover(
-        self,
-        connection: VPNConnectionRecord,
-        state: VPNReconnectState | None = None,
-    ) -> dict[str, Any]:
-        """
-        Provider failover chain.
-        When a primary VPN connection exhausts all reconnect attempts,
-        check if the site has alternative VPN configs and try them in priority order.
-        Returns {failover_attempted: bool, success: bool, failover_provider: str|None}
-        """
-        # Scope to the specific site via the reconnect state's config reference
-        site_id = None
-        if state and state.site_vpn_config_id:
-            ref_config = (
-                await self._session.execute(
-                    select(SiteVPNConfiguration.site_id).where(
-                        SiteVPNConfiguration.id == state.site_vpn_config_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            site_id = ref_config
-
-        configs_q = (
-            select(SiteVPNConfiguration)
-            .where(
-                SiteVPNConfiguration.enabled.is_(True),
-                SiteVPNConfiguration.organization_id == connection.organization_id,
-            )
-            .order_by(SiteVPNConfiguration.priority.desc())
-        )
-        # Filter to same site if known; otherwise fall back to org-wide
-        if site_id:
-            configs_q = configs_q.where(SiteVPNConfiguration.site_id == site_id)
-
-        configs_result = await self._session.execute(configs_q)
-        configs = list(configs_result.scalars().all())
-
-        if len(configs) <= 1:
-            return {
-                "failover_attempted": False,
-                "success": False,
-                "failover_provider": None,
-                "reason": "No alternative VPN configs available",
-            }
-
-        for config in configs:
-            # Skip the current provider type that already failed
-            if config.vpn_type == connection.vpn_type and config.is_primary:
-                continue
-
-            logger.info(
-                "Attempting failover to %s (priority=%d) for connection %s",
-                config.vpn_type,
-                config.priority,
-                connection.name,
-            )
-
-            success, error = await self._attempt_reconnect_with_config(connection, config)
-            if success:
-                # Update connection to reflect the new provider
-                connection.status = VPNStatus.CONNECTED
-                connection.connected_at = datetime.now(UTC)
-                await self._session.flush()
-
-                alert_svc = await self._get_alert_service()
-                if alert_svc:
-                    await alert_svc.on_reconnect_success(connection, 0)
-
-                return {
-                    "failover_attempted": True,
-                    "success": True,
-                    "failover_provider": config.vpn_type,
-                }
-
-        return {
-            "failover_attempted": True,
-            "success": False,
-            "failover_provider": None,
-            "reason": "All alternative providers failed",
-        }
 
     @staticmethod
     async def _tailscale_preflight() -> tuple[str | None, bool]:
@@ -354,108 +279,50 @@ class VPNReconnectService:
                 await proc.wait()  # reap zombie + close pipe transports
             return -1, "command timed out"
 
-    async def _attempt_reconnect_with_config(
-        self,
-        connection: VPNConnectionRecord,
-        config: SiteVPNConfiguration,
-    ) -> tuple[bool, str | None]:
-        """Attempt reconnect using a specific site VPN config."""
-        try:
-            from app.services.vpn_integration import get_vpn_manager
-
-            get_vpn_manager()
-            vpn_type = config.vpn_type
-
-            if vpn_type == "wireguard" and config.wireguard_interface:
-                if not self._SAFE_NAME_RE.match(config.wireguard_interface):
-                    return (
-                        False,
-                        f"Invalid WireGuard interface name: {config.wireguard_interface[:64]}",
+    async def _forget_settled_attempts(self) -> None:
+        """Clear the failed attempts of connections that are up again or that their user
+        disconnected, so the next drop is retried: "exhausted" used to last for good.
+        And those of any other type than Tailscale: nothing here retries it any more, and
+        its page went on showing the attempts of an earlier version."""
+        await self._session.execute(
+            update(VPNReconnectState)
+            .where(
+                VPNReconnectState.state.in_(
+                    [VPNReconnectStatus.RETRYING, VPNReconnectStatus.EXHAUSTED]
+                ),
+                VPNReconnectState.connection_id.in_(
+                    select(VPNConnectionRecord.id).where(
+                        or_(
+                            VPNConnectionRecord.status.in_(
+                                [VPNStatus.CONNECTED, VPNStatus.DISCONNECTED]
+                            ),
+                            VPNConnectionRecord.vpn_type != "tailscale",
+                        )
                     )
-                rc, err = await self._run_cmd(
-                    "wg-quick", "up", config.wireguard_interface, timeout=30
-                )
-                return rc == 0, (None if rc == 0 else err)
-
-            elif vpn_type == "tailscale":
-                refused, connected = await self._tailscale_preflight()
-                if connected:
-                    return True, None
-                if refused:
-                    return False, refused
-                rc, err = await self._run_cmd("tailscale", "up", timeout=30)
-                return rc == 0, (None if rc == 0 else err)
-
-            elif vpn_type == "openvpn" and config.openvpn_config_path:
-                name = config.openvpn_config_path.rsplit("/", 1)[-1].replace(".conf", "")
-                if not self._SAFE_NAME_RE.match(name):
-                    return False, f"Invalid OpenVPN config name derived from path: {name[:64]}"
-                rc, err = await self._run_cmd(
-                    "systemctl", "start", f"openvpn-client@{name}", timeout=30
-                )
-                return rc == 0, (None if rc == 0 else err)
-
-            elif vpn_type == "netbird":
-                rc, err = await self._run_cmd("netbird", "up", timeout=30)
-                return rc == 0, (None if rc == 0 else err)
-
-            return False, f"No failover strategy for {vpn_type}"
-
-        except Exception as exc:
-            logger.warning("Failover attempt failed: %s", exc)
-            return False, str(exc)[:500]
-
-    async def _get_reconnectable_connections(
-        self,
-    ) -> list[tuple[VPNConnectionRecord, SiteVPNConfiguration | None]]:
-        """Find connections that should be auto-reconnected (org-scoped)."""
-        # Get error/disconnected connections — must have an org_id for tenant isolation
-        conn_q = select(VPNConnectionRecord).where(
-            VPNConnectionRecord.status.in_(
-                [
-                    VPNStatus.ERROR,
-                    VPNStatus.DISCONNECTED,
-                ]
-            ),
-            VPNConnectionRecord.organization_id.isnot(None),
-        )
-        conn_result = await self._session.execute(conn_q)
-        connections = list(conn_result.scalars().all())
-
-        if not connections:
-            return []
-
-        # Pre-load all auto_connect site configs grouped by org to avoid N+1
-        org_ids = {c.organization_id for c in connections}
-        config_q = select(SiteVPNConfiguration).where(
-            and_(
-                SiteVPNConfiguration.auto_connect.is_(True),
-                SiteVPNConfiguration.enabled.is_(True),
-                SiteVPNConfiguration.organization_id.in_(org_ids),
+                ),
+            )
+            .values(
+                state=VPNReconnectStatus.IDLE,
+                attempt_count=0,
+                backoff_seconds=self.INITIAL_BACKOFF,
+                next_retry_at=None,
+                last_error=None,
             )
         )
-        config_result = await self._session.execute(config_q)
-        all_configs = list(config_result.scalars().all())
-        # Map org_id → first matching config
-        configs_by_org: dict[UUID, SiteVPNConfiguration] = {}
-        for cfg in all_configs:
-            if cfg.organization_id and cfg.organization_id not in configs_by_org:
-                configs_by_org[cfg.organization_id] = cfg
 
-        results: list[tuple[VPNConnectionRecord, SiteVPNConfiguration | None]] = []
-        for conn in connections:
-            site_config = configs_by_org.get(conn.organization_id)
-            # Include connection even without site config if it was previously connected
-            if site_config or conn.connected_at is not None:
-                results.append((conn, site_config))
+    async def _get_reconnectable_connections(self) -> list[VPNConnectionRecord]:
+        """The dropped connections to retry here (see the class docstring). They must
+        have an organization, for tenant isolation."""
+        result = await self._session.execute(
+            select(VPNConnectionRecord).where(
+                VPNConnectionRecord.status == VPNStatus.ERROR,
+                VPNConnectionRecord.vpn_type == "tailscale",
+                VPNConnectionRecord.organization_id.isnot(None),
+            )
+        )
+        return list(result.scalars().all())
 
-        return results
-
-    async def _get_or_create_state(
-        self,
-        connection_id: UUID,
-        site_config: SiteVPNConfiguration | None,
-    ) -> VPNReconnectState:
+    async def _get_or_create_state(self, connection_id: UUID) -> VPNReconnectState:
         result = await self._session.execute(
             select(VPNReconnectState).where(
                 VPNReconnectState.connection_id == connection_id,
@@ -468,7 +335,6 @@ class VPNReconnectService:
         now = datetime.now(UTC)
         state = VPNReconnectState(
             connection_id=connection_id,
-            site_vpn_config_id=site_config.id if site_config else None,
             attempt_count=0,
             max_attempts=self.MAX_ATTEMPTS,
             backoff_seconds=self.INITIAL_BACKOFF,
@@ -498,28 +364,11 @@ class VPNReconnectService:
         connection: VPNConnectionRecord,
     ) -> tuple[bool, str | None]:
         """
-        Provider-specific reconnect logic.
+        One reconnect of a Tailscale connection.
         Returns (success, error_message).
         """
         try:
-            from app.services.vpn_integration import get_vpn_manager
-
-            vpn_type = connection.vpn_type
-            manager = get_vpn_manager()
-
-            if vpn_type == "wireguard":
-                iface = connection.name
-                if not self._SAFE_NAME_RE.match(iface):
-                    return False, f"Invalid WireGuard interface name: {iface[:64]}"
-                wg = manager.wireguard
-                health = await wg.check_tunnel_health(iface)
-                if health.get("healthy"):
-                    return True, None
-                # Try to bring interface up
-                rc, err = await self._run_cmd("wg-quick", "up", iface, timeout=30)
-                return (True, None) if rc == 0 else (False, err)
-
-            elif vpn_type == "tailscale":
+            if connection.vpn_type == "tailscale":
                 refused, connected = await self._tailscale_preflight()
                 if connected:
                     return True, None
@@ -532,28 +381,7 @@ class VPNReconnectService:
                 )
                 return (True, None) if rc == 0 else (False, err)
 
-            elif vpn_type == "openvpn":
-                conn_name = connection.name
-                if not self._SAFE_NAME_RE.match(conn_name):
-                    return False, f"Invalid OpenVPN connection name: {conn_name[:64]}"
-                rc, err = await self._run_cmd(
-                    "systemctl",
-                    "start",
-                    f"openvpn-client@{conn_name}",
-                    timeout=30,
-                )
-                return (True, None) if rc == 0 else (False, err)
-
-            elif vpn_type == "netbird":
-                rc, err = await self._run_cmd(
-                    "netbird",
-                    "up",
-                    timeout=30,
-                )
-                return (True, None) if rc == 0 else (False, err)
-
-            else:
-                return False, f"Unsupported VPN type for auto-reconnect: {vpn_type}"
+            return False, f"Unsupported VPN type for auto-reconnect: {connection.vpn_type}"
 
         except TimeoutError:
             return False, "Reconnect attempt timed out (30s)"

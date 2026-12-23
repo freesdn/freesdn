@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from fastapi import Response
 
 from app.api.v1.endpoints import controllers
 
@@ -53,7 +54,7 @@ def _device(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _read(user: Any) -> Any:
     return await controllers.get_vouchers(
-        controller_id=uuid4(), session=MagicMock(), current_user=user
+        controller_id=uuid4(), session=MagicMock(), current_user=user, response=Response()
     )
 
 

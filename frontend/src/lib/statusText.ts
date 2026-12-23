@@ -53,14 +53,20 @@ export function auditActionText(t: Translate, action: string | null | undefined)
 }
 
 /**
- * A dotted alert type ("network.device.offline") as readable text ("Device offline"): its last two parts,
- * through common:statusValues when one matches. The raw id read as code on the dashboard.
+ * An alert type ("threshold", "network.wan.latency") as text, translated through common:alertTypes; one it does not
+ * know shows its last two parts in words ("WAN latency"). The raw id read as code on the dashboard.
  */
 export function alertTypeText(t: Translate, type: string | null | undefined): string {
   if (type == null || type === '') return '-';
   const parts = type.split('.');
   const tail = parts.slice(-2).join(' ');
-  return t(`common:statusValues.${type.toLowerCase()}`, { defaultValue: humanizeValue(tail) });
+  return t(`common:alertTypes.${type.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`, { defaultValue: keyLabel(tail) });
+}
+
+/** A notification's category ("network"), translated through common:notificationCategories. */
+export function notificationCategoryText(t: Translate, category: string | null | undefined): string {
+  if (category == null || category === '') return '-';
+  return t(`common:notificationCategories.${category.toLowerCase()}`, { defaultValue: keyLabel(category) });
 }
 
 /** An audit resource type ("dns_record"), translated through common:resourceTypes; unknown types are humanised. */

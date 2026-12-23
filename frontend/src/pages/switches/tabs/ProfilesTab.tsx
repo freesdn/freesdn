@@ -25,6 +25,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
   Card,
@@ -59,9 +60,14 @@ const getProfileIcon = (type: string): LucideIcon => {
   }
 };
 
+/** The types the server knows, each with a label under ProfilesTab.types. */
+export const PROFILE_TYPES = ['custom', 'ap', 'camera', 'voip', 'printer', 'iot'];
+
 export interface ProfilesTabProps {
   profiles: SwitchPortProfile[] | undefined;
   profilesLoading: boolean;
+  /** Whether applying a profile writes it to the switch; otherwise it only changes FreeSDN's record. */
+  reachSwitch?: boolean;
   onCreate: () => void;
   onEdit: (profile: SwitchPortProfile) => void;
   onDuplicate: (profile: SwitchPortProfile) => void;
@@ -71,16 +77,19 @@ export interface ProfilesTabProps {
 export function ProfilesTab({
   profiles,
   profilesLoading,
+  reachSwitch = false,
   onCreate,
   onEdit,
   onDuplicate,
   onDelete,
 }: ProfilesTabProps) {
   const { t } = useTranslation('switches');
+  // The server's own rule for every change here (switches.py).
+  const mayWrite = useMayWrite('network:write');
   return (
     <>
       <div className="flex justify-end">
-        <Button onClick={onCreate} size="sm">
+        <Button disabled={!mayWrite} onClick={onCreate} size="sm">
           <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
           {t('ProfilesTab.actions.createProfile')}
         </Button>
@@ -97,7 +106,7 @@ export function ProfilesTab({
           <EmptyState
             icon={Copy}
             title={t('ProfilesTab.empty.title')}
-            description={t('ProfilesTab.empty.description')}
+            description={t(reachSwitch ? 'ProfilesTab.empty.descriptionWrites' : 'ProfilesTab.empty.description')}
           />
         </Card>
       )}
@@ -125,16 +134,17 @@ export function ProfilesTab({
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => onEdit(profile)}>
+                    <DropdownMenuItem disabled={!mayWrite} onClick={() => onEdit(profile)}>
                       <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
                       {t('ProfilesTab.actions.edit')}
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => onDuplicate(profile)}>
+                    <DropdownMenuItem disabled={!mayWrite} onClick={() => onDuplicate(profile)}>
                       <Copy className="mr-2 h-4 w-4" aria-hidden="true" />
                       {t('ProfilesTab.actions.duplicate')}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       className="text-destructive focus:text-destructive"
+                      disabled={!mayWrite}
                       onClick={() => onDelete(profile)}
                     >
                       <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -148,7 +158,11 @@ export function ProfilesTab({
               <div className="space-y-2 text-sm">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">{t('ProfilesTab.fields.profileType')}</span>
-                  <span>{humanizeValue(String(profile.profile_type))}</span>
+                  <span>
+                    {PROFILE_TYPES.includes(profile.profile_type)
+                      ? t(`ProfilesTab.types.${profile.profile_type}`)
+                      : humanizeValue(String(profile.profile_type))}
+                  </span>
                 </div>
                 {profile.native_vlan != null && (
                   <div className="flex justify-between">
@@ -156,10 +170,10 @@ export function ProfilesTab({
                     <span>{profile.native_vlan}</span>
                   </div>
                 )}
-                {profile.tagged_vlans && profile.tagged_vlans.length > 0 && (
+                {(profile.tagged_mode === 'all' || !!profile.tagged_vlans?.length) && (
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">{t('SwitchesPage.portDialog.taggedVlans')}</span>
-                    <span>{profile.tagged_vlans.join(', ')}</span>
+                    <span>{profile.tagged_mode === 'all' ? t('ProfilesTab.fields.allVlans') : profile.tagged_vlans?.join(', ')}</span>
                   </div>
                 )}
                 {profile.voice_vlan != null && (

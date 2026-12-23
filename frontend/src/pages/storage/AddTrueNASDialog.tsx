@@ -12,6 +12,7 @@
 
 import { useMemo, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
+import { useWritableSites } from '@/components/auth/writeAccess';
 import { useSiteStore } from '@/stores/siteStore';
 import type { TFunction } from 'i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -26,6 +27,9 @@ import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { controllersApi, sitePickerQuery } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { CONTROLLER_SYNC_FLOOR } from '@/lib/syncFloor';
+import { FailedRead } from '@/components/ui/empty-state';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 
 interface AddTrueNASDialogProps {
   open: boolean;
@@ -64,7 +68,7 @@ const defaultValues: TrueNASFormValues = {
   port: 443,
   verify_ssl: true,
   sync_enabled: true,
-  sync_interval_seconds: 300,
+  sync_interval_seconds: CONTROLLER_SYNC_FLOOR,
   username: 'truenas_admin',
   api_key: '',
 };
@@ -79,18 +83,19 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [isTesting, setIsTesting] = useState(false);
 
-  const { data: sitesData } = useQuery({
+  const sitesQuery = useQuery({
     ...sitePickerQuery,
     // Load-bearing: the dialog stays MOUNTED between opens, so
     // refetchOnMount never fires. Toggling enabled on open is what
     // actually refetches, so a site created since last open appears.
     enabled: open,
   });
-  const sites = sitesData?.items || [];
+  const sites = useWritableSites<{ id: string; name: string }>(sitesQuery.data?.items || []);
 
+  const ask = useAskedRequest();
   const createMutation = useMutation({
-    mutationFn: async (data: TrueNASFormValues) =>
-      controllersApi.create({
+    mutationFn: (data: TrueNASFormValues) =>
+      ask((confirmed) => controllersApi.create({
         name: data.name,
         site_id: data.site_id,
         controller_type: 'truenas',
@@ -104,8 +109,10 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
         verify_ssl: data.verify_ssl,
         sync_enabled: data.sync_enabled,
         sync_interval_seconds: data.sync_interval_seconds,
-      }),
-    onSuccess: () => {
+      }, confirmed)),
+    onSuccess: (saved) => {
+      // Asked about a public address, and the answer was no: the dialog keeps what was filled in.
+      if (!saved) return;
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
       queryClient.invalidateQueries({ queryKey: ['storage-devices'] });
       onOpenChange(false);
@@ -211,6 +218,7 @@ export function AddTrueNASDialog({ open, onOpenChange }: AddTrueNASDialogProps) 
                       ))}
                     </SelectContent>
                   </Select>
+                  <FailedRead read={sitesQuery} />
                   <FormMessage />
                 </FormItem>
               )}

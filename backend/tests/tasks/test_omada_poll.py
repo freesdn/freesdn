@@ -25,6 +25,7 @@ from app.adapters.omada.event_types import (
     normalize_alert,
     priority_for_level,
 )
+from app.core.url_secrets import REPLY_TEXT_HIDDEN
 from app.tasks.omada_monitor import _omada_snapshot, _omada_transitions
 
 
@@ -70,6 +71,12 @@ class TestOmadaTransitions:
         assert ev.payload["category"] == DEVICE_OFFLINE
         assert ev.payload["raw_category"] == "Device"
         assert str(ev.organization_id) == "org-1"
+
+    def test_an_alert_text_that_may_hold_a_credential_is_hidden(self) -> None:
+        """E88: the text is the controller's own, and goes to webhooks and automations."""
+        cur = {"alerts": [{"id": "a1", "category": "x", "message": "login: password=hunter2"}]}
+        (ev,) = _omada_transitions({"reachable": True, "alert_ids": []}, cur, True, _ctrl(), "o")
+        assert ev.payload["message"] == REPLY_TEXT_HIDDEN
 
     def test_no_realert_on_same_alert_id(self) -> None:
         prev = {"reachable": True, "alert_ids": ["a1"]}

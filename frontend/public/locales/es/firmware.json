@@ -18,7 +18,7 @@
       "upToDate": "Actualizados",
       "updatesAvailable": "Actualizaciones disponibles",
       "devicesNeedUpdating": "dispositivos requieren actualización",
-      "criticalUpdates": "Actualizaciones criticas",
+      "criticalUpdates": "Actualizaciones críticas",
       "securityUpdatesPending": "actualizaciones de seguridad pendientes",
       "upToDatePercent": "{{percent}} % de los dispositivos gestionados"
     },
@@ -45,14 +45,14 @@
       "accessPoint": "Puntos de acceso",
       "switch": "Switches",
       "router": "Routers",
-      "gateway": "Gateways",
+      "gateway": "Puertas de enlace",
       "firewall": "Firewalls",
-      "camera": "Camaras",
+      "camera": "Cámaras",
       "nvr": "NVR",
       "dvr": "DVR",
       "accessControl": "Control de acceso",
       "intercom": "Intercomunicadores",
-      "voipPhone": "Telefonos VoIP",
+      "voipPhone": "Teléfonos VoIP",
       "iot": "Dispositivos IoT",
       "sensor": "Sensores"
     },
@@ -91,13 +91,14 @@
     },
     "status": {
       "upToDate": "Actualizado",
-      "critical": "Critica",
-      "updateAvailable": "Actualización disponible"
+      "critical": "Crítica",
+      "updateAvailable": "Actualización disponible",
+      "unknown": "Desconocido"
     },
     "grouped": {
       "deviceCount": "{{count}} dispositivos",
       "deviceCount_one": "{{count}} dispositivo",
-      "criticalUpdateNeeded": "Se requiere actualización critica",
+      "criticalUpdateNeeded": "Se requiere actualización crítica",
       "updateTo": "Actualizar a {{version}}",
       "latest": "la más reciente",
       "upgradeAll": "Actualizar todos ({{count}})"
@@ -109,15 +110,16 @@
       "security": "Seguridad",
       "latest": "Más reciente",
       "recommended": "Recomendada",
-      "cached": "En cache",
+      "cached": "En caché",
       "released": "Publicada:",
-      "size": "Tamano:",
+      "size": "Tamaño:",
       "installed": "Instalada:",
       "installedCount": "{{upToDate}} / {{count}} dispositivos",
       "installedCount_one": "{{upToDate}} / {{count}} dispositivo",
       "releaseNotes": "Notas de la versión"
     },
     "jobs": {
+      "newestOnly": "Trabajos mostrados: los {{shown}} más recientes de {{total}}",
       "status": "Estado",
       "version": "Versión",
       "devices": "Dispositivos",
@@ -132,8 +134,9 @@
       "completed": "Completados ({{count}})",
       "inProgress": "En curso ({{count}})",
       "failed": "Fallidos ({{count}})",
-      "pending": "Pendientes",
-      "perDeviceHint": "Los detalles por dispositivo están disponibles cuando el trabajo esta en curso o completado. Haz clic en el trabajo para actualizar.",
+      "pending": "Pendientes ({{count}})",
+      "notRun": "Sin ejecutar ({{count}})",
+      "perDeviceHint": "Los detalles por dispositivo están disponibles cuando el trabajo está en curso o completado. Haz clic en el trabajo para actualizar.",
       "startedAt": "Iniciado: {{time}}",
       "completedAt": "Completado: {{time}}",
       "backupBeforeUpgrade": "Copia de seguridad antes de actualizar",
@@ -150,7 +153,7 @@
       "frequencyAt": "{{frequency}} a las {{time}}",
       "totalRuns": "Ejecuciones totales:",
       "lastRun": "Última ejecución:",
-      "nextRun": "Proxima ejecución: {{time}}",
+      "nextRun": "Próxima ejecución: {{time}}",
       "unavailableTitle": "Las programaciones de firmware aún no pueden ejecutarse",
       "unavailableDescription": "No hay ningún controlador de despliegue verificado conectado, así que una actualización programada fallaría antes de llegar a un dispositivo. Usa el flujo de firmware por etapas del controlador del dispositivo. Las programaciones existentes aún se pueden ver, desactivar y eliminar."
     },
@@ -160,9 +163,9 @@
       "description_other": "Configura la actualización de firmware para {{count}} dispositivos",
       "targetFirmware": "Firmware objetivo",
       "selectFirmwarePlaceholder": "Selecciona una versión de firmware",
-      "criticalSuffix": "(Critica)",
+      "criticalSuffix": "(Crítica)",
       "scheduleOptional": "Programación (opcional)",
-      "leaveEmptyHint": "Dejar vacio para iniciar de inmediato",
+      "leaveEmptyHint": "Déjalo vacío para iniciar de inmediato",
       "backupBefore": "Copia de seguridad antes de actualizar",
       "backupBeforeHint": "Crear una copia de seguridad de la configuración antes de actualizar",
       "rollbackOnFailure": "Revertir si falla",
@@ -176,7 +179,7 @@
     },
     "uploadDialog": {
       "title": "Subir firmware",
-      "description": "Suba una imagen de firmware y proporcione sus metadatos",
+      "description": "Sube una imagen de firmware y proporciona sus metadatos",
       "file": "Archivo de firmware",
       "vendor": "Fabricante",
       "vendorPlaceholder": "p. ej., Hikvision",
@@ -188,7 +191,9 @@
       "releaseTypes": {
         "stable": "Estable",
         "beta": "Beta",
-        "rc": "Candidata a versión"
+        "rc": "Candidata a versión",
+        "hotfix": "Corrección urgente",
+        "nightly": "Compilación nocturna"
       }
     },
     "scheduleDialog": {
@@ -204,7 +209,7 @@
         "monthly": "Mensual",
         "onRelease": "Al publicarse"
       },
-      "dayOfWeek": "Dia de la semana",
+      "dayOfWeek": "Día de la semana",
       "time": "Hora",
       "autoLatest": "Actualizar automáticamente a la más reciente",
       "autoLatestHint": "Usar automáticamente la última versión estable"
@@ -212,10 +217,10 @@
     "days": {
       "monday": "Lunes",
       "tuesday": "Martes",
-      "wednesday": "Miercoles",
+      "wednesday": "Miércoles",
       "thursday": "Jueves",
       "friday": "Viernes",
-      "saturday": "Sabado",
+      "saturday": "Sábado",
       "sunday": "Domingo"
     },
     "batch": {
@@ -226,10 +231,10 @@
       "cancelled": "Cancelado"
     },
     "toasts": {
-      "operationFailed": "La operación fallo",
+      "operationFailed": "La operación falló",
       "validationError": "Error de validación",
       "selectFirmware": "Selecciona una versión de firmware",
-      "upgradeFailed": "La actualización fallo",
+      "upgradeFailed": "La actualización falló",
       "unknownError": "Error desconocido"
     },
     "catalogExecutionUnavailable": "Este catálogo almacena imágenes de firmware e historial de trabajos. La implementación desde el catálogo, la copia de seguridad automática y la reversión no están disponibles. Para las actualizaciones compatibles, utiliza el flujo de firmware con cambios preparados del controlador. Las finalizaciones históricas del catálogo no se verificaron en el hardware.",

@@ -45,7 +45,6 @@ export interface VoIPPhone {
   lldp_switch_port?: string;
   tags?: string[];
   last_seen?: string;
-  last_polled?: string;
   discovered_at?: string;
   onboarded_at?: string;
   last_provisioned_at?: string;
@@ -96,6 +95,7 @@ export type PBXType = 'asterisk' | 'freepbx' | 'freeswitch' | '3cx' | 'other';
 
 export interface PBXSystem {
   id: string;
+  site_id?: string;
   name: string;
   description?: string;
   pbx_type: PBXType;
@@ -167,7 +167,7 @@ export interface Trunk {
   status?: string;
   channels_used?: number;
   max_channels?: number;
-  maxchans?: number;
+  maxchans?: number | string;
   provider?: string;
   outcid?: string;
   keepcid?: string;
@@ -496,6 +496,8 @@ export interface RingGroup {
   ring_time: number;
   members: string[];
   is_active: boolean;
+  /** ``synced_data`` is the row as FreePBX sent it. */
+  settings?: { synced_data?: { description?: string } };
 }
 
 // =============================================================================
@@ -589,6 +591,8 @@ export interface DiscoveryScan {
   discovered_devices?: DiscoveredDevice[];
   metadata_json?: Record<string, unknown>;
   created_at?: string;
+  /** Why a scan failed. */
+  error_message?: string | null;
 }
 
 export interface DiscoveredDevice {
@@ -661,6 +665,7 @@ export interface ConfigTemplate {
   feature_settings?: Record<string, unknown>;
   line_key_settings?: Record<string, unknown>;
   raw_overrides?: Record<string, string>;
+  firmware_version?: string | null;
   is_default?: boolean;
   phones_count?: number;
   created_at?: string;

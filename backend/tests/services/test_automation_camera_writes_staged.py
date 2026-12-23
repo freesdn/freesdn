@@ -56,7 +56,12 @@ async def rule(db_session, monkeypatch: pytest.MonkeyPatch):
         site_access=[],
     )
     camera = SimpleNamespace(
-        id=uuid4(), organization_id=org.id, site_id=site.id, deleted_at=None, name="door"
+        id=uuid4(),
+        organization_id=org.id,
+        site_id=site.id,
+        deleted_at=None,
+        name="door",
+        nvr_id=None,
     )
     # The handlers open their own session for the camera lookup; it is a fake.
     lookup_db = MagicMock()

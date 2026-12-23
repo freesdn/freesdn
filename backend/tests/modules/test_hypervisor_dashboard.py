@@ -411,3 +411,25 @@ async def test_fleet_deadline_includes_time_waiting_for_a_connection_slot(monkey
     )
     assert report.failed_clusters == 1 and report.cpu_usage_percent is None
     svc.get_dashboard.assert_not_awaited()
+
+
+def test_a_template_is_not_a_guest_that_is_down():
+    """E511: one VM and one template read as 1 of 2 running, on the fleet and kiosk too."""
+
+    def guest(vmid, kind="qemu", status="running", **values):
+        return {"type": kind, "vmid": vmid, "node": "n1", "status": status, **values}
+
+    result = observe(
+        [
+            native_node(),
+            guest(101, template=0),
+            guest(9000, status="stopped", template=1),
+            guest(102, kind="lxc"),
+            guest(9001, kind="lxc", status="stopped", template=1),
+        ]
+    )
+    counts = ("total_vms", "running_vms", "total_containers", "running_containers")
+    assert [getattr(result, name) for name in counts] == [1, 1, 1, 1]
+    summary = FleetClusterSummary(**result.model_dump(), controller_name="lab", status="online")
+    fleet = metrics.fleet([summary], datetime.now(UTC))
+    assert [getattr(fleet, name) for name in counts] == [1, 1, 1, 1]

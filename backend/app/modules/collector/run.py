@@ -190,9 +190,9 @@ async def _load_merged_config(db: Any) -> SimpleNamespace | None:
             allow.add(cidr)
     merged.allowed_source_ips = sorted(allow)
 
-    # The deployment (compose env) owns the LISTEN ports — the same COLLECTOR_*_PORT
-    # the compose service publishes — so the published container ports can never
-    # diverge from the bound ports. The per-org DB port is only the fallback.
+    # A COLLECTOR_*_PORT in this process's environment wins over the settings page. The
+    # shipped compose file does not pass them in (it only publishes them), so there the
+    # port of the settings page is bound (E475).
     merged.syslog_port = _port_from_env("COLLECTOR_SYSLOG_PORT", merged.syslog_port)
     merged.snmp_port = _port_from_env("COLLECTOR_SNMP_PORT", merged.snmp_port)
     merged.netflow_port = _port_from_env("COLLECTOR_NETFLOW_PORT", merged.netflow_port)
@@ -292,7 +292,10 @@ async def _run() -> None:
                     # until the next config change.
                     if _all_receivers_bound(manager, merged):
                         current_key = new_key
-                        logger.info("collector.run listen profile applied: %s", new_key)
+                        # Not the key itself: it holds the SNMP community, and this
+                        # process writes its log without the API's redaction (E656).
+                        shown = SimpleNamespace(**{**vars(merged), "snmp_community": "***"})
+                        logger.info("collector.run listen profile applied: %s", _profile_key(shown))
                     else:
                         logger.warning(
                             "collector.run: not all enabled receivers bound; retrying next poll"

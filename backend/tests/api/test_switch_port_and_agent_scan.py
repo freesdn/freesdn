@@ -24,7 +24,10 @@ The switch port dialog wrote things nobody asked for, and dropped things they di
    ``poe: {enable: ...}``. And ``mode`` / ``power_limit`` were collected by the
    dialog, accepted by the schema, and never added to the config dict at all --
    an operator set a 15W cap, saved, saw it echoed back, and nothing reached
-   the switch.
+   the switch. Sent later, they went under names no controller reads; they are
+   refused now (E460). The nested key is not one either, nor are those of the
+   MAC limit and the violation action: the endpoint hands the adapter its own
+   words now, and refuses the last two (E571).
 
 3. TWO CONTROLS HAD NO CONTROLLER MAPPING AT ALL
    PoE ``priority`` and the port dialog's ``voice_vlan`` / ``guest_vlan`` were
@@ -50,12 +53,14 @@ The switch port dialog wrote things nobody asked for, and dropped things they di
 from __future__ import annotations
 
 import inspect
-from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.api.v1.endpoints import switches as sw
+from app.models.devices import DevicePort
 
 
 def _code(obj) -> str:
@@ -64,85 +69,17 @@ def _code(obj) -> str:
     return "\n".join(line for line in src.splitlines() if not line.strip().startswith("#"))
 
 
-def _port(metadata: dict | None = None):
-    return SimpleNamespace(
-        port_metadata=metadata if metadata is not None else {},
-        is_enabled=True,
-        is_poe_enabled=False,
-        vlan_id=1,
+def _change(**asked) -> dict:
+    """What the endpoint hands the adapter for a request (it runs whole, with its VLANs,
+    in test_switch_writes_are_honest.py)."""
+    port = DevicePort(
+        id=uuid4(), port_number=1, is_enabled=True, is_poe_enabled=False, port_metadata={}
     )
-
-
-def _build_config(data, port) -> dict:
-    """A MIRROR of update_switch_port's config-building branch.
-
-    Being honest about what this is: it is a copy of the endpoint's logic, not
-    the endpoint itself, because driving the real one needs a device, a site,
-    an org check and an adapter. ``test_the_extracted_builder_matches_the_endpoint``
-    is what keeps the two from drifting -- it asserts every branch below still
-    appears verbatim in the endpoint's source, and it fails against the
-    pre-fix code.
-    """
-    config: dict = {}
-    if data.vlan_config:
-        config["pvid"] = data.vlan_config.native_vlan
-        config["taggedVlans"] = data.vlan_config.tagged_vlans
-    if data.poe_config is not None:
-        config["poe"] = {"enable": data.poe_config.enabled}
-        if data.poe_config.mode is not None:
-            config["poeMode"] = data.poe_config.mode
-        if data.poe_config.power_limit is not None:
-            config["poePowerLimit"] = data.poe_config.power_limit
-    if data.security_config is not None:
-        state = dict(port.port_metadata or {})
-        was_managed = bool(state.get("security_managed"))
-        if data.security_config.enabled:
-            modes = {"auto": 1, "force_auth": 2, "force_unauth": 3, "disable": 0}
-            if data.security_config.dot1x_enabled is True:
-                config["dot1x"] = modes[data.security_config.dot1x_mode]
-            elif data.security_config.dot1x_enabled is False:
-                config["dot1x"] = 0
-            if data.security_config.mac_limit is not None:
-                config["macLimit"] = data.security_config.mac_limit
-            if data.security_config.violation_action != "restrict":
-                config["violationAction"] = data.security_config.violation_action
-            state["security_managed"] = True
-            port.port_metadata = state
-        elif was_managed:
-            config["macLimit"] = 0
-            state["security_managed"] = False
-            port.port_metadata = state
-    return config
-
-
-def _update(**kw):
-    payload = {"security_config": sw.SecurityConfig()}
-    payload.update(kw)
-    return SimpleNamespace(
-        vlan_config=payload.get("vlan_config"),
-        poe_config=payload.get("poe_config"),
-        security_config=payload.get("security_config"),
-    )
+    asked.setdefault("security_config", sw.SecurityConfig(enabled=False))
+    return sw._port_change(port, sw.PortUpdateIn(**asked))
 
 
 # ── 1. port security ─────────────────────────────────────────────
-
-
-def test_the_extracted_builder_matches_the_endpoint() -> None:
-    """
-    Guard against this file drifting from the code it claims to test. If the
-    endpoint's branching changes, the helper above must change with it.
-    """
-    code = _code(sw.update_switch_port)
-    for marker in (
-        'config["poe"] = {"enable": data.poe_config.enabled}',
-        'config["poeMode"] = data.poe_config.mode',
-        'config["poePowerLimit"] = data.poe_config.power_limit',
-        "if data.security_config.enabled:",
-        "if data.security_config.dot1x_enabled is True:",
-        'security_state["security_managed"] = True',
-    ):
-        assert marker in code, f"update_switch_port no longer contains: {marker}"
 
 
 def test_an_unrelated_save_does_not_touch_dot1x() -> None:
@@ -151,11 +88,7 @@ def test_an_unrelated_save_does_not_touch_dot1x() -> None:
     always arrived as the schema default and the endpoint pushed dot1x=0 --
     turning off 802.1X because someone renamed a port.
     """
-    data = _update(poe_config=sw.PoeConfig(enabled=True))
-    config = _build_config(data, _port())
-
-    assert "dot1x" not in config, "an unrelated port save still disables 802.1X"
-    assert "macLimit" not in config
+    assert _change(poe_config=sw.PoeConfig(enabled=True)) == {"poe_enabled": True}
 
 
 def test_mac_limit_is_not_applied_while_security_is_off() -> None:
@@ -163,22 +96,7 @@ def test_mac_limit_is_not_applied_while_security_is_off() -> None:
     The dialog hides the field when the toggle is off but kept sending its
     value, and the endpoint applied it regardless.
     """
-    data = _update(security_config=sw.SecurityConfig(enabled=False, mac_limit=3))
-    assert "macLimit" not in _build_config(data, _port())
-
-
-def test_security_settings_apply_when_the_toggle_is_on() -> None:
-    """The fix must not have made the feature inert instead."""
-    data = _update(
-        security_config=sw.SecurityConfig(
-            enabled=True, mac_limit=8, violation_action="shutdown", dot1x_enabled=True
-        )
-    )
-    config = _build_config(data, _port())
-
-    assert config["macLimit"] == 8
-    assert config["violationAction"] == "shutdown"
-    assert config["dot1x"] == 1  # auto
+    assert _change(security_config=sw.SecurityConfig(enabled=False, mac_limit=3)) == {}
 
 
 def test_802_1x_is_only_touched_when_the_caller_says_something() -> None:
@@ -186,11 +104,9 @@ def test_802_1x_is_only_touched_when_the_caller_says_something() -> None:
     None means "the caller said nothing about 802.1X", which is what the dialog
     actually means. False is an explicit disable and still goes through.
     """
-    on = _update(security_config=sw.SecurityConfig(enabled=True, dot1x_enabled=None))
-    assert "dot1x" not in _build_config(on, _port())
-
-    off = _update(security_config=sw.SecurityConfig(enabled=True, dot1x_enabled=False))
-    assert _build_config(off, _port())["dot1x"] == 0
+    assert _change(security_config=sw.SecurityConfig(enabled=True, dot1x_enabled=None)) == {}
+    off = _change(security_config=sw.SecurityConfig(enabled=True, dot1x_enabled=False))
+    assert off == {"dot1x": 1}  # Omada's "force authorized": open, without a login
 
 
 def test_dot1x_enabled_is_optional_in_the_schema() -> None:
@@ -198,71 +114,26 @@ def test_dot1x_enabled_is_optional_in_the_schema() -> None:
     assert sw.SecurityConfig().dot1x_enabled is None
 
 
-def test_turning_the_toggle_off_undoes_our_own_change() -> None:
+def test_turning_the_toggle_off_writes_nothing() -> None:
     """
-    Off must be meaningful when FreeSDN was the one that turned it on --
-    otherwise a MAC limit stays on the switch that the UI no longer shows.
+    FreeSDN cannot see 802.1X or a MAC limit someone set on the switch directly,
+    so it must not "undo" what it never did -- guessing here is how the original
+    bug started. It has never set a MAC limit itself (E571).
     """
-    port = _port({"security_managed": True})
-    data = _update(security_config=sw.SecurityConfig(enabled=False))
-    config = _build_config(data, port)
-
-    assert config["macLimit"] == 0
-    assert port.port_metadata["security_managed"] is False
+    off = sw.SecurityConfig(enabled=False, dot1x_enabled=False, mac_limit=3)
+    assert _change(security_config=off) == {}
 
 
-def test_turning_the_toggle_off_leaves_a_hand_configured_port_alone() -> None:
-    """
-    The distinction that matters. FreeSDN cannot see 802.1X or a MAC limit
-    someone set on the switch directly, so it must not "undo" what it never
-    did -- guessing here is how the original bug started.
-    """
-    data = _update(security_config=sw.SecurityConfig(enabled=False))
-    assert _build_config(data, _port()) == {}
+# ── 2. the PoE settings ──────────────────────────────────────────
 
 
-def test_managing_security_records_that_we_did() -> None:
-    port = _port()
-    _build_config(_update(security_config=sw.SecurityConfig(enabled=True, mac_limit=4)), port)
-    assert port.port_metadata["security_managed"] is True
-
-
-# ── 2. the PoE keys ──────────────────────────────────────────────
-
-
-def test_poe_uses_the_key_the_controller_actually_takes() -> None:
-    """
-    ``poeEnabled`` was invented here. ``poe: {enable: ...}`` is what the
-    live-validated PoE endpoint sends.
-    """
-    config = _build_config(_update(poe_config=sw.PoeConfig(enabled=True)), _port())
-    assert config["poe"] == {"enable": True}
-    assert "poeEnabled" not in config
-
-
-def test_the_key_matches_the_live_validated_endpoint() -> None:
-    """Pin the two together so they cannot drift apart again."""
-    from app.api.v1.endpoints import poe as poe_api
-
-    proven = _code(poe_api)
-    assert 'omada_config["poe"] = {"enable"' in proven
-    assert '"poeMode"' in proven
-    assert '"poePowerLimit"' in proven
-
-
-def test_poe_mode_and_power_limit_reach_the_controller() -> None:
-    """Both were collected, accepted, and never added to the config at all."""
-    config = _build_config(
-        _update(poe_config=sw.PoeConfig(enabled=True, mode="manual", power_limit=15.0)), _port()
-    )
-    assert config["poeMode"] == "manual"
-    assert config["poePowerLimit"] == 15.0
-
-
-def test_an_unset_power_limit_is_not_sent() -> None:
-    """Sending a null cap would be a different way of writing the wrong thing."""
-    config = _build_config(_update(poe_config=sw.PoeConfig(enabled=True)), _port())
-    assert "poePowerLimit" not in config
+@pytest.mark.parametrize("asked", [{"mode": "manual"}, {"power_limit": 15.0}])
+def test_a_poe_mode_or_power_limit_is_refused(asked: dict) -> None:
+    """E460: no controller takes the names they were sent under, and they were shown as
+    saved."""
+    with pytest.raises(HTTPException) as refused:
+        _change(poe_config=sw.PoeConfig(enabled=True, **asked))
+    assert refused.value.status_code == 501
 
 
 # ── 3. the controls with no mapping ──────────────────────────────

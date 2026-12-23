@@ -130,7 +130,7 @@ async def test_an_import_keeps_the_web_port_apart_from_the_rtsp_port(
 
     db = MagicMock()
     db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=lambda: None))
-    db.commit, db.refresh = AsyncMock(), AsyncMock()
+    db.commit, db.refresh, db.scalar = AsyncMock(), AsyncMock(), AsyncMock()
     service = NVRDiscoveryService(db)
     info = {"success": True, "serial_number": "SN1", "vendor": "Hikvision"}
     monkeypatch.setattr(service, "test_connection", AsyncMock(return_value=info))

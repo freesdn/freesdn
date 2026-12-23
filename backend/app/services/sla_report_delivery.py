@@ -20,6 +20,7 @@ from app.models.core import User
 from app.models.notification import NotificationPreference, NotificationProviderRecord
 from app.models.sla import SLAPolicy, SLAReport, SLAReportDelivery, SLAReportSchedule
 from app.services.notification import (
+    NotificationChannel,
     NotificationPreferences,
     NotificationService,
     SMTPProvider,
@@ -27,6 +28,9 @@ from app.services.notification import (
 )
 from app.services.sla_report_mail import send_notice
 from app.services.sla_schedule_authorization import ScheduleAuthorizationError, authorize_schedule
+
+# Report mail is spoken over SMTP by ``sla_report_mail``; no other kind of email provider can.
+REPORT_PROVIDER_TYPES = ("smtp", "gmail_smtp")
 
 
 class ReportDeliveryError(ValueError):
@@ -89,6 +93,24 @@ def provider_fingerprint(record: NotificationProviderRecord) -> str:
     ).hexdigest()
 
 
+async def report_providers(db: AsyncSession, org_id: UUID) -> list[NotificationProviderRecord]:
+    """The email providers of this organization that :func:`approved_provider` finds, in the
+    order its mail tries them: what a schedule may name."""
+    enabled = await NotificationService(db).enabled_providers(org_id, NotificationChannel.EMAIL)
+    return [
+        record
+        for record in enabled
+        if record.is_verified and record.provider_type in REPORT_PROVIDER_TYPES
+    ]
+
+
+async def require_report_provider(db: AsyncSession, org_id: UUID, provider_id: UUID) -> None:
+    """Refuse a provider a schedule may not name, also while its mail is off: only a
+    schedule that mails is approved, so any id was stored until then."""
+    if provider_id not in {record.id for record in await report_providers(db, org_id)}:
+        raise ReportDeliveryError("verified_smtp_provider_required")
+
+
 async def approved_provider(
     db: AsyncSession, schedule: SLAReportSchedule
 ) -> tuple[NotificationProviderRecord, SMTPProvider]:
@@ -98,7 +120,7 @@ async def approved_provider(
             NotificationProviderRecord.id == schedule.delivery_provider_id,
             NotificationProviderRecord.organization_id == schedule.organization_id,
             NotificationProviderRecord.channel == "email",
-            NotificationProviderRecord.provider_type.in_(["smtp", "gmail_smtp"]),
+            NotificationProviderRecord.provider_type.in_(REPORT_PROVIDER_TYPES),
             NotificationProviderRecord.is_enabled.is_(True),
             NotificationProviderRecord.is_verified.is_(True),
         )
@@ -427,7 +449,8 @@ async def process_one(factory: async_sessionmaker[AsyncSession]) -> bool:
             delivery.next_attempt_at = now + timedelta(minutes=15)
             await db.commit()
             return True
-        limited = await NotificationService(db)._rate_limit_exceeded(provider, fail_closed=True)
+        limits = NotificationService(db)
+        limited = await limits._rate_limit_exceeded(provider, fail_closed=True)
         if limited:
             delivery.state, delivery.error_code = "retry", "provider_rate_limit_or_unavailable"
             delivery.next_attempt_at = now + timedelta(minutes=15)
@@ -442,6 +465,8 @@ async def process_one(factory: async_sessionmaker[AsyncSession]) -> bool:
     outcome = await send_notice(
         provider, recipient, url, f"<sla-report-{delivery_id}@freesdn.invalid>"
     )
+    if outcome.state in ("retry", "failed"):
+        await limits.give_back(provider)  # the relay certainly did not take it
     async with factory() as db:
         delivery = await db.scalar(
             select(SLAReportDelivery)

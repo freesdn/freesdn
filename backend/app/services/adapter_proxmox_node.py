@@ -118,6 +118,11 @@ _CLUSTER_CRITICAL_SERVICES: frozenset[str] = frozenset(
 _DISRUPTIVE_SERVICE_ACTIONS: frozenset[str] = frozenset({"stop", "restart"})
 
 
+def service_action_needs_confirmation(service: str, action: str) -> bool:
+    """Whether this action on a node's service can take the whole cluster down."""
+    return service in _CLUSTER_CRITICAL_SERVICES and action in _DISRUPTIVE_SERVICE_ACTIONS
+
+
 class GatewayProxmoxNodeService(GatewayServiceBase):
     """Live reads + staged writes for Proxmox per-node operations."""
 
@@ -353,22 +358,22 @@ class GatewayProxmoxNodeService(GatewayServiceBase):
                     # cluster-wide — it can drop quorum, freeze pmxcfs, or trip HA
                     # fencing. classify() returns SAFE for this feature (operation
                     # is "create"), so the standard preflight_gate would NOT block
-                    # it; gate it here with the same confirmed=true second factor.
-                    from app.services.adapter_preflight_common import payload_confirmed
+                    # it. The apply path refuses it before the change is claimed
+                    # (change_requires_confirmation); this is the check behind it.
+                    from app.services.adapter_preflight_common import (
+                        confirmation_required,
+                        payload_confirmed,
+                    )
 
-                    if (
-                        service_raw in _CLUSTER_CRITICAL_SERVICES
-                        and action in _DISRUPTIVE_SERVICE_ACTIONS
-                        and not payload_confirmed(payload)
-                    ):
-                        raise HTTPException(
-                            409,
-                            detail=(
-                                f"{action!r} on cluster-critical service "
-                                f"{service_raw!r} is catastrophic (can break quorum, "
-                                "freeze the cluster config filesystem, or trip HA "
-                                "fencing); re-stage with confirmed=true to proceed"
-                            ),
+                    if service_action_needs_confirmation(
+                        service_raw, action
+                    ) and not payload_confirmed(payload):
+                        raise confirmation_required(
+                            f"{action!r} on cluster-critical service "
+                            f"{service_raw!r} is catastrophic (can break quorum, "
+                            "freeze the cluster config filesystem, or trip HA "
+                            "fencing); re-apply with confirmed=true "
+                            "(the Pending-Changes drawer's typed-APPLY step)"
                         )
                     return await method(node, service_raw, action, force=True)
 

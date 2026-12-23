@@ -154,7 +154,9 @@ def _aggregate(
             if vmid < 100 or vmid in guest_ids:
                 raise ValueError("Invalid guest identity")
             guest_ids.add(vmid)
-            guests[kind].append(row)
+            # A template never runs: counted, it reads as a guest that is down.
+            if not row.get("template"):
+                guests[kind].append(row)
         # Storage/pool/network and future resource kinds are not node capacity.
     names = sorted(membership.keys() | nodes.keys())
     if len(names) > MAX_NODES:

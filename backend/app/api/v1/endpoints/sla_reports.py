@@ -19,6 +19,7 @@ Endpoints:
   - POST   /sla/report-schedules             - Create schedule
   - PUT    /sla/report-schedules/{id}        - Update schedule
   - DELETE /sla/report-schedules/{id}        - Delete schedule
+  - GET    /sla/report-schedules/email-providers/ - Providers a schedule may name
 """
 
 import re
@@ -41,7 +42,7 @@ from app.core.url_secrets import reply_text
 from app.models.sla import SLAPolicy, SLAReportDelivery
 from app.services.sla import SLAMonitoringService
 from app.services.sla_calendar import ScheduleTimingError, validate_timezone
-from app.services.sla_report_delivery import ReportDeliveryError
+from app.services.sla_report_delivery import ReportDeliveryError, report_providers
 from app.services.sla_reports import REPORTS_BASE_DIR, SLAReportGenerator
 from app.services.sla_schedule_authorization import ScheduleAuthorizationError
 
@@ -222,6 +223,16 @@ class SLAReportScheduleListResponse(BaseModel):
     total: int
 
 
+class SLAReportEmailProviderResponse(BaseModel):
+    """What the choice of a provider needs, and nothing of how it is set up."""
+
+    id: UUID
+    name: str
+    is_default: bool
+
+    model_config = {"from_attributes": True}
+
+
 class SLAReportDeliveryResponse(BaseModel):
     id: UUID
     recipient_email: str
@@ -400,6 +411,26 @@ async def list_schedules(
     )
 
 
+@router.get(
+    "/report-schedules/email-providers/",
+    response_model=list[SLAReportEmailProviderResponse],
+)
+async def list_report_email_providers(
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(require_permissions("config:write")),
+) -> Any:
+    """The email providers a schedule may name, the default first.
+
+    Whoever may write a schedule chooses one of them, but the list of all providers
+    (``GET /notifications/providers``) is for organization administrators only, as it tells
+    their health, limits and settings. This one gives names alone.
+    """
+    return [
+        SLAReportEmailProviderResponse.model_validate(record)
+        for record in await report_providers(db, _org_id(user))
+    ]
+
+
 @router.post(
     "/report-schedules",
     response_model=SLAReportScheduleResponse,
@@ -424,7 +455,7 @@ async def create_schedule(
             current_user=user,
         )
     except ReportDeliveryError as exc:
-        raise HTTPException(status_code=422, detail=reply_text(str(exc))) from None
+        raise HTTPException(status_code=422, detail=reply_text(exc)) from None
     except ScheduleAuthorizationError:
         raise HTTPException(status_code=404, detail="SLA policy not found") from None
     await db.commit()
@@ -469,7 +500,7 @@ async def update_schedule(
             current_user=user,
         )
     except ReportDeliveryError as exc:
-        raise HTTPException(status_code=422, detail=reply_text(str(exc))) from None
+        raise HTTPException(status_code=422, detail=reply_text(exc)) from None
     except ScheduleAuthorizationError:
         raise HTTPException(status_code=404, detail="SLA policy not found") from None
     except ScheduleTimingError:

@@ -46,7 +46,8 @@ async def test_bulk_removal_rechecks_after_grant_delete_wait(vault_db, tmp_path,
     holder_pid = await g.f.db.scalar(text("select pg_backend_pid()"))
     async with client_for(g) as client:
         task = asyncio.create_task(client.put(f"/api/v1/organizations/{g.f.org.id}/site-access/bulk",
-                                               json={"user_id": str(g.f.user.id), "site_ids": [], "access_level": "read"}))
+                                               json={"user_id": str(g.f.user.id), "site_ids": [],
+                                                     "all_sites": True, "access_level": "read"}))
         try:
             async with asyncio.timeout(10):
                 while True:

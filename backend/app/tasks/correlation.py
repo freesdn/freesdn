@@ -50,7 +50,7 @@ async def _correlate_events_for_org(organization_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Correlation error for org %s", organization_id)
             await session.rollback()
-            return {"success": False, "error": reply_text(str(exc))}
+            return {"success": False, "error": reply_text(exc)}
 
 
 @celery_app.task(
@@ -112,7 +112,7 @@ async def _auto_resolve_for_org(organization_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Auto-resolve error for org %s", organization_id)
             await session.rollback()
-            return {"success": False, "error": reply_text(str(exc))}
+            return {"success": False, "error": reply_text(exc)}
 
 
 @celery_app.task(

@@ -260,6 +260,8 @@ async def test_outbound_requests_go_through_the_ssrf_guard():
     """
     import inspect
 
+    from app.services.notification import _provider_request
+
     # Comment-insensitive: the note explaining the choice names the thing being
     # searched for. Third time this trap has bitten in this codebase.
     code = "".join(
@@ -267,8 +269,9 @@ async def test_outbound_requests_go_through_the_ssrf_guard():
         for line in inspect.getsource(_PushProvider._post).splitlines(keepends=True)
         if not line.lstrip().startswith("#")
     )
-    assert "safe_http_request" in code
+    assert "await _provider_request(" in code
     assert "httpx" not in code
+    assert "return await safe_http_request(" in inspect.getsource(_provider_request)
 
 
 @pytest.mark.parametrize("cls", [DiscordProvider, NtfyProvider, GotifyProvider])

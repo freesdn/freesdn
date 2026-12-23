@@ -38,7 +38,8 @@ from app.modules.hypervisor.schemas import (
 )
 from app.schemas.gateway_vpn import ProviderTaskResponse
 from app.services import hypervisor_upload_blobs as blobs
-from app.services.adapter_preflight_common import payload_confirmed
+from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
+from app.services.adapter_proxmox_backup import _validate_archive
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
 from app.services.hypervisor_operations import _REQUEST_NAMESPACE, HypervisorOperationService
 
@@ -81,13 +82,17 @@ def target(node: str, storage: str, options: dict[str, Any]) -> tuple[str, str]:
         not sep
         or prefix != storage
         or category not in {"iso", "vztmpl", "backup"}
-        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", relative)
+        or (category != "backup" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", relative))
         or any(p in {"", ".", ".."} for p in relative.split("/"))
     ):
         raise HTTPException(
             400,
             detail="Only artifact volumes in this storage can be removed; manage guest disks through their guest",
         )
+    if category == "backup":
+        # The restore path's check: a Proxmox Backup Server archive ends in its time,
+        # colons included, which the plain file pattern refused.
+        _validate_archive(body.volume)
     return body.volume, category
 
 
@@ -306,7 +311,7 @@ def matches_task(upid: Any, plan: dict[str, Any]) -> bool:
 async def apply_storage(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise HTTPException(409, detail="Storage changes require explicit confirmation")
+        raise confirmation_required("Storage changes require explicit confirmation")
     row = (
         await domain.db.execute(
             select(Controller, Site)
@@ -459,7 +464,7 @@ class HypervisorStorageOperationService:
                 403, detail="Storage changes require ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise HTTPException(409, detail="Storage changes require explicit confirmation")
+            raise confirmation_required("Storage changes require explicit confirmation")
         _, site = await self.ops._target(controller_id)
         change_id = uuid5(
             _REQUEST_NAMESPACE, f"{site.organization_id}:{self.ops.user.id}:{body.request_id}"

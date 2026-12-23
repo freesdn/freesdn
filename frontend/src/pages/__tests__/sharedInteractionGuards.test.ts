@@ -73,7 +73,8 @@ describe('pages use the shared interaction pieces', () => {
         const inline = tag.match(/stats=\{\[([\s\S]*)\]\}/);
         if (!inline) continue;
         const cards = (inline[1].match(/\btitle\s*:/g) ?? []).length;
-        const columns = Number(tag.match(/columns=\{(\d)\}/)?.[1] ?? 4);
+        // The first number: of `cond ? 5 : 4` that is the case with all the cards.
+        const columns = Number(tag.match(/columns=\{[^}\d]*(\d)/)?.[1] ?? 4);
         if (cards === 5 && columns !== 5) offenders.push(`${rel} (${cards} cards, columns=${columns})`);
       }
     }

@@ -23,7 +23,7 @@
       "utility": "实用工具"
     },
     "sort": {
-      "downloads": "下载最多",
+      "downloads": "此处安装最多",
       "rating": "评分最高",
       "newest": "最新",
       "name": "名称 A-Z"
@@ -46,6 +46,10 @@
       "description": "请尝试调整搜索条件或类别筛选"
     },
     "card": {
+      "disabled": "已安装，已停用",
+      "notRunning": "已安装，未运行",
+      "enableToUpdate": "版本 {{version}} 可用。请先在设置的插件页面中启用该插件。",
+      "installCount": "已在此 FreeSDN 上安装 {{count}} 次",
       "verifiedTooltip": "已验证插件",
       "byAuthor": "作者：{{author}}",
       "installed": "已安装",
@@ -59,11 +63,13 @@
     "updateDialog": {
       "title": "要更新此插件吗？",
       "body": "{{name}} 将从 v{{from}} 更新到 v{{to}}。",
-      "warning": "新版本是第三方代码，与你现有的版本一样，以完整的后端权限运行。它会被停止、替换并重新启动；其设置和计划任务会保留。",
+      "warning": "新版本是第三方代码，与您现有的版本一样，以完整的后端权限运行。它会被停止、替换并重新启动；其设置和计划任务会保留。",
       "confirm": "更新"
     }
   },
   "PluginDetailPage": {
+    "disabledWithVersion": "已安装（{{version}}），已停用",
+    "notRunningWithVersion": "已安装（{{version}}），未运行",
     "loading": "正在加载插件…",
     "notFound": "未找到插件",
     "backToMarketplace": "返回市场",
@@ -86,8 +92,9 @@
     "versionHistory": "版本历史",
     "noChangelog": "无可用的更新日志",
     "reviews": "评价",
+    "noReviews": "暂无评价。评价仅保存在此 FreeSDN 上，只有其用户可以看到。",
     "writeReview": "撰写评价",
-    "reviewPlaceholder": "分享你对此插件的使用体验…",
+    "reviewPlaceholder": "分享您对此插件的使用体验…",
     "submitReview": "提交评价",
     "submitReviewFailed": "提交评价失败",
     "restartRequired": {

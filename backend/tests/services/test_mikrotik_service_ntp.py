@@ -27,7 +27,8 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from app.adapters.mikrotik.client import MikroTikClient
+from app.adapters.exceptions import AdapterTimeoutError
+from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient
 from app.services.adapter_mikrotik_system import GatewayMikrotikSystemService
 
 
@@ -117,20 +118,43 @@ async def test_servers_alone_is_sent_without_a_read() -> None:
 
 
 SERVICES = {
-    "www-ssl": {".id": "*6", "name": "www-ssl", "port": "443", "available-from": "", "vrf": "main"},
+    "www-ssl": {
+        ".id": "*6",
+        "name": "www-ssl",
+        "port": "443",
+        "available-from": "",
+        "vrf": "main",
+        "certificate": "freesdn",
+        "tls-version": "any",
+    },
     "*6": {".id": "*6", "name": "www-ssl", "port": "443", "available-from": "", "vrf": "main"},
     "www": {".id": "*2", "name": "www", "port": "80", "available-from": "", "vrf": "main"},
     "telnet": {".id": "*0", "name": "telnet", "port": "23", "available-from": "", "vrf": "main"},
 }
 
 
+#: The fields the lab CHR lists. Its recordings mask what ``private-key`` says, which every
+#: row has; the flags beside it (``authority``, ``trusted``) are "true" or "false".
+CERTIFICATES: list[dict[str, Any]] = [
+    {".id": "*1", "name": "freesdn", "common-name": "router", "private-key": "true"},
+    {".id": "*2", "name": "renewed", "common-name": "router", "private-key": "true"},
+    {".id": "*3", "name": "imported-ca", "common-name": "Office CA", "private-key": "false"},
+]
+
+
 class Router:
-    def __init__(self, use_ssl: bool = True) -> None:
-        self.use_ssl = use_ssl
+    def __init__(self, use_ssl: bool = True, verify_ssl: bool = True) -> None:
+        self.use_ssl, self.verify_ssl = use_ssl, verify_ssl
+        self.certificates: Any = CERTIFICATES
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def get_service(self, sid: str) -> dict[str, Any]:
         return SERVICES[sid]
+
+    async def get_certificates(self) -> Any:
+        if isinstance(self.certificates, Exception):
+            raise self.certificates
+        return self.certificates
 
     async def update_service(self, sid: str, data: dict[str, Any], *, force: bool = False) -> None:
         self.calls.append((sid, data))
@@ -162,9 +186,21 @@ async def _toggle(router: Router, target: str, payload: dict[str, Any]) -> None:
         (True, "www-ssl", {"port": "8443"}),
         (True, "www-ssl", {"available-from": "192.0.2.0/24"}),
         (True, "www-ssl", {"vrf": "other"}),
+        (True, "www-ssl", {"certificate": "renewed"}),
+        (True, "www-ssl", {"tls-version": "only-1.2"}),
         (False, "www", {"disabled": "true"}),
     ],
-    ids=["off", "off-yes", "off-by-id", "port", "fenced-in", "vrf", "http-www"],
+    ids=[
+        "off",
+        "off-yes",
+        "off-by-id",
+        "port",
+        "fenced-in",
+        "vrf",
+        "certificate",
+        "tls",
+        "http-www",
+    ],
 )
 async def test_freesdns_own_api_service_is_never_cut(
     use_ssl: bool, target: str, payload: dict[str, Any]
@@ -177,9 +213,87 @@ async def test_freesdns_own_api_service_is_never_cut(
     assert router.calls == []
 
 
+async def test_a_certificate_freesdn_does_not_check_can_be_changed() -> None:
+    """Review of the www-ssl row: a renewal was refused too where any certificate will do.
+    Without one there is no HTTPS at all."""
+    router = Router(verify_ssl=False)
+    await _toggle(router, "www-ssl", {"certificate": "renewed"})
+    assert router.calls == [("www-ssl", {"certificate": "renewed"})]
+
+    for change in ({"certificate": "none"}, {"certificate": "renewed", "tls-version": "only-1.2"}):
+        with pytest.raises(HTTPException) as refused:
+            await _toggle(router, "www-ssl", change)
+        assert refused.value.status_code == 409
+    assert len(router.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("wanted", "listed", "why"),
+    [
+        ("imported-ca", CERTIFICATES, "imported-ca, which has no private key"),
+        ("*3", CERTIFICATES, "which has no private key"),
+        ("gone", CERTIFICATES, "gone, which the router does not have"),
+        ("renewed", [], "which the router does not have"),
+    ],
+    ids=["ca", "ca-by-id", "not-there", "none-there"],
+)
+async def test_a_certificate_https_cannot_use_is_refused(
+    wanted: str, listed: Any, why: str
+) -> None:
+    """Review of dc4d29284: a certificate without its private key (an imported CA) was taken
+    for ``www-ssl``. HTTPS fails with it, and FreeSDN is cut off."""
+    router = Router(verify_ssl=False)
+    router.certificates = listed
+    with pytest.raises(HTTPException) as refused:
+        await _toggle(router, "www-ssl", {"certificate": wanted})
+    assert refused.value.status_code == 409
+    assert why in refused.value.detail and "Nothing was changed" in refused.value.detail
+    assert router.calls == []
+
+    # Only for the service FreeSDN comes in by.
+    http = Router(use_ssl=False)
+    http.certificates = listed
+    await _toggle(http, "www-ssl", {"certificate": wanted})
+    assert http.calls == [("www-ssl", {"certificate": wanted})]
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        [{".id": "*2", "name": "renewed"}],
+        [{".id": "*2", "name": "renewed", "private-key": "smart-card"}],
+        MikroTikAPIError("HTTP 500", 500),
+        AdapterTimeoutError("no answer"),
+    ],
+    ids=["no-field", "unknown-value", "error", "no-answer"],
+)
+async def test_a_certificate_the_router_does_not_tell_about_is_not_refused(listed: Any) -> None:
+    """Not known to cut FreeSDN off is no refusal: it is asked about before the applier runs
+    (``test_mikrotik_reach``), and the applier sends what was confirmed."""
+    router = Router(verify_ssl=False)
+    router.certificates = listed
+    await _toggle(router, "www-ssl", {"certificate": "renewed"})
+    assert router.calls == [("www-ssl", {"certificate": "renewed"})]
+
+    # What surely cuts FreeSDN off in the same change is refused still.
+    with pytest.raises(HTTPException) as refused:
+        await _toggle(router, "www-ssl", {"certificate": "renewed", "tls-version": "only-1.2"})
+    assert refused.value.status_code == 409 and len(router.calls) == 1
+
+
+async def test_the_service_on_freesdns_own_port_is_never_cut() -> None:
+    """E604: told by its port when its name is not one FreeSDN knows."""
+    router = Router(use_ssl=True)
+    router.port = 23
+    with pytest.raises(HTTPException) as refused:
+        await _toggle(router, "telnet", {"disabled": "true"})
+    assert refused.value.status_code == 409 and router.calls == []
+
+
 async def test_other_services_and_unchanged_values_are_left_alone() -> None:
     router = Router(use_ssl=True)
     await _toggle(router, "telnet", {"disabled": "true"})
     await _toggle(router, "www", {"disabled": "true"})  # FreeSDN talks HTTPS here
-    await _toggle(router, "www-ssl", {"disabled": "false", "port": "443"})
+    same = {"port": "443", "certificate": "freesdn", "tls-version": "any"}
+    await _toggle(router, "www-ssl", {"disabled": "false", **same})
     assert [sid for sid, _ in router.calls] == ["telnet", "www", "www-ssl"]

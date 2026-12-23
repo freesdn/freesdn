@@ -205,7 +205,8 @@ const topology = {
 };
 
 const snmpV3Users = [
-  { '.id': '*1', name: 'freesdn-monitor', 'auth-protocol': 'SHA1', 'encryption-protocol': 'AES', addresses: '10.20.99.0/24', 'read-access': 'true', 'write-access': 'false', comment: 'Monitoring, read only' },
+  // All the API sends of one (MikroTikSnmpV3User): not its addresses or its comment.
+  { '.id': '*1', name: 'freesdn-monitor', 'auth-protocol': 'SHA1', 'encryption-protocol': 'AES' },
 ];
 
 /** Reads whose backend answer is not the {items} list wrapper. */

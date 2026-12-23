@@ -45,24 +45,22 @@
     "loadFailed": "No se pudo cargar la configuración",
     "saveFailed": "No se pudo guardar la configuración",
     "saveFailedWithStatus": "No se pudo guardar la configuración ({{status}})",
-    "noOrganization": "No hay ninguna organización asociada al usuario actual"
+    "noOrganization": "No hay ninguna organización asociada al usuario actual",
+    "orgAdminOnly": "Solo un administrador de la organización puede cambiar esto.",
+    "superAdminOnly": "Solo un superadministrador puede cambiar esto, porque se aplica a toda la instalación."
   },
   "generalPage": {
-    "description": "Configura los ajustes básicos del sitio y las preferencias regionales.",
-    "siteInformation": {
-      "title": "Información del sitio",
-      "description": "Información básica sobre tu instancia de FreeSDN",
-      "nameLabel": "Nombre del sitio",
-      "namePlaceholder": "Mi panel de red",
+    "description": "El nombre de tu organización y el idioma de la interfaz.",
+    "organization": {
+      "title": "Organización",
+      "description": "Todas las personas de la organización ven este nombre.",
+      "nameLabel": "Nombre de la organización",
       "descriptionLabel": "Descripción",
-      "descriptionPlaceholder": "Una breve descripción de esta instalación"
+      "descriptionPlaceholder": "Una breve descripción de la organización"
     },
-    "regional": {
-      "title": "Configuración regional",
-      "description": "Configura la zona horaria y los formatos de fecha",
-      "timezone": "Zona horaria",
-      "dateFormat": "Formato de fecha",
-      "language": "Idioma"
+    "language": {
+      "title": "Idioma",
+      "description": "Cambia al instante, solo en este navegador. La zona horaria y los formatos de hora y fecha se configuran por sitio, en la página del sitio."
     }
   },
   "SettingsPage": {
@@ -87,22 +85,6 @@
         "about": "Acerca de",
         "access": "Acceso de solo lectura / escritura"
       }
-    },
-    "timezones": {
-      "utc": "UTC",
-      "easternUs": "Hora del Este (EE. UU.)",
-      "centralUs": "Hora Central (EE. UU.)",
-      "mountainUs": "Hora de la Montaña (EE. UU.)",
-      "pacificUs": "Hora del Pacífico (EE. UU.)",
-      "london": "Londres (GMT)",
-      "paris": "París (CET)",
-      "tokyo": "Tokio (JST)",
-      "shanghai": "Shanghái (CST)"
-    },
-    "regional": {
-      "selectTimezonePlaceholder": "Selecciona la zona horaria",
-      "selectFormatPlaceholder": "Selecciona el formato",
-      "selectLanguagePlaceholder": "Selecciona el idioma"
     },
     "security": {
       "saveChanges": "Guardar cambios",
@@ -180,7 +162,7 @@
       "autoSaveNote": "Los cambios se aplican y guardan automáticamente"
     },
     "system": {
-      "fetchError": "No se pudo obtener el estado de la infraestructura. Algunos valores son predeterminados estáticos.",
+      "fetchError": "No se pudo leer el estado del servidor, por eso los campos de abajo muestran un guion o «Desconocido». FreeSDN vuelve a intentarlo cada 30 segundos.",
       "status": {
         "connected": "Conectado",
         "unknown": "Desconocido"
@@ -241,12 +223,12 @@
       },
       "notifications": {
         "title": "Configuración de notificaciones",
-        "description": "Gestiona las preferencias de notificaciones, umbrales de severidad, horas de silencio, suscripciones por categoría, agrupación de resúmenes y proveedores de entrega."
+        "description": "Tus informes de SLA por correo electrónico y los proveedores con los que FreeSDN envía mensajes."
       },
       "modules": {
         "title": "Gestión de módulos",
         "description": "Habilita, deshabilita y configura los módulos de FreeSDN. Los módulos agregan nuevas funciones como cámaras, VoIP, gestión de firewall y más.",
-        "enablementBoundary": "La selección de módulos controla la navegación y los eventos del ciclo de vida. No bloquea el acceso a la API ni cancela todos los trabajos en segundo plano. Para ello, utiliza permisos, concesiones de acceso a sitios y controles explícitos del programador."
+        "enablementBoundary": "Al deshabilitar un módulo se ocultan sus páginas, se cierra su API y se detiene su sondeo para tu organización. Sus datos se conservan. Es posible que otras tareas en segundo plano sigan ejecutándose."
       },
       "access": {
         "title": "Acceso de solo lectura / escritura",
@@ -266,8 +248,8 @@
         "descError": "El servidor no informó el modo actual, por lo que no se muestra aquí. El interruptor permanece desactivado hasta que se pueda leer.",
         "descLoading": "Leyendo el modo actual desde el servidor.",
         "retry": "Reintentar",
-        "descEnvEnforced": "El modo de solo lectura está definido por ADAPTER_READ_ONLY=true en el entorno del servidor, así que no se puede desactivar aquí. Defina ADAPTER_READ_ONLY=false en el archivo .env del servidor y reinicie FreeSDN para permitir escrituras en los dispositivos.",
-        "descUnverified": "No se pudo leer el interruptor guardado, así que las escrituras en los dispositivos se rechazan hasta poder leerlo. Vuelva a intentarlo en un momento."
+        "descEnvEnforced": "El modo de solo lectura está definido por ADAPTER_READ_ONLY=true en el entorno del servidor, así que no se puede desactivar aquí. Define ADAPTER_READ_ONLY=false en el archivo .env del servidor y reinicia FreeSDN para permitir escrituras en los dispositivos.",
+        "descUnverified": "No se pudo leer el interruptor guardado, así que las escrituras en los dispositivos se rechazan hasta poder leerlo. Vuelve a intentarlo en un momento."
       },
       "status": {
         "readOnly": "El modo de solo lectura está ACTIVADO. FreeSDN no escribirá en ningún dispositivo.",
@@ -338,7 +320,8 @@
       "apiKeyHint": "Déjalo en blanco para conservar la clave existente",
       "baseUrl": "URL base",
       "defaultModel": "Modelo predeterminado",
-      "defaultModelPlaceholder": "Selecciona el modelo predeterminado…"
+      "defaultModelPlaceholder": "Selecciona el modelo predeterminado…",
+      "baseUrlHint": "La dirección en la que el servidor de FreeSDN alcanza Ollama. localhost es el propio contenedor de FreeSDN. Una dirección privada se rechaza salvo que el ajuste del servidor AI_OLLAMA_ALLOW_PRIVATE_HOSTS sea true."
     },
     "test": {
       "success": "Conexión exitosa",
@@ -408,10 +391,14 @@
     "models": {
       "live": "{{count}} modelos listados por tu clave de API",
       "live_one": "{{count}} modelo listado por tu clave de API",
-      "fallbackHint": "Lista integrada: anade una clave de API, o revisa la conectividad, para cargar los modelos que tu clave permite",
+      "fallbackHint": "Lista integrada. Añade una clave de API o revisa la conectividad para cargar los modelos que tu clave permite.",
       "refresh": "Actualizar",
-      "loading": "Cargando modelos…"
-    }
+      "loading": "Cargando modelos…",
+      "liveLocal": "{{count}} modelos en este servidor de Ollama",
+      "liveLocal_one": "{{count}} modelo en este servidor de Ollama",
+      "fallbackHintLocal": "Lista integrada. Los modelos de tu servidor aparecen aquí cuando FreeSDN logra conectarse a él."
+    },
+    "serverSwitch": "La IA también necesita un ajuste del servidor: LLM_GLOBALLY_ENABLED debe ser true en el entorno en el que se ejecuta FreeSDN. Está desactivado de forma predeterminada y esta página no puede verlo. Mientras esté desactivado, se rechaza toda solicitud de IA, aunque haya un proveedor habilitado aquí y su prueba de conexión funcione."
   },
   "APIKeysTab": {
     "header": {
@@ -457,7 +444,7 @@
       "descriptionLabel": "Descripción",
       "descriptionPlaceholder": "¿Para qué se usa esta clave?",
       "scopesLabel": "Ámbitos",
-      "scopesDescription": "Déjalo vacío para heredar todos tus permisos. Selecciona ámbitos específicos para limitar el acceso.",
+      "scopesDescription": "Déjalo vacío para heredar todos tus permisos. Selecciona ámbitos específicos para limitar el acceso. Las copias de seguridad y la automatización necesitan una clave sin ámbitos.",
       "expiresLabel": "Caduca en (días)",
       "expiresPlaceholder": "Déjalo vacío para que no caduque"
     },
@@ -467,11 +454,7 @@
       "networkRead": "Red · Lectura",
       "networkWrite": "Red · Escritura",
       "camerasRead": "Cámaras · Lectura",
-      "camerasWrite": "Cámaras · Escritura",
-      "backupRead": "Copia de seguridad · Lectura",
-      "backupWrite": "Copia de seguridad · Escritura",
-      "automationRead": "Automatización · Lectura",
-      "automationWrite": "Automatización · Escritura"
+      "camerasManage": "Cámaras · Administración"
     },
     "validation": {
       "nameRequired": "El nombre es obligatorio",
@@ -487,7 +470,7 @@
     "toast": {
       "revokeFailed": {
         "title": "No se pudo revocar la clave",
-        "description": "La clave sigue activa. Inténtelo de nuevo."
+        "description": "La clave sigue activa. Inténtalo de nuevo."
       }
     }
   },
@@ -606,7 +589,7 @@
     "dialog": {
       "disableTitle": "¿Deshabilitar {{name}}?",
       "enableTitle": "¿Habilitar {{name}}?",
-      "disableDescription": "Esto desactivará el módulo para tu organización. Los datos y la configuración del módulo se conservarán.",
+      "disableDescription": "Para tu organización, se ocultan las páginas de este módulo, se cierra su API y se detiene su sondeo. Sus datos y su configuración se conservan.",
       "enableDescription": "Esto activará el módulo y registrará sus rutas, elementos de navegación y permisos.",
       "dependentsWarningPrefix": "Los siguientes módulos habilitados dependen de",
       "dependentsWarningSuffix": ":",
@@ -680,120 +663,26 @@
     "dialog": {
       "titleDisable": "Deshabilitar {{module}}",
       "titleEnable": "Habilitar {{module}}",
-      "descriptionDisable": "Esto deshabilitará el módulo y ocultará sus páginas de la navegación. Los datos del módulo se conservarán.",
+      "descriptionDisable": "Para tu organización, se ocultan las páginas de este módulo, se cierra su API y se detiene su sondeo. Sus datos y su configuración se conservan.",
       "descriptionEnable": "Esto habilitará el módulo y registrará sus rutas y elementos de navegación."
     }
   },
   "NotificationsSettingsTab": {
-    "categories": {
-      "system": {
-        "label": "Sistema",
-        "desc": "Actualizaciones de la plataforma, mantenimiento"
-      },
-      "security": {
-        "label": "Seguridad",
-        "desc": "Alertas de inicio de sesión, cambios de acceso"
-      },
-      "device": {
-        "label": "Dispositivos",
-        "desc": "Cambios de estado en línea / fuera de línea"
-      },
-      "network": {
-        "label": "Red",
-        "desc": "Conectividad, rendimiento"
-      },
-      "alert": {
-        "label": "Alertas",
-        "desc": "Activaciones de reglas de alerta"
-      },
-      "user": {
-        "label": "Usuarios",
-        "desc": "Cambios de cuenta, invitaciones"
-      }
-    },
     "channels": {
       "email": "Correo",
       "slack": "Slack",
-      "in_app": "En la app",
       "webhook": "Webhook",
       "sms": "SMS",
       "teams": "Teams"
     },
-    "general": {
-      "title": "Preferencias generales",
-      "description": "Controles maestros de notificaciones y ajustes por canal",
-      "enable": {
-        "label": "Habilitar notificaciones",
-        "description": "Interruptor maestro · cuando está desactivado, no se envían notificaciones por ningún canal"
-      },
-      "channelToggles": "Interruptores de canal",
-      "email": {
-        "label": "Notificaciones por correo",
-        "description": "Recibir notificaciones por correo electrónico"
-      },
-      "slack": {
-        "label": "Notificaciones de Slack",
-        "description": "Enviar notificaciones a canales de Slack"
-      },
-      "inApp": {
-        "label": "Notificaciones en la app",
-        "description": "Mostrar notificaciones en el centro de notificaciones de FreeSDN"
-      },
-      "emailOverride": {
-        "label": "Sobrescribir correo de notificación",
-        "description": "Enviar notificaciones por correo a una dirección distinta de la de tu cuenta",
-        "placeholder": "Déjalo vacío para usar el correo de la cuenta"
-      }
-    },
-    "severity": {
-      "title": "Umbrales de severidad",
-      "description": "Recibe notificaciones solo en estos niveles de severidad o superiores",
-      "minForChannel": "Severidad mínima para notificaciones de {{channel}}",
-      "example": {
-        "before": "Por ejemplo, configurar Correo en \"error\" significa que solo se enviarán por correo las notificaciones ",
-        "error": "error",
-        "middle": " y ",
-        "critical": "critical",
-        "after": "."
-      }
-    },
     "quietHours": {
-      "title": "Horas de silencio",
-      "description": "Pausa las notificaciones durante horas específicas · las alertas críticas siguen llegando",
-      "active": "Activo",
       "enable": {
         "label": "Habilitar horas de silencio",
-        "description": "Silencia las notificaciones no críticas durante un intervalo de tiempo"
+        "description": "Un informe previsto en estas horas se envía cuando terminan. Las horas están en UTC."
       },
-      "startTime": "Hora de inicio",
-      "endTime": "Hora de fin",
-      "timezone": "Zona horaria",
-      "bypass": {
-        "label": "Categorías exentas",
-        "description": "Estas categorías siempre enviarán notificaciones, incluso durante las horas de silencio"
-      }
-    },
-    "subscriptions": {
-      "title": "Suscripciones por categoría",
-      "description": "Elige qué canales reciben notificaciones para cada categoría",
-      "categoryHeader": "Categoría"
-    },
-    "digest": {
-      "title": "Resumen y agrupación",
-      "description": "Agrupa las notificaciones no críticas en correos de resumen periódicos",
-      "enable": {
-        "label": "Habilitar resumen",
-        "description": "Agrupa las notificaciones no críticas en correos de resumen periódicos"
-      },
-      "frequency": "Frecuencia",
-      "frequencies": {
-        "realtime": "En tiempo real (sin resumen)",
-        "hourly": "Cada hora",
-        "daily": "Diario",
-        "weekly": "Semanal"
-      },
-      "deliveryTime": "Hora de entrega",
-      "deliveryTimeHint": "Según la zona horaria de tus horas de silencio"
+      "startTime": "Inicio (UTC)",
+      "endTime": "Fin (UTC)",
+      "sameHour": "El inicio y el fin son la misma hora, así que no hay horas de silencio."
     },
     "providers": {
       "title": "Proveedores de entrega",
@@ -819,12 +708,20 @@
         "link": "Revisar proveedores"
       }
     },
-    "loadError": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos.",
+    "loadError": "No se pudieron cargar las preferencias",
     "save": {
       "success": "Preferencias guardadas",
       "error": "No se pudieron guardar las preferencias",
-      "idle": "Los cambios sin guardar son locales hasta que guardes",
+      "idle": "Tienes cambios sin guardar",
       "button": "Guardar preferencias"
+    },
+    "reportMail": {
+      "title": "Informes de SLA por correo electrónico",
+      "description": "Solo para tu cuenta. Las alertas, las notificaciones en la aplicación y los mensajes de chat no siguen estos ajustes.",
+      "enable": {
+        "label": "Enviarme los informes de SLA por correo electrónico",
+        "description": "Se aplica a los informes en los que figuras como destinatario."
+      }
     }
   },
   "OAuth2AppsTab": {
@@ -939,10 +836,10 @@
       "urlPlaceholder": "https://example.com/plugin.zip",
       "restartRequired": {
         "title": "Instalado. Reinicia la API para terminar.",
-        "body": "Esta versión cambio sus endpoints HTTP. Todo lo demas ya esta en la nueva versión, pero esos endpoints seguiran sirviendo la anterior hasta que se reinicie la API."
+        "body": "Esta versión cambió sus endpoints HTTP. Todo lo demás ya está en la nueva versión, pero esos endpoints seguirán sirviendo la anterior hasta que se reinicie la API."
       },
       "installed": {
-        "title": "Instalado. Lea la nota de abajo."
+        "title": "Instalado. Lee la nota de abajo."
       }
     },
     "capabilities": {
@@ -1024,7 +921,11 @@
     },
     "supervision": {
       "title": "Supervisión",
-      "reset": "Levantar cuarentena"
+      "reset": "Levantar cuarentena",
+      "calls_one": "{{count}} llamada",
+      "calls_other": "{{count}} llamadas",
+      "errors_one": "{{count}} error",
+      "errors_other": "{{count}} errores"
     },
     "settings": {
       "title": "Ajustes",
@@ -1054,12 +955,12 @@
       "action_one": "Desinstalar complemento",
       "action_other": "Desinstalar complementos"
     },
-    "enableOvertaken": "Otra solicitud lo volvió a desactivar mientras se iniciaba. Actívelo de nuevo si todavía lo quiere activo."
+    "enableOvertaken": "Otra solicitud lo volvió a desactivar mientras se iniciaba. Actívalo de nuevo si todavía lo quieres activo."
   },
   "SSOSettingsPage": {
     "header": {
       "title": "SSO / Proveedores de identidad",
-      "subtitle": "Administra proveedores de identidad OIDC, SAML y LDAP para el inicio de sesión único."
+      "subtitle": "Administra proveedores de identidad OIDC y LDAP para el inicio de sesión único."
     },
     "backToSecurity": "Volver a Configuración de seguridad",
     "backToProviders": "Volver a proveedores",
@@ -1087,7 +988,7 @@
     },
     "empty": {
       "title": "Aún no hay proveedores de SSO configurados",
-      "description": "Agrega un proveedor de identidad OIDC, SAML o LDAP para habilitar el inicio de sesión único para tus usuarios.",
+      "description": "Agrega un proveedor de identidad OIDC o LDAP para habilitar el inicio de sesión único para tus usuarios.",
       "action": "Agrega tu primer proveedor"
     },
     "form": {
@@ -1095,42 +996,48 @@
       "editTitle": "Editar proveedor"
     },
     "fields": {
-      "providerName": "Nombre del proveedor *",
+      "providerName": "Nombre del proveedor",
       "providerNamePlaceholder": "p. ej. Azure AD de la empresa",
-      "slug": "Identificador *",
-      "protocol": "Protocolo *",
+      "slug": "Identificador",
+      "protocol": "Protocolo",
       "enabled": "Habilitado"
     },
     "placeholders": {
-      "unchanged": "(sin cambios)",
-      "autoDiscoveredFromIssuer": "(detectado automáticamente desde el emisor)",
-      "autoDiscovered": "(detectado automáticamente)"
+      "unchanged": "(sin cambios)"
     },
     "oidc": {
       "legend": "Configuración de OIDC",
-      "clientId": "ID de cliente *",
+      "clientId": "ID de cliente",
       "clientSecret": "Secreto de cliente",
-      "issuerUrl": "URL del emisor *",
+      "issuerUrl": "URL del emisor",
       "scopes": "Ámbitos",
-      "authorizationEndpoint": "Endpoint de autorización",
-      "tokenEndpoint": "Endpoint de token",
-      "userinfoEndpoint": "Endpoint de userinfo"
+      "discoveryUrl": "URL de descubrimiento (opcional)",
+      "discoveryUrlHint": "Solo hace falta si el proveedor no publica su configuración bajo la URL del emisor."
     },
     "saml": {
       "legend": "Configuración de SAML",
-      "entityId": "ID de entidad del IdP *",
-      "ssoUrl": "URL de SSO *",
+      "entityId": "ID de entidad del IdP",
+      "ssoUrl": "URL de SSO",
       "sloUrl": "URL de SLO",
-      "certificate": "Certificado del IdP (PEM) *"
+      "certificate": "Certificado del IdP (PEM)",
+      "comingSoon": "SAML 2.0 (próximamente)"
     },
     "ldap": {
+      "useSslHint": "Una dirección ldaps:// va cifrada desde el principio; una dirección ldap://, con StartTLS. En ambos casos, FreeSDN solo inicia sesión si el certificado es válido para el servidor.",
+      "certificateNotChecked": "No se comprueba el certificado del servidor de directorio: un equipo intermedio puede leer todas las contraseñas.",
+      "notEncrypted": "La conexión con el servidor de directorio no está cifrada: cualquiera que pueda escuchar en la red puede leer todas las contraseñas.",
+      "caCert": "Certificado de la CA del servidor de directorio",
+      "caCertHint": "Solo hace falta si el certificado procede de tu propia autoridad de certificación. Formato PEM.",
+      "caCertKept": "Uno ya guardado no se muestra; deja el campo vacío para conservarlo.",
       "legend": "Configuración de LDAP",
-      "url": "URL de LDAP *",
-      "baseDn": "DN base *",
-      "bindDn": "DN de enlace *",
+      "url": "URL de LDAP",
+      "baseDn": "DN base",
+      "bindDn": "DN de enlace",
       "bindPassword": "Contraseña de enlace",
       "userFilter": "Filtro de usuarios",
-      "useSsl": "Usar SSL/TLS (ldaps)"
+      "useSsl": "Usar SSL/TLS y comprobar el certificado",
+      "userFilterHint": "Active Directory: (&(objectClass=user)(sAMAccountName={username})). OpenLDAP: (uid={username}). FreeSDN pone el nombre de inicio de sesión en lugar de {username}. Déjalo vacío para usar la forma de Active Directory.",
+      "userFilterInvalid": "El filtro necesita {username}, con llaves simples, en el lugar del nombre de inicio de sesión."
     },
     "provisioning": {
       "legend": "Aprovisionamiento de usuarios",

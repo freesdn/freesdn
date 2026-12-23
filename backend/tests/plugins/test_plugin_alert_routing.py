@@ -160,8 +160,10 @@ def test_the_rule_is_named_for_a_human():
     """
     from app.plugins.sdk import AlertSDK
 
-    src = inspect.getsource(AlertSDK._get_or_create_plugin_rule)
-    assert 'f"Plugin alerts: {self._plugin_id}"' in src
+    sdk = AlertSDK.__new__(AlertSDK)
+    sdk._plugin_id = "new-device-watch"
+    assert sdk._rule_names()[0] == "Plugin alerts: new-device-watch"
+    assert "self._rule_names()" in inspect.getsource(AlertSDK._get_or_create_plugin_rule)
 
 
 def test_an_existing_rule_is_renamed_rather_than_replaced():

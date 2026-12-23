@@ -54,4 +54,5 @@ def test_vault_uses_v2_kdf_at_owasp_iterations() -> None:
 def test_controller_secret_config_keys_are_the_known_set() -> None:
     # The collect/restore re-key path keys off this constant; lock it so a new secret
     # config field can't silently travel un-decrypted (instance-bound) in a vault.
-    assert set(CONTROLLER_SECRET_CONFIG_KEYS) == {"password", "client_secret"}
+    # A Proxmox API token was missing here and did just that (E331).
+    assert set(CONTROLLER_SECRET_CONFIG_KEYS) == {"password", "client_secret", "token_secret"}

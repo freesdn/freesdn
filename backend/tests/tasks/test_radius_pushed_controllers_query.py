@@ -68,3 +68,9 @@ async def test_each_controller_with_a_live_pushed_config_is_listed_once(db_sessi
     rows = (await db_session.execute(_controllers_with_pushed_configs())).scalars().all()
 
     assert rows == [pushed.id]
+
+    # A deleted site's controller is not signed in to (E488).
+    site.deleted_at = datetime.now(UTC)
+    await db_session.flush()
+    left = (await db_session.execute(_controllers_with_pushed_configs())).scalars().all()
+    assert left == []

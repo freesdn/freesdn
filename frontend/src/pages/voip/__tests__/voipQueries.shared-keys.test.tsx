@@ -42,7 +42,7 @@ it('the PBX and Extensions pages make the same site-scoped PBX fetch', async () 
   await waitFor(() => expect(pbxParams).toHaveLength(1));
   renderWithProviders(<PBXPage />);
   await waitFor(() => expect(pbxParams).toHaveLength(2));
-  expect(pbxParams[0]).toEqual({ limit: 100, site_id: SITE });
+  expect(pbxParams[0]).toEqual({ limit: 100, offset: 0, site_id: SITE });
   expect(pbxParams[1]).toEqual(pbxParams[0]);
 });
 

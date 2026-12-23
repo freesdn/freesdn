@@ -139,6 +139,208 @@ def test_both_responses_use_the_same_key_set() -> None:
     assert "_redact_sensitive(self.config_a)" in _code(vo.SiteToSiteTunnelResponse.model_post_init)
 
 
+async def _save_template(stored: dict, sent: dict) -> dict:
+    """What ``PUT /vpn-orchestration/templates/{id}`` stores for ``sent``."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from uuid import uuid4
+
+    from app.api.v1.endpoints import vpn_orchestration as vo
+
+    template = SimpleNamespace(
+        id=uuid4(), organization_id=uuid4(), name="t", vpn_type="wireguard",
+        topology="point_to_point", config_template=stored, default_subnets=[],
+        mtu=None, mss_clamp=None, created_at=None, updated_at=None,
+    )  # fmt: skip
+    found = MagicMock()
+    found.scalar_one_or_none.return_value = template
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=found), commit=AsyncMock(), refresh=AsyncMock()
+    )
+    reply = await vo.update_template(
+        template.id,
+        vo.VPNTunnelTemplateUpdate(config_template=sent),
+        db=db,
+        user=SimpleNamespace(organization_id=template.organization_id),
+    )
+    assert "real-" not in str(reply.config_template)
+    return template.config_template
+
+
+async def test_a_template_saved_as_it_was_read_keeps_its_secrets() -> None:
+    """E325: the reply shows "***" for each secret, and saving an edit stored that as the
+    pre-shared key, which the next tunnel was then pushed with."""
+    stored = {
+        "server": {"port": 51820, "privkey": "real-key"},
+        "peers": [
+            {"name": "a", "psk": "real-a", "keepalive": 25},
+            {"name": "b", "psk": "real-b", "keepalive": 25},
+        ],
+        "password": "real-pw",
+    }
+    shown = _template_response(stored).config_template
+    assert "real-" not in str(shown)
+
+    shown["server"]["port"] = 51999
+    shown["peers"][1]["keepalive"] = 30
+    shown["password"] = "real-new"
+    saved = await _save_template(stored, shown)
+
+    assert saved == {
+        "server": {"port": 51999, "privkey": "real-key"},
+        "peers": [
+            {"name": "a", "psk": "real-a", "keepalive": 25},
+            {"name": "b", "psk": "real-b", "keepalive": 30},
+        ],
+        "password": "real-new",
+    }
+
+
+@pytest.mark.parametrize("sent", [None, "***"], ids=["as-shown", "as-shown-before"])
+async def test_a_template_with_an_empty_secret_can_be_saved(sent: str | None) -> None:
+    """E325: a secret that is null was shown as "***" like a set one, and the template
+    saved exactly as it was read was refused."""
+    stored = {
+        "server": {"port": 51820, "privkey": None, "password": "real-pw"},
+        "peers": [{"name": "a", "preshared_key": None, "psk": "real-a", "keepalive": 25}],
+        "note": None,
+    }
+    shown = _template_response(stored).config_template
+    assert shown == {
+        "server": {"port": 51820, "privkey": None, "password": "***"},
+        "peers": [{"name": "a", "preshared_key": None, "psk": "***", "keepalive": 25}],
+        "note": None,
+    }
+
+    shown["server"]["privkey"] = shown["peers"][0]["preshared_key"] = sent
+    shown["peers"][0]["keepalive"] = 30
+    saved = await _save_template(stored, shown)
+
+    assert saved == {**stored, "peers": [{**stored["peers"][0], "keepalive": 30}]}
+
+
+@pytest.mark.parametrize("server", [{}, {"mtu": None}], ids=["nothing-stored", "never-hidden"])
+async def test_an_empty_secret_is_not_the_same_as_none(server: dict) -> None:
+    """E325, the control."""
+    field = "mtu" if server else "privkey"
+    detail = await _refused({"server": server}, {"server": {field: "***"}})
+    assert f"config_template.server.{field} " in detail
+
+
+async def test_a_removed_list_entry_does_not_hand_its_secret_to_the_next() -> None:
+    """E325: the first peer is taken out; the second keeps its own key."""
+    stored = {"peers": [{"name": "a", "psk": "real-a"}, {"name": "b", "psk": "real-b"}]}
+    shown = _template_response(stored).config_template
+
+    saved = await _save_template(stored, {"peers": shown["peers"][1:]})
+
+    assert saved == {"peers": [{"name": "b", "psk": "real-b"}]}
+
+
+_PEERS = [
+    {"name": "a", "endpoint": "192.0.2.1:51820", "psk": "real-a", "keepalive": 25},
+    {"name": "b", "endpoint": "192.0.2.2:51820", "psk": "real-b", "keepalive": 25},
+]
+
+
+async def _refused(stored: dict, sent: dict) -> str:
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as refused:
+        await _save_template(stored, sent)
+    assert refused.value.status_code == 422
+    assert "real-" not in refused.value.detail
+    return refused.value.detail
+
+
+@pytest.mark.parametrize(
+    "others",
+    [[], [{"name": "c", "psk": "real-c"}]],
+    ids=["one-removed", "one-removed-one-added"],
+)
+@pytest.mark.parametrize(
+    "edit",
+    [{"keepalive": 30}, {"endpoint": "192.0.2.9:51820"}, {"name": "b2"}],
+    ids=["settings", "endpoint", "name"],
+)
+async def test_an_edited_entry_keeps_its_own_secret(others: list, edit: dict) -> None:
+    """E325: peer a is taken out and b edited. In a list as long as before b got a's key by
+    its place; in a shorter one "***" was stored as its key."""
+    shown = _template_response({"peers": _PEERS}).config_template["peers"]
+
+    saved = await _save_template({"peers": _PEERS}, {"peers": [{**shown[1], **edit}, *others]})
+
+    assert saved == {"peers": [{**_PEERS[1], **edit}, *others]}
+
+
+async def test_entries_that_look_alike_keep_their_order() -> None:
+    """E325: nothing tells the two apart but their order, and neither was touched."""
+    stored = {"peers": [{"psk": "real-1"}, {"psk": "real-2"}], "server": {"port": 1}}
+    shown = _template_response(stored).config_template
+
+    saved = await _save_template(stored, {**shown, "server": {"port": 2}})
+
+    assert saved == {**stored, "server": {"port": 2}}
+
+
+@pytest.mark.parametrize(
+    ("stored", "sent", "field"),
+    [
+        (
+            [{"psk": "real-1", "keepalive": 1}, {"psk": "real-2", "keepalive": 1}],
+            [{"psk": "***", "keepalive": 1}, {"psk": "***", "keepalive": 2}],
+            "peers[0].psk",
+        ),
+        (_PEERS, [{"name": "c", "psk": "***"}], "peers[0].psk"),
+        (
+            _PEERS,
+            [{**_PEERS[0], "psk": "***"}, {**_PEERS[0], "name": "copy", "psk": "***"}],
+            "peers[1].psk",
+        ),
+        (_PEERS, [{**_PEERS[1], "name": "a", "psk": "***"}], "peers[0].psk"),
+        ([], [{"name": "a", "psk": "***"}], "peers[0].psk"),
+        ([{"name": "a", "psk": "***"}], [{"name": "a", "psk": "***"}], "peers[0].psk"),
+        (_PEERS, [{**_PEERS[0], "psk": "real-new", "keepalive": "***"}], "peers[0].keepalive"),
+    ],
+    ids=[
+        "alike-one-edited", "unknown", "copied", "two-names", "nothing-stored",
+        "lost-already", "never-hidden",
+    ],
+)  # fmt: skip
+async def test_a_hidden_value_of_no_certain_entry_is_refused(stored, sent, field) -> None:
+    """E325: neither "***" nor another peer's key is stored; the reply names the field."""
+    assert f"config_template.{field} " in await _refused({"peers": stored}, {"peers": sent})
+
+
+async def test_a_hidden_value_moved_to_another_field_is_refused() -> None:
+    """E325."""
+    stored = {"server": {"privkey": "real-key"}}
+    detail = await _refused(stored, {"server": {"privkey": "real-new"}, "peer": {"psk": "***"}})
+    assert "config_template.peer.psk " in detail
+
+
+async def test_a_new_template_with_hidden_values_is_refused() -> None:
+    """E325: a copy of one that was read. Nothing is stored that "***" could stand for."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import vpn_orchestration as vo
+
+    with pytest.raises(HTTPException) as refused:
+        await vo.create_template(
+            vo.VPNTunnelTemplateCreate(
+                name="copy", vpn_type="wireguard", config_template={"server": {"privkey": "***"}}
+            ),
+            db=SimpleNamespace(),
+            user=SimpleNamespace(id=uuid4(), organization_id=uuid4()),
+        )
+
+    assert refused.value.status_code == 422
+    assert "config_template.server.privkey " in refused.value.detail
+
+
 def test_an_empty_template_does_not_blow_up() -> None:
     assert _template_response({}).config_template == {}
 
@@ -277,9 +479,7 @@ def test_the_status_write_is_still_gated_on_success() -> None:
 
     code = _code(vpn_api.connection_action)
     assert 'if action_result.get("success"):' in code
-    assert code.index('if action_result.get("success"):') < code.index(
-        'record.status = "disconnected"'
-    )
+    assert code.index('if action_result.get("success"):') < code.index("await _record_user_action(")
 
 
 def test_the_staged_overlay_path_was_always_right() -> None:

@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2024-2026 FreeSDN
+/**
+ * What the firmware page says about versions and jobs. A device whose newest version is unknown (every device on a new
+ * installation) read "Update available" in the table and "Up to date" in the version view; that view was blank while
+ * loading, after a failed read and with no match; a job that had not started counted its devices as in progress; and a
+ * file of unknown size was "0 B".
+ */
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { act, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { demoAxiosAdapter } from '@/demo/mockApi';
+import { api } from '@/lib/api/client';
+import { renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
+import { useAuthStore } from '@/stores/authStore';
+import FirmwarePage from '../FirmwarePage';
+
+type Row = Record<string, unknown>;
+
+const oldAdapter = api.defaults.adapter;
+let answer: (path: string, res: AxiosResponse) => AxiosResponse | Promise<AxiosResponse>;
+
+beforeEach(() => {
+  window.localStorage.clear();
+  answer = (_path, res) => res;
+  api.defaults.adapter = async (config: InternalAxiosRequestConfig) =>
+    answer(String(config.url).split('?')[0], (await demoAxiosAdapter(config)) as AxiosResponse);
+});
+
+afterEach(() => {
+  api.defaults.adapter = oldAdapter;
+  window.localStorage.clear();
+});
+
+const render = (path = '/firmware') => renderWithProviders(<FirmwarePage />, { initialPath: path, routePath: '/firmware/:tab?' });
+const byVersion = () => window.localStorage.setItem('freesdn-view:firmware', 'grouped');
+const isDevices = (path: string) => path.includes('/firmware/devices');
+
+function devices(res: AxiosResponse, rows: Row[]): AxiosResponse {
+  return { ...res, data: { ...res.data, items: rows, total: rows.length } };
+}
+
+function unknownDevice(res: AxiosResponse): AxiosResponse {
+  return devices(res, [{
+    ...res.data.items[0],
+    device_name: 'NEW-SW-01',
+    current_version: '7.16.1',
+    latest_version: null,
+    is_up_to_date: false,
+    update_available: false,
+    critical_update_available: false,
+  }]);
+}
+
+describe('a device whose newest version is unknown', () => {
+  it('is unknown in the table', async () => {
+    answer = (path, res) => (isDevices(path) ? unknownDevice(res) : res);
+    render();
+    const row = (await screen.findByText('NEW-SW-01')).closest('tr') as HTMLElement;
+    expect(within(row).getByText('Unknown')).toBeInTheDocument();
+    expect(within(row).queryByText('Update available')).not.toBeInTheDocument();
+  }, 15_000);
+
+  it('is unknown in the version view', async () => {
+    byVersion();
+    answer = (path, res) => (isDevices(path) ? unknownDevice(res) : res);
+    render();
+    await screen.findByText('NEW-SW-01');
+    const panel = screen.getByRole('tabpanel');
+    expect(within(panel).getByText('Unknown')).toBeInTheDocument();
+    expect(within(panel).queryByText('Up to date')).not.toBeInTheDocument();
+  }, 15_000);
+});
+
+describe('the version view without devices', () => {
+  beforeEach(byVersion);
+
+  it('says it is loading', async () => {
+    answer = (path, res) => (isDevices(path) ? new Promise<AxiosResponse>(() => undefined) : res);
+    render();
+    expect((await screen.findByRole('tabpanel')).querySelector('[aria-busy="true"]')).not.toBeNull();
+  }, 15_000);
+
+  it('says the read failed', async () => {
+    answer = (path, res) => (isDevices(path) ? Promise.reject(new Error('boom')) : res);
+    render();
+    expect(await within(await screen.findByRole('tabpanel')).findByRole('alert')).toBeInTheDocument();
+  }, 15_000);
+
+  it('says nothing matches', async () => {
+    answer = (path, res) => (isDevices(path) ? devices(res, []) : res);
+    render();
+    expect(await within(await screen.findByRole('tabpanel')).findByText('No results found')).toBeInTheDocument();
+  }, 15_000);
+});
+
+describe('the devices of an upgrade job', () => {
+  // Four devices that wait for their turn.
+  const waiting = (job: Row): Row => ({
+    ...job,
+    total_devices: 4,
+    successful: 0,
+    failed: 0,
+    skipped: 0,
+    error_message: null,
+    device_ids: ['d1', 'd2', 'd3', 'd4'],
+    devices: ['d1', 'd2', 'd3', 'd4'].map((id) => ({ device_id: id, device_name: id, status: 'pending' })),
+  });
+
+  async function openJob(change: (job: Row) => Row) {
+    answer = (path, res) => (path.endsWith('/firmware/jobs')
+      ? { ...res, data: { ...res.data, items: [change(waiting(res.data.items[0]))], total: 1 } }
+      : res);
+    const user = userEvent.setup();
+    render('/firmware/jobs');
+    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'View details' }));
+    return (await screen.findByText('Staged rollout progress')).parentElement as HTMLElement;
+  }
+
+  it('counts waiting devices as pending', async () => {
+    const legend = await openJob((job) => ({ ...job, status: 'pending' }));
+    expect(within(legend).getByText('Pending (4)')).toBeInTheDocument();
+    expect(within(legend).getByText('In progress (0)')).toBeInTheDocument();
+  }, 15_000);
+
+  it('goes by the state of the job when there are no device rows', async () => {
+    const legend = await openJob((job) => ({ ...job, status: 'cancelled', devices: null }));
+    expect(within(legend).getByText('In progress (0)')).toBeInTheDocument();
+    expect(within(legend).getByText('Pending (0)')).toBeInTheDocument();
+    expect(within(legend).getByText('Not run (4)')).toBeInTheDocument();
+  }, 15_000);
+});
+
+it('does not give a file of unknown size a size, and names the kind of release', async () => {
+  answer = (path, res) => (path.endsWith('/firmware/')
+    ? { ...res, data: { ...res.data, items: [{ ...res.data.items[0], file_size_bytes: null, release_type: 'hotfix' }], total: 1 } }
+    : res);
+  render('/firmware/repository');
+  const size = (await screen.findByText('Size:')).parentElement as HTMLElement;
+  expect(size).toHaveTextContent('Size:-');
+  expect(screen.getByText('Hotfix')).toBeInTheDocument();
+}, 15_000);
+
+it('offers no change to an account that is no organization admin', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  answer = (path, res) => (isDevices(path) ? devices(res, [{ ...res.data.items[0], device_name: 'OLD-SW-01', update_available: true }]) : res);
+  useAuthStore.setState({ user: makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['firmware:read', 'device:*'] }) });
+  try {
+    render();
+    const row = (await screen.findByText('OLD-SW-01')).closest('tr') as HTMLElement;
+    expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: 'More actions' }));
+    expect(await screen.findByRole('menuitem', { name: 'Upgrade now' })).toHaveAttribute('data-disabled');
+    // Looking for updates changes nothing: the server takes it from everyone who may read.
+    expect(screen.getByRole('menuitem', { name: 'Check for updates' })).not.toHaveAttribute('data-disabled');
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+}, 15_000);

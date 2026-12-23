@@ -23,6 +23,7 @@ import app.tasks.sync as sync_tasks
 from app.db.models import Device, DeviceStatus
 from app.db.session import CelerySessionLocal
 from app.models.core import Organization, Site
+from app.models.platform_settings import PlatformSetting
 
 
 class _Result:
@@ -67,9 +68,10 @@ def _stale_row() -> Any:
         status="online",
         name="sw-1",
         device_type="switch",
-        controller_id=None,
+        controller_id=uuid4(),
         site_id=uuid4(),
         last_seen=datetime.now(UTC) - timedelta(hours=2),
+        standalone=False,
     )
 
 
@@ -159,6 +161,7 @@ async def test_a_poll_committed_between_the_sweeps_read_and_write_wins(
                 id=device_id,
                 site_id=site_id,
                 name="sw-b29",
+                external_id="sw-b29",
                 device_type="switch",
                 status=DeviceStatus.ONLINE,
                 last_seen=datetime.now(UTC) - timedelta(hours=2),
@@ -196,3 +199,81 @@ async def test_a_poll_committed_between_the_sweeps_read_and_write_wins(
 
     assert status == DeviceStatus.ONLINE
     assert [c for c in published if c["device_id"] == str(device_id)] == []
+
+
+@pytest.fixture
+async def adopted(
+    db_session: Any, monkeypatch: pytest.MonkeyPatch, published: list[dict[str, Any]]
+) -> Any:
+    """Stores a device adopted two days ago without a controller, and runs the sweep."""
+    org = Organization(name="Alone", slug="alone-" + uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    site = Site(name="Alone", slug=uuid4().hex, organization_id=org.id)
+    db_session.add(site)
+    await db_session.commit()
+    then = datetime.now(UTC) - timedelta(days=2)
+
+    @contextlib.asynccontextmanager
+    async def _session() -> AsyncIterator[Any]:
+        yield db_session
+
+    monkeypatch.setattr(sync_tasks, "AsyncSessionLocal", _session)
+
+    async def _swept(**fields: Any) -> str:
+        device = Device(
+            **{
+                "site_id": site.id,
+                "name": "d",
+                "device_type": "camera",
+                "status": DeviceStatus.ONLINE,
+                "is_adopted": True,
+                "adopted_at": then,
+                "last_seen": then,
+                **fields,
+            }
+        )
+        db_session.add(device)
+        await db_session.commit()
+        await sync_tasks._mark_stale_devices_offline()
+        status: str = await db_session.scalar(select(Device.status).where(Device.id == device.id))
+        return status
+
+    return _swept
+
+
+@pytest.mark.parametrize("kind", ["camera", "voip_phone", "firewall", "switch", "printer"])
+async def test_a_device_nothing_looks_at_becomes_unknown(
+    adopted: Any, published: list[dict[str, Any]], kind: str
+) -> None:
+    """Review of the second round, point 6: a camera, phone or firewall adopted without a
+    controller stayed online for good, and any other device was called offline although
+    nobody had looked. Nobody is alarmed by it (review of the fourth round, point 4)."""
+    assert await adopted(device_type=kind) == "unknown"
+
+    assert [c for c in published if c["data"]["name"] == "d"] == []
+
+
+async def test_a_device_a_poll_stopped_reading_is_offline(
+    adopted: Any, db_session: Any, published: list[dict[str, Any]]
+) -> None:
+    """Review of the second round, point 6: something read it, and does not any more. The
+    first sweep after an upgrade says so as well: it kept this from the operator to keep
+    quiet about devices without a controller (review of the fourth round, point 5)."""
+    seen = datetime.now(UTC) - timedelta(minutes=40)
+    await db_session.execute(delete(PlatformSetting))  # as on the first sweep
+
+    assert await adopted(device_type="switch", external_id="sw:1", last_seen=seen) == "offline"
+    assert [c["data"]["new_status"] for c in published if c["data"]["name"] == "d"] == ["offline"]
+
+
+async def test_a_modules_own_row_is_left_to_the_module(adopted: Any) -> None:
+    """As before: the camera module writes the status of the rows it imported."""
+    assert await adopted(external_id="camera:1") == "online"
+
+
+async def test_a_device_adopted_a_moment_ago_is_still_online(adopted: Any) -> None:
+    """E550 stays: the operator adopted what a scan had just found."""
+    now = datetime.now(UTC)
+
+    assert await adopted(adopted_at=now, last_seen=now) == "online"

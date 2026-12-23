@@ -7,8 +7,8 @@
  * Talks to /api/v1/gateway-bulk/*. Reads pull live data from the Omada
  * controller. Writes (bulk device/client/SSID ops, site clone, templates)
  * are staged via core.adapter_pending_changes and never push to the
- * controller unless an operator explicitly applies them with force=true
- * AND OMADA_READ_ONLY is off.
+ * controller unless an operator explicitly applies them (force=true) while
+ * read-only mode is off. Force does not lift read-only mode.
  */
 
 import { api } from './client';

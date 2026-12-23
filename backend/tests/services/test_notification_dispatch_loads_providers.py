@@ -13,7 +13,7 @@ delivered. A capability audit proved this at runtime. These tests lock the fix.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -89,8 +89,11 @@ async def test_dispatch_skips_provider_load_for_in_app_only(monkeypatch):
     monkeypatch.setattr(NotificationService, "create_in_app", _fake_create_in_app)
 
     uid = uuid4()
+    db = MagicMock()
+    # Nobody has saved notification preferences (E124).
+    db.execute = AsyncMock(return_value=MagicMock(**{"first.return_value": None}))
     results = await dispatch_notifications(
-        MagicMock(),
+        db,
         {"in_app": {"user_ids": [str(uid)]}},
         "Alert",
         "body",

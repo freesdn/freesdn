@@ -122,10 +122,13 @@ def main():
     def inspect(identifier):
         return json.loads(command("inspect", "--type=container", identifier).stdout)[0]
 
-    def assert_no_peers(source_id):
+    def assert_no_peers(source_id, own_probe=None):
         for identifier in (
             command("ps", "-q", "--no-trunc").stdout.decode().splitlines()
         ):
+            # Docker can still list this script's probe for a moment after it ended.
+            if identifier == own_probe:
+                continue
             mode = (
                 command("inspect", "--format={{.HostConfig.NetworkMode}}", identifier)
                 .stdout.decode()
@@ -250,7 +253,7 @@ def main():
             or final_source.get("Mounts") != source.get("Mounts")
         ):
             raise Refusal("source_container_changed")
-        assert_no_peers(source_id)
+        assert_no_peers(source_id, probe_id)
     except Refusal as exc:
         receipt.update(
             inventory_complete=False, source_unchanged=False, failure_code=str(exc)

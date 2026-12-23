@@ -10,8 +10,12 @@ and the per-org merge (incl. the soft-delete-filtered org query path).
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from types import SimpleNamespace
 from uuid import uuid4
+
+import pytest
 
 from app.modules.collector import run as collector_run
 
@@ -48,6 +52,50 @@ def test_profile_key_stable_for_same_profile() -> None:
     a = _cfg(syslog_enabled=True, allowed_source_ips=["10.0.0.0/8"])
     b = _cfg(syslog_enabled=True, allowed_source_ips=["10.0.0.0/8"])
     assert collector_run._profile_key(a) == collector_run._profile_key(b)
+
+
+async def test_the_log_shows_the_profile_without_the_community(
+    monkeypatch, caplog, tmp_path
+) -> None:
+    """E656: each applied profile wrote the SNMP community to the container's log, for
+    everybody who reads that log and wherever it is forwarded to."""
+    from app.modules.collector.services import manager as manager_module
+
+    started: list[SimpleNamespace] = []
+
+    class _Manager:
+        async def start(self, cfg: SimpleNamespace) -> None:
+            started.append(cfg)
+
+        async def stop(self) -> None:
+            pass
+
+        def status(self) -> dict:
+            return {"snmp_trap": {"running": True}}
+
+    async def _merged(_db: object) -> SimpleNamespace:
+        return _cfg(snmp_enabled=True, snmp_port=1162, snmp_community="s3cret-traps")
+
+    applied = asyncio.Event()
+
+    async def _published(_manager: object) -> None:
+        applied.set()
+
+    monkeypatch.setattr(manager_module, "get_collector_manager", _Manager)
+    monkeypatch.setattr(collector_run, "_load_merged_config", _merged)
+    monkeypatch.setattr(collector_run, "_publish_status", _published)
+    monkeypatch.setattr(collector_run, "_HEARTBEAT", tmp_path / "collector.alive")
+    with caplog.at_level(logging.DEBUG):
+        running = asyncio.create_task(collector_run._run())
+        await asyncio.wait_for(applied.wait(), 10)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+
+    assert started[0].snmp_community == "s3cret-traps"  # the receiver still gets it
+    (line,) = [m for m in caplog.messages if "listen profile applied" in m]
+    assert "1162" in line
+    assert "s3cret-traps" not in caplog.text
 
 
 # --------------------------------------------------------------------------- #

@@ -33,7 +33,7 @@ from app.modules.hypervisor.schemas import (
     BackupJobReviewRequest,
 )
 from app.schemas.gateway_vpn import ProviderTaskResponse
-from app.services.adapter_preflight_common import payload_confirmed
+from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
 from app.services.hypervisor_operations import HypervisorOperationService
 
@@ -109,6 +109,13 @@ def _fleecing_enabled(value: Any) -> bool:
     return True
 
 
+def _keep(value: Any) -> int | None:
+    """A retention count as Proxmox lists it, text ("3") or a number; None when neither."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value):
+        return int(value)
+    return int(value) if type(value) in (int, bool) and value >= 0 else None
+
+
 def _job(value: dict[str, Any]) -> dict[str, Any]:
     """Normalize documented omitted defaults and wire scalar representations."""
     result = {k: v for k, v in value.items() if k != "next-run"}
@@ -140,12 +147,11 @@ def _job(value: dict[str, Any]) -> dict[str, Any]:
                 "keep-monthly",
                 "keep-yearly",
             }
-            or type(v) not in (int, bool)
-            or v < 0
+            or _keep(v) is None
             for k, v in retention.items()
         ):
             raise HTTPException(502, detail="Malformed backup retention policy")
-        result["prune-backups"] = {k: int(v) for k, v in retention.items()}
+        result["prune-backups"] = {k: _keep(v) for k, v in retention.items()}
     _digest(result)
     return result
 
@@ -336,7 +342,7 @@ async def review_state(adapter: Any, request: BackupJobReviewRequest) -> dict[st
 async def apply_backup_job(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise HTTPException(409, detail="Backup job changes require explicit confirmation")
+        raise confirmation_required("Backup job changes require explicit confirmation")
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -438,7 +444,7 @@ class HypervisorBackupJobService:
                 403, detail="Backup job changes require ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise HTTPException(409, detail="Backup job changes require explicit confirmation")
+            raise confirmation_required("Backup job changes require explicit confirmation")
         change = await self.ops._record(
             controller_id,
             body.request_id,

@@ -11,7 +11,9 @@
       "mobileTitle": "FreeSDN setup",
       "mobileStep": "Step {{current}}/{{total}} · {{step}}",
       "wizard": "Setup wizard",
-      "stepOf": "Step {{current}} of {{total}}"
+      "stepOf": "Step {{current}} of {{total}}",
+      "openSteps": "Show the setup steps",
+      "closeSteps": "Hide the setup steps"
     },
     "environment": {
       "production": "Production",
@@ -61,13 +63,13 @@
     },
     "banner": {
       "emailLabel": "Your email address",
-      "text": "is used to sign in to FreeSDN. The username is a display name shown in the interface."
+      "text": "or your username signs you in to FreeSDN. The username is also the name shown in the interface."
     },
     "fields": {
       "email": {
         "label": "Email address *",
         "placeholder": "admin@example.com",
-        "helper": "You will use this email to sign in"
+        "helper": "You can sign in with this address or with your username"
       },
       "firstName": {
         "label": "First name"
@@ -77,7 +79,7 @@
       },
       "username": {
         "label": "Username *",
-        "helper": "Display name shown in the UI (not used for login)"
+        "helper": "Shown in the interface; it also signs you in"
       },
       "password": {
         "label": "Password *",
@@ -114,6 +116,10 @@
       "passwordRequirements": "Password does not meet all requirements",
       "passwordMismatch": "Passwords do not match",
       "createFailed": "Failed to create admin user"
+    },
+    "formatsNotSaved": {
+      "title": "The time and date format were not saved",
+      "description": "The account and the organization were created. Set the formats on the page of the site \"Main site\" after setup."
     }
   },
   "AccessModeStep": {
@@ -133,7 +139,19 @@
     },
     "actions": {
       "previous": "Previous",
-      "continue": "Continue"
+      "continue": "Continue",
+      "applying": "Switching on monitor only…",
+      "retry": "Retry"
+    },
+    "errors": {
+      "notApplied": "Monitor only was not switched on: {{error}}. This install can still change devices. Try again before you add controllers.",
+      "notInForce": "The server saved the choice but did not switch monitor only on. This install can still change devices. Try again before you add controllers.",
+      "noAnswer": "the server did not answer",
+      "checkFailed": "Could not check whether read-only mode is on. If it is, FreeSDN will not change devices, also after choosing Manage."
+    },
+    "alreadyOn": {
+      "environment": "ADAPTER_READ_ONLY=true on the server keeps this install read-only, so Manage is not available here. To let FreeSDN change devices, set ADAPTER_READ_ONLY=false in the server's .env file and restart FreeSDN.",
+      "setting": "Monitor only is already on. The wizard does not switch it off. To let FreeSDN change devices, switch read-only mode off after setup, in Settings under \"Read-only / Write access\"."
     }
   },
   "CompleteStep": {
@@ -141,17 +159,14 @@
       "finalizing": "Finalizing configuration…",
       "installingSampleData": "Installing sample data (this may take a moment)…",
       "installingAndDiscovery": "Installing sample data & starting discovery…",
-      "startingDiscovery": "Starting device discovery…",
-      "enablingMonitorOnly": "Enabling monitor-only (read-only) mode…"
+      "startingDiscovery": "Starting device discovery…"
     },
     "errors": {
-      "failed": "Failed to complete setup",
-      "monitorOnlyFailed": "Could not enable monitor-only mode"
+      "failed": "Failed to complete setup"
     },
     "done": {
       "heading": "Setup complete!",
-      "subtitle": "FreeSDN is ready to use",
-      "monitorOnlyWarning": "Setup finished, but monitor-only (read-only) mode could not be enabled: {{error}}. You can enable it in Settings."
+      "subtitle": "FreeSDN is ready to use"
     },
     "summary": {
       "title": "Setup summary",
@@ -239,8 +254,6 @@
       "omadaIdPlaceholder": "e.g., 7f1346dcd01b17a65ad23024e55effe5",
       "omadaIdHintBefore": "Find this in your Omada Cloud URL as the ",
       "omadaIdHintAfter": " parameter",
-      "siteId": "Site ID (optional)",
-      "siteIdPlaceholder": "Leave empty for default",
       "verifySsl": "Verify SSL certificate"
     },
     "actions": {
@@ -428,6 +441,9 @@
       "continue": "Continue"
     },
     "restore": {
+      "doneTitle": "The instance is restored",
+      "doneNotes": "Read these notes before you go on, and write down what you need: this list is not shown again.",
+      "toSignIn": "Go to sign-in",
       "toggle": "Restore from a backup instead",
       "help": "Already have a Full backup (.fsdnvault) from another instance? Restore it here to rebuild this one: your sites, devices, accounts and credentials come back, and you log in with your existing password. (A config snapshot .fsdn can't be used here: it has no accounts.)",
       "fileLabel": "Backup file (.fsdnvault)",

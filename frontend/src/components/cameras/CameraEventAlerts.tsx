@@ -10,7 +10,6 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { camerasApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -31,6 +30,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { cameraEventLabel } from './cameraEventTypes';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -54,26 +54,6 @@ interface CameraEventItem {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-// Maps raw event-type codes to translation key suffixes under
-// CameraEventAlerts.eventTypes.*  (translated at the use site).
-const EVENT_TYPE_KEYS: Record<string, string> = {
-  VMD: 'motionDetected',
-  linedetection: 'lineCrossing',
-  fielddetection: 'intrusion',
-  shelteralarm: 'tampering',
-  videoloss: 'videoLoss',
-  diskerror: 'diskError',
-  diskfull: 'diskFull',
-  illaccess: 'illegalAccess',
-  IO: 'alarmInput',
-};
-
-function eventLabel(t: TFunction, type: string): string {
-  const keySuffix = EVENT_TYPE_KEYS[type];
-  if (keySuffix) return t(`CameraEventAlerts.eventTypes.${keySuffix}`);
-  return type.replace(/([A-Z])/g, ' $1').trim();
-}
 
 // ---------------------------------------------------------------------------
 // EventBadge · shows unacknowledged count, for use in nav bar
@@ -270,7 +250,7 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
               {/* Event details */}
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <span title={eventLabel(t, event.event_type)} className="font-medium truncate">{eventLabel(t, event.event_type)}</span>
+                  <span title={cameraEventLabel(t, event.event_type)} className="font-medium truncate">{cameraEventLabel(t, event.event_type)}</span>
                   <span className="text-xs text-muted-foreground flex-shrink-0">
                     {(relativeTime(event.timestamp) ?? '-')}
                   </span>
@@ -280,11 +260,11 @@ export function EventFeedPanel({ cameraId, limit = 50, className }: EventFeedPan
                     {event.description}
                   </p>
                 )}
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  {t('CameraEventAlerts.feed.channel', {
-                    channel: String(event.metadata_json?.channel_id ?? '-'),
-                  })}
-                </p>
+                {event.metadata_json?.channel_id != null && (
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    {t('CameraEventAlerts.feed.channel', { channel: String(event.metadata_json.channel_id) })}
+                  </p>
+                )}
               </div>
 
               {/* Acknowledge button */}
@@ -381,7 +361,7 @@ export function EventToastContainer({ maxToasts = 5 }: EventToastContainerProps)
         >
           <AlertTriangle className="h-4 w-4 text-warning mt-0.5 flex-shrink-0" />
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-medium">{eventLabel(t, toast.eventType)}</p>
+            <p className="text-sm font-medium">{cameraEventLabel(t, toast.eventType)}</p>
             {toast.cameraName && (
               <p className="text-xs text-muted-foreground">{toast.cameraName}</p>
             )}

@@ -10,8 +10,16 @@ from uuid import UUID
 from sqlalchemy import JSON, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.url_secrets import reply_text
 from app.models import Controller, Credential, Device, Site, User, UserRole
 from app.models.enterprise import SiteGroup
+from app.services.backup_contributors.restore_helpers import (
+    CONTROLLER_LOGIN,
+    another_address,
+    controller_serves_site,
+    dropping,
+    with_kept_logins,
+)
 
 
 class ConfigImportError(ValueError):
@@ -32,6 +40,8 @@ _SYSTEM_FIELDS = {
 }
 _USER_PROFILE_FIELDS = {"full_name", "language", "preferences"}
 _USER_CREATE_FIELDS = _USER_PROFILE_FIELDS | {"email", "username"}
+# The reply names this many records of a kind of problem, and counts the rest.
+_MAX_NAMED = 20
 
 
 def _uuid(value: Any) -> UUID:
@@ -41,6 +51,19 @@ def _uuid(value: Any) -> UUID:
         raise ConfigImportError("Import contains an invalid resource identifier.") from None
 
 
+def _label(model: Any, record: dict[str, Any], existing: Any) -> str:
+    """How the reply names a record: by its name in the file, else by the one here."""
+    names = ("username", "email") if model is User else ("name",)
+    found = [record.get(name) for name in names] + [getattr(existing, n, None) for n in names]
+    name = next((n for n in found if isinstance(n, str) and n), str(record.get("id")))
+    return f"{model.__name__.lower()} {reply_text(name)[:100]}"
+
+
+def _named(labels: list[str]) -> str:
+    more = len(labels) - _MAX_NAMED
+    return ", ".join(labels[:_MAX_NAMED]) + (f" and {more} more" if more > 0 else "")
+
+
 @dataclass
 class _Row:
     model: Any
@@ -48,6 +71,7 @@ class _Row:
     existing: Any
     values: dict[str, Any]
     apply: bool
+    label: str = ""
 
     def value(self, key: str) -> Any:
         if self.apply and key in self.values:
@@ -60,6 +84,38 @@ class ConfigImportPlan:
     summary: dict[str, dict[str, int]] = field(default_factory=dict)
     rows: dict[tuple[Any, UUID], _Row] = field(default_factory=dict)
     new_disabled_users: int = 0
+    left_out: dict[tuple[Any, UUID], str] = field(default_factory=dict)
+    without_credential: list[str] = field(default_factory=list)
+    without_controller: list[str] = field(default_factory=list)
+    login_kept: list[str] = field(default_factory=list)
+
+    def notes(self) -> list[str]:
+        """What came in differently from the file, by name (E574)."""
+        notes = []
+        if self.left_out:
+            notes.append(
+                "Left out, because the record, or the site or controller it belongs to, was "
+                f"deleted here: {_named(list(self.left_out.values()))}"
+            )
+        if self.without_credential:
+            notes.append(
+                "The stored credential in the file is no longer here; choose one again for: "
+                f"{_named(self.without_credential)}"
+            )
+        if self.without_controller:
+            notes.append(
+                "The controller in the file does not serve the site of these devices, so they "
+                "came in without it; check its site mappings: "
+                f"{_named(self.without_controller)}"
+            )
+        # Last: a reply hides a text in which "password" stands before a colon.
+        if self.login_kept:
+            notes.append(
+                "These kept their present address and login, because the file has another "
+                f"address or user name, but no login for it: {_named(self.login_kept)}. To use "
+                "what the file has, enter it on the page of the controller with the password"
+            )
+        return notes
 
     def apply(self, session: AsyncSession) -> None:
         """Apply only after the entire plan and its references were validated."""
@@ -135,11 +191,20 @@ async def plan_config_import(
     overwrite_existing: bool,
     dry_run: bool,
     controller_secret_fields: tuple[str, ...],
+    filtered_json_fields: frozenset[str] = frozenset(),
 ) -> ConfigImportPlan:
     """Validate ownership, references and input types without writing any rows.
 
     Applying callers lock existing resources and references until commit/rollback.
     A dry run takes no row locks and is advisory; application always plans again.
+    A record deleted here is left out with the records that belong to it: refusing the
+    whole file made an export useless after any deletion (E574). A device in a site its
+    controller does not serve comes in without the controller, as in a restore (E617).
+    A record of another organization still refuses it.
+    A controller that has a login here keeps it with its address, for the file has none
+    (``StoredLogin``); everything else of it is the file's.
+    ``filtered_json_fields`` are the JSON columns an export leaves secrets out of: an
+    import keeps the entries the file does not have, so it never removes a secret.
     Database uniqueness and concurrent insertion still require a successful commit.
     """
     if not isinstance(data, dict):
@@ -147,6 +212,7 @@ async def plan_config_import(
     organization_id = _uuid(organization_id)
     plan = ConfigImportPlan()
     cache: dict[tuple[Any, UUID], Any] = {}
+    without_login = dropping(controller_secret_fields)
 
     async def load(model: Any, identifier: UUID) -> Any:
         key = (model, identifier)
@@ -169,17 +235,37 @@ async def plan_config_import(
             return await owned(Site, site)
         return getattr(row, "organization_id", None) == organization_id
 
-    async def reference(model: Any, identifier: Any) -> _Row:
+    async def foreign(model: Any, row: Any) -> bool:
+        """A stored row of another organization, unlike one that was deleted here."""
+        if model in (Controller, Device):
+            row = await load(Site, row.site_id)
+        return getattr(row, "organization_id", None) != organization_id
+
+    async def reference(model: Any, identifier: Any) -> _Row | None:
+        """The row in the file or here; None for one that was deleted here."""
         if identifier is None:
             raise ConfigImportError("Import is missing a required resource reference.")
         identifier = _uuid(identifier)
         pending = plan.rows.get((model, identifier))
         if pending is not None:
             return pending
+        if (model, identifier) in plan.left_out:
+            return None
         existing = await load(model, identifier)
-        if not await owned(model, existing):
+        # No file holds a credential itself, so one that is absent was removed here.
+        if existing is None and model is Credential:
+            return None
+        if existing is None or await foreign(model, existing):
             raise ConfigImportError("Import references a missing or out-of-scope resource.")
+        if not await owned(model, existing):
+            return None
         return _Row(model, identifier, existing, {}, False)
+
+    def count(model: Any, *outcomes: str) -> None:
+        """The outcomes have the names the restore gives them (``_restore_data``)."""
+        summary = next(plan.summary[name] for name, known in _MODELS.items() if known is model)
+        for outcome in outcomes:
+            summary[outcome] = summary.get(outcome, 0) + 1
 
     for resource, model in _MODELS.items():
         records = data.get(resource, [])
@@ -187,21 +273,30 @@ async def plan_config_import(
             raise ConfigImportError("Import resource sections must contain lists of records.")
         if not records:
             continue
-        summary = {"created": 0, "updated": 0, "skipped": 0, "rejected_cross_org": 0}
-        plan.summary[resource] = summary
+        plan.summary[resource] = {
+            "created": 0,
+            "updated": 0,
+            "skipped": 0,
+            "rejected_cross_org": 0,
+        }
         for record in records:
             if not isinstance(record, dict):
                 raise ConfigImportError("Import contains a record that is not an object.")
             identifier = _uuid(record.get("id"))
             key = (model, identifier)
-            if key in plan.rows:
+            if key in plan.rows or key in plan.left_out:
                 raise ConfigImportError("Import contains duplicate resource identifiers.")
             recorded_org = record.get("organization_id")
             if recorded_org is not None and _uuid(recorded_org) != organization_id:
                 raise ConfigImportError("Import contains a record from another organization.")
             existing = await load(model, identifier)
+            label = _label(model, record, existing)
             if existing is not None and not await owned(model, existing):
-                raise ConfigImportError("Import would change an out-of-scope or deleted resource.")
+                if await foreign(model, existing):
+                    raise ConfigImportError("Import would change an out-of-scope resource.")
+                plan.left_out[key] = label
+                count(model, "skipped", "rejected_deleted")
+                continue
             apply = existing is None or overwrite_existing
             values = _fields(model, record, existing) if apply else {}
             if existing is None and model in (Site, User):
@@ -216,55 +311,112 @@ async def plan_config_import(
             if apply and model is Controller and "config" in values:
                 if not isinstance(values["config"], dict):
                     raise ConfigImportError("Import controller configuration must be an object.")
-                config = {
-                    k: v for k, v in values["config"].items() if k not in controller_secret_fields
-                }
-                if existing is not None:
-                    for secret in controller_secret_fields:
-                        if secret in (existing.config or {}):
-                            config[secret] = existing.config[secret]
-                values["config"] = config
-            row = _Row(model, identifier, existing, values, apply)
-            plan.rows[key] = row
-            summary["created" if existing is None else "updated" if apply else "skipped"] += 1
+                values["config"] = without_login(values["config"])
+            elif apply and model is Controller and existing is None:
+                # An export has no ``config`` (it holds the login), only the mappings:
+                # a device of a mapped site is refused without them (E330).
+                mappings = record.get("site_mappings")
+                if isinstance(mappings, dict) and mappings:
+                    values["config"] = {"site_mappings": mappings}
+            if apply and model is Controller and existing is not None:
+                values, another, _ = with_kept_logins(
+                    existing, values, [CONTROLLER_LOGIN], {"config": without_login}
+                )
+                if another:
+                    plan.login_kept.append(f"{label} ({another_address(another)})")
+            if existing is not None:
+                for name in filtered_json_fields & values.keys():
+                    if isinstance(values[name], dict):
+                        values[name] = {**(getattr(existing, name) or {}), **values[name]}
+            plan.rows[key] = _Row(model, identifier, existing, values, apply, label)
+
+    async def known_site_mappings(mappings: dict[str, Any]) -> dict[str, Any]:
+        """The mappings to a live site of this organization, in the file or here."""
+        kept = {}
+        for upstream, target in mappings.items():
+            try:
+                site = await reference(Site, target)
+            except ConfigImportError:
+                continue
+            if site is not None:
+                kept[upstream] = target
+        return kept
+
+    async def without_its_controller(row: _Row, site: UUID) -> None:
+        """The device keeps the controller it has here if that one serves the site."""
+        here = getattr(row.existing, "controller_id", None)
+        current = await reference(Controller, here) if here is not None else None
+        if current is not None and controller_serves_site(
+            _uuid(current.value("site_id")), current.value("config"), site
+        ):
+            del row.values["controller_id"]
+        else:
+            row.values["controller_id"] = None
+        count(Device, "controllers_missing")
+        plan.without_controller.append(row.label)
 
     # Validate against the complete planned graph, including newly created IDs.
-    # References cannot rely on another row that was silently skipped or rejected.
-    for row in plan.rows.values():
+    # References cannot rely on another row that was silently skipped or rejected: one
+    # left out leaves the plan before its dependents, which come after it, are checked.
+    for key, row in list(plan.rows.items()):
         if not row.apply:
             continue
         if row.model is Site and row.value("site_group_id") is not None:
             await reference(SiteGroup, row.value("site_group_id"))
         if row.model in (Controller, Device):
             site = await reference(Site, row.value("site_id"))
-            if site.value("organization_id") != organization_id:
-                raise ConfigImportError("Import references a site from another organization.")
             controller_id = row.value("controller_id") if row.model is Device else None
+            controller = None
             if controller_id is not None:
                 controller = await reference(Controller, controller_id)
-                if _uuid(controller.value("site_id")) != site.identifier:
-                    raise ConfigImportError(
-                        "Import device and controller must belong to the same site."
-                    )
+            if site is None or (controller_id is not None and controller is None):
+                plan.left_out[key] = row.label
+                del plan.rows[key]
+                count(row.model, "skipped", "rejected_parent")
+                continue
+            if site.value("organization_id") != organization_id:
+                raise ConfigImportError("Import references a site from another organization.")
+            if row.model is Controller and row.existing is None:
+                planned = row.values.get("config")
+                if planned and isinstance(planned.get("site_mappings"), dict):
+                    planned["site_mappings"] = await known_site_mappings(planned["site_mappings"])
+            if controller is not None and not controller_serves_site(
+                _uuid(controller.value("site_id")),
+                controller.value("config"),
+                site.identifier,
+            ):
+                await without_its_controller(row, site.identifier)
             credential_id = row.value("credential_id")
-            if credential_id is not None:
-                credential = await reference(Credential, credential_id)
-                credential_site = credential.value("site_id")
-                if credential_site is not None and _uuid(credential_site) != site.identifier:
-                    raise ConfigImportError("Import credential is scoped to a different site.")
-        if row.model is Controller and row.existing is not None:
+            # One of another site is allowed, as in the app itself (E330).
+            if credential_id is not None and await reference(Credential, credential_id) is None:
+                if row.values.get("credential_id") is not None:
+                    if row.existing is None:
+                        row.values["credential_id"] = None
+                    else:
+                        del row.values["credential_id"]  # keeps the one it has now
+                    count(row.model, "credentials_missing")
+                    plan.without_credential.append(row.label)
+
+    for row in plan.rows.values():
+        outcome = "created" if row.existing is None else "updated" if row.apply else "skipped"
+        count(row.model, outcome)
+        if row.apply and row.model is Controller and row.existing is not None:
             if row.value("site_id") != row.existing.site_id:
                 query = (
                     select(Device)
-                    .where(Device.controller_id == row.identifier)
+                    .where(Device.controller_id == row.identifier, Device.deleted_at.is_(None))
                     .execution_options(populate_existing=True)
                 )
                 if not dry_run:
                     query = query.with_for_update()
                 for device in (await session.execute(query)).scalars().all():
                     pending = plan.rows.get((Device, device.id))
+                    if pending is not None and pending.value("controller_id") != row.identifier:
+                        continue  # comes in without it, or with another one
                     final_site = pending.value("site_id") if pending is not None else device.site_id
-                    if _uuid(final_site) != _uuid(row.value("site_id")):
+                    if not controller_serves_site(
+                        _uuid(row.value("site_id")), row.value("config"), _uuid(final_site)
+                    ):
                         raise ConfigImportError(
                             "Import would leave a controller's devices in another site."
                         )

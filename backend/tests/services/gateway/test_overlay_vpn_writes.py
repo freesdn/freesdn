@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import types
 import uuid
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -39,6 +39,16 @@ _SINGLETON_FEATURES = (
     "overlay.tailscale.reconnect",
 )
 _OVERLAY_FEATURES = _CONN_FEATURES + _SINGLETON_FEATURES
+
+
+@pytest.fixture(autouse=True)
+def _module_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases have no database behind them, and the executor asks it whether the
+    operation's module is switched off (E415). That question is pinned in
+    tests/core/test_fabric_module_disabled.py."""
+    monkeypatch.setattr(
+        "app.modules.enablement.is_module_explicitly_disabled", AsyncMock(return_value=False)
+    )
 
 
 # ── Catalog: the ops are declared as staged writes ────────────────────────────
@@ -248,17 +258,20 @@ async def test_applier_rejects_unsupported_overlay_feature(monkeypatch: pytest.M
 @pytest.mark.asyncio
 async def test_singleton_op_applies_without_a_record(monkeypatch: pytest.MonkeyPatch) -> None:
     """A singleton daemon op (tailscale.disconnect) acts on the node-local daemon
-    with NO connection record — it must not require/fetch one."""
-    svc = OverlayVPNApplierService(db=MagicMock())
+    with NO connection record: it must not require/fetch one. Afterwards the saved
+    records of that daemon are looked up, to note what the user did (none here)."""
+    db = MagicMock()
+    db.execute = AsyncMock()
+    db.execute.return_value.scalars = MagicMock(return_value=types.SimpleNamespace(all=lambda: []))
+    svc = OverlayVPNApplierService(db=db)
 
     class _TS:
         async def disconnect(self):
             return {"success": True, "message": "down"}
 
     monkeypatch.setattr("app.services.vpn_integration.TailscaleSetupService", _TS)
-    # if it tried to fetch a record this would blow up (db is a MagicMock)
     change = types.SimpleNamespace(
-        feature="overlay.tailscale.disconnect", target_id=None, organization_id="o"
+        feature="overlay.tailscale.disconnect", target_id=None, organization_id=uuid.uuid4()
     )
     result = await svc.build_applier(change)(change)
     assert result["success"] is True

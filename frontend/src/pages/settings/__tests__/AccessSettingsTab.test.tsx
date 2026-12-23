@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithProviders } from '@/test-utils';
 import { useUIStore } from '@/stores';
+import { useAuthStore, type User } from '@/stores/authStore';
 import { AccessSettingsTab } from '../AccessSettingsTab';
 
 const mock = vi.hoisted(() => ({
@@ -22,6 +23,8 @@ vi.mock('@/lib/api', async (importOriginal) => {
 beforeEach(() => {
   vi.clearAllMocks();
   useUIStore.setState({ readOnlyMode: false });
+  // Only a super administrator may use the switch (admin-only.test.tsx has the others).
+  useAuthStore.setState({ user: { id: 'u', is_superuser: true } as unknown as User });
 });
 
 describe('Settings > Read-only / Write access', () => {

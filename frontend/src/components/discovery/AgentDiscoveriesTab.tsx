@@ -14,9 +14,11 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, ExternalLink, Loader2, RefreshCw, Search, Microscope } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, Search, Microscope } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
+import { useSameDevice } from './useSameDevice';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -32,13 +34,25 @@ import { discoveryApi, type AgentDiscoveredHost } from '@/lib/api/discovery';
 import { agentsApi } from '@/lib/api/agents';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { readAllPages } from '@/lib/api/readAllPages';
 
 interface Props {
   siteId?: string;
 }
 
+/** The address a known device has in FreeSDN, when this host is another address with the device's own MAC address. No
+ * scan moves a device: a router has its MAC address in every network, so the user says whether it moved. */
+const movedFrom = (h: AgentDiscoveredHost): string | undefined =>
+  h.known_as?.kind === 'device' && h.known_as.ip_address && h.known_as.ip_address !== h.ip_address
+    ? h.known_as.ip_address
+    : undefined;
+
 export function AgentDiscoveriesTab({ siteId }: Props) {
   const { t } = useTranslation('common');
+  // The server's own rules: discovery.py for adopting, agents.py for the probe an agent makes.
+  const mayAdopt = useMayWrite('discovery:write');
+  const mayProbe = useMayWrite('agent:write');
+  const sameDevice = useSameDevice();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showAdopted, setShowAdopted] = useState(false);
@@ -47,14 +61,8 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
 
   const { data: hosts = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['discovered-hosts', siteId, showAdopted],
-    queryFn: async () => {
-      const resp = await discoveryApi.listDiscoveredHosts({
-        site_id: siteId,
-        show_adopted: showAdopted,
-        limit: 500,
-      });
-      return resp.data;
-    },
+    queryFn: () => readAllPages<AgentDiscoveredHost>(500, (page) =>
+      discoveryApi.listDiscoveredHosts({ site_id: siteId, show_adopted: showAdopted, limit: 500, offset: (page - 1) * 500 })),
     enabled: !!siteId,
     refetchInterval: 30_000,
   });
@@ -205,7 +213,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
           </div>
           <Button
             onClick={adoptSelected}
-            disabled={selected.size === 0 || adoptMutation.isPending}
+            disabled={!mayAdopt || selected.size === 0 || adoptMutation.isPending}
           >
             {adoptMutation.isPending ? (
               <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -224,7 +232,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
           <div className="text-sm text-muted-foreground p-4">{t('AgentDiscoveriesTab.loading')}</div>
         ) : filtered.length === 0 ? (
           <div className="text-sm text-muted-foreground p-4">
-            {t('AgentDiscoveriesTab.empty')}
+            {hosts.length > 0 ? t('common:noResults') : t('AgentDiscoveriesTab.empty')}
           </div>
         ) : (
           <Table>
@@ -233,6 +241,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                 <TableHead className="w-10">
                   <Checkbox
                     checked={allSelected}
+                    disabled={!mayAdopt}
                     onCheckedChange={toggleAll}
                     aria-label={t('AgentDiscoveriesTab.selectAllAria')}
                   />
@@ -253,6 +262,7 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                     {h.is_adopted ? null : (
                       <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: h.hostname || h.ip_address })}
                         checked={selected.has(h.id)}
+                        disabled={!mayAdopt}
                         onCheckedChange={() => toggleRow(h.id)}
                       />
                     )}
@@ -301,16 +311,39 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                         <Badge variant="secondary">{t('AgentDiscoveriesTab.status.adopted')}</Badge>
                       )
                     ) : h.known_as ? (
-                      <span
-                        className="flex items-center gap-1 text-xs text-info"
-                        title={t('AgentDiscoveriesTab.status.knownTooltip', {
-                          name: h.known_as.name,
-                          detail: h.known_as.detail,
-                        })}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        {t('AgentDiscoveriesTab.status.known', { detail: h.known_as.detail })}
-                      </span>
+                      <>
+                        {movedFrom(h) ? (
+                          <span className="flex min-w-56 items-center gap-1 text-xs text-warning">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            {t('AgentDiscoveriesTab.status.moved', { name: h.known_as.name, ip: movedFrom(h) })}
+                          </span>
+                        ) : (
+                          <span
+                            className="flex items-center gap-1 text-xs text-info"
+                            title={t('AgentDiscoveriesTab.status.knownTooltip', {
+                              name: h.known_as.name,
+                              detail: h.known_as.detail,
+                            })}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            {t('AgentDiscoveriesTab.status.known', { detail: h.known_as.detail })}
+                          </span>
+                        )}
+                        {h.known_as.kind === 'device' && h.mac_address && sameDevice.allowed && (
+                          <Button
+                            size="sm"
+                            variant="link"
+                            className="h-auto whitespace-normal p-0 text-left text-xs"
+                            disabled={sameDevice.isPending}
+                            onClick={() => void sameDevice.ask(
+                              { ip: h.ip_address, mac: h.mac_address!, siteId: h.site_id },
+                              { id: h.known_as!.ref_id, name: h.known_as!.name, movedFrom: movedFrom(h) },
+                            )}
+                          >
+                            {t('SameDevice.action', { name: h.known_as.name })}
+                          </Button>
+                        )}
+                      </>
                     ) : (
                       <Badge variant="outline">{t('AgentDiscoveriesTab.status.new')}</Badge>
                     )}
@@ -323,8 +356,8 @@ export function AgentDiscoveriesTab({ siteId }: Props) {
                         aria-label={t('AgentDiscoveriesTab.probeTooltip')} title={t('AgentDiscoveriesTab.probeTooltip')}
                         onClick={() => fingerprintMutation.mutate(h)}
                         disabled={
-                          fingerprintMutation.isPending
-                          && fingerprintMutation.variables?.id === h.id
+                          !mayProbe || (fingerprintMutation.isPending
+                          && fingerprintMutation.variables?.id === h.id)
                         }
                       >
                         <Microscope className="h-4 w-4" />

@@ -78,9 +78,14 @@
         "apiKey": "A new address needs the API key again: the stored one is never sent to a new address.",
         "password": "A new address needs the password again: the stored one is never sent to a new address.",
         "username": "A new address needs the username again."
-      }
+      },
+      "testNeedsCredentials": "To test a new address, type the full credentials: the stored ones are never sent to a new address.",
+      "testNeedsWholeSet": "To test new credentials, type the full set."
     },
     "fields": {
+      "parentInterface": "Parent interface for new VLANs (optional)",
+      "parentInterfaceHint": "The port or bridge on this gateway that FreeSDN makes new VLANs on, by its name on the device. Leave it empty and FreeSDN picks one. It is saved in FreeSDN and used the next time a VLAN is sent to this gateway.",
+      "parentInterfaceError": "Use letters, digits and . _ : - only, up to 64 characters.",
       "name": "Name",
       "namePlaceholder": "e.g. Main office firewall",
       "firewallSoftware": "Firewall software",
@@ -210,7 +215,7 @@
       "remote": "Remote",
       "status": "Status",
       "traffic": "Traffic",
-      "connected": "Connected"
+      "connected": "Last connected"
     },
     "alertColumns": {
       "severity": "Severity",
@@ -256,6 +261,11 @@
       "gatewayFallback": "Gateway",
       "syncDone": "Sync finished",
       "syncFailed": "Sync failed"
+    },
+    "records": {
+      "notSynced": "These are FreeSDN's own records. A gateway sync does not fill this list, so an empty list does not mean that the gateways have none.",
+      "gatewaysLink": "To see what a gateway has, open it from Gateways.",
+      "card": "FreeSDN's own records"
     }
   },
   "MikroTikFirewallTab": {
@@ -331,7 +341,8 @@
       "comment": "Comment",
       "actions": "Actions",
       "toAddrs": "To addrs",
-      "toPorts": "To ports"
+      "toPorts": "To ports",
+      "other": "Other settings"
     },
     "fields": {
       "chain": "Chain",
@@ -358,6 +369,14 @@
     "deleteDialog": {
       "title": "Stage delete · {{kind}}?",
       "description": "Review the rule scope below before confirming. This stages a delete; the change applies via the Pending Changes panel."
+    },
+    "drag": {
+      "role": "sortable rule",
+      "instructions": "To pick up a rule, press the space bar. While moving it, use the arrow keys to change its place. Press the space bar again to drop it, or Escape to cancel.",
+      "start": "Picked up rule {{rule}}, position {{position}} of {{total}}.",
+      "over": "Rule {{rule}} is now at position {{position}} of {{total}}.",
+      "end": "Rule {{rule}} dropped at position {{position}} of {{total}}. Stage the new order to keep it.",
+      "cancel": "Move cancelled. Rule {{rule}} keeps its place."
     }
   },
   "GatewayDetailPage": {
@@ -700,7 +719,8 @@
       "description": "Running services on {{vendor}} · click to start / stop / restart",
       "running": "Running",
       "stopped": "Stopped",
-      "empty": "No services data available"
+      "empty": "No services data available",
+      "unknown": "Unknown"
     },
     "proxy": {
       "title": "Web proxy (Squid)",
@@ -750,7 +770,9 @@
     },
     "confirm": {
       "title": "{{action}} {{name}}?",
-      "description": "{{action}} {{name}}? Connected clients may be disconnected."
+      "description": "{{action}} {{name}}? Connected clients may be disconnected.",
+      "vpnStop": "FreeSDN itself may reach this gateway through this VPN. If so, stopping it also cuts FreeSDN off, and you must start it again on the gateway itself.",
+      "vpnRestart": "FreeSDN itself may reach this gateway through this VPN. If so, FreeSDN loses the connection until the VPN is back."
     },
     "common": {
       "yes": "Yes",
@@ -827,11 +849,15 @@
       "mtuLabel": "MTU (optional)"
     },
     "deleteDialog": {
+      "disableFirst": "This bridge is on. If FreeSDN may reach the router through it, the delete is refused until the bridge is disabled.",
       "title": "Delete bridge?",
       "descriptionPrefix": "Stage a delete for bridge",
       "descriptionSuffix": ". This cannot be undone after the staged change is applied."
     },
     "toggleDialog": {
+      "disableBridgeTitle": "Stage disable for bridge?",
+      "enableBridgeTitle": "Stage enable for bridge?",
+      "disableBridgeNote": "While the bridge is off, everything connected through it is offline.",
       "disableTitle": "Stage disable for wireless interface?",
       "enableTitle": "Stage enable for wireless interface?",
       "descriptionPrefix": "This stages a change for interface",
@@ -873,7 +899,7 @@
     },
     "tree": {
       "title": "Queue tree (HTB)",
-      "description": "Read-only for now. A hierarchical editor is planned; the active tree is shown here for review.",
+      "description": "Read-only: the router's queue tree as it is now.",
       "loadError": "Failed to load queue tree",
       "emptyTitle": "No queue tree",
       "emptyDescription": "No queue tree on this router."
@@ -1003,7 +1029,7 @@
       "title": "DHCP leases",
       "description": "Active DHCP assignments",
       "searchPlaceholder": "Search leases…",
-      "unknownStatus": "unknown",
+      "unknownStatus": "Unknown",
       "columns": {
         "ipAddress": "IP address",
         "mac": "MAC",
@@ -1464,7 +1490,7 @@
     },
     "rule": {
       "title": "Push firewall rule",
-      "description": "Create a new firewall rule on the gateway",
+      "description": "Create a new firewall rule on the gateway.",
       "successMsg": "Firewall rule pushed",
       "positionHint": "Lower numbers are checked first; the Order column on the rules tab shows the current numbers. Left empty, OPNsense adds the rule after every existing rule, where a block rule does not affect traffic an earlier rule already allows.",
       "titleEdit": "Edit firewall rule",
@@ -1473,36 +1499,41 @@
       "moveHint": "Lower numbers are checked first; the Order column on the rules tab shows the current numbers. Change the number to move the rule."
     },
     "dnsOverride": {
+      "otherAddresses": "This name also has {{addresses}}. A save here changes only the address below and leaves the others as they are.",
       "titleNew": "New DNS host override",
       "titleEdit": "Edit DNS host override",
-      "description": "Map a hostname to an IP address",
+      "description": "Map a hostname to an IP address.",
       "created": "DNS override created",
-      "updated": "DNS override updated"
+      "updated": "DNS override updated",
+      "otherRecord": "This is a record of type {{type}}. FreeSDN changes address records (A and AAAA) only. Change this entry on the firewall itself."
     },
     "dnsDomainOverride": {
+      "noServer": "This entry has no DNS server. FreeSDN can save an entry only with one. To keep it without a server, change it on the firewall itself.",
       "titleNew": "New DNS domain override",
       "titleEdit": "Edit DNS domain override",
-      "description": "Forward queries for a domain to a specific server",
+      "description": "Forward queries for a domain to a specific server.",
       "created": "Domain override created",
       "updated": "Domain override updated"
     },
     "dhcpStatic": {
       "titleNew": "New DHCP static mapping",
       "titleEdit": "Edit DHCP static mapping",
-      "description": "Reserve an IP for a specific MAC address",
+      "description": "Reserve an IP for a specific MAC address.",
       "created": "Static mapping created",
       "updated": "Static mapping updated"
     },
     "portForward": {
+      "noTargetPort": "This forward has no target port, so traffic keeps the external port. FreeSDN can save a forward only with a target port. Enter the external port to keep it as it is.",
       "titleNew": "New port forward",
       "titleEdit": "Edit port forward",
-      "description": "Forward external traffic to an internal host",
+      "description": "Forward external traffic to an internal host.",
       "created": "Port forward created",
-      "updated": "Port forward updated"
+      "updated": "Port forward updated",
+      "otherDestination": "This forward answers on {{address}}, not on the address of the interface. A save here leaves that as it is; it can be changed on the firewall itself."
     },
     "sourceNat": {
       "title": "New source NAT rule",
-      "description": "Masquerade or translate outbound traffic",
+      "description": "Masquerade or translate outbound traffic.",
       "created": "Source NAT rule created",
       "titleEdit": "Edit source NAT rule",
       "updated": "Source NAT rule updated"
@@ -1510,8 +1541,8 @@
     "alias": {
       "titleNew": "New alias",
       "titleEdit": "Edit alias",
-      "description": "Named group of hosts, networks, or ports",
-      "descriptionOpenwrt": "Named set of hosts or networks",
+      "description": "Named group of hosts, networks, or ports.",
+      "descriptionOpenwrt": "Named set of hosts or networks.",
       "created": "Alias created",
       "updated": "Alias updated",
       "addEntry": "Add entry",
@@ -1525,21 +1556,21 @@
     },
     "wireGuardServer": {
       "title": "New WireGuard server",
-      "description": "Create a new WireGuard tunnel interface",
+      "description": "Create a new WireGuard tunnel interface.",
       "created": "WireGuard server created",
       "titleEdit": "Edit WireGuard server",
       "updated": "WireGuard server updated"
     },
     "wireGuardPeer": {
       "title": "New WireGuard peer",
-      "description": "Add a peer to a WireGuard server",
+      "description": "Add a peer to a WireGuard server.",
       "created": "WireGuard peer created",
       "titleEdit": "Edit WireGuard peer",
       "updated": "WireGuard peer updated"
     },
     "openVpn": {
       "title": "New OpenVPN instance",
-      "description": "Create an OpenVPN server or client",
+      "description": "Create an OpenVPN server or client.",
       "created": "OpenVPN instance created",
       "noCertificates": "The firewall has no certificate signed by a certificate authority. Make one under System > Trust in OPNsense, then come back.",
       "noCertificatesPfsense": "The firewall has no certificate signed by a certificate authority. Make one under System > Certificates in pfSense, then come back.",
@@ -1551,32 +1582,32 @@
     },
     "staticRoute": {
       "title": "New static route",
-      "description": "Add a manually configured route",
+      "description": "Add a manually configured route.",
       "created": "Static route created",
       "titleEdit": "Edit static route",
-      "descriptionEdit": "Change the route as the gateway keeps it",
+      "descriptionEdit": "Change the route as the gateway keeps it.",
       "updated": "Static route updated",
       "interfaceHint": "The network the route leaves through. A new route goes on lan unless you pick another."
     },
     "shaperPipe": {
       "title": "New shaper pipe",
-      "description": "Bandwidth limiter pipe",
+      "description": "Bandwidth limiter pipe.",
       "created": "Shaper pipe created",
       "titleEdit": "Edit shaper pipe",
-      "descriptionEdit": "Change the pipe as the firewall keeps it",
+      "descriptionEdit": "Change the pipe as the firewall keeps it.",
       "updated": "Shaper pipe updated"
     },
     "shaperQueue": {
       "title": "New shaper queue",
-      "description": "Shares a pipe's bandwidth by weight",
+      "description": "Shares a pipe's bandwidth by weight.",
       "created": "Shaper queue created",
       "titleEdit": "Edit shaper queue",
-      "descriptionEdit": "Change the queue as the firewall keeps it",
+      "descriptionEdit": "Change the queue as the firewall keeps it.",
       "updated": "Shaper queue updated"
     },
     "shaperRule": {
       "title": "New shaper rule",
-      "description": "Sends matching traffic to a pipe or queue",
+      "description": "Sends matching traffic to a pipe or queue.",
       "created": "Shaper rule created",
       "titleEdit": "Edit shaper rule",
       "descriptionEdit": "Change the rule as the firewall keeps it.",
@@ -1584,7 +1615,7 @@
     },
     "ids": {
       "title": "Edit IDS/IPS settings",
-      "description": "Update intrusion detection configuration",
+      "description": "Update intrusion detection configuration.",
       "updated": "IDS settings updated"
     },
     "writesNow": "Saving writes this to the gateway at once. It is not staged for review."
@@ -1880,7 +1911,7 @@
       "cancelStaged": "Cancel-download staged",
       "cancelFailed": "Failed to stage cancel",
       "installStaged": "Firmware install staged",
-      "installStagedDescription": "After applying the pending change the device will reboot. Polling status every 5s.",
+      "installStagedDescription": "Nothing is installed yet. Apply the change from Pending changes: the router then installs the update and reboots.",
       "installFailed": "Failed to stage install",
       "enableStaged": "Package enable staged",
       "enableFailed": "Failed to stage enable",
@@ -1895,7 +1926,7 @@
       "loadError": "Failed to load firmware status",
       "empty": {
         "title": "Firmware status unavailable",
-        "description": "The /system/package/update endpoint did not respond, the route may not be wired yet on this backend."
+        "description": "The router did not send its firmware status. Check that it is online and try again."
       },
       "installedVersion": "Installed version",
       "currentChannel": "Current channel",
@@ -1906,9 +1937,7 @@
       "title": "Available update",
       "description": "Check, download, and install RouterOS updates from the configured channel.",
       "latestAvailable": "Latest available",
-      "updateAvailable": "Update available",
-      "lastError": "Last error",
-      "installInFlight": "Install in flight"
+      "updateAvailable": "Update available"
     },
     "channel": {
       "title": "Update channel",
@@ -1922,7 +1951,7 @@
       "loadError": "Failed to load installed packages",
       "empty": {
         "title": "No packages reported",
-        "description": "The /system/package list was empty, backend route may be missing or device is on a minimal install."
+        "description": "The router listed no packages."
       },
       "columns": {
         "name": "Name",
@@ -2041,7 +2070,7 @@
         "enableLabel": "Enable automatic sync",
         "enableHelper": "Periodically pull status and configuration from this gateway",
         "intervalLabel": "Sync interval (seconds)",
-        "intervalHelper": "Minimum 60 seconds. Recommended: 300 (5 minutes)"
+        "intervalHelper": "FreeSDN does not read all settings of a gateway more often than every 30 minutes, unless the server is set up differently. A shorter time here has no effect."
       },
       "summary": {
         "heading": "Summary",
@@ -2094,8 +2123,9 @@
         "serial": "Serial",
         "factoryFirmware": "Factory firmware",
         "currentFirmware": "Current firmware",
-        "upgradeAvailable": "Upgrade available"
-      }
+        "upgradeAvailable": "Boot firmware upgrade"
+      },
+      "noUpgrade": "None"
     },
     "time": {
       "title": "Time & NTP",
@@ -2107,7 +2137,7 @@
         "dst": "DST"
       },
       "dstUnknown": "unknown",
-      "ntpNotice": "NTP servers are managed via the staged-change pipeline. The current values are not surfaced in this aggregated read, edit to overwrite primary / secondary servers and apply via the Pending Changes panel.",
+      "ntpNotice": "The router's time servers are not shown here. Edit NTP replaces the whole list; the change is staged, and you apply it from Pending changes.",
       "dstOn": "In effect",
       "dstOff": "Not in effect"
     },
@@ -2139,7 +2169,9 @@
       "title": "Edit NTP servers",
       "description": "Stage a change to RouterOS /system/ntp/client. Apply from the Pending Changes panel.",
       "primaryLabel": "Primary NTP server",
-      "secondaryLabel": "Secondary NTP server (optional)"
+      "secondaryLabel": "Secondary NTP server (optional)",
+      "replaceNote": "The router's current time servers are not shown here. This change replaces its whole list: every server that is not entered here is removed.",
+      "replaceConfirm": "Replace all of the router's time servers"
     },
     "toasts": {
       "identityStaged": {
@@ -2203,7 +2235,9 @@
     "alerts": {
       "title": "IDS alerts ({{count}})",
       "description": "Recent intrusion detection alerts",
-      "searchPlaceholder": "Search alerts…"
+      "searchPlaceholder": "Search alerts…",
+      "titleFirst": "IDS alerts (first {{count}})",
+      "descriptionFirst": "Recent intrusion detection alerts. FreeSDN reads this many at most; there may be more on the firewall."
     },
     "rulesets": {
       "title": "IDS rulesets",
@@ -2229,7 +2263,9 @@
         "severity": "Severity",
         "enabled": "Enabled",
         "actions": "Actions"
-      }
+      },
+      "titleFirst": "IDS rules (first {{count}})",
+      "descriptionFirst": "Individual detection rules. FreeSDN reads this many at most; there may be more on the firewall, and search covers only these."
     },
     "crowdsec": {
       "title": "CrowdSec IPS",
@@ -2384,7 +2420,7 @@
       "interfaceScope": "Interface scope",
       "empty": {
         "title": "Discovery settings unavailable",
-        "description": "The /ip/neighbor/discovery-settings endpoint did not respond."
+        "description": "The router did not send its neighbor discovery settings. Check that it is online and try again."
       }
     },
     "lldp": {
@@ -2439,11 +2475,11 @@
       "description": "Bandwidth pipes"
     },
     "queues": {
-      "title": "Shaper queues ({{count}})",
+      "title": "Shaper queues",
       "description": "Weighted fair queuing"
     },
     "rules": {
-      "title": "Shaper rules ({{count}})",
+      "title": "Shaper rules",
       "description": "Traffic classification rules"
     },
     "actions": {
@@ -2664,7 +2700,9 @@
         "target": "Target",
         "proto": "Proto",
         "status": "Status"
-      }
+      },
+      "thisRouter": "this router",
+      "port": "port {{port}}"
     },
     "portForwards": {
       "title": "Port forwards",
@@ -2679,7 +2717,8 @@
         "internal": "Internal (dest:port)",
         "proto": "Proto",
         "status": "Status"
-      }
+      },
+      "onlyFrom": "only from {{address}}"
     },
     "dhcp": {
       "title": "DHCP leases",
@@ -2827,7 +2866,11 @@
     "server": {
       "title": "SNMP server",
       "description": "Turn on the SNMP service and set the trap community, contact and location.",
-      "body": "Use the dialog to update SNMP server enable state and basic metadata. The /snmp/settings read is part of the existing security domain, operators can verify the staged change in the pending-changes queue before applying."
+      "state": "SNMP service",
+      "on": "On",
+      "off": "Off",
+      "checking": "Checking…",
+      "unknown": "The router did not send its SNMP settings."
     },
     "traps": {
       "title": "Trap targets",
@@ -2963,12 +3006,12 @@
     },
     "active": {
       "title": "Active users",
-      "description": "· live sessions · refresh every 15s. Disconnect is planned (adapter wiring pending).",
+      "description": "· live sessions · refreshes every 15 s. A session cannot be ended from here.",
       "loadError": "Failed to load active sessions",
       "emptyTitle": "No active sessions",
       "emptyDescription": "No clients are currently logged into the hotspot.",
       "disconnect": "Disconnect",
-      "disconnectTooltip": "Disconnect is planned, adapter wiring pending"
+      "disconnectTooltip": "A session cannot be ended from here"
     },
     "aria": {
       "editServer": "Edit hotspot server {{name}}",
@@ -3349,7 +3392,9 @@
     },
     "status": {
       "up": "Up",
-      "down": "Down"
+      "down": "Down",
+      "disabled": "Disabled",
+      "unknown": "Unknown"
     },
     "columns": {
       "name": "Name",
@@ -3416,9 +3461,9 @@
     },
     "sstp": {
       "title": "SSTP server",
-      "description": "SSTP requires a TLS certificate. Cert provisioning and server-row settings are planned (the security tab covers the cert store today).",
-      "emptyTitle": "SSTP settings not surfaced yet",
-      "emptyDescription": "Use the System / certificates panel to manage the cert store; an SSTP-specific settings dialog is planned for a future release."
+      "description": "SSTP needs a TLS certificate on the router.",
+      "emptyTitle": "SSTP settings are not shown here",
+      "emptyDescription": "Set it up on the router itself: the server under PPP, its certificate under System, Certificates."
     },
     "dialog": {
       "titleL2tp": "Edit L2TP server",
@@ -3481,7 +3526,7 @@
     },
     "dynamicDns": {
       "title": "Dynamic DNS",
-      "description": "DynDNS accounts and update status (os-dyndns)",
+      "description": "DynDNS accounts and update status (os-ddclient)",
       "columns": {
         "description": "Description",
         "service": "Service",
@@ -3494,7 +3539,7 @@
       "accountFallback": "Account {{n}}",
       "enabled": "Enabled",
       "disabled": "Disabled",
-      "empty": "No Dynamic DNS accounts configured. Install os-dyndns to manage dynamic DNS."
+      "empty": "No Dynamic DNS accounts configured. Install os-ddclient to manage dynamic DNS."
     }
   },
   "UniFiClientsTab": {
@@ -3878,7 +3923,7 @@
   "UniFiPortProfilesTab": {
     "title": "UniFi port profiles",
     "siteLabel": "Site:",
-    "description": "Stage port-profile create / delete. Forwarding, VLAN and PoE details are refined in the drawer payload preview.",
+    "description": "Stage creating or deleting a port profile. Only its name is set here.",
     "loading": "Loading…",
     "loadError": "Failed to load port profiles:",
     "unknownError": "Unknown error",
@@ -3965,7 +4010,7 @@
   "UniFiWlanGroupsTab": {
     "title": "UniFi WLAN groups",
     "siteLabel": "Site:",
-    "description": "Stage WLAN-group create / delete. SSID membership is assigned in the drawer payload preview.",
+    "description": "Stage creating or deleting a WLAN group. Only its name is set here.",
     "loading": "Loading…",
     "loadError": "Failed to load WLAN groups:",
     "unknownError": "Unknown error",
@@ -4049,7 +4094,8 @@
     "diagnostics": {
       "title": "Network diagnostics",
       "description": "Run ping, traceroute, and DNS lookups from the gateway",
-      "hostPlaceholder": "Enter hostname or IP (e.g. 8.8.8.8, google.com)"
+      "hostPlaceholder": "Enter hostname or IP (e.g. 8.8.8.8, google.com)",
+      "descriptionPing": "Run a ping from the gateway"
     },
     "actions": {
       "ping": "Ping",
@@ -4260,5 +4306,32 @@
     "cannotClearTitle": "This field cannot be cleared from here",
     "cannotClear": "RouterOS does not take {{fields}} empty: it refuses the value, or reads it as the start of a name. Nothing was staged: give a value, or change it on the router.",
     "nothingChanged": "Nothing changed, so nothing was staged"
+  },
+  "GatewayWords": {
+    "lease": {
+      "active": "Active",
+      "expired": "Expired",
+      "static": "Static"
+    },
+    "severity": {
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "alertAction": {
+      "allowed": "Allowed",
+      "blocked": "Blocked"
+    },
+    "mask": {
+      "none": "None",
+      "src-ip": "Source address",
+      "dst-ip": "Destination address",
+      "src-ip6": "Source address (IPv6)",
+      "dst-ip6": "Destination address (IPv6)"
+    },
+    "match": {
+      "any": "any"
+    }
   }
 }

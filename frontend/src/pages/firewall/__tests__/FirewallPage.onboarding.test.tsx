@@ -9,6 +9,9 @@ import { gatewayApi } from '@/lib/api';
 import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders, fillIn } from '@/test-utils';
 
+// Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
   return {

@@ -52,9 +52,13 @@ from app.models.automation import AutomationExecutionRecord, AutomationRuleRecor
 from app.services.automation import (
     AUTHOR_CANNOT_EDIT,
     AUTHOR_CANNOT_EDIT_TEXT,
+    CONDITIONS_FORM,
+    CONDITIONS_UNREADABLE,
+    CONDITIONS_UNREADABLE_TEXT,
     IMPLEMENTED_TRIGGER_TYPES,
     ActionType,
     AutomationService,
+    ConditionGroup,
     RuleAuthorCannotEditError,
     RuleHasUnfinishedRunsError,
     RuleStatus,
@@ -101,6 +105,18 @@ class ConditionSchema(BaseModel):
     # used with more.
     value: str | int | float | bool | list[Any] = Field(...)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _exists_needs_no_value(cls, data: Any) -> Any:
+        """These two compare with nothing, so a value may be left out (E520)."""
+        if (
+            isinstance(data, dict)
+            and data.get("operator") in ("exists", "not_exists")
+            and data.get("value") is None
+        ):
+            return {**data, "value": True}
+        return data
+
     @field_validator("value")
     @classmethod
     def _value_size(cls, v: Any) -> Any:
@@ -116,6 +132,15 @@ class ConditionGroupSchema(BaseModel):
 
     logic: str = Field("and", pattern=r"^(and|or)$")
     conditions: list[ConditionSchema | ConditionGroupSchema] = Field(..., max_length=32)
+
+    @field_validator("conditions")
+    @classmethod
+    def _groups_have_conditions(cls, v: list[Any]) -> list[Any]:
+        """A group with none was read as "matches every event" (E481). The rule's own may
+        be empty: it has no conditions then (``_none_or_not_too_deep``)."""
+        if any(isinstance(c, ConditionGroupSchema) and not c.conditions for c in v):
+            raise ValueError(f"a group needs at least one condition. {CONDITIONS_FORM}")
+        return v
 
 
 def _condition_depth(node: Any, current: int = 0) -> int:
@@ -190,9 +215,9 @@ class AutomationRuleCreate(BaseModel):
 
     @field_validator("conditions")
     @classmethod
-    def _conditions_depth(cls, v: ConditionGroupSchema | None) -> ConditionGroupSchema | None:
-        if v is None:
-            return v
+    def _none_or_not_too_deep(cls, v: ConditionGroupSchema | None) -> ConditionGroupSchema | None:
+        if v is None or not v.conditions:
+            return None
         depth = _condition_depth(v)
         if depth > _MAX_CONDITION_DEPTH:
             raise ValueError(f"conditions nested too deeply: {depth} > {_MAX_CONDITION_DEPTH}")
@@ -236,9 +261,9 @@ class AutomationRuleUpdate(BaseModel):
 
     @field_validator("conditions")
     @classmethod
-    def _conditions_depth(cls, v: ConditionGroupSchema | None) -> ConditionGroupSchema | None:
-        if v is None:
-            return v
+    def _none_or_not_too_deep(cls, v: ConditionGroupSchema | None) -> ConditionGroupSchema | None:
+        if v is None or not v.conditions:
+            return None
         depth = _condition_depth(v)
         if depth > _MAX_CONDITION_DEPTH:
             raise ValueError(f"conditions nested too deeply: {depth} > {_MAX_CONDITION_DEPTH}")
@@ -285,8 +310,9 @@ class AutomationRuleResponse(BaseModel):
     updated_at: str | None
     last_triggered: str | None
     trigger_count: int
-    # Why no event starts the rule and it is not run by hand: its author (whoever
-    # saved it last) may no longer edit automation rules; saving it takes it over.
+    # Why no event starts the rule: its author (whoever saved it last) may no longer edit
+    # automation rules, so it is not run by hand either (saving it takes it over), or its
+    # stored conditions cannot be read.
     paused_reason: str | None = None
     paused_reason_code: str | None = None
 
@@ -585,15 +611,28 @@ def _actions_to_store(
     return result
 
 
+def _unreadable_reason(conditions: Any) -> tuple[str, str] | tuple[None, None]:
+    """What the rule's page says about conditions that cannot be read."""
+    problem = ConditionGroup.problem(conditions)
+    if problem is None:
+        return None, None
+    return f"{CONDITIONS_UNREADABLE_TEXT}. {problem}", CONDITIONS_UNREADABLE
+
+
 def _record_to_response(
     r: AutomationRuleRecord, paused: set[Any] | None = None
 ) -> AutomationRuleResponse:
     """Convert a DB AutomationRuleRecord directly to a response (B-3: avoids loading into engine).
     ``paused``: the ids of rules whose author may no longer edit automation rules."""
-    is_paused = paused is not None and r.id in paused
+    reason: str | None
+    code: str | None
+    if paused is not None and r.id in paused:
+        reason, code = AUTHOR_CANNOT_EDIT_TEXT, AUTHOR_CANNOT_EDIT
+    else:
+        reason, code = _unreadable_reason(r.conditions)
     return AutomationRuleResponse(
-        paused_reason=AUTHOR_CANNOT_EDIT_TEXT if is_paused else None,
-        paused_reason_code=AUTHOR_CANNOT_EDIT if is_paused else None,
+        paused_reason=reason,
+        paused_reason_code=code,
         id=str(r.id),
         name=r.name,
         description=r.description,
@@ -614,7 +653,17 @@ def _record_to_response(
 
 def _rule_to_response(r: Any) -> AutomationRuleResponse:
     """Convert an in-memory AutomationRule to a response."""
+    conditions = (
+        r.conditions.to_dict()
+        if r.conditions and hasattr(r.conditions, "to_dict")
+        else r.conditions
+    )
+    # Whoever saved it may edit it, so its author is no reason here. Its conditions still
+    # are when the save left them as they were.
+    reason, code = _unreadable_reason(conditions)
     return AutomationRuleResponse(
+        paused_reason=reason,
+        paused_reason_code=code,
         id=str(r.id),
         name=r.name,
         description=r.description,
@@ -622,9 +671,7 @@ def _rule_to_response(r: Any) -> AutomationRuleResponse:
         if hasattr(r.trigger_type, "value")
         else str(r.trigger_type),
         trigger_config=r.trigger_config,
-        conditions=r.conditions.to_dict()
-        if r.conditions and hasattr(r.conditions, "to_dict")
-        else r.conditions,
+        conditions=conditions,
         actions=_shown_actions(
             [a.to_dict() for a in r.actions]
             if r.actions and hasattr(r.actions[0], "to_dict")
@@ -900,6 +947,33 @@ async def list_automation_rules(
     }
 
 
+def _refuse_unsupported(
+    trigger_type: TriggerType | None, actions: list[ActionSchema] | None
+) -> None:
+    """Honesty gate: refuse a rule whose trigger has no live driver or whose action has no
+    live handler: otherwise the rule would silently never fire (trigger) or always fail
+    at execution (action). An edit is held to it as a create is: it could turn a working
+    rule into one that never fires (E425)."""
+    if trigger_type is not None and trigger_type not in IMPLEMENTED_TRIGGER_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Trigger type '{trigger_type.value}' is not supported yet. "
+                f"Supported: {', '.join(sorted(t.value for t in IMPLEMENTED_TRIGGER_TYPES))}."
+            ),
+        )
+    supported_actions = automation_engine.implemented_action_types()
+    for a in actions or []:
+        if a.action_type not in supported_actions:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"Action type '{a.action_type.value}' is not supported yet. "
+                    f"Supported: {', '.join(sorted(t.value for t in supported_actions))}."
+                ),
+            )
+
+
 @router.post("/", response_model=AutomationRuleResponse, status_code=status.HTTP_201_CREATED)
 async def create_automation_rule(
     rule_data: AutomationRuleCreate,
@@ -909,27 +983,7 @@ async def create_automation_rule(
     """Create a new automation rule."""
     _require_admin(current_user)
 
-    # Honesty gate: refuse to create a rule whose trigger has no live driver or
-    # whose action has no live handler — otherwise the rule would silently never
-    # fire (trigger) or always fail at execution (action).
-    if rule_data.trigger_type not in IMPLEMENTED_TRIGGER_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=(
-                f"Trigger type '{rule_data.trigger_type.value}' is not supported yet. "
-                f"Supported: {', '.join(sorted(t.value for t in IMPLEMENTED_TRIGGER_TYPES))}."
-            ),
-        )
-    supported_actions = automation_engine.implemented_action_types()
-    for a in rule_data.actions:
-        if a.action_type not in supported_actions:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Action type '{a.action_type.value}' is not supported yet. "
-                    f"Supported: {', '.join(sorted(t.value for t in supported_actions))}."
-                ),
-            )
+    _refuse_unsupported(rule_data.trigger_type, rule_data.actions)
 
     # An action's address, recipient or operation setting is opened where it is sent:
     # text typed with the seal's prefix is refused, never opened (holds_sealed_text).
@@ -997,6 +1051,7 @@ async def update_automation_rule(
 ) -> Any:
     """Update an automation rule."""
     _require_admin(current_user)
+    _refuse_unsupported(rule_data.trigger_type, rule_data.actions)
 
     service = AutomationService(db=session, engine=automation_engine)
 
@@ -1054,7 +1109,7 @@ async def delete_automation_rule(
     try:
         deleted = await service.delete_rule(rule_id, organization_id=current_user.organization_id)
     except RuleHasUnfinishedRunsError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=reply_text(str(exc)))
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=reply_text(exc))
     if not deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
 
@@ -1111,7 +1166,7 @@ async def trigger_automation_rule(
             rule_id, trigger_request.data, organization_id=current_user.organization_id
         )
     except RuleAuthorCannotEditError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=reply_text(str(exc))) from exc
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=reply_text(exc)) from exc
 
     if not execution:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")

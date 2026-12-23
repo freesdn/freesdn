@@ -14,12 +14,8 @@ import {
   ShieldCheck,
   ShieldAlert,
   Clock,
-  RefreshCw,
-  AlertTriangle,
-  CheckCircle,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
   Card,
@@ -34,27 +30,19 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/ui/tabs';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   gatewayFirewallApi,
   type FirewallConfig,
 } from '@/lib/api/gatewayFirewall';
-import { controllersApi } from '@/lib/api/controllers';
 import { isControllerUnreachable } from '@/lib/api/client';
+import { everyController } from '@/lib/api/everyRow';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { GatewayPendingCard } from '../gateway-firmware/GatewayPendingCard';
 import { ObjectView } from '@/components/object-view/ObjectView';
-import { humanizeValue } from '@/lib/statusText';
 
 const CONFIG_TABS: Array<{ key: FirewallConfig; labelKey: string }> = [
   { key: 'dmz', labelKey: 'configCards.dmz' },
@@ -76,7 +64,7 @@ export default function GatewayFirewallPage() {
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-firewall', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -162,50 +150,13 @@ export default function GatewayFirewallPage() {
           </TabsContent>
 
           <TabsContent value="pending">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <div>
-                  <CardTitle className="text-base">
-                    {t('GatewayFirewallPage.pending.title')}
-                  </CardTitle>
-                  <CardDescription>
-                    {t('GatewayFirewallPage.pending.description')}
-                  </CardDescription>
-                </div>
-                <Button aria-label={t('common:refresh')}
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => pendingQuery.refetch()}
-                >
-                  <RefreshCw className="h-4 w-4" />
-                </Button>
-              </CardHeader>
-              <CardContent>
-                {pendingQuery.isLoading ? (
-                  <Skeleton className="h-32 w-full" />
-                ) : pendingQuery.isError ? (
-                  <ErrorState
-                    message={t('GatewayFirewallPage.pending.loadError')}
-                    onRetry={() => {
-                      pendingQuery.refetch();
-                    }}
-                  />
-                ) : !pendingQuery.data?.data?.length ? (
-                  <EmptyState
-                    icon={CheckCircle}
-                    title={t('GatewayFirewallPage.pending.empty')}
-                  />
-                ) : (
-                  <PendingTable
-                    items={
-                      pendingQuery.data.data as unknown as Array<
-                        Record<string, unknown>
-                      >
-                    }
-                  />
-                )}
-              </CardContent>
-            </Card>
+            <GatewayPendingCard
+              title={t('GatewayFirewallPage.pending.title')}
+              empty={t('GatewayFirewallPage.pending.empty')}
+              query={pendingQuery}
+              controllerId={controllerId}
+              siteId={siteId}
+            />
           </TabsContent>
         </Tabs>
       )}
@@ -258,58 +209,5 @@ function FirewallConfigCard({
         )}
       </CardContent>
     </Card>
-  );
-}
-
-function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
-  const { t } = useTranslation('gateway');
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('GatewayFirewallPage.table.feature')}</TableHead>
-          <TableHead>{t('GatewayFirewallPage.table.operation')}</TableHead>
-          <TableHead>{t('GatewayFirewallPage.table.target')}</TableHead>
-          <TableHead>{t('GatewayFirewallPage.table.created')}</TableHead>
-          <TableHead>{t('GatewayFirewallPage.table.status')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((it, i) => (
-          <TableRow key={i}>
-            <TableCell className="font-mono text-xs">
-              {String(it.feature ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge variant="outline">
-                {it.operation ? humanizeValue(String(it.operation)) : '-'}
-              </Badge>
-            </TableCell>
-            <TableCell className="font-mono text-xs">
-              {String(it.target_id ?? '-')}
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">
-              {String(it.created_at ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge
-                variant={
-                  it.status === 'failed'
-                    ? 'destructive'
-                    : it.status === 'applied'
-                      ? 'default'
-                      : 'secondary'
-                }
-              >
-                {it.status === 'pending' ? (
-                  <AlertTriangle className="mr-1 h-3 w-3" />
-                ) : null}
-                {String(it.status ?? '-')}
-              </Badge>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
   );
 }

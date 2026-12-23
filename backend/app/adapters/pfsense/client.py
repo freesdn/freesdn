@@ -49,9 +49,11 @@ The v2 contract this client follows
 
 import asyncio
 import base64
+import hashlib
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from typing import Any
@@ -508,6 +510,30 @@ def _static_mapping_ref(ref: Any, interface: str | None) -> tuple[str, str | Non
         validate_id(str(parent), label="interface")
         parent = str(parent)
     return _norm_mac(mac), parent
+
+
+def service_ref(service: dict[str, Any]) -> str | None:
+    """What a service is addressed by when pfSense lists several of its name (every
+    OpenVPN instance is ``openvpn``; E543): the name and a short digest of its
+    description, the only other thing the list says about it. None without one. Its
+    ``id`` is a place in the list, which another instance can have a moment later."""
+    name, description = service.get("name"), service.get("description")
+    if not name or not description:
+        return None
+    return f"{name}.{hashlib.sha256(str(description).encode()).hexdigest()[:10]}"
+
+
+def _told_apart(services: list[dict[str, Any]]) -> str:
+    """How to name one of several services of the same name, or that nothing does."""
+    refs = [service_ref(s) for s in services]
+    if None in refs or len(set(refs)) != len(refs):
+        return (
+            "pfSense describes them alike, so nothing tells them apart: give each instance "
+            "its own description in pfSense first"
+        )
+    return "Name one of them: " + ", ".join(
+        f"{ref} ({s['description']})" for ref, s in zip(refs, services, strict=True)
+    )
 
 
 def _host_override_ref(ref: Any) -> tuple[str, str]:
@@ -1099,19 +1125,20 @@ class PfSenseClient:
         matches: Callable[[dict[str, Any]], bool],
         what: str,
         *,
-        several: str = "",
+        several: str | Callable[[list[dict[str, Any]]], str] = "",
     ) -> dict[str, Any]:
         """Re-read ``list_path`` and return the one object ``matches`` selects.
 
         Refuses (404) when nothing matches and (409) when several objects
         match: a stable key that is not unique cannot pick the object to
-        change, and guessing would change the wrong one. ``several`` is added
-        to that refusal.
+        change, and guessing would change the wrong one. ``several`` (a text, or
+        one made from those objects) is added to that refusal.
         """
         hits = [item for item in await self._list(list_path) if matches(item)]
         if not hits:
             raise PfSenseAPIError(f"{what} not found on the pfSense box", status_code=404)
         if len(hits) > 1:
+            several = several if isinstance(several, str) else several(hits)
             raise PfSenseAPIError(
                 f"{what} matches {len(hits)} objects on the pfSense box; refusing to "
                 "guess which one to change" + (f". {several}" if several else ""),
@@ -1189,6 +1216,11 @@ class PfSenseClient:
 
     async def get_arp_table(self) -> Any:
         return await self._list("/diagnostics/arp_table")
+
+    async def pending_interfaces(self) -> list[str]:
+        """The interfaces with saved changes that wait for an apply (``opt1``)."""
+        state = await self.get("/interface/apply")
+        return [str(i) for i in _as_list(state.get("pending_interfaces"))]
 
     async def apply_interface_changes(self, *, force: bool = False) -> Any:
         """Apply pending interface changes and wait until pfSense has applied them.
@@ -1783,15 +1815,18 @@ class PfSenseClient:
     async def update_dns_host_override(
         self, host_id: Any, override: dict[str, Any], *, force: bool = False, apply: bool = False
     ) -> Any:
-        """PATCH the override for ``{"host": ..., "domain": ...}``."""
+        """PATCH the override for ``{"host": ..., "domain": ...}``.
+
+        ``ip`` as a list is the whole list. One address as text takes the place of the
+        first and the others stay: the gateway page shows and edits only the first, and
+        an override with an IPv4 and an IPv6 address lost the second on any edit (E209).
+        """
         if override is None:
             raise AdapterError(
                 "update_dns_host_override requires override payload", adapter_id="pfsense"
             )
         host, domain = _host_override_ref(host_id)
         payload = {k: v for k, v in override.items() if k != "id"}
-        if isinstance(payload.get("ip"), str):
-            payload["ip"] = [payload["ip"]]
         self._gate_write("PATCH", "/services/dns_resolver/host_override", force=force)
         what = f"DNS host override {host + '.' if host else ''}{domain}"
         target = await self._resolve(
@@ -1802,6 +1837,12 @@ class PfSenseClient:
             ),
             what,
         )
+        if isinstance(payload.get("ip"), str):
+            first = payload.pop("ip")
+            held = target.get("ip") or []
+            held = held if isinstance(held, list) else [held]
+            if held[:1] != [first]:
+                payload["ip"] = [first, *(a for a in held[1:] if a != first)]
         result = await self.patch(
             "/services/dns_resolver/host_override",
             data={**payload, "id": target["id"]},
@@ -2200,7 +2241,18 @@ class PfSenseClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_services(self) -> Any:
-        return await self._list("/status/services")
+        """The services. Of several with one name (OpenVPN instances), each is listed
+        under the name an action on it takes (``service_ref``): by the shared one none
+        could be started, stopped or restarted (E543)."""
+        services = await self._list("/status/services")
+        names = Counter(s.get("name") for s in services)
+        refs = Counter(service_ref(s) for s in services)
+        return [
+            {**s, "name": ref}
+            if names[s.get("name")] > 1 and (ref := service_ref(s)) and refs[ref] == 1
+            else s
+            for s in services
+        ]
 
     async def _service_action(self, service: str, action: str, *, force: bool) -> Any:
         # ``service`` is matched against the service list, never put in a
@@ -2209,11 +2261,17 @@ class PfSenseClient:
         validate_id(service, label="service")
         self._gate_write("POST", "/status/service", force=force)
         what = f"service {service!r}"
-        target = await self._resolve("/status/services", lambda s: s.get("name") == service, what)
+        target = await self._resolve(
+            "/status/services",
+            lambda s: service in (s.get("name"), service_ref(s)),
+            what,
+            several=_told_apart,
+        )
         result = await self.post(
             "/status/service", data={"id": target["id"], "action": action}, force=force
         )
-        self._confirm_identity(result, {"name": service}, what)
+        told_by = ("name",) if service == target["name"] else ("name", "description")
+        self._confirm_identity(result, {key: target[key] for key in told_by}, what)
         return result
 
     async def restart_service(self, service: str, *, force: bool = False) -> Any:

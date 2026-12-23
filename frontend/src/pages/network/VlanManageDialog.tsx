@@ -56,7 +56,12 @@ export function VlanManageDialog({ vlan, onOpenChange, notCreated = false }: Vla
     staleTime: 0,
   });
   const data: VlanManagePreview | undefined = preview.data;
-  const controller = data?.controller_name || t('VlansPage.manage.thisController');
+  // A controller without a name has its own sentence: "a el controlador" is not Spanish.
+  const say = (key: 'success' | 'managed' | 'chooseLegend') =>
+    t(`VlansPage.manage.${key}${data?.controller_name ? '' : 'Unnamed'}`, {
+      controller: data?.controller_name,
+      vlanId: vlan?.vlan_id,
+    });
   const rows = data?.controller_vlans ?? [];
 
   const manage = useMutation({
@@ -70,7 +75,7 @@ export function VlanManageDialog({ vlan, onOpenChange, notCreated = false }: Vla
       queryClient.invalidateQueries({ queryKey: ['vlans'] });
       toast({
         title: t('VlansPage.manage.successTitle'),
-        description: t('VlansPage.manage.success', { vlanId: vlan!.vlan_id, controller }),
+        description: say('success'),
       });
       onOpenChange(false);
     },
@@ -110,7 +115,7 @@ export function VlanManageDialog({ vlan, onOpenChange, notCreated = false }: Vla
     <Dialog open={!!vlan} onOpenChange={close}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>{t('VlansPage.manage.title', { vlanId: vlan?.vlan_id })}</DialogTitle>
+          <DialogTitle className="pr-8">{t('VlansPage.manage.title', { vlanId: vlan?.vlan_id })}</DialogTitle>
           <DialogDescription>{t('VlansPage.manage.description')}</DialogDescription>
         </DialogHeader>
 
@@ -132,7 +137,7 @@ export function VlanManageDialog({ vlan, onOpenChange, notCreated = false }: Vla
             </p>
           )}
 
-          {data && data.managed && <p>{t('VlansPage.manage.managed', { controller })}</p>}
+          {data && data.managed && <p>{say('managed')}</p>}
 
           {data && !data.managed && rows.length === 0 && (
             <p className="text-muted-foreground">{reasonText(data) ?? t('VlansPage.toast.noReason')}</p>
@@ -141,7 +146,7 @@ export function VlanManageDialog({ vlan, onOpenChange, notCreated = false }: Vla
           {data && !data.managed && rows.length > 0 && (
             <fieldset className="space-y-2">
               <legend className="font-medium mb-1">
-                {t('VlansPage.manage.chooseLegend', { controller, vlanId: data.vlan_id })}
+                {say('chooseLegend')}
               </legend>
               {rows.map((row) => (
                 <label key={row.id} className="flex items-center gap-2 rounded-md border border-border px-3 py-2 cursor-pointer">

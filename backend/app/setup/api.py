@@ -360,6 +360,20 @@ async def enable_modules(
     request: ModuleSelectionRequest,
     service: SetupService = Depends(require_setup_authorized),
 ) -> ModuleSelectionResponse:
+    """The wizard's module step. It switches off every module that is not named, for any
+    organization and without an audit row, so it ends with the wizard."""
+    if await service.is_finalized():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="Setup is finished. Switch modules on and off under Settings > Modules.",
+        )
+    offered = {option.id for option in service.get_available_modules()}
+    unknown = sorted(set(request.enabled_modules) - offered)
+    if unknown:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=reply_text(f"Setup offers no such module: {', '.join(unknown)[:200]}"),
+        )
     resp = await service.enable_modules(request)
     if not resp.success:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=reply_text(resp.error))

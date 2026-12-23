@@ -24,6 +24,31 @@ from app.modules.manifest import (
 logger = logging.getLogger(__name__)
 
 
+def _vm_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The staged change of an operation on a virtual machine.
+
+    These operations stage a ``proxmox.vm.*`` change, which calls the VM's API path
+    whatever the guest is. They offered ``vm_type`` lxc all the same, and that change
+    could only fail on Proxmox once an operator had signed it off.
+    """
+    if payload.get("vm_type") not in (None, "", "qemu"):
+        raise ValueError("this operation works on virtual machines (qemu), not on containers")
+    return {k: v for k, v in payload.items() if k != "vm_type"}
+
+
+def _migrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The staged change of ``hypervisor.vm.migrate``: the change names the node ``target``.
+
+    ``target_node`` was staged as given, so every migration was refused at sign-off for
+    having no target.
+    """
+    staged = _vm_payload(payload)
+    target = staged.pop("target_node", None)
+    if not target:
+        raise ValueError("hypervisor.vm.migrate: target_node must name the node to move to")
+    return {**staged, "target": target}
+
+
 class HypervisorModule(BaseModule):
     """
     Hypervisor Module for FreeSDN.
@@ -212,6 +237,11 @@ class HypervisorModule(BaseModule):
         authorable as a Connection — e.g. the OPNsense→Proxmox scenario wires a
         ``controller.change.applied`` (vendor=opnsense) source to
         ``hypervisor.vm.snapshot``.
+
+        Offered is only what a signed-off change can do. A node's reboot and shutdown
+        are not: they need the reviewed route (its impact, read and confirmed), so
+        staging refuses them from here. Containers take a snapshot; their power,
+        migrate and clone changes are other features, which no operation stages.
         """
         from app.core.fabric.operations import Operation, OperationTier
 
@@ -223,7 +253,6 @@ class HypervisorModule(BaseModule):
             },
             "node": {"type": "string"},
             "vmid": {"type": "integer"},
-            "vm_type": {"type": "string", "enum": ["qemu", "lxc"], "default": "qemu"},
         }
         ops = [
             Operation(
@@ -234,6 +263,11 @@ class HypervisorModule(BaseModule):
                     "type": "object",
                     "properties": {
                         **_vm_target,
+                        "vm_type": {
+                            "type": "string",
+                            "enum": ["qemu", "lxc"],
+                            "default": "qemu",
+                        },
                         "snapname": {"type": "string"},
                         "description": {"type": "string"},
                     },
@@ -262,7 +296,7 @@ class HypervisorModule(BaseModule):
                 Operation(
                     id=f"hypervisor.vm.{verb}",
                     title=f"{label} a Proxmox VM",
-                    description=f"{label} a VM/container (stages; operator sign-off to apply).",
+                    description=f"{label} a VM (stages; operator sign-off to apply).",
                     input_schema={
                         "type": "object",
                         "properties": dict(_vm_target),
@@ -271,6 +305,7 @@ class HypervisorModule(BaseModule):
                     permission="hypervisor.manage_vms",
                     write=True,
                     feature=f"proxmox.vm.{verb}",
+                    stage_payload=_vm_payload,
                     tier=OperationTier.NATIVE,
                     provider_id="hypervisor",
                 )
@@ -283,7 +318,7 @@ class HypervisorModule(BaseModule):
                 Operation(
                     id=f"hypervisor.vm.{verb}",
                     title=f"{label} a Proxmox VM",
-                    description=f"{label} a VM/container (stages; operator sign-off to apply).",
+                    description=f"{label} a VM (stages; operator sign-off to apply).",
                     input_schema={
                         "type": "object",
                         "properties": dict(_vm_target),
@@ -292,17 +327,18 @@ class HypervisorModule(BaseModule):
                     permission="hypervisor.manage_vms",
                     write=True,
                     feature=f"proxmox.vm.{verb}",
+                    stage_payload=_vm_payload,
                     tier=OperationTier.NATIVE,
                     provider_id="hypervisor",
                 )
             )
 
-        # Migrate a VM/CT to another node (load-balancing / maintenance drain).
+        # Migrate a VM to another node (load-balancing / maintenance drain).
         ops.append(
             Operation(
                 id="hypervisor.vm.migrate",
                 title="Migrate a Proxmox VM",
-                description="Migrate a VM/container to another node (stages; sign-off to apply).",
+                description="Migrate a VM to another node (stages; sign-off to apply).",
                 input_schema={
                     "type": "object",
                     "properties": {
@@ -315,17 +351,18 @@ class HypervisorModule(BaseModule):
                 permission="hypervisor.manage_vms",
                 write=True,
                 feature="proxmox.vm.migrate",
+                stage_payload=_migrate_payload,
                 tier=OperationTier.NATIVE,
                 provider_id="hypervisor",
             )
         )
 
-        # Clone a VM/CT to a new VMID (provision-from-template automations).
+        # Clone a VM to a new VMID (provision-from-template automations).
         ops.append(
             Operation(
                 id="hypervisor.vm.clone",
                 title="Clone a Proxmox VM",
-                description="Clone a VM/container to a new VMID (stages; sign-off to apply).",
+                description="Clone a VM to a new VMID (stages; sign-off to apply).",
                 input_schema={
                     "type": "object",
                     "properties": {
@@ -338,33 +375,11 @@ class HypervisorModule(BaseModule):
                 permission="hypervisor.manage_vms",
                 write=True,
                 feature="proxmox.vm.clone",
+                stage_payload=_vm_payload,
                 tier=OperationTier.NATIVE,
                 provider_id="hypervisor",
             )
         )
-
-        # Node maintenance — reboot/shutdown a whole cluster node (manage_nodes).
-        for verb, label in (("reboot", "Reboot"), ("shutdown", "Shut down")):
-            ops.append(
-                Operation(
-                    id=f"hypervisor.node.{verb}",
-                    title=f"{label} a Proxmox node",
-                    description=f"{label} a cluster node (stages; operator sign-off to apply).",
-                    input_schema={
-                        "type": "object",
-                        "properties": {
-                            "controller_id": {"type": "string", "format": "uuid"},
-                            "node": {"type": "string"},
-                        },
-                        "required": ["controller_id", "node"],
-                    },
-                    permission="hypervisor.manage_nodes",
-                    write=True,
-                    feature=f"proxmox.node.{verb}",
-                    tier=OperationTier.NATIVE,
-                    provider_id="hypervisor",
-                )
-            )
         return ops
 
     def get_emitted_events(self):  # type: ignore[no-untyped-def]
@@ -455,9 +470,16 @@ class HypervisorModule(BaseModule):
 
     async def pre_device_sync(self, session: Any) -> None:
         """Refresh ProxmoxNode table from live Proxmox controllers before sync."""
+        from datetime import UTC, datetime
+
         from sqlalchemy import select
 
         from app.models.core import Controller
+        from app.modules.poll_gate import site_not_deleted
+        from app.services.controller_records import drop_nodes_of_deleted_controllers
+
+        # Nodes of a deleted controller are no source of devices (E398).
+        await drop_nodes_of_deleted_controllers(session, datetime.now(UTC))
 
         pve_controllers = (
             (
@@ -466,6 +488,7 @@ class HypervisorModule(BaseModule):
                         Controller.controller_type == "proxmox",
                         Controller.is_active.is_(True),
                         Controller.deleted_at.is_(None),
+                        site_not_deleted(Controller.site_id),
                     )
                 )
             )

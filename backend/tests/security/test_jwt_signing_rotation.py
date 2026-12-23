@@ -85,6 +85,7 @@ async def test_mfa_route_rejects_old_signature_and_reaches_claim_check_with_new_
     from app.schemas.core import MfaLoginRequest
 
     monkeypatch.setattr(auth, "check_auth_rate_limit", AsyncMock())
+    monkeypatch.setattr(auth, "refuse_blocked_address", AsyncMock())
     revoked = AsyncMock(return_value=True)
     monkeypatch.setattr("app.core.token_blacklist.is_token_blacklisted", revoked)
 

@@ -12,7 +12,6 @@
       "clickToCopy": "Click to copy"
     },
     "actions": {
-      "sync": "Sync",
       "edit": "Edit",
       "retry": "Retry",
       "backToSites": "Back to sites",
@@ -30,13 +29,16 @@
       "subnetCount_other": "{{count}} subnets"
     },
     "stats": {
+      "unknown": "Unknown",
+      "devicesUnknown_one": "{{count}} device unknown",
+      "devicesUnknown_other": "{{count}} devices unknown",
       "controllers": "Controllers",
       "devices": "Devices",
       "online": "Online",
-      "offline": "Offline",
+      "notOnline": "Not online",
       "health": "Health",
-      "devicesOffline": "{{count}} device offline",
-      "devicesOffline_other": "{{count}} devices offline"
+      "devicesNotOnline_one": "{{count}} device not online",
+      "devicesNotOnline_other": "{{count}} devices not online"
     },
     "tabs": {
       "overview": "Overview",
@@ -125,7 +127,7 @@
     },
     "deleteDialog": {
       "title": "Delete \"{{name}}\"?",
-      "description": "This will soft-delete the site and all associated controllers and devices.",
+      "description": "The site disappears from FreeSDN and cannot be restored here. Delete its controllers and devices first: what is still on it can be hidden with it, and FreeSDN would go on contacting those controllers.",
       "deleting": "Deleting…"
     },
     "network": {
@@ -180,7 +182,6 @@
       "addConfigTitle": "Add VPN configuration",
       "addConfigDesc": "Add an additional VPN connection to this site",
       "enabled": "Enabled",
-      "autoConnect": "Auto-connect",
       "createConfig": "Create config",
       "connection": "VPN connection",
       "connectionDesc": "Configure VPN connectivity to reach this site's local network",
@@ -202,6 +203,7 @@
       "loadFailedTitle": "Failed to load VPN configuration",
       "loadFailedDesc": "Check that the VPN API is reachable, then try refreshing.",
       "preflight": {
+        "notChecked": "VPN not checked",
         "checking": "Checking VPN connectivity…",
         "directAccess": "Direct access (no VPN)",
         "skipped": "Skipped",
@@ -263,7 +265,11 @@
         "configTooLarge": "Config too large"
       },
       "toasts": {
+        "testNotChecked": "VPN not checked",
+        "testNotCheckedDesc": "FreeSDN cannot see the state of this tunnel. Set a health check IP to have it tested.",
         "saved": "VPN configuration saved",
+        "notClearedTitle": "Some fields were not cleared",
+        "notClearedDesc": "The server kept the old value of: {{fields}}. Everything else was saved.",
         "saveFailed": "Failed to save VPN config",
         "testPassed": "VPN test passed",
         "latency": "Latency: {{ms}}ms",
@@ -300,6 +306,8 @@
       "type": "Type",
       "ip": "IP",
       "latency": "Latency",
+      "reachable": "Reachable",
+      "unreachable": "Unreachable",
       "noDevices": "No devices found at this site to check reachability.",
       "instruction": "Click \"Check reachability\" to test connectivity to each device at this site."
     },
@@ -314,50 +322,46 @@
       "lastSeen": "Last seen: {{time}}",
       "approve": "Approve",
       "agentName": "Agent name",
-      "register": "Register",
       "registerDialog": {
         "title": "Register new agent",
-        "description": "Register a FreeSDN agent for site \"{{name}}\". The agent will need the credentials below to connect.",
+        "description": "An agent registers itself with one command on its own machine. This shows the command for site \"{{name}}\".",
         "generateWireguard": "Generate WireGuard VPN config (zero-touch)",
         "wireguardHint": "Generates a WireGuard keypair and config for the agent to auto-connect back to FreeSDN.",
         "serverPublicKey": "Server public key",
         "serverPublicKeyPlaceholder": "FreeSDN server's WireGuard public key",
         "serverEndpoint": "Server endpoint",
-        "agentVpnAddress": "Agent VPN address"
+        "agentVpnAddress": "Agent VPN address",
+        "showCommand": "Show the command"
       },
       "result": {
-        "saveCredentials": "Save these credentials now · the API key will NOT be shown again.",
-        "agentId": "Agent ID",
-        "apiKey": "API key (one-time)",
-        "websocketUrl": "WebSocket URL",
         "wgPrivateKeyWarning": "This config contains the agent's WireGuard private key. Copy it now and store securely · it will not be shown again.",
         "wgAgentConfig": "WireGuard agent config",
         "configCopied": "Config copied",
         "addToServerConf": "Add to Server wg0.conf",
-        "peerBlockCopied": "Peer block copied",
-        "copyField": "Copy {{label}}"
+        "peerBlockCopied": "Peer block copied"
       },
       "guide": {
         "title": "Agent deployment guide",
-        "step1": "Click \"Register agent\" above to get credentials",
+        "step1": "Click \"Register agent\" above to get the command for this site",
         "step2Before": "Download the FreeSDN agent from the",
         "step2Link": "Downloads page",
         "step3": "Install the agent on any machine at the site (Linux, Windows, macOS)",
-        "step4": "Configure with credentials:",
-        "step5": "Approve the agent, then trigger subnet scans from the Network tab"
+        "step4": "Run the command there; it asks for a FreeSDN login",
+        "step5": "Approve the agent and start it, then run subnet scans from the Network tab"
       },
       "toasts": {
-        "registered": "Agent registered",
-        "registerFailed": "Failed to register agent",
         "approved": "Agent approved",
-        "approveFailed": "Failed to approve agent"
+        "approveFailed": "Failed to approve agent",
+        "wireguardFailed": "The WireGuard configuration could not be made"
       }
     },
     "settings": {
       "title": "Site configuration",
       "siteIsActive": "Site is active",
+      "formatsHint": "Both formats are stored with the site, but FreeSDN's pages do not use them: dates and times follow your language.",
       "saveChanges": "Save changes",
       "autoAdopt": {
+        "noConfidence": "No scanner reports a confidence yet, so nothing is adopted automatically for now.",
         "heading": "Discovery auto-adopt",
         "toggleLabel": "Auto-adopt high-confidence discoveries",
         "toggleDesc": "Skip the Adopt step for discovered hosts that match a known vendor driver (UniFi, MikroTik, Grandstream, Sangoma, etc.). Unknown hosts still need manual review. Off by default.",
@@ -367,9 +371,10 @@
     }
   },
   "SitesPage": {
+    "unknownDevices": "{{count}} unknown",
     "header": {
       "title": "Sites",
-      "description": "Manage physical and logical locations across your organisation."
+      "description": "Manage physical and logical locations across your organization."
     },
     "actions": {
       "addSite": "Add site",
@@ -462,11 +467,17 @@
       },
       "delete": {
         "title": "Delete \"{{name}}\"?",
-        "description": "This will soft-delete the site and all its associated controllers and devices. This action can be reversed by an administrator.",
+        "description": "The site disappears from FreeSDN and cannot be restored here. Delete its controllers and devices first: what is still on it can be hidden with it, and FreeSDN would go on contacting those controllers.",
         "deleting": "Deleting…",
         "confirm": "Delete site"
+      },
+      "bulkDelete": {
+        "title_one": "Delete {{count}} site?",
+        "title_other": "Delete {{count}} sites?",
+        "description": "The selected sites disappear from FreeSDN and cannot be restored here. Delete their controllers and devices first: what is still on a site can be hidden with it, and FreeSDN would go on contacting those controllers."
       }
     },
+    "onlineSplit": "{{online}} online, {{notOnline}} not online",
     "toasts": {
       "createFailed": {
         "title": "Create failed",
@@ -483,10 +494,6 @@
       "export": {
         "title": "Export",
         "description": "Bulk export: not yet implemented."
-      },
-      "bulkDelete": {
-        "title": "Bulk delete",
-        "description": "Please delete sites individually for safety."
       }
     },
     "errors": {

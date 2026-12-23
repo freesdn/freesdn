@@ -227,6 +227,10 @@ class _NetFlowProtocol(asyncio.DatagramProtocol):
         logger.warning("NetFlow UDP error: %s", exc)
 
 
+#: The most bind parameters the PostgreSQL protocol carries in one statement.
+_MAX_STATEMENT_PARAMETERS = 32_767
+
+
 class _FlowBatch:
     """Wrapper carrying a list of flow dicts plus a retry counter.
 
@@ -386,7 +390,7 @@ class NetFlowReceiver:
                 # apply. Without it only built-ins matched, and every rule an
                 # operator created through the API classified nothing.
                 app_name, app_category = self._classifier.classify(
-                    proto, dest_port, organization_id=org_id
+                    proto, dest_port, organization_id=org_id, dest_ip=f.get("dest_ip")
                 )
                 if app_name:
                     f["app_name"] = app_name
@@ -408,6 +412,7 @@ class NetFlowReceiver:
             while True:
                 await asyncio.sleep(60)
                 await self._flush()
+                await self._reload_rules()
         except asyncio.CancelledError:
             # Re-raise after the final flush so the awaiter sees the
             # cancellation.
@@ -420,6 +425,17 @@ class NetFlowReceiver:
                 await self._flush()
             except Exception:
                 logger.warning("final flush failed", exc_info=True)
+
+    async def _reload_rules(self) -> None:
+        """The classification rules as they are now: loaded only at the start, a rule
+        changed in the API did nothing until the receiver was started again (E391)."""
+        if self._classifier is None or not self._session_factory:
+            return
+        try:
+            async with self._session_factory() as db:
+                await self._classifier.load_rules(db)
+        except Exception:
+            logger.warning("DPI rules not reloaded", exc_info=True)
 
     async def _flush(self) -> None:
         """One pass of the flush loop — swaps _pending and persists."""
@@ -479,8 +495,13 @@ class NetFlowReceiver:
                 for row in clean_batch:
                     all_keys.update(row)
                 clean_batch = [{k: row.get(k) for k in all_keys} for row in clean_batch]
+            # PostgreSQL takes at most 32,767 bind parameters in one statement. A busy
+            # minute has more, and as one INSERT it failed on every attempt and was
+            # lost whole (E335). One transaction, so a retry never stores a flow twice.
+            rows = _MAX_STATEMENT_PARAMETERS // len(FlowRecord.__table__.columns)
             async with self._session_factory() as db:
-                await db.execute(insert(FlowRecord).values(clean_batch))
+                for start in range(0, len(clean_batch), rows):
+                    await db.execute(insert(FlowRecord).values(clean_batch[start : start + rows]))
                 await db.commit()
             logger.debug("Flushed %d NetFlow records", len(batch.flows))
         except Exception as exc:
@@ -497,6 +518,8 @@ class NetFlowReceiver:
                 async with self._pending_lock:
                     self._pending_retry.append(batch)
             else:
+                # The status page's only sign of lost flows; the log line alone was not one.
+                self._dropped_packets += len(batch.flows)
                 logger.error(
                     "Dropping %d NetFlow records after %d failed attempts: %s",
                     len(batch.flows),

@@ -293,6 +293,7 @@ async def test_unchanged_scope_preserves_outcome_metadata_and_trust_override(
     f.outcome = success
     if not scoped:
         await change(f, "gateway-unscoped")
+    before = await state(f)
     response = await f.client.post(
         f"/gateways/{f.gateway}/test", json={} if override is None else {"verify_ssl": override}
     )
@@ -301,6 +302,11 @@ async def test_unchanged_scope_preserves_outcome_metadata_and_trust_override(
     assert f.calls == f.disconnected == 1 and len(f.created) == 1
     assert f.created[0]["verify_ssl"] is (override is not False)
     current = await state(f)
+    if override is False:
+        # Another certificate setting than the saved one says nothing of the gateway as
+        # it is polled (E540).
+        assert current == before
+        return
     assert current["is_online"] is success and current["verify_ssl"] is True
     assert current["settings"] == {"use_ssl": True}
     assert current["detected_hostname"] == (RESULT_MARKER if success else "original-host")
@@ -348,3 +354,36 @@ async def test_resource_locks_do_not_span_device_io(saved_test):
     response = await f.client.post(f"/gateways/{f.gateway}/test")
     assert response.status_code == 200, response.text
     assert observed == ["unlocked"] * 3 and f.disconnected == 1
+
+
+@pytest.mark.asyncio
+async def test_devices_are_added_while_a_test_stores_its_result(
+    saved_test,
+):
+    """One before the result is stored, and one before that is committed: neither waits for
+    the test, nor the test for them. It held the gateway, its site and its
+    organization alone, so every insert under them waited (review of 7f1e26290)."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    from app.models.devices import Device
+    from app.services.site_contents import hold_live_site
+
+    f = saved_test
+
+    async def add(db):
+        await db.execute(text("SET LOCAL lock_timeout = '3s'"))
+        await hold_live_site(db, f.site)
+        db.add(Site(organization_id=f.org, name="New", slug=uuid4().hex))
+        db.add(Device(name="New", device_type="switch", site_id=f.site))
+        await db.flush()
+
+    async with CelerySessionLocal() as before, CelerySessionLocal() as during:
+        f.during_io = lambda: add(before)
+        f.before_commit = lambda: add(during)
+        async with asyncio.timeout(15):
+            response = await f.client.post(f"/gateways/{f.gateway}/test")
+        await before.rollback()
+        await during.rollback()
+    assert response.status_code == 200, response.text

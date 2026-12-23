@@ -2,11 +2,11 @@
 # Copyright (C) 2024-2026 FreeSDN
 """A scoped API key gives an account no more authority than the key holds (S14).
 
-The key chooses the new account's password and signs in as it: an organization
-administrator's key holding only ``user:create`` made a site administrator and so
-held a site administrator's authority. A role change
-through such a key is bound the same way. An unscoped key holds its owner's authority,
-which the role hierarchy already bounds.
+An organization administrator's key holding only ``user:create`` made a site
+administrator, chose its password and so held a site administrator's authority. A key
+makes no account at all since E504; a role change through a scoped key is bound to what
+the key holds. An unscoped key holds its owner's authority, which the role hierarchy
+already bounds.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ async def test_a_key_holding_only_user_create_makes_no_account(db_session, role)
         )
 
     assert refused.value.status_code == 403
-    assert "holds less than that role" in refused.value.detail
+    assert "Sign in to create a user" in refused.value.detail
     assert await db_session.scalar(select(User.id).where(User.email == data.email)) is None
 
 

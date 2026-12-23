@@ -236,6 +236,7 @@ async def test_the_stale_sweep_announces_only_what_it_committed(db_session, monk
         id=uuid4(),
         site_id=site.id,
         name="sw-stale",
+        external_id="sw-stale",
         device_type="switch",
         status=DeviceStatus.ONLINE,
         last_seen=datetime.now(UTC) - timedelta(hours=2),

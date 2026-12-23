@@ -6,8 +6,12 @@ import type { components } from './generated/openapi';
 /**
  * POST /voip/fleet/bulk/reboot and /provision. A reboot's `succeeded` counts reboots queued for the worker, not
  * phones that came back; a provision's counts configurations generated.
+ * `warnings`: a configuration that was written but lacks something, such as the SIP password (an older server
+ * does not send them).
  */
-export type BulkPhoneResult = components['schemas']['PhoneBulkOperationResponse'];
+export type BulkPhoneResult = components['schemas']['PhoneBulkOperationResponse'] & {
+  warnings?: { phone_id?: string; mac?: string; warning?: string }[];
+};
 
 export const voipApi = {
   // Phones

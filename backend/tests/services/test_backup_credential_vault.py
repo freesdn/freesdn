@@ -37,9 +37,9 @@ decrypt anyway.
 from __future__ import annotations
 
 import uuid
-from types import SimpleNamespace
 
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
+from app.models import Credential
 from app.services.backup import CREDENTIAL_SECRET_FIELDS, BackupService
 
 ORG = uuid.uuid4()
@@ -81,7 +81,7 @@ class _Session:
 
 
 def _credential():
-    return SimpleNamespace(
+    return Credential(
         id=uuid.uuid4(),
         organization_id=ORG,
         site_id=None,
@@ -107,6 +107,7 @@ async def _collect(*, include_secrets: bool) -> dict:
     svc = BackupService.__new__(BackupService)
     svc.db = _Session(_credential())
     svc.org_id = ORG
+    svc.collect_warnings = []
     payload = await BackupService.collect_backup_data(
         svc, organization_id=ORG, include_secrets=include_secrets
     )

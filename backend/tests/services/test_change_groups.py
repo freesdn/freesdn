@@ -418,6 +418,11 @@ def _fail_commits(monkeypatch: pytest.MonkeyPatch, session, armed: dict[str, int
 
     monkeypatch.setattr(session, "commit", _commit)
 
+    async def _elsewhere(*_: Any) -> None:
+        """Where a write went is noted, and committed, in a session of its own."""
+
+    monkeypatch.setattr(AdapterStagingService, "_note_sent_to", _elsewhere)
+
 
 async def test_the_plan_records_how_the_group_ended(db_session, world, mode) -> None:
     svc = AdapterStagingService(db_session)
@@ -1070,7 +1075,8 @@ def test_the_distribution_task_names_its_operation(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(distribution_tasks, "_execute_distribution", _run)
     distribution_tasks.execute_distribution.apply(args=("v", "s", "t"), task_id="task-123")
 
-    assert seen == [("v", "s", "t", "gateway.execute_distribution:task-123")]
+    # Last: whether the operator confirmed that it may cut FreeSDN off from a router.
+    assert seen == [("v", "s", "t", "gateway.execute_distribution:task-123", False)]
 
 
 # ── the undo is written only while the group is this request's ─────

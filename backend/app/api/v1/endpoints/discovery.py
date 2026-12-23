@@ -22,7 +22,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -45,7 +45,8 @@ from app.core.site_access import (
     site_scope_filter,
 )
 from app.core.tenancy import tenant_filter
-from app.core.url_secrets import reply_text
+from app.core.tls_errors import tls_verify_failure
+from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.models import Controller, Site
 from app.schemas import MessageResponse
@@ -235,7 +236,7 @@ def _progress_snapshot(prog: ScanProgress | None) -> dict[str, Any] | None:
         "phase_progress": prog.phase_progress,
         "progress_pct": prog.progress_pct,
         "hosts_found": list(prog.hosts_found),
-        "errors": list(prog.errors),
+        "errors": reply_text(list(prog.errors)),
         "elapsed_seconds": prog.elapsed_seconds,
         "estimated_remaining_seconds": prog.estimated_remaining_seconds,
         "started_at": prog.started_at.isoformat() if prog.started_at else None,
@@ -522,7 +523,7 @@ async def start_scan(
         for _t in list(request.targets) + list(request.exclude_targets or []):
             _validate_scan_target(_t)
     except ValueError as _e:
-        raise HTTPException(status_code=400, detail=reply_text(str(_e))) from _e
+        raise HTTPException(status_code=400, detail=reply_text(_e)) from _e
 
     import asyncio
 
@@ -556,7 +557,7 @@ async def start_scan(
     try:
         total = len(await asyncio.to_thread(expand_targets, config.targets, config.exclude_targets))
     except TargetExpansionLimitError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc)))
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(exc))
 
     # Start scan in background. Stamp the owning org (and user) so the
     # results/progress endpoints can enforce tenant isolation — without
@@ -586,7 +587,7 @@ async def start_scan(
             logger.error("Scan failed: %s", e)
             if scan_entry.get("progress"):
                 scan_entry["progress"].status = ScanStatus.FAILED
-                scan_entry["progress"].errors.append(str(e))
+                scan_entry["progress"].errors.append(exception_text(e))
         finally:
             # Unthrottled, and covers the failure and cancellation paths too:
             # this is the write another worker's GET /results depends on, and
@@ -1449,6 +1450,20 @@ from app.models import (
     DeviceStatus,
     RemoteAgent,
 )
+from app.models.devices import DiscoveredHost as HostRow
+from app.models.devices import normalize_device_type
+from app.services.discovered_hosts import (
+    device_has_mac,
+    hold_device,
+    hosts_to_adopt,
+    in_one_transaction,
+    lock_hosts,
+    make_host_the_device,
+    mark_adopted,
+    no_host_s_fault,
+    stored_mac,
+    was_rolled_back,
+)
 
 
 class AdoptDeviceRequest(BaseModel):
@@ -1475,6 +1490,20 @@ class AdoptDeviceRequest(BaseModel):
     controller_id: UUID | None = None
     tags: list[str] = Field(default_factory=list, max_length=32)
     auto_provision: bool = False
+    same_device: bool = Field(
+        default=False,
+        description="The user confirms that this host is the device that has this IP address "
+        "already. No device is created: that one gets the host's MAC address and keeps "
+        "everything else. Needs mac_address. Only for one host at a time, and not for a "
+        "device that has another MAC address or gets it from a controller or a module.",
+    )
+    device_id: UUID | None = Field(
+        None,
+        description="The user confirms, as with same_device, that this host is this device of "
+        "the site, which may have another IP address: it gets the host's. If the device has "
+        "the host's MAC address already, also while another device still has that IP address: "
+        "the message names it then.",
+    )
 
     @field_validator("tags")
     @classmethod
@@ -1594,7 +1623,18 @@ class AgentScanRequest(BaseModel):
 
     agent_id: UUID
     targets: list[str] = Field(..., min_length=1, max_length=256)
-    scan_type: str = "full"  # full, arp, icmp, l2_discovery
+    scan_type: str = "full"
+
+    @field_validator("scan_type")
+    @classmethod
+    def _validate_scan_type(cls, v: str) -> str:
+        # "deep" is the Discovery page's word up to 27.01.0-beta.2; no agent has it.
+        if v == "deep":
+            return "full"
+        allowed = {"quick", "camera", "voip", "iot", "port", "windows", "full"}
+        if v not in allowed:
+            raise ValueError(f"scan_type must be one of {sorted(allowed)}")
+        return v
 
     @field_validator("targets")
     @classmethod
@@ -1686,13 +1726,251 @@ async def _controller_in_org(session, controller_id, current_user) -> bool:
 
 
 async def _site_in_org(session, site_id, current_user) -> bool:
-    """True if the site exists and belongs to the caller's org."""
-    q = select(Site.id).where(Site.id == site_id, Site.deleted_at.is_(None))
+    """True if the site exists and belongs to the caller's org. Held until the adoption
+    is saved, as in ``adopt_device``."""
+    q = (
+        select(Site.id)
+        .where(Site.id == site_id, Site.deleted_at.is_(None))
+        .with_for_update(read=True)
+    )
     if not is_unscoped_superuser(current_user):
         if current_user.organization_id is None:
             return False
         q = q.where(Site.organization_id == current_user.organization_id)
     return (await session.execute(q)).scalar_one_or_none() is not None
+
+
+_MAC_IS_TAKEN = "Another device already has the MAC address of this host"
+
+
+async def _mac_is_taken(
+    session: AsyncSession, mac_address: str | None, by_other_than: UUID | None = None
+) -> bool:
+    """Whether another device has this MAC address."""
+    if not mac_address:
+        return False
+    query = select(Device.id).where(device_has_mac(mac_address), Device.deleted_at.is_(None))
+    if by_other_than is not None:
+        query = query.where(Device.id != by_other_than)
+    return await session.scalar(query.limit(1)) is not None
+
+
+async def _why_mac_is_taken(
+    session: AsyncSession,
+    request: AdoptDeviceRequest,
+    host: HostRow | None,
+    at_address: list[Device],
+) -> str | None:
+    """Why no device can be made of a host, if one that is not at its address has its MAC
+    address already."""
+    mac = request.mac_address or (host.mac_address if host else None)
+    if not mac:
+        return None
+    having = list(
+        await session.scalars(
+            select(Device).where(device_has_mac(mac), Device.deleted_at.is_(None)).limit(2)
+        )
+    )
+    if not having:
+        return None
+    device = having[0]
+    if len(having) > 1 or device.site_id != request.site_id:
+        return _MAC_IS_TAKEN  # The user may not see that site
+    if device in at_address:
+        return None
+    why = f"{device.name} already has the MAC address of this host"
+    if host is None or host.ip_address != request.ip_address or _keeps_its_mac(device, mac):
+        return why
+    return (
+        f"{why}. If it has moved, adopt it with the device_id {device.id}: "
+        f"{_what_changes(device, host)}. Leave it as it is when the device has both addresses"
+    )
+
+
+def _what_changes(device: Device, host: HostRow) -> str:
+    """What an adoption of the host with the device_id does to the device."""
+    before = f"from {device.ip_address} " if device.ip_address else ""
+    return f"this changes the IP address of {device.name} {before}to {host.ip_address}"
+
+
+def _is_of_a_source(device: Device) -> bool:
+    """Whether a controller or a module says which addresses the device has."""
+    return device.controller_id is not None or device.external_id is not None
+
+
+def _keeps_its_mac(device: Device, host_mac: str) -> str | None:
+    """Why the user cannot give the device the MAC address of a host, if so. There is no way
+    to take one back, and a source that names its device's own would write it again."""
+    if _is_of_a_source(device):
+        return f"{device.name} gets its MAC address from its controller or its module"
+    known = device.mac_address
+    if known and stored_mac(known) != stored_mac(host_mac):
+        return f"{device.name} has the MAC address {known}, so this host is another machine"
+    return None
+
+
+async def _which_device_it_may_be(session: AsyncSession, host: HostRow | None) -> str | None:
+    """Why a bulk adoption makes no device of a host that was seen at the address of one the
+    user has: whether it is that one only the user knows, and "adopt all" does not ask."""
+    if host is None or host.adopted_device_id is None:
+        return None
+    device = await session.scalar(
+        select(Device).where(Device.id == host.adopted_device_id, Device.deleted_at.is_(None))
+    )
+    if device is None:
+        return None
+    return (
+        f"This host may be {device.name} at a new address. If it is, adopt it with the "
+        f"device_id {device.id}: {_what_changes(device, host)}. If it is another machine, a "
+        "single adoption makes a device of it, not a bulk one"
+    )
+
+
+async def _whose_address(
+    session: AsyncSession, at_address: list[Device], host: HostRow | None, ip_address: str
+) -> str:
+    """Which devices have the address of the host the user adopts, and what the user can do."""
+    mac = host.mac_address if host and host.ip_address == ip_address else None
+    keep = [_keeps_its_mac(device, mac) for device in at_address] if mac else []
+    if None in keep:
+        names = " and ".join(device.name for device in at_address)
+        how = "same_device" if len(keep) == 1 else "its device_id"
+        text = (
+            f": {names}. If this host is that device, adopt it with {how} to give "
+            f"the device the MAC address {mac}"
+        )
+    else:
+        text = "".join(f". {why}" for why in keep)
+    for device in at_address:
+        if _is_of_a_source(device):
+            continue
+        its_host = HostRow.adopted_device_id == device.id
+        if device.mac_address:
+            its_host = or_(its_host, HostRow.mac_address == stored_mac(device.mac_address))
+        seen = await session.scalar(
+            select(HostRow)
+            .where(
+                HostRow.site_id == device.site_id,
+                HostRow.ip_address != ip_address,
+                HostRow.is_adopted.is_(False),
+                HostRow.deleted_at.is_(None),
+                its_host,
+            )
+            .order_by(HostRow.last_seen.desc())
+            .limit(1)
+        )
+        if seen is not None:
+            where = (
+                f"{device.name} was seen at {seen.ip_address}. If it has moved there,"
+                if device.mac_address
+                else f"If {device.name} is the host {seen.mac_address} at {seen.ip_address},"
+            )
+            text += (
+                f". {where} adopt that host with the device_id {device.id} first, then this "
+                f"one: {_what_changes(device, seen)}"
+            )
+        elif mac and None not in keep:
+            text += f". Change the IP address of {device.name} first, if it has another one now"
+    return text
+
+
+async def _adopt_as_known_device(
+    session: AsyncSession,
+    current_user: CurrentUser,
+    site: Site,
+    request: AdoptDeviceRequest,
+    host: HostRow | None,
+    at_address: list[Device],
+) -> AdoptDeviceResponse:
+    """The user says which device this host is: the one they name or, if they name none, the
+    one that has its IP address."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.services.audit import AuditAction, AuditService, ResourceType
+
+    def refused(why: str) -> HTTPException:
+        return HTTPException(status_code=409, detail=why)
+
+    ip = request.ip_address
+    names = " and ".join(known.name for known in at_address)
+    if request.device_id is not None:
+        device = await session.scalar(
+            select(Device).where(
+                Device.id == request.device_id,
+                Device.site_id == site.id,
+                Device.deleted_at.is_(None),
+            )
+        )
+        if device is None:
+            raise HTTPException(status_code=404, detail="Device not found")
+        # Of two devices that changed places, each has the address the other one has now.
+        # The first to be corrected gets it while the second still has it.
+        its_own = host is not None and (
+            host.adopted_device_id == device.id
+            or (device.mac_address and stored_mac(device.mac_address) == host.mac_address)
+        )
+        if at_address and device not in at_address and not its_own:
+            raise refused(f"Device with IP {ip} already exists in this site: {names}")
+    elif not at_address:
+        raise refused(f"No device in this site has the IP {ip} any more")
+    elif len(at_address) > 1:
+        raise refused(f"{names} have the IP {ip}. Name the one that this host is with device_id")
+    else:
+        device = at_address[0]
+
+    if host is None or not host.mac_address or host.ip_address != ip:
+        raise refused(f"No host with this MAC address can be adopted at {ip}")
+    if not await hold_device(session, device, ip):
+        raise HTTPException(status_code=404, detail="Device not found")
+    keeps = _keeps_its_mac(device, host.mac_address)
+    if keeps:
+        raise refused(keeps)
+    if await _mac_is_taken(session, host.mac_address, device.id):
+        raise refused(_MAC_IS_TAKEN)
+
+    before = {"mac_address": device.mac_address, "ip_address": device.ip_address}
+    try:
+        await make_host_the_device(session, host, device)
+    except IntegrityError:
+        await session.rollback()
+        raise refused(_MAC_IS_TAKEN) from None
+    await AuditService(db=session).log(
+        action=AuditAction.UPDATE,
+        resource_type=ResourceType.DEVICE,
+        resource_id=device.id,
+        resource_name=device.name,
+        organization_id=site.organization_id,
+        site_id=site.id,
+        actor_id=current_user.id,
+        previous_state=before,
+        new_state={"mac_address": device.mac_address, "ip_address": device.ip_address},
+        extra_metadata={"action": "device_is_discovered_host", "host_id": str(host.id)},
+    )
+    still = [known for known in at_address if known is not device]
+    theirs_to_correct = [known.name for known in still if not _is_of_a_source(known)]
+    of_a_source = [known.name for known in still if _is_of_a_source(known)]
+    await session.commit()
+    await session.refresh(device)
+    message = (
+        f"Device '{device.name}' now has the MAC address {device.mac_address} "
+        f"and the IP address {device.ip_address}"
+    )
+    if theirs_to_correct:
+        message += (
+            f". {' and '.join(theirs_to_correct)} still has that IP address: correct it there too"
+        )
+    if of_a_source:
+        message += (
+            f". {' and '.join(of_a_source)} still has that IP address, which comes from its "
+            "controller or its module: it changes when that one reports another"
+        )
+    return AdoptDeviceResponse(
+        device_id=device.id,
+        name=device.name,
+        status=str(device.status),
+        driver_id=device.driver_id or "generic",
+        message=message,
+    )
 
 
 @router.post("/adopt", response_model=AdoptDeviceResponse)
@@ -1704,15 +1982,20 @@ async def adopt_device(
     """
     Adopt a discovered device into the inventory.
 
-    Creates a Device record with ADOPTING status and optionally
-    starts background provisioning.
+    Creates a Device record: "adopting" until its controller's next sync reports it, or
+    online at once without a controller, since nothing would report it later.
     """
     from datetime import datetime
 
-    from app.models.devices import DiscoveredHost
+    from sqlalchemy.exc import IntegrityError
 
-    # Verify site exists
-    site_query = select(Site).where(Site.id == request.site_id, Site.deleted_at.is_(None))
+    # Verify site exists, and hold it until the adoption is saved: a site being deleted
+    # meanwhile would keep the new device (E488).
+    site_query = (
+        select(Site)
+        .where(Site.id == request.site_id, Site.deleted_at.is_(None))
+        .with_for_update(read=True, of=Site)
+    )
     if not is_unscoped_superuser(current_user):
         site_query = site_query.where(Site.organization_id == current_user.organization_id)
     site_result = await session.execute(site_query)
@@ -1723,19 +2006,38 @@ async def adopt_device(
     # Per-user site grant: a site-limited caller must hold the target site.
     assert_can_access_site(current_user, site.id, detail="Site not found")
 
+    confirmed = request.same_device or request.device_id is not None
+    if confirmed:
+        # No device is created, one that exists is changed.
+        if not current_user.has_site_permission("device:update", site.id):
+            raise HTTPException(
+                status_code=403, detail="Insufficient site access for device update"
+            )
+        if not request.mac_address:
+            raise HTTPException(
+                status_code=400, detail="same_device and device_id need the host's mac_address"
+            )
+        # The device's own rows change too, and a scan locks them all by their ids.
+        theirs = select(Device.id).where(
+            Device.site_id == site.id,
+            or_(Device.ip_address == request.ip_address, Device.id == request.device_id),
+            Device.deleted_at.is_(None),
+        )
+        await lock_hosts(
+            session,
+            HostRow.site_id == site.id,
+            or_(
+                HostRow.ip_address == request.ip_address,
+                HostRow.mac_address == stored_mac(request.mac_address),
+                HostRow.adopted_device_id.in_(theirs),
+            ),
+        )
+
     # Look up the matching DiscoveredHost (by mac primary, ip fallback).
     # We use it for two things:
     #   - feeding open_ports/vendor into the auto-driver-match
     #   - marking is_adopted=True after the device is created
-    dh_q = select(DiscoveredHost).where(
-        DiscoveredHost.site_id == request.site_id,
-        DiscoveredHost.deleted_at.is_(None),
-        DiscoveredHost.is_adopted.is_(False),
-    )
-    if request.mac_address:
-        dh_q = dh_q.where(DiscoveredHost.mac_address == request.mac_address)
-    else:
-        dh_q = dh_q.where(DiscoveredHost.ip_address == request.ip_address)
+    dh_q = hosts_to_adopt(request.site_id, request.ip_address, request.mac_address)
     # Row-level lock (FOR UPDATE) so two concurrent adopts of the SAME discovered
     # host serialize: the second waits, then re-reads is_adopted=True and finds no
     # matching row — instead of both reading the row, both creating a Device
@@ -1770,19 +2072,33 @@ async def adopt_device(
     if not await _controller_in_org(session, request.controller_id, current_user):
         raise HTTPException(status_code=404, detail="Controller not found")
 
-    # Check for existing device with same IP in site
-    existing_q = select(Device).where(
-        Device.site_id == request.site_id,
-        Device.ip_address == request.ip_address,
-        Device.deleted_at.is_(None),
-    )
-    existing_result = await session.execute(existing_q)
-    existing = existing_result.scalar_one_or_none()
-    if existing:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Device with IP {request.ip_address} already exists in this site",
+    # Check for existing devices with same IP in site. Nothing keeps two from having it.
+    at_address = list(
+        await session.scalars(
+            select(Device)
+            .where(
+                Device.site_id == request.site_id,
+                Device.ip_address == request.ip_address,
+                Device.deleted_at.is_(None),
+            )
+            .order_by(Device.created_at, Device.id)
         )
+    )
+    if confirmed:
+        return await _adopt_as_known_device(
+            session, current_user, site, request, discovered_host, at_address
+        )
+    taken = await _why_mac_is_taken(session, request, discovered_host, at_address)
+    if at_address:
+        detail = f"Device with IP {request.ip_address} already exists in this site"
+        detail += (
+            f". {taken}"
+            if taken
+            else await _whose_address(session, at_address, discovered_host, request.ip_address)
+        )
+        raise HTTPException(status_code=409, detail=detail)
+    if taken:
+        raise HTTPException(status_code=409, detail=taken)
 
     # Atomic tier-quota check (SELECT FOR UPDATE on org row, close TOCTOU).
     from app.services.organization import OrganizationService
@@ -1790,19 +2106,26 @@ async def adopt_device(
     org_svc = OrganizationService(session)
     await org_svc._check_quota(site.organization_id, "devices")
 
+    # Without a controller nothing reads the device to end its adoption: it is online by
+    # the adoption itself, as in a bulk adoption. It stayed "adopting" until an agent saw
+    # it (E550). Not for good: the stale sweep makes it unknown when nothing sees it.
+    is_standalone = request.controller_id is None
+    now = datetime.now(UTC)
+
     # Create device
     device = Device(
         name=request.name,
         ip_address=request.ip_address,
-        mac_address=request.mac_address,
-        device_type=request.device_type,
+        mac_address=stored_mac(request.mac_address) if request.mac_address else None,
+        device_type=normalize_device_type(request.device_type),
         site_id=request.site_id,
         controller_id=request.controller_id,
         driver_id=request.driver_id,
         credential_id=request.credential_id,
-        status=DeviceStatus.ADOPTING,
+        status=DeviceStatus.ONLINE if is_standalone else DeviceStatus.ADOPTING,
+        last_seen=now if is_standalone else None,
         is_adopted=True,
-        adopted_at=datetime.now(UTC),
+        adopted_at=now,
         adopted_by=current_user.id,
         manufacturer=driver.get("vendor"),
         discovery_method="manual_adopt",
@@ -1814,8 +2137,6 @@ async def adopt_device(
     # partial-unique ``uq_devices_mac_alive`` index (one ALIVE device per real
     # MAC), so a same-MAC race that slips past the SELECT collides at flush. Map
     # that to a clean 409 instead of leaking an opaque 500 / IntegrityError.
-    from sqlalchemy.exc import IntegrityError
-
     try:
         await session.flush()  # get device.id without final commit yet
     except IntegrityError:
@@ -1829,10 +2150,7 @@ async def adopt_device(
     # from the queue. Without this the list_discovered_hosts endpoint
     # (which defaults show_adopted=False) keeps returning the same row
     # forever.
-    if discovered_host is not None:
-        discovered_host.is_adopted = True
-        discovered_host.adopted_device_id = device.id
-        discovered_host.adopted_at = datetime.now(UTC)
+    await mark_adopted(session, discovered_host, device)
 
     await session.commit()
     await session.refresh(device)
@@ -1865,7 +2183,7 @@ async def adopt_device(
     return AdoptDeviceResponse(
         device_id=device.id,
         name=device.name,
-        status="adopting",
+        status=str(device.status),
         driver_id=request.driver_id,
         message=f"Device '{device.name}' adopted successfully",
     )
@@ -1878,9 +2196,43 @@ async def bulk_adopt_devices(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
     """Adopt multiple devices at once."""
+    # Not after a lost connection: were the first ones stored, it would say that their own
+    # devices were there already.
+    return await in_one_transaction(
+        session, lambda: _adopt_hosts(request, current_user, session), again=was_rolled_back
+    )
+
+
+async def _adopt_hosts(
+    request: BulkAdoptRequest, current_user: CurrentUser, session: AsyncSession
+) -> BulkAdoptResponse:
+    """What :func:`bulk_adopt_devices` does, without the commit."""
     from datetime import datetime
 
-    from app.models.devices import DiscoveredHost
+    from sqlalchemy import inspect
+    from sqlalchemy.exc import DBAPIError, IntegrityError
+
+    if inspect(current_user.user).expired:
+        await session.refresh(current_user.user)  # The first try was rolled back
+
+    # The sites first, held in the order of their ids, then the hosts, all of them and by
+    # their ids, as every scan takes them. Locked one after the other in the order of the
+    # request, two requests, or one and a scan, waited for each other.
+    sites = [
+        site_id
+        for site_id in sorted({item.site_id for item in request.devices})
+        if await _site_in_org(session, site_id, current_user)
+        and _can_access_referenced_site(current_user, site_id)
+    ]
+    macs = [stored_mac(item.mac_address) for item in request.devices if item.mac_address]
+    await lock_hosts(
+        session,
+        HostRow.site_id.in_(sites),
+        or_(
+            HostRow.ip_address.in_([item.ip_address for item in request.devices]),
+            HostRow.mac_address.in_(macs),
+        ),
+    )
 
     # Atomic tier-quota check for the full batch. Counts existing devices
     # in the caller's org and adds ``len(request.devices)`` — if the caller
@@ -1907,6 +2259,8 @@ async def bulk_adopt_devices(
             # site or attach a foreign credential/controller by ID.
             if not await _site_in_org(session, device_req.site_id, current_user):
                 raise ValueError("Site not found")
+            if device_req.same_device or device_req.device_id is not None:
+                raise ValueError("same_device and device_id are for one host at a time")
             # Per-user site grant: a site-limited caller must hold each target site.
             assert_can_access_site(current_user, device_req.site_id, detail="Site not found")
             if not await _credential_in_org(session, device_req.credential_id, current_user):
@@ -1916,15 +2270,7 @@ async def bulk_adopt_devices(
 
             # Look up matching DiscoveredHost (used for both auto-match
             # and is_adopted bookkeeping).
-            dh_q = select(DiscoveredHost).where(
-                DiscoveredHost.site_id == device_req.site_id,
-                DiscoveredHost.deleted_at.is_(None),
-                DiscoveredHost.is_adopted.is_(False),
-            )
-            if device_req.mac_address:
-                dh_q = dh_q.where(DiscoveredHost.mac_address == device_req.mac_address)
-            else:
-                dh_q = dh_q.where(DiscoveredHost.ip_address == device_req.ip_address)
+            dh_q = hosts_to_adopt(device_req.site_id, device_req.ip_address, device_req.mac_address)
             # Row-level lock (FOR UPDATE): serialize concurrent adopts of the same
             # discovered host so only one wins (see adopt_device above).
             discovered_host = (
@@ -1932,24 +2278,23 @@ async def bulk_adopt_devices(
             ).scalar_one_or_none()
 
             # Auto-pick driver if not provided
-            if not device_req.driver_id:
-                device_req.driver_id = _auto_pick_driver(
-                    vendor=discovered_host.vendor if discovered_host else None,
-                    device_type=_type_to_match(device_req.device_type, discovered_host),
-                    open_ports=(list(discovered_host.open_ports or []) if discovered_host else []),
-                    fingerprint_data=_adoption_fingerprint(
-                        discovered_host.vendor if discovered_host else None,
-                        discovered_host.hostname if discovered_host else None,
-                    ),
-                )
+            driver_id = device_req.driver_id or _auto_pick_driver(
+                vendor=discovered_host.vendor if discovered_host else None,
+                device_type=_type_to_match(device_req.device_type, discovered_host),
+                open_ports=(list(discovered_host.open_ports or []) if discovered_host else []),
+                fingerprint_data=_adoption_fingerprint(
+                    discovered_host.vendor if discovered_host else None,
+                    discovered_host.hostname if discovered_host else None,
+                ),
+            )
 
             # Verify driver (offered only, as for a single adoption: row 129)
             driver = next(
-                (d for d in DRIVER_REGISTRY if d["id"] == device_req.driver_id and _offered(d)),
+                (d for d in DRIVER_REGISTRY if d["id"] == driver_id and _offered(d)),
                 None,
             )
             if not driver:
-                raise ValueError(f"Unknown driver: {device_req.driver_id}")
+                raise ValueError(f"Unknown driver: {driver_id}")
 
             # Check for existing
             existing_q = select(Device).where(
@@ -1957,9 +2302,20 @@ async def bulk_adopt_devices(
                 Device.ip_address == device_req.ip_address,
                 Device.deleted_at.is_(None),
             )
-            existing_result = await session.execute(existing_q)
-            if existing_result.scalar_one_or_none():
-                raise ValueError(f"Device already exists: {device_req.ip_address}")
+            at_address = list(await session.scalars(existing_q))
+            taken = await _why_mac_is_taken(session, device_req, discovered_host, at_address)
+            if at_address:
+                whose = (
+                    f". {taken}"
+                    if taken
+                    else await _whose_address(
+                        session, at_address, discovered_host, device_req.ip_address
+                    )
+                )
+                raise ValueError(f"Device already exists: {device_req.ip_address}{whose}")
+            taken = taken or await _which_device_it_may_be(session, discovered_host)
+            if taken:
+                raise ValueError(taken)
 
             # Status on adopt depends on whether anything will drive the
             # device to ONLINE. A controller-backed device goes through
@@ -1973,11 +2329,11 @@ async def bulk_adopt_devices(
             device = Device(
                 name=device_req.name,
                 ip_address=device_req.ip_address,
-                mac_address=device_req.mac_address,
-                device_type=device_req.device_type,
+                mac_address=stored_mac(device_req.mac_address) if device_req.mac_address else None,
+                device_type=normalize_device_type(device_req.device_type),
                 site_id=device_req.site_id,
                 controller_id=device_req.controller_id,
-                driver_id=device_req.driver_id,
+                driver_id=driver_id,
                 credential_id=device_req.credential_id,
                 status=DeviceStatus.ONLINE if is_standalone else DeviceStatus.ADOPTING,
                 last_seen=now if is_standalone else None,
@@ -1987,14 +2343,12 @@ async def bulk_adopt_devices(
                 manufacturer=driver.get("vendor"),
                 discovery_method="bulk_adopt",
             )
-            session.add(device)
-            await session.flush()
-
-            # Close the loop on the discovered_host row
-            if discovered_host is not None:
-                discovered_host.is_adopted = True
-                discovered_host.adopted_device_id = device.id
-                discovered_host.adopted_at = datetime.now(UTC)
+            # A savepoint for each host. What the database refuses of one ended the whole
+            # transaction, and with it the hosts the answer had as adopted.
+            async with session.begin_nested():
+                session.add(device)
+                await session.flush()
+                await mark_adopted(session, discovered_host, device)
 
             succeeded += 1
             results.append(
@@ -2002,22 +2356,28 @@ async def bulk_adopt_devices(
                     "ip_address": device_req.ip_address,
                     "status": "adopted",
                     "name": device_req.name,
-                    "driver_id": device_req.driver_id,
+                    "driver_id": driver_id,
                     "device_id": str(device.id),
                 }
             )
 
         except Exception as e:
+            if no_host_s_fault(e):
+                raise
+            why: str | Exception = e
+            if isinstance(e, IntegrityError):  # Adopted by somebody else at the same moment
+                why = _MAC_IS_TAKEN
+            elif isinstance(e, DBAPIError):  # Its text is the statement
+                logger.warning("A host of a bulk adoption could not be stored", exc_info=True)
+                why = "The database could not store this device"
             failed += 1
             results.append(
                 {
                     "ip_address": device_req.ip_address,
                     "status": "failed",
-                    "error": reply_text(str(e)),
+                    "error": reply_text(why),
                 }
             )
-
-    await session.commit()
 
     return BulkAdoptResponse(
         total=len(request.devices),
@@ -2113,7 +2473,7 @@ async def test_credentials(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=reply_text(f"Invalid target: {e}"),
+            detail=reply_text(f"Invalid target: {exception_text(e)}"),
         )
 
     # a STORED credential's decrypted plaintext must NOT egress to a
@@ -2139,7 +2499,8 @@ async def test_credentials(
             target = resolve_and_pin_host(target, allow_private=True)
         except ValueError as e:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(f"Invalid target: {e}")
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=reply_text(f"Invalid target: {exception_text(e)}"),
             )
         if not is_private_ip(target):
             raise HTTPException(
@@ -2153,6 +2514,7 @@ async def test_credentials(
     try:
         device_info = {}
         redirected: int | None = None
+        certificate: str | None = None
         for scheme in ["https", "http"]:
             verify_ssl = request.verify_ssl if scheme == "https" else True
             try:
@@ -2210,7 +2572,8 @@ async def test_credentials(
                         message="Authentication failed (401 Unauthorized)",
                         device_info=device_info,
                     )
-            except (httpx.ConnectError, httpx.ReadTimeout, ValueError):
+            except (httpx.ConnectError, httpx.ReadTimeout, ValueError) as exc:
+                certificate = tls_verify_failure(exc) or certificate
                 # ValueError = safe_http_request rejected a DNS-rebind to a
                 # blocked IP; treat like an unreachable target (no SSRF bounce).
                 continue
@@ -2226,7 +2589,11 @@ async def test_credentials(
             )
         return TestCredentialResponse(
             success=False,
-            message="Could not connect to target device",
+            message=(
+                f"Could not connect to target device. {certificate}"
+                if certificate
+                else "Could not connect to target device"
+            ),
         )
 
     except Exception as e:
@@ -2235,7 +2602,7 @@ async def test_credentials(
         # Same redaction pattern used by controllers.py.
         import re as _re
 
-        safe_msg = _re.sub(r"https?://\S+", "<redacted-url>", str(e))[:200]
+        safe_msg = _re.sub(r"https?://\S+", "<redacted-url>", exception_text(e))[:200]
         logger.warning("test_credentials failed: %s", e, exc_info=True)
         return TestCredentialResponse(
             success=False,
@@ -2460,7 +2827,7 @@ async def start_agent_scan(
     from datetime import datetime as _dt
 
     from app.api.v1.endpoints.agents import get_agent_registry
-    from app.services.remote_agent import AgentCommand, AgentCommandType
+    from app.services.remote_agent import AgentCommand, AgentCommandType, scan_for_agent
 
     registry = await get_agent_registry(session)
     connection = registry.find_connection(str(agent.id), agent.site_id, db_status=agent.status)
@@ -2470,6 +2837,9 @@ async def start_agent_scan(
             detail=f"Agent has no active WebSocket connection (DB status: {agent.status})",
         )
 
+    # "deep" was a quick scan on older agents all along.
+    scan_type, note = scan_for_agent(agent, request.scan_type)
+
     # Create agent task — the tracking record the UI polls, not the delivery
     # mechanism.
     task = AgentTask(
@@ -2477,9 +2847,10 @@ async def start_agent_scan(
         task_type=AgentTaskType.SCAN_NETWORK,
         task_data={
             "targets": request.targets,
-            "scan_type": request.scan_type,
+            "scan_type": scan_type,
             "requested_by": str(current_user.id),
         },
+        result={"note": note} if note else None,
         priority=3,  # Higher priority for discovery
         status=AgentTaskStatus.PENDING,
     )
@@ -2499,16 +2870,18 @@ async def start_agent_scan(
             AgentCommand(
                 id=str(task.id),
                 type=AgentCommandType.SCAN_NETWORK,
-                payload={"scan_type": request.scan_type, "targets": request.targets},
+                payload={"scan_type": scan_type, "targets": request.targets},
                 priority=3,
-                timeout_seconds=300.0,
+                # The agent's own limit (E355). A port scan of one /24 needs more than
+                # the five minutes this was; it stopped there and reported nothing.
+                timeout_seconds=1800.0,
             ),
             wait_result=False,
         )
     except Exception as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = AgentTaskStatus.FAILED
-        task.error_message = reply_text(f"Dispatch failed: {exc}")
+        task.error_message = reply_text(f"Dispatch failed: {exception_text(exc)}")
         task.completed_at = _dt.now(UTC)
         await session.commit()
         logger.exception("Agent scan dispatch failed for agent %s", agent.id)
@@ -2545,7 +2918,7 @@ async def start_agent_scan(
         task_id=task.id,
         agent_id=agent.id,
         status="running",
-        message=f"Scan dispatched to agent '{agent.name}'",
+        message=f"Scan dispatched to agent '{agent.name}'" + (f". {note}" if note else ""),
     )
 
 
@@ -2580,7 +2953,7 @@ async def get_agent_scan_status(
         "status": task.status,
         "progress": task.progress,
         "result": task.result,
-        "error_message": task.error_message,
+        "error_message": reply_text(task.error_message),
         "started_at": task.started_at.isoformat() if task.started_at else None,
         "completed_at": task.completed_at.isoformat() if task.completed_at else None,
     }
@@ -2718,7 +3091,9 @@ async def push_discovery_results(
     Authorization: ``discovery:write`` (admin / org_admin / site_admin).
     Cross-tenant guard: site_id must belong to the caller's org.
     """
-    from app.services.discovered_hosts import upsert_batch
+    from functools import partial
+
+    from app.services.discovered_hosts import announce_found_again, upsert_batch
 
     # Cross-tenant guard
     site_q = await session.execute(
@@ -2734,7 +3109,8 @@ async def push_discovery_results(
     # Per-user site grant: a site-limited caller must hold this site.
     assert_can_access_site(current_user, site.id, detail="Site not found")
 
-    summary = await upsert_batch(
+    store = partial(
+        upsert_batch,
         session,
         site_id=payload.site_id,
         organization_id=site.organization_id,
@@ -2749,7 +3125,8 @@ async def push_discovery_results(
         # sites. None for super/org-admin (unrestricted org-wide routing).
         allowed_site_ids=site_ids_for_request(current_user),
     )
-    await session.commit()
+    summary = await in_one_transaction(session, store)
+    await announce_found_again(session)
     return DiscoveryResultsResponse(site_id=payload.site_id, **summary)
 
 
@@ -2769,6 +3146,11 @@ async def list_discovered_hosts(
 ) -> Any:
     """List discovered hosts (unadopted by default).
 
+    ``known_as`` is the controller or device, at a site the caller may see, that has the MAC
+    address of the host or, if none has, its IP address. Its ``ip_address`` is the one that
+    FreeSDN has for it, null if it has none. A different address than the host's means that
+    the MAC address matched: the device was seen at another address.
+
     Authorization: ``discovery:run`` (operator+). Org-scoped automatically.
     """
     from app.models.devices import DiscoveredHost
@@ -2785,7 +3167,8 @@ async def list_discovered_hosts(
     if not show_ignored:
         q = q.where(DiscoveredHost.ignored.is_(False))
 
-    q = q.order_by(DiscoveredHost.last_seen.desc()).offset(offset).limit(limit)
+    # The hosts of one scan have nearly the same time; the id gives them one order for paging.
+    q = q.order_by(DiscoveredHost.last_seen.desc(), DiscoveredHost.id).offset(offset).limit(limit)
     rows = (await session.execute(q)).scalars().all()
 
     # Build the known-entity index once and tag each host with what
@@ -3176,6 +3559,7 @@ async def push_topology_edges(
     over REST.
     """
     from app.services.agent_topology import upsert_topology_edges_batch
+    from app.services.discovered_hosts import plain_from_agent
 
     site_q = await session.execute(
         select(Site).where(Site.id == payload.site_id, Site.deleted_at.is_(None))
@@ -3190,13 +3574,20 @@ async def push_topology_edges(
     # Per-user site grant: a site-limited caller must hold this site.
     assert_can_access_site(current_user, site.id, detail="Site not found")
 
+    # A neighbour wrote these texts. What identifies an edge must be left after the cleaning.
+    edges = [
+        edge
+        for edge in (plain_from_agent(e.model_dump()) for e in payload.edges)
+        if edge["local_interface"] and edge["neighbor_chassis_id"] and edge["neighbor_port_id"]
+    ]
+
     # Single existing-row query + one flush for the whole batch
     # — replaces the previous 2×N per-edge round trips.
     created, updated = await upsert_topology_edges_batch(
         session,
         site_id=payload.site_id,
         organization_id=site.organization_id,
-        edges=[e.model_dump() for e in payload.edges],
+        edges=edges,
         discovered_by_agent_id=None,
     )
 

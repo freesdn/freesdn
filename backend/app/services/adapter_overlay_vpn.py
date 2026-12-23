@@ -97,6 +97,8 @@ class OverlayVPNApplierService(GatewayServiceBase):
             # (lazy import avoids an endpoint↔service import cycle at module load).
             from app.api.v1.endpoints.vpn import (
                 _openvpn_conn_name,
+                _record_overlay_action,
+                _record_user_action,
                 _safe_decrypt,
                 _wireguard_iface_name,
             )
@@ -107,6 +109,7 @@ class OverlayVPNApplierService(GatewayServiceBase):
                 raise HTTPException(400, detail=f"no overlay applier for feature={feature!r}")
 
             manager = get_vpn_manager()
+            rec = None
 
             # Singleton daemon ops — act on the one node-local daemon, no record.
             if feature == "overlay.tailscale.disconnect":
@@ -153,6 +156,16 @@ class OverlayVPNApplierService(GatewayServiceBase):
                     else None
                 ) or f"{feature} did not succeed"
                 raise HTTPException(502, detail=detail)
+
+            # The connection's record says what was asked for, as after the same click on
+            # the VPN page. It kept its old status: a disconnect then raised a down alert,
+            # and a connect stayed "disconnected", which the status sync leaves alone.
+            _, vpn_type, op = feature.split(".")
+            action = "disconnect" if op == "disconnect" else "connect"
+            if rec is not None:
+                await _record_user_action(self.db, rec, action)
+            else:
+                await _record_overlay_action(self.db, c.organization_id, vpn_type, action)
             return result
 
         return _apply

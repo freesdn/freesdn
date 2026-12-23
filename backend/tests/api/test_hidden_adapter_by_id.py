@@ -108,7 +108,8 @@ async def test_a_bulk_adoption_by_a_hidden_driver_id_is_refused(monkeypatch) -> 
         ]
     )
 
-    answer = await discovery.bulk_adopt_devices(request, _user(), _session(None))
+    # The lock of the hosts first, then the host: there is none.
+    answer = await discovery.bulk_adopt_devices(request, _user(), _session(None, None))
 
     assert answer.failed == 1 and answer.succeeded == 0
     assert answer.results[0]["error"] == "Unknown driver: unifi_protect"

@@ -52,14 +52,28 @@ def _wireguard_service(tmp_path) -> WireGuardService:
     return service
 
 
-async def test_a_rejected_openvpn_config_line_with_a_login_is_hidden(tmp_path) -> None:
-    config = f"client\n<{LOGIN_URL}>\n"
-    with pytest.raises(ValueError, match="hunter2"):
-        _assert_openvpn_config_safe(config)  # the validator quotes the line
-
-    answer = await _openvpn_service(tmp_path).connect("site1", config_content=config)
+@pytest.mark.parametrize("line", [f"<{LOGIN_URL}>", LOGIN_URL, f"remote {LOGIN_URL} udp"])
+async def test_a_rejected_openvpn_config_line_with_a_login_is_not_quoted(tmp_path, line) -> None:
+    """The validator quoted the line, so the whole reason was hidden. It names the line now."""
+    answer = await _openvpn_service(tmp_path).connect("site1", config_content=f"client\n{line}\n")
 
     assert answer["success"] is False
+    assert answer["message"].startswith("Rejected OpenVPN config: OpenVPN config line 2: ")
+    assert "hunter2" not in answer["message"]
+
+
+async def test_an_openvpn_config_error_quoting_a_login_is_hidden(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _openvpn_service(tmp_path)
+
+    def refuse(_name: str, _content: str) -> str:
+        raise ValueError(f"{LOGIN_URL} is not a host")
+
+    monkeypatch.setattr(service, "_materialize_config", refuse)
+
+    answer = await service.connect("site1", config_content="client\n")
+
     assert answer["message"] == f"Rejected OpenVPN config: {REPLY_TEXT_HIDDEN}"
 
 

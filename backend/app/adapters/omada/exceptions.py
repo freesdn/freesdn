@@ -6,13 +6,19 @@ FreeSDN - Omada adapter exceptions.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import Any
+
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
     AdapterOutcomeUnknownError,
+    AdapterOutOfTimeError,
+    AdapterPartialListError,
     AdapterRateLimitError,
     AdapterReadOnlyError,
+    AdapterRefusedError,
     AdapterTimeoutError,
     ConfigurationError,
     DeviceNotFoundError,
@@ -67,6 +73,74 @@ class OmadaUnsettledWriteError(OmadaApiError, AdapterOutcomeUnknownError):
     not be read: it may have been made."""
 
 
+class OmadaNotKeptError(OmadaApiError):
+    """A write answered "Success" that the read after it does not show. The text is
+    FreeSDN's own, for the operator."""
+
+
+class OmadaNotReadBackError(OmadaNotKeptError, OmadaUnsettledWriteError):
+    """A write answered "Success" that could not be read back."""
+
+
+class OmadaRefusedError(OmadaApiError, AdapterRefusedError):
+    """FreeSDN refused a change before sending it, from what the controller reported."""
+
+
+class OmadaPortUnknownError(OmadaUnsettledWriteError):
+    """What became of a switch port is not known, or only a part of its change was made. The
+    text is FreeSDN's own, none of the controller's."""
+
+
+class OmadaSiteNotNamedError(OmadaRefusedError):
+    """A change in one of a controller's several sites, and nobody said in which."""
+
+    #: Of an adoption, where the site of the device in FreeSDN does not tell.
+    SEVERAL_LIST_IT = (
+        "Several sites of this controller list this device, and FreeSDN cannot tell into which "
+        "of them it is to be adopted; nothing was sent. Adopt it on the controller itself, in "
+        "the site you want, or map exactly one of its sites to the FreeSDN site that the device "
+        "is in (PUT /api/v1/controllers/<id>/site-mappings), and try again"
+    )
+    #: Of an adoption that a rule or a pre-registration without a site started.
+    NOBODY_CHOSE = (
+        "Several sites of this controller list this device, and nobody said into which of them "
+        "it is to be adopted; nothing was sent. Adopt it by hand from its page, into the site "
+        "that is shown there, or give the auto-adoption rule a site and retry the job"
+    )
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(
+            message
+            or "This controller has several sites and FreeSDN cannot tell which of them to use; "
+            "nothing was sent. Make the change on the controller itself, in the site you want, "
+            "or map exactly one of its sites to the FreeSDN site that the device, or for a "
+            "setting the controller, is in (PUT /api/v1/controllers/<id>/site-mappings), and "
+            "try again"
+        )
+
+
+class OmadaNotSentError(OmadaApiError):
+    """A part of a change that was not sent, because the controller stopped answering or
+    the time was over before its turn."""
+
+
+class OmadaPartialListError(OmadaApiError, AdapterPartialListError):
+    """The SSIDs of some WLAN groups could not be read; ``rows`` are those of the others."""
+
+    def __init__(
+        self,
+        message: str,
+        rows: list[dict[str, Any]],
+        *,
+        not_served: Iterable[str] = (),
+        read_failed: bool = True,
+    ) -> None:
+        super().__init__(message)
+        self.rows = rows
+        self.not_served = tuple(not_served)
+        self.read_failed = read_failed
+
+
 class OmadaInvalidRequestError(OmadaApiError):
     """errorCode -1001 "Invalid request parameters.": the request shape was refused.
 
@@ -78,6 +152,14 @@ class OmadaInvalidRequestError(OmadaApiError):
 
 class OmadaUnsupportedEndpointError(OmadaApiError):
     """This controller firmware does not serve the endpoint (-1600 or HTTP 404)."""
+
+
+class OmadaProOnlyError(OmadaUnsupportedEndpointError):
+    """The controller knows the endpoint but serves it on Omada Pro only (-44119).
+
+    No older form is tried after it: 5.15 answers OUI profiles so, and answered the older
+    path with "General error.", which said nothing and was retried.
+    """
 
 
 class OmadaSiteSectionMissing(OmadaUnsupportedEndpointError):
@@ -107,6 +189,14 @@ class OmadaRateLimitError(AdapterRateLimitError):
 
 class OmadaTimeoutError(AdapterTimeoutError):
     """Omada request timed out."""
+
+
+class OmadaOwnTimeoutError(OmadaTimeoutError, AdapterOutOfTimeError):
+    """A request was cut by FreeSDN's own time limit."""
+
+
+class OmadaLoginCutShortError(AdapterConnectionError, AdapterOutOfTimeError):
+    """A login was cut by FreeSDN's own time limit."""
 
 
 class OmadaDeviceOfflineError(DeviceOfflineError):

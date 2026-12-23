@@ -7,8 +7,7 @@
  * Full-featured alert rule configuration page:
  *   - CRUD for alert rules with threshold / pattern / anomaly types
  *   - Notification channel configuration per rule (Email, Slack, SMS, Webhook, Teams)
- *   - Channel-specific settings (webhook URL, Slack channel, email recipients)
- *   - Severity threshold for notifications
+ *   - Channel-specific settings (email recipients, Slack channel, phone numbers)
  *   - Overview of firing alerts from rules
  *   - Connected navigation to /alerts console
  *   - Provider management (configured notification providers)
@@ -36,8 +35,12 @@ import {
   type ProviderType,
 } from '@/lib/api';
 import { changedDescription } from '@/lib/changedDescription';
-import { pausedReasonText } from './pausedReason';
+import { pausedByItsConditions, pausedReasonText } from './pausedReason';
+import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useAuthStore } from '@/stores/authStore';
 import { PageHeader, PageToolbar } from '@/components/layout';
+import { ProviderSendRole } from '@/components/notifications/ProviderSendRole';
+import { bySendOrder, knowsSendOrder } from '@/components/notifications/sendOrder';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { Badge } from '@/components/ui/badge';
@@ -51,6 +54,7 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger, TabCount } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Dialog,
   DialogContent,
@@ -70,6 +74,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Separator } from '@/components/ui/separator';
 import { EmptyState, ErrorState, SearchEmptyState } from '@/components/ui/empty-state';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { isValid } from 'date-fns';
 import {
   AlertTriangle,
@@ -100,6 +105,17 @@ import { formatDateTime } from '@/lib/formatLocale';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { ObjectView } from '@/components/object-view/ObjectView';
+import { providerTypeLabel } from '../components/providerType';
+import { severityRank } from '../components/severityRank';
+
+/** The event types the server keeps, the only ones a pattern rule can count (alert_rules.py `recorded_event_types`). */
+const COUNTABLE_EVENTS = [
+  'device.status.changed',
+  'camera.alert.face',
+  'camera.alert.intrusion',
+  'camera.alert.line_cross',
+  'camera.alert.tamper',
+];
 
 // ─── Constants ──────────────────────────────────────────────────────────
 
@@ -159,7 +175,9 @@ export default function AlertRulesPage() {
   const confirm = useConfirm();
   const navigate = useNavigate();
   const { tab: urlTab } = useParams<{ tab?: string }>();
-  const tab: PageTab = PAGE_TABS.includes(urlTab as PageTab) ? (urlTab as PageTab) : 'rules';
+  const isOrgAdmin = useAuthStore((s) => !!(s.user?.is_org_admin || s.user?.is_superuser));
+  const mayOpen = PAGE_TABS.includes(urlTab as PageTab) && (urlTab !== 'channels' || isOrgAdmin);
+  const tab: PageTab = mayOpen ? (urlTab as PageTab) : 'rules';
   const setTab = (v: string) =>
     navigate(v === 'rules' ? '/alert-rules' : `/alert-rules/${v}`, { replace: true });
 
@@ -181,6 +199,20 @@ export default function AlertRulesPage() {
   const [selectedRules, setSelectedRules] = useState<AlertRule[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
+
+  // The server's own rules (alert_rules.py): one permission each to add, change and delete a rule. Changing covers
+  // the alerts and an evaluation too.
+  // A new rule is for the whole organization (the form offers nothing else), which the server refuses a limited account.
+  const siteLimited = useSiteLimited();
+  const mayCreate = useMayWrite('alert:create') && !siteLimited;
+  const mayUpdate = useMayWrite('alert:update');
+  const mayDelete = useMayWrite('alert:delete');
+  // A rule for sites takes "write" at each of them, an alert at its own site.
+  const mayWriteAt = useMayWriteAt();
+  const mayChangeRule = (permission: string, rule: AlertRule) =>
+    rule.scope === 'site' && rule.scope_ids?.length
+      ? rule.scope_ids.every((site) => mayWriteAt(permission, site))
+      : mayWriteAt(permission) && !(siteLimited && (rule.scope === 'organization' || !rule.scope_ids?.length));
 
   // ── Queries ──
 
@@ -210,7 +242,10 @@ export default function AlertRulesPage() {
   // Notification providers + provider-types are org-scoped; including
   // ``siteId`` in the queryKey only fragmented the cache without
   // changing the response (the API call doesn't forward site_id).
+  // Only an organization admin may read the providers: for anybody else the request failed, and with it a red
+  // "could not load" over the whole page.
   const providersQuery = useQuery({
+    enabled: isOrgAdmin,
     queryKey: ['notification-providers'],
     queryFn: async () => (await notificationApi.getProviders()).data,
   });
@@ -281,7 +316,15 @@ export default function AlertRulesPage() {
 
   const evaluateMutation = useMutation({
     mutationFn: () => alertRulesApi.triggerEvaluation(),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      const done = (res.data ?? {}) as { rules_evaluated?: number; alerts_fired?: number };
+      toast({
+        title: t('AlertRulesPage.toast.evaluatedTitle'),
+        description: [
+          t('AlertRulesPage.toast.rulesChecked', { count: done.rules_evaluated ?? 0 }),
+          t('AlertRulesPage.toast.alertsFired', { count: done.alerts_fired ?? 0 }),
+        ].join(' · '),
+      });
       queryClient.invalidateQueries({ queryKey: ['alert-instances'] });
       queryClient.invalidateQueries({ queryKey: ['alert-rules-stats'] });
     },
@@ -298,7 +341,14 @@ export default function AlertRulesPage() {
   // matches what the button promises.
   const testProviderMutation = useMutation({
     mutationFn: (providerId: string) => notificationApi.verifyProvider(providerId),
-    onSuccess: () => toast({ title: t('AlertRulesPage.toast.providerVerifiedTitle'), description: t('AlertRulesPage.toast.providerVerifiedDesc') }),
+    // A check that failed is answered with 200 and ``success: false``: it is a failure and says why.
+    onSuccess: (res) => {
+      if (res.data?.success) {
+        toast({ title: t('AlertRulesPage.toast.providerVerifiedTitle'), description: t('AlertRulesPage.toast.providerVerifiedDesc') });
+      } else {
+        toast({ title: t('AlertRulesPage.toast.verificationFailed'), description: res.data?.message || undefined, variant: 'destructive' });
+      }
+    },
     onError: (err: any) => { toast({ title: t('AlertRulesPage.toast.errorTitle'), description: getApiErrorMessage(err, t('AlertRulesPage.toast.verificationFailed')), variant: "destructive" }); },
   });
 
@@ -307,7 +357,7 @@ export default function AlertRulesPage() {
   const stats: AlertRuleStats | null = statsQuery.data || null;
   const rules: AlertRule[] = useMemo(() => rulesQuery.data?.rules ?? [], [rulesQuery.data?.rules]);
   const alerts: AlertInstance[] = useMemo(() => alertsQuery.data?.alerts ?? [], [alertsQuery.data?.alerts]);
-  const providers: NotificationProvider[] = providersQuery.data || [];
+  const providers: NotificationProvider[] = useMemo(() => providersQuery.data ?? [], [providersQuery.data]);
   const providerTypes: ProviderType[] = providerTypesQuery.data || [];
 
   // ── Filtered data ──
@@ -328,6 +378,17 @@ export default function AlertRulesPage() {
   }, [rules, search, statusFilter]);
 
   const hasActiveFilters = search !== '' || statusFilter !== 'all';
+
+  const filteredProviders = useMemo(() => {
+    if (!search) return providers;
+    const q = search.toLowerCase();
+    return providers.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.provider_type.toLowerCase().includes(q) ||
+        p.channel.toLowerCase().includes(q)
+    );
+  }, [providers, search]);
 
   const filteredAlerts = useMemo(() => {
     if (!search) return alerts;
@@ -366,10 +427,10 @@ export default function AlertRulesPage() {
     {
       id: 'severity',
       header: t('AlertRulesPage.ruleColumns.severity'),
-      accessorKey: 'severity',
+      accessorFn: (row) => severityRank(row.severity),
       sortable: true,
       cell: (row) => (
-        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'} />
+        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'}>{statusText(t, row.severity)}</StatusBadge>
       ),
     },
     {
@@ -456,10 +517,10 @@ export default function AlertRulesPage() {
       header: '',
       cell: (row) => (
         <div className="flex gap-1">
-          <Button variant="ghost" size="sm" onClick={() => openEdit(row)} aria-label={t('common:editNamed', { name: row.name })} title={t('AlertRulesPage.actions.editRule')}>
+          <Button disabled={!mayChangeRule('alert:update', row)} variant="ghost" size="sm" onClick={() => openEdit(row)} aria-label={t('common:editNamed', { name: row.name })} title={t('AlertRulesPage.actions.editRule')}>
             <Settings className="h-4 w-4" />
           </Button>
-          <Button disabled={toggleRuleMutation.isPending} aria-label={row.status === 'active' ? t('common:disableNamed', { name: row.name }) : t('common:enableNamed', { name: row.name })}
+          <Button disabled={!mayChangeRule('alert:update', row) || toggleRuleMutation.isPending} aria-label={row.status === 'active' ? t('common:disableNamed', { name: row.name }) : t('common:enableNamed', { name: row.name })}
             variant="ghost"
             size="sm"
             onClick={() =>
@@ -475,7 +536,7 @@ export default function AlertRulesPage() {
               <Bell className="h-4 w-4" />
             )}
           </Button>
-          <Button aria-label={t('common:deleteNamed', { name: row.name })}
+          <Button disabled={!mayChangeRule('alert:delete', row)} aria-label={t('common:deleteNamed', { name: row.name })}
             variant="ghost"
             size="sm"
             onClick={async () => {
@@ -503,10 +564,10 @@ export default function AlertRulesPage() {
     {
       id: 'severity',
       header: t('AlertRulesPage.alertColumns.severity'),
-      accessorKey: 'severity',
+      accessorFn: (row) => severityRank(row.severity),
       sortable: true,
       cell: (row) => (
-        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'} />
+        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'}>{statusText(t, row.severity)}</StatusBadge>
       ),
     },
     {
@@ -529,7 +590,7 @@ export default function AlertRulesPage() {
         const s = row.suppressed ? 'suppressed' : row.status;
         return (
           <StatusBadge variant={ALERT_STATUS_VARIANT[s] || 'neutral'}>
-            {s}
+            {statusText(t, s)}
           </StatusBadge>
         );
       },
@@ -567,12 +628,12 @@ export default function AlertRulesPage() {
             <Eye className="h-4 w-4" />
           </Button>
           {row.status === 'firing' && (
-            <Button disabled={acknowledgeAlertMutation.isPending} aria-label={t('common:acknowledge')} variant="ghost" size="sm" onClick={() => acknowledgeAlertMutation.mutate(row.id)}>
+            <Button disabled={!mayWriteAt('alert:update', row.site_id) || acknowledgeAlertMutation.isPending} aria-label={t('common:acknowledge')} variant="ghost" size="sm" onClick={() => acknowledgeAlertMutation.mutate(row.id)}>
               <Check className="h-4 w-4" />
             </Button>
           )}
           {row.status !== 'resolved' && (
-            <Button disabled={resolveAlertMutation.isPending} aria-label={t('common:resolve')} variant="ghost" size="sm" onClick={() => resolveAlertMutation.mutate(row.id)}>
+            <Button disabled={!mayWriteAt('alert:update', row.site_id) || resolveAlertMutation.isPending} aria-label={t('common:resolve')} variant="ghost" size="sm" onClick={() => resolveAlertMutation.mutate(row.id)}>
               <CheckCircle className="h-4 w-4" />
             </Button>
           )}
@@ -603,7 +664,7 @@ export default function AlertRulesPage() {
             statsQuery.refetch();
             rulesQuery.refetch();
             alertsQuery.refetch();
-            providersQuery.refetch();
+            if (isOrgAdmin) providersQuery.refetch();
           }}
           refreshing={statsQuery.isFetching || rulesQuery.isFetching}
           actions={
@@ -618,12 +679,12 @@ export default function AlertRulesPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => evaluateMutation.mutate()}
-                disabled={evaluateMutation.isPending}
+                disabled={!mayUpdate || evaluateMutation.isPending}
               >
                 <Play className="h-4 w-4 mr-2" />
                 {t('AlertRulesPage.actions.evaluateNow')}
               </Button>
-              <Button size="sm" onClick={openCreate}>
+              <Button size="sm" disabled={!mayCreate} onClick={openCreate}>
                 <Plus className="h-4 w-4 mr-2" />
                 {t('AlertRulesPage.actions.newRule')}
               </Button>
@@ -631,6 +692,8 @@ export default function AlertRulesPage() {
           }
         />
       </motion.div>
+
+      <ViewOnlyNote show={!mayCreate && !mayUpdate && !mayDelete} />
 
       {/* Query Error Banner, also surfaces notification-channel
           query failures (previously silent: the Channels tab just
@@ -664,20 +727,23 @@ export default function AlertRulesPage() {
         <PageToolbar>
           <SearchBar
             value={search}
-            resultCount={filteredRules.length}
+            resultCount={tab === 'rules' ? filteredRules.length : tab === 'alerts' ? filteredAlerts.length : filteredProviders.length}
             onChange={setSearch}
             placeholder={t('AlertRulesPage.toolbar.searchPlaceholder')}
             className="w-full sm:w-auto"
           />
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('AlertRulesPage.toolbar.allStatuses')} /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('AlertRulesPage.toolbar.allStatuses')}</SelectItem>
-              <SelectItem value="active">{t('AlertRulesPage.toolbar.active')}</SelectItem>
-              <SelectItem value="disabled">{t('AlertRulesPage.toolbar.disabled')}</SelectItem>
-            </SelectContent>
-          </Select>
-          {hasActiveFilters && (
+          {/* Active and disabled are states of a rule: the other tabs have no such filter. */}
+          {tab === 'rules' && (
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('AlertRulesPage.toolbar.allStatuses')} /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('AlertRulesPage.toolbar.allStatuses')}</SelectItem>
+                <SelectItem value="active">{t('AlertRulesPage.toolbar.active')}</SelectItem>
+                <SelectItem value="disabled">{t('AlertRulesPage.toolbar.disabled')}</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+          {(tab === 'rules' ? hasActiveFilters : search !== '') && (
             <Button variant="ghost" size="sm" onClick={() => { setSearch(''); setStatusFilter('all'); }}>
               {t('AlertRulesPage.toolbar.clearFilters')}
             </Button>
@@ -690,10 +756,12 @@ export default function AlertRulesPage() {
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList>
             <TabsTrigger value="rules">{t('AlertRulesPage.tabs.rules')}{!(rulesQuery.isError && !rulesQuery.data) && <TabCount>{rules.length}</TabCount>}</TabsTrigger>
-            <TabsTrigger value="alerts">{t('AlertRulesPage.tabs.alerts')}{!(alertsQuery.isError && !alertsQuery.data) && <TabCount>{alerts.length}</TabCount>}</TabsTrigger>
-            <TabsTrigger value="channels">
-              {t('AlertRulesPage.tabs.channels')}{!(providersQuery.isError && !providersQuery.data) && <TabCount>{providers.length}</TabCount>}
-            </TabsTrigger>
+            <TabsTrigger value="alerts">{t('AlertRulesPage.tabs.alerts')}{!(alertsQuery.isError && !alertsQuery.data) && <TabCount>{alertsQuery.data?.total ?? alerts.length}</TabCount>}</TabsTrigger>
+            {isOrgAdmin && (
+              <TabsTrigger value="channels">
+                {t('AlertRulesPage.tabs.channels')}{!(providersQuery.isError && !providersQuery.data) && <TabCount>{providers.length}</TabCount>}
+              </TabsTrigger>
+            )}
           </TabsList>
 
           {/* ── Rules Tab ── */}
@@ -701,7 +769,7 @@ export default function AlertRulesPage() {
             <DataTable
               columns={ruleColumns}
               data={filteredRules} searchQuery={search}
-              selectable
+              selectable={mayUpdate || mayDelete}
               onSelectionChange={setSelectedRules}
               searchable={false}
               paginated
@@ -715,8 +783,8 @@ export default function AlertRulesPage() {
                 <EmptyState
                   icon={Bell}
                   title={t('AlertRulesPage.emptyRules.title')}
-                  description={search ? t('AlertRulesPage.emptyRules.searchDescription') : t('AlertRulesPage.emptyRules.description')}
-                  action={!search ? { label: t('AlertRulesPage.actions.newRule'), onClick: openCreate, icon: Plus } : undefined}
+                  description={hasActiveFilters ? t('AlertRulesPage.emptyRules.searchDescription') : t('AlertRulesPage.emptyRules.description')}
+                  action={!hasActiveFilters && mayCreate ? { label: t('AlertRulesPage.actions.newRule'), onClick: openCreate, icon: Plus } : undefined}
                 />
                 )
               }
@@ -729,6 +797,7 @@ export default function AlertRulesPage() {
                 {
                   label: t('AlertRulesPage.bulkActions.enable'),
                   icon: Bell,
+                  disabled: !selectedRules.every((rule) => mayChangeRule('alert:update', rule)),
                   onClick: () => {
                     selectedRules.forEach((r) => toggleRuleMutation.mutate({ id: r.id, status: 'active' }));
                     setSelectedRules([]);
@@ -737,6 +806,7 @@ export default function AlertRulesPage() {
                 {
                   label: t('AlertRulesPage.bulkActions.disable'),
                   icon: BellOff,
+                  disabled: !selectedRules.every((rule) => mayChangeRule('alert:update', rule)),
                   onClick: () => {
                     selectedRules.forEach((r) => toggleRuleMutation.mutate({ id: r.id, status: 'disabled' }));
                     setSelectedRules([]);
@@ -746,6 +816,7 @@ export default function AlertRulesPage() {
                   label: t('AlertRulesPage.bulkActions.delete'),
                   icon: Trash2,
                   variant: 'destructive',
+                  disabled: !selectedRules.every((rule) => mayChangeRule('alert:delete', rule)),
                   onClick: async () => {
                     const ok = await confirm({
                       title: t('AlertRulesPage.confirm.deleteRules', { count: selectedRules.length }),
@@ -767,6 +838,8 @@ export default function AlertRulesPage() {
 
           {/* ── Alerts Tab ── */}
           <TabsContent value="alerts" className="mt-4">
+            {/* The newest alerts; the server sends at most 200 at once. */}
+            <ListCapNote shown={alerts.length} total={alertsQuery.data?.total} className="mb-3" />
             <DataTable
               columns={alertColumns}
               data={filteredAlerts}
@@ -792,13 +865,24 @@ export default function AlertRulesPage() {
 
           {/* ── Channels Tab ── */}
           <TabsContent value="channels" className="mt-4">
-            <ChannelsTab
-              providers={providers}
-              providerTypes={providerTypes}
-              search={search}
-              onTest={(id) => testProviderMutation.mutate(id)}
-              testPending={testProviderMutation.isPending}
-            />
+            {providersQuery.isError && !providersQuery.data ? (
+              <ErrorState
+                variant="card"
+                message={t('AlertRulesPage.channelsTab.failed')}
+                onRetry={() => void providersQuery.refetch()}
+              />
+            ) : !providersQuery.data ? (
+              <Skeleton className="h-48 rounded-xl" />
+            ) : (
+              <ChannelsTab
+                providers={providers}
+                filtered={filteredProviders}
+                providerTypes={providerTypes}
+                search={search}
+                onTest={(id) => testProviderMutation.mutate(id)}
+                testPending={testProviderMutation.isPending}
+              />
+            )}
           </TabsContent>
         </Tabs>
       </motion.div>
@@ -806,6 +890,7 @@ export default function AlertRulesPage() {
       {/* Alert Detail Dialog */}
       <AlertDetailDialog
         alert={selectedAlert}
+        mayUpdate={mayWriteAt('alert:update', selectedAlert?.site_id)}
         onClose={() => setSelectedAlert(null)}
         onAcknowledge={(id) => {
           acknowledgeAlertMutation.mutate(id);
@@ -860,12 +945,16 @@ export default function AlertRulesPage() {
 
 function ChannelsTab({
   providers,
+  filtered,
   providerTypes,
   search,
   onTest,
   testPending,
 }: {
+  /** Every provider: the cards count these. */
   providers: NotificationProvider[];
+  /** The ones the search leaves in the list. */
+  filtered: NotificationProvider[];
   providerTypes: ProviderType[];
   search: string;
   onTest: (id: string) => void;
@@ -873,21 +962,11 @@ function ChannelsTab({
 }) {
   const { t } = useTranslation('enterprise');
   const channelLabels = useMemo(() => buildChannelLabels(t), [t]);
-  const filtered = useMemo(() => {
-    if (!search) return providers;
-    const q = search.toLowerCase();
-    return providers.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.provider_type.toLowerCase().includes(q) ||
-        p.channel.toLowerCase().includes(q)
-    );
-  }, [providers, search]);
 
   // Group by channel
   const channelGroups = useMemo(() => {
     const groups: Record<string, NotificationProvider[]> = {};
-    for (const p of filtered) {
+    for (const p of [...filtered].sort(bySendOrder)) {
       const ch = p.channel || 'other';
       if (!groups[ch]) groups[ch] = [];
       groups[ch].push(p);
@@ -903,21 +982,31 @@ function ChannelsTab({
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         {availableChannels.map((ch) => {
           const Icon = CHANNEL_ICONS[ch] || Bell;
-          const count = (channelGroups[ch] || []).length;
-          const enabled = (channelGroups[ch] || []).filter((p) => p.is_enabled).length;
+          const configured = providers.filter((p) => p.channel === ch);
+          const count = configured.length;
+          const enabled = configured.filter((p) => p.is_enabled).length;
+          // The bell is a database row, not a delivery channel: it has no provider and works without one.
+          const builtIn = ch === 'in_app';
+          const ready = builtIn || count > 0;
           return (
-            <Card key={ch} className={count > 0 ? 'border-primary/30' : 'border-dashed'}>
+            <Card key={ch} className={ready ? 'border-primary/30' : 'border-dashed'}>
               <CardContent noOffset className="pb-3 text-center">
-                <Icon className={`h-6 w-6 mx-auto mb-2 ${count > 0 ? 'text-primary' : 'text-muted-foreground'}`} />
+                <Icon className={`h-6 w-6 mx-auto mb-2 ${ready ? 'text-primary' : 'text-muted-foreground'}`} />
                 <p className="text-sm font-medium">{channelLabels[ch]}</p>
                 <p className="text-xs text-muted-foreground">
-                  {count === 0 ? t('AlertRulesPage.channelsTab.notConfigured') : t('AlertRulesPage.channelsTab.activeCount', { enabled, count })}
+                  {builtIn ? t('AlertRulesPage.channelsTab.builtIn') : count === 0 ? t('AlertRulesPage.channelsTab.notConfigured') : t('AlertRulesPage.channelsTab.activeCount', { enabled, count })}
                 </p>
               </CardContent>
             </Card>
           );
         })}
       </div>
+
+      {knowsSendOrder(providers) && (
+        <p className="text-sm text-muted-foreground">
+          {t('providerSendRole.rule')} {t('providerSendRole.sharedChannels')}
+        </p>
+      )}
 
       {/* Provider list */}
       {filtered.length === 0 && search.trim() ? (
@@ -973,7 +1062,11 @@ function ChannelsTab({
                         </span>
                         <div>
                           <p className="font-medium text-sm">{provider.name}</p>
-                          <p className="text-xs text-muted-foreground">{channelLabels[provider.provider_type] || provider.provider_type}</p>
+                          <p className="text-xs text-muted-foreground">{providerTypeLabel(provider.provider_type, providerTypes, t)}</p>
+                          <ProviderSendRole
+                            provider={provider}
+                            channelProviders={providers.filter((p) => p.channel === provider.channel)}
+                          />
                         </div>
                         {provider.is_default && (
                           <Badge variant="outline" className="text-xs">
@@ -1136,22 +1229,16 @@ function typedTags(text: string): string[] {
 //  Create / Edit Rule Dialog
 // ═════════════════════════════════════════════════════════════════════════
 
-// The value a channel's setting shows when the channel has none: its select's default
-// (a text field shows nothing). Each channel's own: SMS shows critical where email shows
-// warning.
-const CHANNEL_SETTING_DEFAULTS: Record<string, Record<string, string>> = {
-  email: { min_severity: 'warning' },
-  sms: { min_severity: 'critical' },
-  webhook: { method: 'POST' },
-};
-
 // A channel's setting as its field shows it: a list stored for a comma-separated field
 // (recipients, phone numbers) shows as its entries joined by commas, as the input renders
-// it (String); a setting the channel lacks shows as its field's default.
-function shownChannelSetting(channel: string, key: string, value: unknown): string {
-  if (value) return String(value);
-  return CHANNEL_SETTING_DEFAULTS[channel]?.[key] ?? '';
+// it (String); a setting the channel lacks shows as nothing.
+function shownChannelSetting(value: unknown): string {
+  return value ? String(value) : '';
 }
+
+/** The seconds the API takes for a rule's dedupe window. */
+const DEDUPE_MIN = 60;
+const DEDUPE_MAX = 604_800;
 
 // The comparisons the alert worker makes (``alert_rules.py``); any other it refuses.
 const RULE_OPERATORS: readonly unknown[] = ['>', '>=', '<', '<=', '==', '!='];
@@ -1317,25 +1404,24 @@ export function RuleFormDialog({
   // stored (switched on and off again, a stored channel that was off lost its settings).
   const [channelsAtOpen] = useState(() => channels);
   // A setting is compared as the form shows it (``shownChannelSetting``): one the stored
-  // channel did not have shows as its field's default, and typed and erased again it is no
-  // change (a mention typed and erased dropped a stored channel that was off);
+  // channel did not have shows as nothing, and typed and erased again it is no
+  // change (a setting typed and erased dropped a stored channel that was off);
   // a stored list shows as its entries joined.
-  const sameSetting = (ch: string, key: string, now: unknown, then: unknown) =>
-    JSON.stringify(now) === JSON.stringify(then) ||
-    shownChannelSetting(ch, key, now) === shownChannelSetting(ch, key, then);
+  const sameSetting = (now: unknown, then: unknown) =>
+    JSON.stringify(now) === JSON.stringify(then) || shownChannelSetting(now) === shownChannelSetting(then);
   const settingKeys = (now: Record<string, any>, then: Record<string, any>) => [
     ...new Set([...Object.keys(now), ...Object.keys(then)]),
   ];
-  const sameSettings = (ch: string, now: Record<string, any> = {}, then: Record<string, any> = {}) =>
-    settingKeys(now, then).every((key) => sameSetting(ch, key, now[key], then[key]));
+  const sameSettings = (now: Record<string, any> = {}, then: Record<string, any> = {}) =>
+    settingKeys(now, then).every((key) => sameSetting(now[key], then[key]));
   // A changed channel's settings: each one as it opened is saved as stored (a stored list
-  // typed back is still the list, a setting it lacked typed back to its default is still
+  // typed back is still the list, a setting it lacked typed and erased is still
   // absent), each other one as the form holds it. Copied whole once any setting changed,
   // a list typed back went out as one string (G04-1).
-  const changedSettings = (ch: string, now: Record<string, any> = {}, then: Record<string, any> = {}) => {
+  const changedSettings = (now: Record<string, any> = {}, then: Record<string, any> = {}) => {
     const settings: Record<string, any> = {};
     for (const key of settingKeys(now, then)) {
-      if (!sameSetting(ch, key, now[key], then[key])) settings[key] = now[key];
+      if (!sameSetting(now[key], then[key])) settings[key] = now[key];
       else if (then && typeof then === 'object' && key in then) settings[key] = then[key];
     }
     return settings;
@@ -1343,7 +1429,7 @@ export function RuleFormDialog({
   const channelChanged = (ch: string) =>
     touchedChannels.has(ch) &&
     (channels[ch]?.enabled !== channelsAtOpen[ch]?.enabled ||
-      !sameSettings(ch, channels[ch]?.config, channelsAtOpen[ch]?.config));
+      !sameSettings(channels[ch]?.config, channelsAtOpen[ch]?.config));
   const touchChannel = (ch: string) =>
     setTouchedChannels((prev) => (prev.has(ch) ? prev : new Set(prev).add(ch)));
 
@@ -1372,6 +1458,10 @@ export function RuleFormDialog({
     // An interval is saved rounded up to whole minutes: one under a second is refused
     // here, as the API refuses it (-60 was saved as 60).
     whole(checkInterval) < 1 ||
+    // Out of the API's range it answered 422 after the save. An older rule's own value is
+    // not sent again until it is changed.
+    (whole(dedupeWindow) !== initialData?.dedupe_window_seconds &&
+      (whole(dedupeWindow) < DEDUPE_MIN || whole(dedupeWindow) > DEDUPE_MAX)) ||
     (ruleType === 'threshold' &&
       !((!writes('value') || isDecimal(threshold)) && isWhole(forDuration))) ||
     // The API takes a pattern's count from 1 to a million and its window from 1 s to a
@@ -1432,7 +1522,7 @@ export function RuleFormDialog({
     }
     for (const [ch, cfg] of Object.entries(channels)) {
       if (channelChanged(ch) && cfg.enabled) {
-        const settings = changedSettings(ch, cfg.config, channelsAtOpen[ch]?.config);
+        const settings = changedSettings(cfg.config, channelsAtOpen[ch]?.config);
         // Switched on here, the channel says so; left on, ``enabled`` stays as stored: one
         // stored without it opens on, and an edit of another setting added it.
         if (cfg.enabled !== channelsAtOpen[ch]?.enabled) settings.enabled = true;
@@ -1505,7 +1595,14 @@ export function RuleFormDialog({
         {pausedReason && (
           <div role="status" className="rounded-lg border border-warning/30 bg-warning/5 px-4 py-3 text-sm flex items-start gap-2">
             <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-warning" aria-hidden />
-            <span>{t('AlertRulesPage.paused.banner', { reason: pausedReason })}</span>
+            <span>
+              {t(
+                initialData && pausedByItsConditions(initialData)
+                  ? 'AlertRulesPage.paused.bannerConditions'
+                  : 'AlertRulesPage.paused.banner',
+                { reason: pausedReason },
+              )}
+            </span>
           </div>
         )}
 
@@ -1618,7 +1715,13 @@ export function RuleFormDialog({
               <div className="p-4 border rounded-lg space-y-3 bg-muted/30">
                 <div>
                   <Label>{t('AlertRulesPage.form.eventType')}</Label>
-                  <Input aria-label={t('AlertRulesPage.form.eventType')} value={eventType} onChange={(e) => setEventType(e.target.value)} placeholder={t('AlertRulesPage.form.eventTypePlaceholder')} />
+                  <Input aria-label={t('AlertRulesPage.form.eventType')} value={eventType} onChange={(e) => setEventType(e.target.value)} placeholder={t('AlertRulesPage.form.eventTypePlaceholder')} list="countable-events" aria-describedby="countable-events-hint" />
+                  <datalist id="countable-events">
+                    {COUNTABLE_EVENTS.map((event) => <option key={event} value={event} />)}
+                  </datalist>
+                  <p id="countable-events-hint" className="mt-1 text-xs text-muted-foreground break-words">
+                    {t('AlertRulesPage.form.eventTypeHint', { events: COUNTABLE_EVENTS.join(', ') })}
+                  </p>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -1686,8 +1789,8 @@ export function RuleFormDialog({
               </div>
               <div>
                 <Label>{t('AlertRulesPage.form.dedupeWindow')}</Label>
-                <Input aria-label={t('AlertRulesPage.form.dedupeWindow')} type="number" min={0} value={dedupeWindow} onChange={(e) => setDedupeWindow(e.target.value)} placeholder="3600" />
-                <p className="text-xs text-muted-foreground mt-1">{t('AlertRulesPage.form.dedupeWindowHint')}</p>
+                <Input aria-label={t('AlertRulesPage.form.dedupeWindow')} type="number" min={DEDUPE_MIN} max={DEDUPE_MAX} value={dedupeWindow} onChange={(e) => setDedupeWindow(e.target.value)} placeholder="3600" />
+                <p className="text-xs text-muted-foreground mt-1">{t('AlertRulesPage.form.dedupeWindowHint')} · {t('AlertRulesPage.form.dedupeWindowRange')}</p>
               </div>
             </div>
             <div className="flex items-center gap-4">
@@ -1726,24 +1829,10 @@ export function RuleFormDialog({
                 <div>
                   <Label>{t('AlertRulesPage.form.recipients')}</Label>
                   <Input inputMode="email" aria-label={t('AlertRulesPage.form.recipients')}
-                    value={shownChannelSetting('email', 'recipients', channels.email?.config?.recipients)}
+                    value={shownChannelSetting(channels.email?.config?.recipients)}
                     onChange={(e) => updateChannelConfig('email', 'recipients', e.target.value)}
                     placeholder="ops@example.com, devops@example.com"
                   />
-                </div>
-                <div>
-                  <Label>{t('AlertRulesPage.form.minSeverityEmail')}</Label>
-                  <Select
-                    value={shownChannelSetting('email', 'min_severity', channels.email?.config?.min_severity)}
-                    onValueChange={(v) => updateChannelConfig('email', 'min_severity', v)}
-                  >
-                    <SelectTrigger aria-label={t('AlertRulesPage.form.minSeverityEmail')}><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="info">{t('AlertRulesPage.severities.info')}</SelectItem>
-                      <SelectItem value="warning">{t('AlertRulesPage.severities.warning')}</SelectItem>
-                      <SelectItem value="critical">{t('AlertRulesPage.severities.critical')}</SelectItem>
-                    </SelectContent>
-                  </Select>
                 </div>
               </ChannelConfigCard>
 
@@ -1759,17 +1848,9 @@ export function RuleFormDialog({
                 <div>
                   <Label>{t('AlertRulesPage.form.slackChannel')}</Label>
                   <Input aria-label={t('AlertRulesPage.form.slackChannel')}
-                    value={shownChannelSetting('slack', 'channel', channels.slack?.config?.channel)}
+                    value={shownChannelSetting(channels.slack?.config?.channel)}
                     onChange={(e) => updateChannelConfig('slack', 'channel', e.target.value)}
                     placeholder="#alerts or #incident-room"
-                  />
-                </div>
-                <div>
-                  <Label>{t('AlertRulesPage.form.mention')}</Label>
-                  <Input aria-label={t('AlertRulesPage.form.mention')}
-                    value={shownChannelSetting('slack', 'mention', channels.slack?.config?.mention)}
-                    onChange={(e) => updateChannelConfig('slack', 'mention', e.target.value)}
-                    placeholder={t('AlertRulesPage.form.mentionPlaceholder')}
                   />
                 </div>
               </ChannelConfigCard>
@@ -1786,24 +1867,10 @@ export function RuleFormDialog({
                 <div>
                   <Label>{t('AlertRulesPage.form.phoneNumbers')}</Label>
                   <Input inputMode="tel" aria-label={t('AlertRulesPage.form.phoneNumbers')}
-                    value={shownChannelSetting('sms', 'phone_numbers', channels.sms?.config?.phone_numbers)}
+                    value={shownChannelSetting(channels.sms?.config?.phone_numbers)}
                     onChange={(e) => updateChannelConfig('sms', 'phone_numbers', e.target.value)}
                     placeholder="+1234567890, +9876543210"
                   />
-                </div>
-                <div>
-                  <Label>{t('AlertRulesPage.form.minSeveritySms')}</Label>
-                  <Select
-                    value={shownChannelSetting('sms', 'min_severity', channels.sms?.config?.min_severity)}
-                    onValueChange={(v) => updateChannelConfig('sms', 'min_severity', v)}
-                  >
-                    <SelectTrigger aria-label={t('AlertRulesPage.form.minSeveritySms')}><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="warning">{t('AlertRulesPage.severities.warning')}</SelectItem>
-                      <SelectItem value="high">{t('AlertRulesPage.severities.high')}</SelectItem>
-                      <SelectItem value="critical">{t('AlertRulesPage.severities.criticalOnly')}</SelectItem>
-                    </SelectContent>
-                  </Select>
                 </div>
               </ChannelConfigCard>
 
@@ -1816,47 +1883,9 @@ export function RuleFormDialog({
                 onToggle={() => toggleChannel('webhook')}
                 hasProviders={providers.some((p) => p.channel === 'webhook' && p.is_enabled)}
               >
-                <div>
-                  <Label>{t('AlertRulesPage.form.webhookUrl')}</Label>
-                  <Input inputMode="url" verbatim aria-label={t('AlertRulesPage.form.webhookUrl')}
-                    value={shownChannelSetting('webhook', 'url', channels.webhook?.config?.url)}
-                    onChange={(e) => updateChannelConfig('webhook', 'url', e.target.value)}
-                    placeholder="https://hooks.example.com/alerts"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <Label>{t('AlertRulesPage.form.httpMethod')}</Label>
-                    <Select
-                      value={shownChannelSetting('webhook', 'method', channels.webhook?.config?.method)}
-                      onValueChange={(v) => updateChannelConfig('webhook', 'method', v)}
-                    >
-                      <SelectTrigger aria-label={t('AlertRulesPage.form.httpMethod')}><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="POST">POST</SelectItem>
-                        <SelectItem value="PUT">PUT</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div>
-                    <Label>{t('AlertRulesPage.form.secretHeader')}</Label>
-                    <Input aria-label={t('AlertRulesPage.form.secretHeader')}
-                      value={shownChannelSetting('webhook', 'secret', channels.webhook?.config?.secret)}
-                      onChange={(e) => updateChannelConfig('webhook', 'secret', e.target.value)}
-                      placeholder={t('AlertRulesPage.form.secretHeaderPlaceholder')}
-                      type="password"
-                      autoComplete="new-password"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <Label>{t('AlertRulesPage.form.customHeaders')}</Label>
-                  <Input aria-label={t('AlertRulesPage.form.customHeaders')}
-                    value={shownChannelSetting('webhook', 'headers', channels.webhook?.config?.headers)}
-                    onChange={(e) => updateChannelConfig('webhook', 'headers', e.target.value)}
-                    placeholder='{"Authorization": "Bearer ..."}'
-                  />
-                </div>
+                {/* The provider holds the URL, the method, the secret and the headers: the server
+                    reads none of them from a rule. */}
+                <p className="text-sm text-muted-foreground">{t('AlertRulesPage.form.providerAddressHint')}</p>
               </ChannelConfigCard>
 
               {/* Teams */}
@@ -1868,14 +1897,7 @@ export function RuleFormDialog({
                 onToggle={() => toggleChannel('teams')}
                 hasProviders={providers.some((p) => p.channel === 'teams' && p.is_enabled)}
               >
-                <div>
-                  <Label>{t('AlertRulesPage.form.teamsWebhookUrl')}</Label>
-                  <Input inputMode="url" verbatim aria-label={t('AlertRulesPage.form.teamsWebhookUrl')}
-                    value={shownChannelSetting('teams', 'webhook_url', channels.teams?.config?.webhook_url)}
-                    onChange={(e) => updateChannelConfig('teams', 'webhook_url', e.target.value)}
-                    placeholder="https://outlook.office.com/webhook/..."
-                  />
-                </div>
+                <p className="text-sm text-muted-foreground">{t('AlertRulesPage.form.providerAddressHint')}</p>
               </ChannelConfigCard>
 
               {/* In-App */}
@@ -1996,11 +2018,13 @@ function ChannelConfigCard({
 
 function AlertDetailDialog({
   alert,
+  mayUpdate,
   onClose,
   onAcknowledge,
   onResolve,
 }: {
   alert: AlertInstance | null;
+  mayUpdate: boolean;
   onClose: () => void;
   onAcknowledge: (id: string) => void;
   onResolve: (id: string) => void;
@@ -2015,7 +2039,7 @@ function AlertDetailDialog({
       <DialogContent className="max-w-lg max-h-[80vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <StatusBadge variant={SEVERITY_VARIANT[alert.severity] || 'severity_info'} />
+            <StatusBadge variant={SEVERITY_VARIANT[alert.severity] || 'severity_info'}>{statusText(t, alert.severity)}</StatusBadge>
             {alert.title}
           </DialogTitle>
           <DialogDescription>
@@ -2086,13 +2110,13 @@ function AlertDetailDialog({
 
         <DialogFooter className="gap-2">
           {alert.status === 'firing' && (
-            <Button variant="outline" size="sm" onClick={() => onAcknowledge(alert.id)}>
+            <Button variant="outline" size="sm" disabled={!mayUpdate} onClick={() => onAcknowledge(alert.id)}>
               <Check className="h-4 w-4 mr-2" />
               {t('AlertRulesPage.actions.acknowledge')}
             </Button>
           )}
           {alert.status !== 'resolved' && (
-            <Button size="sm" onClick={() => onResolve(alert.id)}>
+            <Button size="sm" disabled={!mayUpdate} onClick={() => onResolve(alert.id)}>
               <CheckCircle className="h-4 w-4 mr-2" />
               {t('AlertRulesPage.actions.resolve')}
             </Button>

@@ -45,6 +45,50 @@ def _table(data: Any, *keys: str) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, dict)]
 
 
+#: pfSense's counters of an interface under the names the interfaces table reads.
+_INTERFACE_COUNTERS = {
+    "rx_bytes": "inbytes",
+    "tx_bytes": "outbytes",
+    "rx_packets": "inpkts",
+    "tx_packets": "outpkts",
+    "rx_errors": "inerrs",
+    "tx_errors": "outerrs",
+    "collisions": "collisions",
+}
+
+
+def with_interface_state(rows: Any, data: Any) -> Any:
+    """``get_interfaces``' rows with what pfSense says of them in a second list.
+
+    pfSense's ``/interfaces`` is the configuration (``id``, ``if``, ``descr``); the
+    state, MAC address and counters are in ``/status/interfaces`` (``statistics`` here,
+    whose ``name`` is the interface's ``id``). Nobody joined the two, so each of its
+    interfaces was imported as down and without a name or MAC, and the live table had
+    none of it (E530). An interface the second list leaves out has an unknown state. The
+    other vendors have no such list, and their rows stay as they are."""
+    if not isinstance(data, dict) or "statistics" not in data or not isinstance(rows, list):
+        return rows
+    seen = {str(stat.get("name")): stat for stat in _table(data["statistics"])}
+    joined = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        stat = seen.get(str(row.get("id")), {})
+        counters = {ours: stat[key] for ours, key in _INTERFACE_COUNTERS.items() if key in stat}
+        joined.append(
+            {
+                **row,
+                "name": _first(row, "name", "descr", "id"),
+                "status": _first(stat, "status") or "unknown",
+                "mac_address": _first(stat, "macaddr") or None,
+                "mtu": _first(row, "mtu") or _first(stat, "mtu") or None,
+                **counters,
+                "statistics": counters,
+            }
+        )
+    return joined
+
+
 def table_rows(data: Any, key: str, *, vendor: Any = None) -> list[dict[str, Any]]:
     """The rows of table ``key``: from ``{key: [...]}``, an OPNsense search reply
     (``{"rows": [...]}``) or a bare list.
@@ -62,6 +106,10 @@ def table_rows(data: Any, key: str, *, vendor: Any = None) -> list[dict[str, Any
                 value = _first(row, *sources)
                 if value != "":
                     filled[field] = value
+        if pfsense and key == "port_forwards" and filled.get("enabled") is None:
+            # pfSense says ``disabled``. Without this the edit dialog took a port forward
+            # that is off for one that is on, and saving it switched it on (E111).
+            filled["enabled"] = not row.get("disabled")
         if pfsense and not filled.get("uuid"):
             ref = row_ref(key, row)
             if ref is not None:

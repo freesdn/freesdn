@@ -11,6 +11,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, ShieldOff, Trash2, RefreshCw, Loader2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -91,6 +92,8 @@ export function UniFiClientsTab({
   isActive,
 }: UniFiClientsTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_clients.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [confirmAction, setConfirmAction] = useState<{
@@ -207,7 +210,7 @@ export function UniFiClientsTab({
               size="sm"
               variant="outline"
               onClick={() => openConfirm('block', manualMac, manualMac)}
-              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
+              disabled={!mayWrite || !manualMac.trim() || netProblem('mac', manualMac)}
               title={t('UniFiClientsTab.actions.stageBlock')}
             >
               <Ban className="h-4 w-4 mr-1" /> {t('UniFiClientsTab.actions.block')}
@@ -216,7 +219,7 @@ export function UniFiClientsTab({
               size="sm"
               variant="outline"
               onClick={() => openConfirm('unblock', manualMac, manualMac)}
-              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
+              disabled={!mayWrite || !manualMac.trim() || netProblem('mac', manualMac)}
               title={t('UniFiClientsTab.actions.stageUnblock')}
             >
               <ShieldOff className="h-4 w-4 mr-1" /> {t('UniFiClientsTab.actions.unblock')}
@@ -225,7 +228,7 @@ export function UniFiClientsTab({
               size="sm"
               variant="outline"
               onClick={() => openConfirm('forget', manualMac, manualMac)}
-              disabled={!manualMac.trim() || netProblem('mac', manualMac)}
+              disabled={!mayWrite || !manualMac.trim() || netProblem('mac', manualMac)}
               title={t('UniFiClientsTab.actions.stageForget')}
             >
               <Trash2 className="h-4 w-4 mr-1" /> {t('UniFiClientsTab.actions.forget')}
@@ -274,7 +277,7 @@ export function UniFiClientsTab({
                         size="sm"
                         variant="outline"
                         onClick={() => openConfirm('unblock', c.mac, label)}
-                        disabled={stageMut.isPending}
+                        disabled={!mayWrite || stageMut.isPending}
                       >
                         <ShieldOff className="h-4 w-4 mr-1" />{' '}
                         {t('UniFiClientsTab.actions.unblock')}
@@ -284,7 +287,7 @@ export function UniFiClientsTab({
                         size="sm"
                         variant="outline"
                         onClick={() => openConfirm('block', c.mac, label)}
-                        disabled={stageMut.isPending}
+                        disabled={!mayWrite || stageMut.isPending}
                       >
                         <Ban className="h-4 w-4 mr-1" />{' '}
                         {t('UniFiClientsTab.actions.block')}
@@ -295,7 +298,7 @@ export function UniFiClientsTab({
                         size="sm"
                         variant="outline"
                         onClick={() => openConfirm('reconnect', c.mac, label)}
-                        disabled={stageMut.isPending}
+                        disabled={!mayWrite || stageMut.isPending}
                         title={t('UniFiClientsTab.actions.stageReconnect')}
                       >
                         <RefreshCw className="h-4 w-4 mr-1" />{' '}
@@ -306,7 +309,7 @@ export function UniFiClientsTab({
                       size="sm"
                       variant="ghost"
                       onClick={() => openConfirm('forget', c.mac, label)}
-                      disabled={stageMut.isPending}
+                      disabled={!mayWrite || stageMut.isPending}
                       className="text-destructive hover:bg-destructive/10"
                     >
                       <Trash2 className="h-4 w-4" />

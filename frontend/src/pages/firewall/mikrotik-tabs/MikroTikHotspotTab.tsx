@@ -36,6 +36,7 @@ import {
   Users,
   Wifi,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -172,6 +173,8 @@ export function MikroTikHotspotTab({
   gatewayName,
 }: MikroTikHotspotTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_hotspot.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const ctx = gatewayName ? `${gatewayName}: ` : '';
@@ -473,10 +476,10 @@ export function MikroTikHotspotTab({
                 <Wifi className="h-4 w-4" /> {t('MikroTikHotspotTab.servers.title')}
               </CardTitle>
               <CardDescription>
-                ``/ip/hotspot`` {t('MikroTikHotspotTab.servers.description')}
+                <code className="text-xs">/ip/hotspot</code> {t('MikroTikHotspotTab.servers.description')}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={openNewServer}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewServer}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikHotspotTab.actions.addServer')}
             </Button>
           </div>
@@ -492,7 +495,7 @@ export function MikroTikHotspotTab({
               variant="compact"
               title={t('MikroTikHotspotTab.servers.emptyTitle')}
               description={t('MikroTikHotspotTab.servers.emptyDescription')}
-              action={{ label: t('MikroTikHotspotTab.actions.addServer'), icon: Plus, onClick: openNewServer }}
+              action={mayWrite ? { label: t('MikroTikHotspotTab.actions.addServer'), icon: Plus, onClick: openNewServer } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -528,7 +531,7 @@ export function MikroTikHotspotTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id || switchServerMut.isPending}
+                              disabled={!mayWrite || !id || switchServerMut.isPending}
                               aria-label={t(enabled ? 'MikroTikHotspotTab.aria.switchOffServer' : 'MikroTikHotspotTab.aria.switchOnServer', { name: serverLabel })}
                               title={t(enabled ? 'MikroTikHotspotTab.aria.switchOffServer' : 'MikroTikHotspotTab.aria.switchOnServer', { name: serverLabel })}
                               onClick={() => id && switchServerMut.mutate({ id, on: !enabled })}
@@ -540,7 +543,7 @@ export function MikroTikHotspotTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikHotspotTab.aria.editServer', { name: serverLabel })} title={t('MikroTikHotspotTab.aria.editServer', { name: serverLabel })}
                               onClick={() => openEditServer(row)}
                             >
@@ -549,7 +552,7 @@ export function MikroTikHotspotTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikHotspotTab.aria.deleteServer', { name: serverLabel })} title={t('MikroTikHotspotTab.aria.deleteServer', { name: serverLabel })}
                               onClick={() => setDeleteTarget({ kind: 'server', row })}
                             >
@@ -576,10 +579,10 @@ export function MikroTikHotspotTab({
                 <Users className="h-4 w-4" /> {t('MikroTikHotspotTab.profiles.title')}
               </CardTitle>
               <CardDescription>
-                ``/ip/hotspot/user/profile`` {t('MikroTikHotspotTab.profiles.description')}
+                <code className="text-xs">/ip/hotspot/user/profile</code> {t('MikroTikHotspotTab.profiles.description')}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={openNewProfile}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewProfile}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikHotspotTab.actions.addProfile')}
             </Button>
           </div>
@@ -595,7 +598,7 @@ export function MikroTikHotspotTab({
               variant="compact"
               title={t('MikroTikHotspotTab.profiles.emptyTitle')}
               description={t('MikroTikHotspotTab.profiles.emptyDescription')}
-              action={{ label: t('MikroTikHotspotTab.actions.addProfile'), icon: Plus, onClick: openNewProfile }}
+              action={mayWrite ? { label: t('MikroTikHotspotTab.actions.addProfile'), icon: Plus, onClick: openNewProfile } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -633,7 +636,7 @@ export function MikroTikHotspotTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id || flagOn(row.default)}
+                              disabled={!mayWrite || !id || flagOn(row.default)}
                               aria-label={t('MikroTikHotspotTab.aria.editProfile', { name: profileLabel })} title={t('MikroTikHotspotTab.aria.editProfile', { name: profileLabel })}
                               onClick={() => openEditProfile(row)}
                             >
@@ -642,7 +645,7 @@ export function MikroTikHotspotTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id || flagOn(row.default)}
+                              disabled={!mayWrite || !id || flagOn(row.default)}
                               aria-label={t('MikroTikHotspotTab.aria.deleteProfile', { name: profileLabel })} title={t('MikroTikHotspotTab.aria.deleteProfile', { name: profileLabel })}
                               onClick={() => setDeleteTarget({ kind: 'profile', row })}
                             >
@@ -667,7 +670,7 @@ export function MikroTikHotspotTab({
             <UserCheck className="h-4 w-4" /> {t('MikroTikHotspotTab.active.title')}
           </CardTitle>
           <CardDescription>
-            ``/ip/hotspot/active`` {t('MikroTikHotspotTab.active.description')}
+            <code className="text-xs">/ip/hotspot/active</code> {t('MikroTikHotspotTab.active.description')}
           </CardDescription>
         </CardHeader>
         <CardContent>

@@ -24,7 +24,10 @@ Supported features::
 
 None of them may cut FreeSDN off: switching off or removing the interface FreeSDN reaches
 the router through (or a VLAN it rides on), or giving that VLAN another ID or parent, is
-refused (409, nothing written).
+refused (409, nothing written). The guard here goes by the address FreeSDN connects to;
+``adapter_mikrotik_reach`` looks, before the apply, for the interface its connection comes
+in by when that is another, and asks first about VLAN filtering, or a VLAN table entry, of
+the bridge it comes in by.
 
 Bridge VLAN entries are immutable on RouterOS — the canonical
 "update" idiom is delete-then-recreate, so update is not exposed.
@@ -42,6 +45,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.mikrotik.adapter import _id_key
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_mikrotik_clears import refuse_emptied_fields
 from app.services.adapter_redaction import redact_secrets
@@ -104,6 +108,43 @@ async def management_address(host: str) -> str | None:
     return str(infos[0][4][0]) if infos else None
 
 
+def listed_row(rows: Any, target_id: str | None, what: str) -> dict[str, Any]:
+    """The row a write names, found as RouterOS finds it: by its id in either case
+    (``*a`` is ``*A``) or, on a menu whose rows have one, by its name.
+
+    Refused (409) when the router does not list it. The guards compared the id as it was
+    sent and let the write through when no row matched, so FreeSDN's own login went by
+    ``*a`` or by its name (E258)."""
+    wanted = str(target_id or "").strip()
+    for row in rows if isinstance(rows, list) and wanted else []:
+        if isinstance(row, dict) and (
+            _id_key(str(row.get(".id") or "")) == _id_key(wanted) or row.get("name") == wanted
+        ):
+            return row
+    raise HTTPException(
+        409,
+        detail=(
+            f"The router does not list the {what} {wanted}, so FreeSDN cannot tell whether "
+            "this change would cut it off. Nothing was changed; reload the page and try again"
+        ),
+    )
+
+
+async def own_session_addresses(client: Any) -> set[str]:
+    """Where the router sees FreeSDN come from: the addresses of the open API sessions
+    of its login (the router lists the very request that asks). RouterOS 7.13 to 7.15 say
+    ``(unknown)`` of a session over the REST API, so that counts too."""
+    user = str(getattr(client, "username", None) or "").lower()
+    return {
+        str(row["address"]).strip()
+        for row in await client.get_active_sessions()
+        if isinstance(row, dict)
+        and str(row.get("name") or "").lower() == user
+        and any(via in str(row.get("via") or "unknown") for via in ("api", "unknown"))
+        and row.get("address")
+    }
+
+
 async def refuse_management_lockout(
     client: Any,
     target_id: str,
@@ -117,14 +158,25 @@ async def refuse_management_lockout(
     That is the interface holding the address FreeSDN connects to, and, when that is a
     VLAN, the interface it rides on (and so on up). Disabling one cut FreeSDN off from
     the router with nothing to undo it but the router's own console. A bridge port is not
-    judged: a bridge may have others. ``name`` is the interface's name when the caller
-    has it (a VLAN or bridge row); otherwise it is read from the interface list.
+    judged: a bridge may have others (``adapter_mikrotik_reach`` asks). ``name`` is the
+    interface's name when the caller has it (a VLAN or bridge row); otherwise it is read
+    from the interface list.
     """
     if not address:
         return
+    addresses = await client.get_ip_addresses()
+    if ":" not in address and not (isinstance(addresses, list) and addresses):
+        # FreeSDN reaches it over IPv4, so it has an address: the list was not read.
+        raise HTTPException(
+            409,
+            detail=(
+                "The router did not give its address list, so FreeSDN cannot tell whether "
+                "this change would cut it off. Nothing was changed; try again"
+            ),
+        )
     held = {
         str(row.get("interface"))
-        for row in await client.get_ip_addresses()
+        for row in addresses
         if isinstance(row, dict) and str(row.get("address", "")).split("/")[0] == address
     }
     if not held:
@@ -176,9 +228,7 @@ async def refuse_cutting_off(
     (the edit forms send the whole form) changes nothing and passes."""
     if not address:
         return
-    row = next((r for r in rows if isinstance(r, dict) and r.get(".id") == target_id), None)
-    if row is None:
-        return  # not on the router: the router refuses the write itself
+    row = listed_row(rows, target_id, "interface")
     if operation == "delete":
         change = "removing it"
     elif _switches_off(payload):

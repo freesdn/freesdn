@@ -12,15 +12,23 @@ controller. Real PostgreSQL.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+from sqlalchemy import select, update
+
+from app.api.v1.endpoints import controllers, organizations, sites
 from app.api.v1.endpoints.analytics import get_enterprise_analytics
 from app.core.dependencies import CurrentUser
 from app.models.core import Controller, Organization, Site, User
+from app.models.correlation import Incident
 from app.models.devices import Device
 from app.models.enterprise import DeviceHealth
+from app.models.security_audit import AuditLogRecord
+from app.schemas.analytics import DashboardSummaryResponse
 from app.services.analytics import PersistentAnalyticsService as svc
+from app.services.audit import AuditService
 
 
 async def _org(db):
@@ -93,6 +101,72 @@ async def test_the_dashboard_summary_counts_live_rows(db_session):
     assert summary["health_score_avg"] == 50.0
 
 
+@pytest.mark.parametrize(("status", "warnings"), [("unknown", 0), ("degraded", 1)])
+async def test_a_device_nobody_looked_at_is_no_warning(db_session, status, warnings):
+    """Review of the fourth round, point 4: a device that no scan looked for becomes
+    unknown, and the dashboard counted it as a device with a warning."""
+    org, _ = await _org(db_session)
+    site_id = await db_session.scalar(
+        select(Site.id).where(Site.organization_id == org.id, Site.deleted_at.is_(None))
+    )
+    db_session.add(Device(site_id=site_id, name="cam", device_type="camera", status=status))
+    await db_session.flush()
+
+    summary = await svc.get_dashboard_summary(db_session, organization_id=org.id)
+
+    assert summary["devices_warning"] == warnings
+
+
+async def test_a_device_nobody_could_tell_about_has_its_own_count(db_session):
+    """The pages worked out "offline" as all minus online: a device whose state nobody
+    knows was shown as offline."""
+    org, _ = await _org(db_session)
+    site_id, ctrl_id = (
+        await db_session.execute(
+            select(Site.id, Controller.id)
+            .join(Controller, Controller.site_id == Site.id)
+            .where(Site.organization_id == org.id, Controller.deleted_at.is_(None))
+        )
+    ).one()
+    now = datetime.now(UTC)
+    for status, deleted_at in (("unknown", None), ("", None), ("unknown", now)):
+        db_session.add(
+            Device(
+                site_id=site_id,
+                controller_id=ctrl_id,
+                name="cam",
+                device_type="camera",
+                status=status,
+                deleted_at=deleted_at,
+            )
+        )
+    await db_session.flush()
+    user = CurrentUser(
+        User(id=uuid4(), organization_id=org.id, role="org_admin"),
+        permissions=["site:read", "controller:read"],
+    )
+    paged = {"page": 1, "per_page": 20}
+
+    site_list = await sites.list_sites(db_session, user, search=None, **paged)
+    dashboard = await organizations.get_organization_dashboard(org.id, db_session, user)
+    controller_list = await controllers.list_controllers(user, db_session, **paged)
+    counted = {
+        "sites": site_list.items[0],
+        "site": await sites.get_site(site_id, db_session, user),
+        "organization": dashboard,
+        "its sites": dashboard.recent_sites[0],
+        "controllers": controller_list.items[0],
+        "controller": await controllers.get_controller(ctrl_id, user, db_session),
+    }
+
+    assert {
+        name: (row.device_count, row.online_device_count, row.unknown_device_count)
+        for name, row in counted.items()
+    } == dict.fromkeys(counted, (4, 1, 2))
+    stats = await controllers.get_controller_stats(ctrl_id, user, db_session)
+    assert (stats["unknown_device_count"], stats["offline_device_count"]) == (2, 1)
+
+
 async def test_the_analytics_overview_counts_live_rows(db_session):
     _, user = await _org(db_session)
 
@@ -102,3 +176,157 @@ async def test_the_analytics_overview_counts_live_rows(db_session):
     assert data["total_sites"] == 1
     assert [s["devices"] for s in data["sites"]] == [2]
     assert [(c["name"], c["device_count"]) for c in data["controllers"]] == [("fw", 2)]
+
+
+async def _fleet(db, *devices: tuple[str, str, float | None, float | None, int]):
+    """Devices as (name, status, cpu, memory, minutes since the figures were read)."""
+    org = Organization(name="Readings", slug="readings-" + uuid4().hex)
+    db.add(org)
+    await db.flush()
+    site = Site(organization_id=org.id, name="Main", slug="main-" + uuid4().hex[:8])
+    db.add(site)
+    await db.flush()
+    for name, status, cpu, memory, age in devices:
+        row = Device(
+            site=site,
+            name=name,
+            device_type="switch",
+            status=status,
+            cpu_usage_percent=cpu,
+            memory_usage_percent=memory,
+        )
+        db.add(row)
+        await db.flush()
+        read_at = datetime.now(UTC) - timedelta(minutes=age)
+        await db.execute(
+            update(Device)
+            .where(Device.id == row.id)
+            .values(cpu_measured_at=read_at, memory_measured_at=read_at)
+        )
+    user = CurrentUser(
+        User(id=uuid4(), organization_id=org.id, role="org_admin"),
+        permissions=["analytics:read"],
+    )
+    return await get_enterprise_analytics(hours=24, site_id=None, session=db, user=user)
+
+
+async def test_an_old_reading_is_not_in_the_fleet_figures(db_session):
+    """E336: a device offline since last month at 95 % stayed in the average for good."""
+    data = await _fleet(
+        db_session,
+        ("live", "online", 10.0, 20.0, 1),
+        ("gone", "offline", 95.0, 90.0, 30 * 24 * 60),
+    )
+
+    fleet = data["fleet"]
+    assert (fleet["avg_cpu"], fleet["max_cpu"]) == (10.0, 10.0)
+    assert (fleet["avg_memory"], fleet["max_memory"]) == (20.0, 20.0)
+    assert [d["name"] for d in data["top_devices_cpu"]] == ["live"]
+    assert [d["name"] for d in data["top_devices_memory"]] == ["live"]
+
+
+async def test_a_figure_nobody_reports_does_not_raise_the_health_score(db_session):
+    """E336: no reading at all counted as 0 % load, the best there is."""
+    data = await _fleet(db_session, ("gone", "offline", None, None, 1))
+
+    # 0 of 40 for the devices, 10 of 10 for logins and incidents each: 20 of 60.
+    assert data["health_score"] == 33
+
+    data = await _fleet(db_session, ("live", "online", 50.0, 50.0, 1))
+    assert data["health_score"] == 80  # measured: 40 + 10 + 10 + 10 + 10
+
+
+async def test_nothing_to_rate_is_not_a_number(db_session):
+    """E490: a new installation read 60, its empty site 100 and its load 0 %."""
+    data = await _fleet(db_session)
+
+    assert data["health_score"] is None
+    assert [(s["devices"], s["health"]) for s in data["sites"]] == [(0, None)]
+    assert (data["fleet"]["avg_cpu"], data["fleet"]["avg_memory"]) == (None, None)
+
+    data = await _fleet(db_session, ("idle", "online", 0.0, 0.0, 1))
+    assert (data["fleet"]["avg_cpu"], data["fleet"]["avg_memory"]) == (0.0, 0.0)
+    assert data["health_score"] == 100
+
+
+async def test_a_selected_site_shows_its_own_incidents_and_audit_events(db_session):
+    """E489: both counted every site, and the incidents every one there ever was."""
+    now = datetime.now(UTC)
+    org = Organization(name="Two sites", slug="two-" + uuid4().hex)
+    db_session.add(org)
+    await db_session.flush()
+    sites = [
+        Site(organization_id=org.id, name=name, slug=name + uuid4().hex[:8])
+        for name in ("main", "branch")
+    ]
+    db_session.add_all(sites)
+    await db_session.flush()
+    main, branch = (site.id for site in sites)
+    db_session.add(Device(site_id=main, name="sw", device_type="switch", status="online"))
+    long_ago, today = now - timedelta(days=30), now - timedelta(hours=2)
+    db_session.add_all(
+        Incident(
+            organization_id=org.id,
+            site_id=site,
+            title="Owned",
+            status=status,
+            opened_at=opened,
+            resolved_at=ended,
+        )
+        for site, status, opened, ended in (
+            (main, "investigating", long_ago, None),  # still going on
+            (main, "resolved", long_ago, today),
+            (main, "resolved", long_ago, long_ago + timedelta(hours=1)),
+            (branch, "open", today, None),
+        )
+    )
+    for site, status in ((main, "success"), (branch, "failure"), (None, "success")):
+        # Audit rows are signed into the chain; a plain INSERT is refused.
+        await AuditService(db_session).persist_record(
+            AuditLogRecord(
+                timestamp=now,
+                action="update",
+                resource_type="device" if site else "user",
+                organization_id=org.id,
+                site_id=site,
+                status=status,
+            )
+        )
+    await db_session.flush()
+    user = CurrentUser(
+        User(id=uuid4(), organization_id=org.id, role="org_admin"),
+        permissions=["analytics:read"],
+    )
+
+    async def numbers(site_id):
+        return await get_enterprise_analytics(
+            hours=24, site_id=site_id, session=db_session, user=user
+        )
+
+    data = await numbers(main)
+    assert data["incidents"] == {"open": 0, "investigating": 1, "resolved": 1, "total": 2}
+    assert data["audit"] == {
+        "total_events": 1,
+        "by_level": {"success": 1},
+        "by_source": {"device": 1},
+    }
+    assert data["health_score"] == 100  # the open incident is the other site's
+
+    # What cannot follow the site is named, so the page can say so.
+    assert data["organization_wide"] == [
+        "security.unresolved_anomalies",
+        "security.total_security_events",
+    ]
+    for name in data["organization_wide"]:
+        section, number = name.split(".")
+        assert number in data[section]
+    summary = await svc.get_dashboard_summary(db_session, organization_id=org.id, site_id=main)
+    assert summary["organization_wide"] == ["total_sites"] and summary["total_sites"] == 2
+    assert DashboardSummaryResponse(**summary).organization_wide == ["total_sites"]
+
+    data = await numbers(None)
+    assert data["organization_wide"] == []
+    summary = await svc.get_dashboard_summary(db_session, organization_id=org.id)
+    assert summary["organization_wide"] == []
+    assert data["incidents"] == {"open": 1, "investigating": 1, "resolved": 1, "total": 3}
+    assert data["audit"]["total_events"] == 3

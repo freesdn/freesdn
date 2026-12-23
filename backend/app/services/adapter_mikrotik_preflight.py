@@ -15,7 +15,8 @@ This module mirrors ``adapter_opnsense_preflight`` / ``adapter_pfsense_preflight
 and BLOCKS a CATASTROPHIC / irreversible operation unless the staged payload
 carries an explicit ``confirmed=true``. Per the owner's rule the catastrophic set
 is **irreversible system ops (reboot/shutdown/firmware/backup-restore/package
-uninstall) + ALL deletes**. (Note ``firmware.install`` already carries a
+uninstall) + ALL deletes**, and ``tool_fetch``, which has the router fetch from an
+address of the caller's choice. (Note ``firmware.install`` already carries a
 catastrophic-role + ``controller:write`` gate at the endpoint layer; this adds the
 op-aware confirmation gate at the shared apply chokepoint so it is enforced there
 too.)
@@ -23,14 +24,17 @@ too.)
 The block is enforced CENTRALLY in ``AdapterStagingService.apply_change`` via
 :func:`enforce_mikrotik_preflight`, so it covers every ``mikrotik.*`` feature at
 the single sanctioned apply chokepoint, with no per-applier wiring to forget.
+
+This part reads nothing. A rule, route, tunnel or service certificate write that is no
+delete but could cut FreeSDN off is judged from the router's rows by
+``adapter_mikrotik_reach``, and so is a delete that surely does, which no confirmation lets
+through.
 """
 
 from __future__ import annotations
 
 from enum import StrEnum
 from typing import Any
-
-from fastapi import HTTPException
 
 
 class Risk(StrEnum):
@@ -51,8 +55,16 @@ _CATASTROPHIC_FEATURES: frozenset[str] = frozenset(
         "mikrotik.system.backup.restore",  # replaces the ENTIRE running config
         "mikrotik.system.backup_load",  # legacy restore verb (op is "create")
         "mikrotik.system.package.uninstall",  # delete op, but list explicitly for clarity
+        "mikrotik.system.tool_fetch",  # the router asks any allowed address, writes a file
     }
 )
+
+#: What the question says of a feature that is not irreversible.
+_ASKED_FOR: dict[str, str] = {
+    "mikrotik.system.tool_fetch": (
+        "makes the router fetch from the given address and can write a file on the router"
+    ),
+}
 
 
 def classify(feature: str, operation: str) -> Risk:
@@ -80,14 +92,12 @@ def enforce_mikrotik_preflight(
     """
     if not (feature or "").startswith("mikrotik."):
         return
-    from app.services.adapter_preflight_common import payload_confirmed
+    from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 
     catastrophic = classify(feature or "", operation or "") is Risk.CATASTROPHIC
     if catastrophic and not payload_confirmed(payload):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{feature} ({operation}) is a catastrophic / irreversible MikroTik "
-                "operation; re-stage the change with confirmed=true to proceed"
-            ),
+        what = _ASKED_FOR.get(feature or "", "is a catastrophic / irreversible MikroTik operation")
+        raise confirmation_required(
+            f"{feature} ({operation}) {what}; re-apply with confirmed=true "
+            "(the Pending-Changes drawer's typed-APPLY step)"
         )

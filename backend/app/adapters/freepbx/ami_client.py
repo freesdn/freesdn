@@ -47,6 +47,7 @@ from .exceptions import (
     AMIConnectionError,
     AMIProtocolError,
     AMITimeoutError,
+    FreePBXError,
 )
 
 logger = logging.getLogger("freesdn.adapters.freepbx.ami")
@@ -66,6 +67,15 @@ _AMI_ORIGINATE_APP_ALLOWLIST: frozenset[str] = frozenset(
         "Queue",
         "ConfBridge",
     }
+)
+
+# Asterisk's answers to a list action with nothing to list, sent in place of a list (two
+# of them as errors). Any other error is a list that could not be read.
+_AMI_NOTHING_TO_LIST = (
+    "no endpoints found",
+    "no dialplan hints are available",
+    "there are no voicemail users currently defined",
+    "database entry not found",
 )
 
 # Type alias for event handler callbacks
@@ -409,7 +419,13 @@ class AMIClient:
             timeout: Maximum time to wait.
 
         Returns:
-            List of collected event messages.
+            List of collected event messages; empty only when Asterisk has nothing to list.
+
+        Raises:
+            AMIConnectionError: If not connected.
+            AMIProtocolError: If Asterisk refused the action (no permission, no such
+                command). It was answered as an empty list, and read as "none" (E186).
+            AMITimeoutError: If the response or the end of the list did not arrive in time.
         """
         if not self.connected:
             raise AMIConnectionError("Not connected to AMI")
@@ -446,22 +462,23 @@ class AMIClient:
             self._collectors.pop(action_id, None)
             raise AMITimeoutError(f"AMI action '{action}' response timed out") from exc
 
-        if resp.is_error:
+        if resp.message.strip().lower().startswith(_AMI_NOTHING_TO_LIST):
             self._collectors.pop(action_id, None)
             return []
+        if resp.is_error:
+            self._collectors.pop(action_id, None)
+            raise AMIProtocolError(
+                f"AMI action '{action}' was refused: {resp.message or 'no reason given'}"
+            )
 
         # Wait for the complete event
         try:
             return await asyncio.wait_for(collector.future, timeout=timeout)
-        except TimeoutError:
+        except TimeoutError as exc:
             self._collectors.pop(action_id, None)
-            # Return what we have so far
-            logger.warning(
-                "AMI list action '%s' timed out, returning %d partial events",
-                action,
-                len(collector.events),
-            )
-            return collector.events
+            raise AMITimeoutError(
+                f"AMI list action '{action}' timed out after {len(collector.events)} entries"
+            ) from exc
 
     # ── event handlers ─────────────────────────────────────────────────
 
@@ -494,6 +511,7 @@ class AMIClient:
     async def get_sip_peers(self) -> list[AMIMessage]:
         """List all SIP/PJSIP peers."""
         # Try PJSIP first (modern Asterisk 13+)
+        pjsip_error: FreePBXError | AMITimeoutError | None = None
         try:
             events = await self.send_action_collect(
                 "PJSIPShowEndpoints",
@@ -503,16 +521,26 @@ class AMIClient:
             )
             if events:
                 return events
-        except (AMITimeoutError, AMIConnectionError):
-            pass
+        except (AMITimeoutError, AMIConnectionError, AMIProtocolError) as exc:
+            pjsip_error = exc
 
         # Fallback to SIP
-        return await self.send_action_collect(
-            "SIPpeers",
-            event_name="PeerEntry",
-            complete_event="PeerlistComplete",
-            timeout=15.0,
-        )
+        try:
+            peers = await self.send_action_collect(
+                "SIPpeers",
+                event_name="PeerEntry",
+                complete_event="PeerlistComplete",
+                timeout=15.0,
+            )
+        except AMIProtocolError:
+            # No chan_sip (removed in Asterisk 21): PJSIP's answer is the whole one.
+            if pjsip_error is None:
+                return []
+            raise pjsip_error from None
+        if not peers and pjsip_error and not isinstance(pjsip_error, AMIProtocolError):
+            # PJSIP is there and its list was not read: chan_sip's empty one is no answer.
+            raise pjsip_error
+        return peers
 
     async def get_active_channels(self) -> list[AMIMessage]:
         """List all active channels."""
@@ -695,6 +723,34 @@ class AMIClient:
             complete_event="VoicemailUserEntryComplete",
             timeout=15.0,
         )
+
+    async def database_get(self, family: str, key: str) -> str | None:
+        """An entry of Asterisk's own database, None when there is none."""
+        found = await self.send_action_collect(
+            "DBGet",
+            {"Family": family, "Key": key},
+            event_name="DBGetResponse",
+            complete_event="DBGetComplete",
+        )
+        return found[0].get("Val") if found else None
+
+    async def database_put(self, family: str, key: str, value: str) -> None:
+        """Write an entry of Asterisk's own database. Raises when Asterisk refuses it."""
+        await self._database_write("DBPut", {"Family": family, "Key": key, "Val": value})
+
+    async def database_delete(self, family: str, key: str) -> None:
+        """Remove an entry of Asterisk's own database. Raises when Asterisk refuses it."""
+        await self._database_write("DBDel", {"Family": family, "Key": key})
+
+    async def _database_write(self, action: str, headers: dict[str, str]) -> None:
+        if any("\r" in value or "\n" in value for value in headers.values()):
+            # Without its line breaks, as other actions send it, it is another value.
+            raise AMIProtocolError(f"AMI cannot carry a value with a line break ({action})")
+        answer = await self.send_action(action, headers)
+        if answer.is_error:
+            raise AMIProtocolError(
+                f"AMI action '{action}' was refused: {answer.message or 'no reason given'}"
+            )
 
     async def reload_module(self, module: str = "") -> AMIMessage:
         """Reload an Asterisk module or all modules."""

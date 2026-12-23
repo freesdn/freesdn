@@ -30,6 +30,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -38,7 +39,7 @@ from uuid import UUID, uuid4
 import anyio.from_thread
 import anyio.to_thread
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.backup_artifacts import (
@@ -52,11 +53,12 @@ from app.core.backup_downloads import DownloadSnapshot
 from app.core.backup_files import BackupFiles, BackupPublicationError
 from app.core.controller_reach import ControllerSaveBusyError
 from app.core.http_client import build_async_client
-from app.core.owned_async import complete_before_cancellation
+from app.core.owned_async import answer_within, complete_before_cancellation
 from app.core.remote_write_plan import RemotePublicationError, RemoteSavePlan
 from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES, escape_like, resolve_and_pin_host
 from app.core.site_access import site_ids_for_request
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
+from app.models.core import CONTROLLER_SECRET_CONFIG_KEYS
 from app.modules.backup.models import (
     Backup,
     BackupSchedule,
@@ -64,9 +66,18 @@ from app.modules.backup.models import (
     RestoreJob,
     StorageLocation,
 )
+from app.services.backup_contributors.restore_helpers import (
+    CONTROLLER_LOGIN,
+    LOGIN_FINGERPRINTS,
+    StoredLogin,
+    add_login_fingerprints,
+    dropping,
+)
 from app.services.backup_retention import (
+    newer_whole_vaults,
     newest_complete_per_schedule,
     older_archives_of_schedules_without_a_complete_one,
+    whole_vaults,
 )
 from app.services.backup_transport import (
     LOCAL_PATH_STORAGE_TYPES,
@@ -87,8 +98,20 @@ class BackupInputError(ValueError):
     """An explicitly authored input diagnostic that is safe for the operator."""
 
 
+class StorageLocationInUse(BackupInputError):
+    """A backup schedule still names the location to be deleted."""
+
+
 class BackupRecoveryError(RuntimeError):
-    """An explicitly authored recovery refusal, without provider details."""
+    """An explicitly authored recovery refusal, without provider details.
+
+    ``reply`` is for the administrator who asked for the backup: it may name an account,
+    which the backup's row, open to every active user, must not.
+    """
+
+    def __init__(self, message: str, *, reply: str | None = None) -> None:
+        super().__init__(message)
+        self.reply = reply
 
 
 class FreshVault(NamedTuple):
@@ -98,6 +121,9 @@ class FreshVault(NamedTuple):
     archive: Any
     organization_id: UUID
 
+
+# How much of what the operator must know about an archive its row holds.
+_MAX_NOTES = 20_000
 
 # An omission that names no module: an older archive's message without one.
 _UNNAMED_OMISSIONS = frozenset({"unknown"})
@@ -110,6 +136,24 @@ def _omitted_module_error(contributor_id: str) -> str:
     return (
         "This module failed to collect when the backup was taken; the archive has none of its data."
     )
+
+
+# The layout number ``export_config`` writes, and the only one Import reads (E508).
+_EXPORT_SCHEMA_VERSION = 2
+
+
+def require_storage_location(storage_type: str | None, storage_location_id: Any) -> None:
+    """Refuse a remote storage type that names no storage location (E339).
+
+    Host, bucket and login are kept in a storage location. Without one, every run
+    failed, or an NFS schedule wrote to this server's own disk. Only ``local`` has a
+    default of its own.
+    """
+    if storage_location_id is None and (storage_type or "local") != "local":
+        raise BackupInputError(
+            f"Storage type {storage_type} needs a storage location. Add one under storage "
+            "locations and choose it, or choose local storage."
+        )
 
 
 def backup_failure_detail(error: Exception, fallback: str) -> str:
@@ -148,7 +192,7 @@ async def _publish_local_path_refused(backup: Any, error: LocalBackupPathError) 
                         str(backup.storage_location_id) if backup.storage_location_id else None
                     ),
                     "schedule_id": str(backup.schedule_id) if backup.schedule_id else None,
-                    "reason": reply_text(str(error)),
+                    "reason": reply_text(error),
                 },
                 organization_id=org,
             )
@@ -197,12 +241,6 @@ def _bounded_gunzip(payload: bytes, limit: int = MAX_BACKUP_IMPORT_BYTES) -> byt
 # =============================================================================
 
 
-# Controller secret config keys encrypted INDIVIDUALLY via encrypt_credential
-# (see Controller.password / .client_secret). The vault export decrypts these into
-# the passphrase-sealed payload; the vault restore re-encrypts them under the target
-# instance's SECRET_KEY so the secret is portable + bound to the new instance.
-CONTROLLER_SECRET_CONFIG_KEYS = ("password", "client_secret")
-
 # Secret-bearing COLUMNS on core.credentials. Stored encrypted under the instance
 # SECRET_KEY; decrypted into a `.fsdnvault` (which is sealed by the operator
 # passphrase) and re-encrypted under the destination instance's key on restore.
@@ -214,6 +252,103 @@ CREDENTIAL_SECRET_FIELDS = (
     "certificate",
     "snmp_community",
 )
+
+
+# The core tables are exported from their mapped columns, minus the ones named here with
+# the reason. Hand-written key lists had drifted: a site came back without its subnets, a
+# device without its notes, place or lifecycle, and keys no column has were stored as None
+# (E332). A new column now travels unless somebody decides here that it must not.
+#
+# No date may be exported under its column's name: an archive holds it as text, and an
+# older FreeSDN writes the text as it is, which the database refuses for the whole section.
+_BOOKKEEPING = ("created_at", "updated_at", "created_by", "updated_by", "deleted_at")
+_NOT_EXPORTED: dict[str, tuple[str, ...]] = {
+    "Site": (
+        *_BOOKKEEPING,
+        # Site groups are in no archive, and a restore refuses a site whose group is missing.
+        "site_group_id",
+        # Lets a phone fetch its config, SIP password included, without a signed address.
+        # Only the audited VoIP endpoint turns it on; a restore leaves it off.
+        "voip_zero_touch_provisioning",
+    ),
+    "Controller": (
+        *_BOOKKEEPING,
+        # Holds the login: exported for a vault only, opened, by the caller.
+        "config",
+        # What this instance last saw, and its own count of saves.
+        "last_sync",
+        "last_error",
+        "reach_revision",
+    ),
+    "Credential": (*_BOOKKEEPING, "last_used", "last_test_result"),
+    "Device": (
+        *_BOOKKEEPING,
+        # Readings: the next poll takes them again.
+        "last_seen",
+        "uptime_seconds",
+        "cpu_usage_percent",
+        "memory_usage_percent",
+        "temperature_celsius",
+        "cpu_measured_at",
+        "memory_measured_at",
+        "temperature_measured_at",
+        "uptime_measured_at",
+        "lifecycle_changed_at",
+        "lifecycle_error",
+        # Who adopted it and when: a date, and a user who may be in no archive.
+        "adopted_at",
+        "adopted_by",
+    ),
+    "AutomationRuleRecord": (
+        # Every one but ``deleted_at``: a rule is deleted for good.
+        *_BOOKKEEPING[:-1],
+        "trigger_count",
+        "last_triggered",
+    ),
+}
+
+#: JSON columns that may hold a secret somebody typed or a controller reported. A config
+#: snapshot leaves such an entry out, and a config restore keeps the one that is there.
+_FILTERED_JSON = frozenset(
+    {"settings", "options", "capabilities", "device_metadata", "discovery_data", "preferences"}
+)
+
+
+def _without_secrets(blob: Any) -> Any:
+    """The entries of a JSON object that hold no secret, at any depth."""
+    from app.core.redaction import REDACTED_MARK, mask_config
+
+    if not isinstance(blob, dict):
+        return blob
+    return {k: v for k, v in blob.items() if mask_config({k: v}, REDACTED_MARK) == {k: v}}
+
+
+def _export_columns(row: Any, *, include_secrets: bool) -> dict[str, Any]:
+    """One core row as an archive record: every mapped column :data:`_NOT_EXPORTED` allows."""
+    left_out = _NOT_EXPORTED[type(row).__name__]
+    record: dict[str, Any] = {}
+    for prop in type(row).__mapper__.column_attrs:
+        if prop.key in left_out:
+            continue
+        value = getattr(row, prop.key)
+        if isinstance(value, UUID):
+            value = str(value)
+        elif isinstance(value, Enum):
+            value = value.value
+        elif prop.key in _FILTERED_JSON and not include_secrets:
+            value = _without_secrets(value)
+        record[prop.key] = value
+    return record
+
+
+_CREDENTIAL_LOGIN = StoredLogin(
+    ("credential_type", "username", "options"), CREDENTIAL_SECRET_FIELDS
+)
+#: What a config snapshot leaves out of a JSON column with a login.
+_CORE_REDACTED: dict[str, Callable[[Any], Any]] = {
+    "config": dropping(CONTROLLER_SECRET_CONFIG_KEYS),
+    "options": _without_secrets,
+}
 
 
 class BackupEncryption:
@@ -545,6 +680,7 @@ class S3StorageBackend(BackupStorageBackend):
         # not against the pinned IP literal in endpoint_url.
         raw_endpoint = config.get("endpoint_url")
         self._sni_hostname: str | None = None
+        hostname: str | None = None
         if raw_endpoint:
             _validate_endpoint_url(raw_endpoint)  # scheme + reachability check
             parsed_ep = urlparse(raw_endpoint)
@@ -568,64 +704,60 @@ class S3StorageBackend(BackupStorageBackend):
                 )
             )
             kwargs["endpoint_url"] = pinned_endpoint
-            # record the original hostname for SNI correction.
-            # Only applies to HTTPS (HTTP needs no TLS SNI) and only when the
-            # hostname was not already an IP literal (ep_host == pinned_ip means
-            # the operator passed a raw IP → no SNI mismatch to fix).
-            if parsed_ep.scheme == "https" and ep_host and ep_host != pinned_ip:
-                self._sni_hostname = ep_host
+            # record the original hostname for the Host header and SNI correction.
+            # SNI only applies to HTTPS (HTTP needs no TLS SNI), and both only when
+            # the hostname was not already an IP literal (ep_host == pinned_ip means
+            # the operator passed a raw IP → no mismatch to fix).
+            if ep_host and ep_host != pinned_ip:
+                hostname = ep_host
+                if parsed_ep.scheme == "https":
+                    self._sni_hostname = ep_host
         # Populate credentials before any client construction path.
         if config.get("access_key"):
             kwargs["aws_access_key_id"] = config["access_key"]
             kwargs["aws_secret_access_key"] = config.get("secret_key", "")
-        # when scheme is HTTPS the endpoint_url hostname is
-        # now an IP literal, which breaks TLS certificate verification against
-        # hostname-signed certs.  Teach botocore's URLLib3Session to assert the
-        # ORIGINAL hostname during TLS so SNI and cert verification both use
-        # the right name.
-        if (
-            raw_endpoint and self._sni_hostname  # set above only when https + host ≠ ip
-        ):
-            try:
-                from botocore.httpsession import URLLib3Session
-
-                _sni_host = self._sni_hostname  # capture for closure
-
-                class _SNIFixedSession(URLLib3Session):
-                    """URLLib3Session that corrects TLS SNI for pinned-IP endpoints.
-
-                    When endpoint_url is an IP literal (SSRF mitigation), urllib3
-                    verifies the TLS cert against the IP rather than the original
-                    hostname.  Inject ``assert_hostname`` on every HTTPS pool so
-                    the cert is verified against the operator-configured hostname.
-                    """
-
-                    def send(self, request: Any) -> Any:  # type: ignore[override]
-                        from urllib.parse import urlparse as _up
-
-                        parsed_req = _up(request.url)
-                        if parsed_req.scheme == "https":
-                            try:
-                                pool = self._pool_manager.connection_from_url(request.url)
-                                pool.assert_hostname = _sni_host
-                            except Exception:
-                                pass
-                        return super().send(request)
-
-                import botocore.session as _bcs
-
-                bc_session = _bcs.Session()
-                bc_session.register_component("http_session", _SNIFixedSession())
-                boto3_session = boto3.Session(botocore_session=bc_session)
-                self.client = boto3_session.client("s3", **kwargs)
-                return
-            except Exception:
-                logger.warning(
-                    "S3StorageBackend: failed to install SNI-fix session "
-                    "(botocore internals changed?); falling back to default session. "
-                    "TLS cert verification may fail for hostname-signed certs."
-                )
         self.client = boto3.client("s3", **kwargs)
+        if self._sni_hostname:
+            self._verify_hostname(self._sni_hostname)
+        if hostname:
+            default = 443 if parsed_ep.scheme == "https" else 80
+            header = f"[{hostname}]" if ":" in hostname else hostname
+            if port not in (None, default):
+                header += f":{port}"
+
+            def name_the_host(request: Any, **_kwargs: Any) -> None:
+                # Before signing: the signature covers it. A server that picks the site
+                # by name refused the address, over plain HTTP too (E575).
+                request.headers["Host"] = header
+
+            self.client.meta.events.register("before-sign.s3", name_the_host)
+
+    def _verify_hostname(self, hostname: str) -> None:
+        """Keep the pinned address, and check the certificate for the operator's hostname.
+
+        The endpoint is an IP literal, so botocore checked the certificate against the
+        address and every HTTPS upload to a named server failed; the session that was to
+        correct it was registered where botocore never looks (E343). The vault download
+        does the same (``vault_s3_stream_child``): TLS and the Host header carry the name.
+        """
+        from botocore.httpsession import URLLib3Session
+
+        class _HostnameSession(URLLib3Session):
+            def _get_pool_manager_kwargs(self, **extra: Any) -> dict[str, Any]:
+                extra.update(assert_hostname=hostname, server_hostname=hostname)
+                return super()._get_pool_manager_kwargs(**extra)
+
+        endpoint, options = self.client._endpoint, self.client.meta.config
+        original = endpoint.http_session
+        endpoint.http_session = _HostnameSession(
+            verify=original._verify,
+            proxies=original._proxy_config._proxies,
+            proxies_config=options.proxies_config,
+            timeout=(options.connect_timeout, options.read_timeout),
+            max_pool_connections=options.max_pool_connections,
+            client_cert=options.client_cert,
+        )
+        original.close()
 
     def _key(self, backup_id: str, filename: str) -> str:
         return f"{self.prefix}/{self._date_prefix()}/{backup_id}_{filename}"
@@ -2221,6 +2353,19 @@ class BackupService:
         # their collect() raised — surfaced on Backup.error_message so an
         # incomplete archive is not presented to the operator as a clean one.
         self._collect_omissions: list[str] = []
+        # What the operator must know about an archive that is complete (a login it could
+        # not open, E614); shown at the same place.
+        self.collect_warnings: list[str] = []
+        # How many records of each kind lack a secret in the last archive, because it is
+        # stored under a key this instance does not have (E614).
+        self.secrets_left_out: dict[str, int] = {}
+        # What the row of the last full backup says, with the names of those records, for
+        # the super administrator who made it; None when it lacks nothing.
+        self.notes_by_name: str | None = None
+        from app.services.backup_contributors.vault_settings import VaultSecrets
+
+        # What the last ``collect_backup_data`` opened, and what it could not.
+        self.vault_secrets = VaultSecrets()
         # Ensure the contributor registry is populated. Idempotent —
         # subsequent instances re-enter ``_ensure_contributors_registered``
         # but it short-circuits on the class-level guard. This pattern
@@ -2258,6 +2403,45 @@ class BackupService:
         registry.discover_from_modules()
         cls._contributors_initialized = True
 
+    async def _secrets_of_the_organization(
+        self, organization_id: UUID
+    ) -> tuple[set[str], dict[str, list[str]]]:
+        """The kinds of record of which a secret opens, and the records whose secret does
+        not, in the whole organization.
+
+        A backup of one site can hold too little to tell a wrong key from one lost login.
+        """
+        from app.services.backup_contributors import get_registry
+
+        opened: set[str] = set()
+        left_out: dict[str, list[str]] = {}
+        for contrib in get_registry().topological_order():
+            # An account the backup refuses must not hide the logins of the devices.
+            for users in (True, False):
+                try:
+                    async with self.db.begin_nested():
+                        payload = await contrib.collect(
+                            self.db,
+                            organization_id,
+                            {
+                                "include_secrets": True,
+                                "include_users": users,
+                                "include_devices": False,
+                                "include_automation": False,
+                            },
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "Contributor %s could not be asked for its secrets (%s)",
+                        contrib.contributor_id,
+                        type(exc).__name__,
+                    )
+                    continue
+                opened.update(payload.metadata.get("secrets_opened") or ())
+                left_out.update(payload.metadata.get("secrets_left_out") or {})
+                break
+        return opened, left_out
+
     async def _assemble_backup_archive(
         self,
         *,
@@ -2292,6 +2476,12 @@ class BackupService:
             get_registry,
         )
         from app.services.backup_contributors.completeness import absent_contributors
+        from app.services.backup_contributors.vault_settings import (
+            key_is_shown_right,
+            left_out_of_backup,
+            nothing_opened,
+            under_another_key,
+        )
 
         # A Celery worker child starts without the modules; load them, and find
         # their contributors even if this class looked before they were there.
@@ -2306,6 +2496,11 @@ class BackupService:
         # file nobody reads is how a broken module produces a backup that
         # reports success and quietly has no VoIP/camera/firewall data in it.
         self._collect_omissions = []
+        self.collect_warnings = []
+        self.secrets_left_out = {}
+        self.notes_by_name = None
+        secrets_opened: set[str] = set()
+        secrets_left_out: dict[str, list[str]] = {}
 
         for contrib in registry.topological_order():
             try:
@@ -2326,19 +2521,18 @@ class BackupService:
                 )
                 self._collect_omissions.append(f"{contrib.contributor_id} ({type(exc).__name__})")
                 if options.get("include_secrets"):
-                    from app.services.backup_contributors.vault_settings import (
-                        VaultSecretUnreadable,
+                    from app.services.backup_contributors.account_security_codec import (
+                        ActiveAccountWithoutPassword,
                     )
 
-                    if isinstance(exc, VaultSecretUnreadable):
-                        # Its text names a record id and a settings path, never a value.
-                        # No colon: a key word before one reads as a credential, and
-                        # the reply hid the whole sentence (12-19 review).
+                    if isinstance(exc, ActiveAccountWithoutPassword):
                         raise BackupRecoveryError(
-                            f"Full vault collection failed in {contrib.contributor_id}, "
-                            f"{exc}; no archive was stored. It was encrypted under a key "
-                            "this instance no longer has, so enter that secret again, then "
-                            "retry the backup."
+                            "Full vault collection failed; no archive was stored. An active "
+                            "account has no password, so nobody can sign in to it. A "
+                            "configuration restore or an import created it, and it was "
+                            "activated since. On the Users page it is an active account that "
+                            "never signed in. Deactivate or delete it, then retry the backup.",
+                            reply=f"Full vault collection failed; no archive was stored. {exc}",
                         ) from None
                     # A disaster-recovery vault must not seal a silently partial
                     # account/module set. Refuse before writing any archive, with
@@ -2350,6 +2544,9 @@ class BackupService:
                 continue
 
             contributor_data[contrib.contributor_id] = payload.data
+            secrets_opened.update(payload.metadata.pop("secrets_opened", ()))
+            secrets_left_out.update(payload.metadata.get("secrets_left_out") or {})
+            self.collect_warnings.extend(payload.metadata.get("warnings") or [])
             manifest_entries.append(
                 ContributorEntry(
                     id=contrib.contributor_id,
@@ -2364,6 +2561,20 @@ class BackupService:
                 "Full vault collection requires the core collector; no archive was stored. "
                 "Restore the core collector and retry the backup."
             )
+        if secrets_left_out and not key_is_shown_right(secrets_opened):
+            # Not one lost login but the wrong key, as the start-up check decides too. An
+            # archive of blanks would pass for a full backup, and is worse than none.
+            found = secrets_opened, secrets_left_out
+            if options.get("site_id") or not options.get("include_users", True):
+                found = await self._secrets_of_the_organization(organization_id)
+            if unopened := under_another_key(*found):
+                refusal = nothing_opened(unopened, only_the_salt=bool(found[0]))
+                raise BackupRecoveryError(refusal, reply=refusal)
+        self.secrets_left_out = {kind: len(names) for kind, names in secrets_left_out.items()}
+        if secrets_left_out:
+            by_name = left_out_of_backup(secrets_left_out, by_name=True)
+            self.notes_by_name = "\n".join([*self.collect_warnings, *by_name])
+        self.collect_warnings.extend(left_out_of_backup(secrets_left_out))
         # An expected contributor that never ran (its module did not import or load,
         # or its hook raised) leaves the archive just as partial as one that failed.
         tried = {entry.split(" (", 1)[0] for entry in self._collect_omissions}
@@ -2743,6 +2954,13 @@ class BackupService:
         scheme used for backup payloads. The previous implementation tried to
         decrypt with a hardcoded null salt and always silently failed.
         """
+        kind, config, location_id = await self._storage_settings(storage_type, storage_location_id)
+        return get_storage_backend(kind, config), location_id
+
+    async def _storage_settings(
+        self, storage_type: str, storage_location_id: UUID | None
+    ) -> tuple[str, dict[str, Any], UUID | None]:
+        """What the backend of this storage is made from."""
         if storage_location_id:
             loc = await self.db.get(StorageLocation, storage_location_id)
             # SECURITY: the StorageLocation FK is caller-supplied
@@ -2757,12 +2975,10 @@ class BackupService:
                 raise ValueError(f"Storage location {storage_location_id} not found")
             if loc.is_active is False:
                 raise StorageConfigurationError("Storage location is disabled.")
-            config = self._storage_config(loc)
-            return get_storage_backend(loc.storage_type, config), loc.id
+            return loc.storage_type, self._storage_config(loc), loc.id
 
         # Default local
-        config = {"path": "/data/backups"}
-        return get_storage_backend(storage_type, config), None
+        return storage_type, {"path": "/data/backups"}, None
 
     @staticmethod
     def _storage_config(loc: StorageConfigurationView) -> dict[str, Any]:
@@ -2835,6 +3051,7 @@ class BackupService:
         include_automation: bool = True,
         include_settings: bool = True,
         include_secrets: bool = False,
+        for_undo: bool = False,
         organization_id: UUID | None = None,
     ) -> dict[str, Any]:
         """
@@ -2879,30 +3096,7 @@ class BackupService:
             query = query.where(Site.id == site_id)
         result = await self.db.execute(query)
         sites = result.scalars().all()
-        data["sites"] = [
-            {
-                "id": str(s.id),
-                "name": s.name,
-                # slug is NOT NULL — without it a site restore fails the flush and rolls
-                # back the whole core section (latent: prior restore tests had no sites).
-                "slug": getattr(s, "slug", None),
-                "description": getattr(s, "description", None),
-                "address": getattr(s, "address", None),
-                "city": getattr(s, "city", None),
-                "state": getattr(s, "state", None),
-                "country": getattr(s, "country", None),
-                "zip_code": getattr(s, "zip_code", None),
-                "latitude": getattr(s, "latitude", None),
-                "longitude": getattr(s, "longitude", None),
-                "timezone": getattr(s, "timezone", None),
-                "site_type": getattr(s, "site_type", None),
-                "is_active": getattr(s, "is_active", True),
-                "organization_id": str(s.organization_id)
-                if getattr(s, "organization_id", None)
-                else None,
-            }
-            for s in sites
-        ]
+        data["sites"] = [_export_columns(s, include_secrets=include_secrets) for s in sites]
 
         # --- Controllers ---  (org-scoped via Site join)
         query = (
@@ -2918,49 +3112,42 @@ class BackupService:
             query = query.where(Controller.site_id == site_id)
         result = await self.db.execute(query)
         controllers = result.scalars().all()
-        # Controllers encrypt secret config fields INDIVIDUALLY (config.password /
-        # config.client_secret via encrypt_credential — see Controller.password /
-        # .client_secret). For a vault we decrypt those specific fields so they travel
-        # as plaintext INSIDE the passphrase-sealed payload; restore re-encrypts them
-        # under the target instance's key. Non-secret keys pass through unchanged.
-        from app.core.crypto import decrypt_credential, is_encrypted
+        # Controllers encrypt secret config fields INDIVIDUALLY
+        # (CONTROLLER_SECRET_CONFIG_KEYS, via encrypt_credential). For a vault we
+        # decrypt those specific fields so they travel as plaintext INSIDE the
+        # passphrase-sealed payload; restore re-encrypts them under the target
+        # instance's key. Non-secret keys pass through unchanged.
+        from app.services.backup_contributors.vault_settings import VaultSecrets
 
-        def _ctrl_config_for_vault(cfg: dict | None) -> dict:
-            out = dict(cfg or {})
-            for k in CONTROLLER_SECRET_CONFIG_KEYS:
-                v = out.get(k)
-                if isinstance(v, str) and is_encrypted(v):
-                    out[k] = decrypt_credential(v)
-            return out
+        # One login that is lost already must not stop every backup: a restore before
+        # 27.01 left a Proxmox token under the key of the old system (E331).
+        secrets = self.vault_secrets = VaultSecrets()
 
-        data["controllers"] = [
-            {
-                "id": str(c.id),
-                "name": c.name,
-                "description": getattr(c, "description", None),
-                "controller_type": str(getattr(c, "controller_type", "")),
-                "host": getattr(c, "host", None),
-                "port": getattr(c, "port", None),
-                "use_ssl": getattr(c, "use_ssl", True),
-                "verify_ssl": getattr(c, "verify_ssl", False),
-                "sync_enabled": getattr(c, "sync_enabled", True),
-                "sync_interval_seconds": getattr(c, "sync_interval_seconds", 300),
-                "is_active": getattr(c, "is_active", True),
-                "credential_id": str(c.credential_id)
-                if getattr(c, "credential_id", None)
-                else None,
-                "status": str(getattr(c, "status", "")),
-                "site_id": str(c.site_id) if getattr(c, "site_id", None) else None,
+        data["controllers"] = []
+        for c in controllers:
+            row = {
+                **_export_columns(c, include_secrets=include_secrets),
+                # Which site each upstream site's devices are in; no secret. It is part of
+                # ``config``, which a config snapshot does not carry (E330).
+                "site_mappings": dict(c.site_mappings or {}),
+            }
+            if include_secrets:
                 # Config snapshot: credentials excluded. Vault: decrypted config so a
                 # full restore reconnects (sealed under the passphrase upstream).
-                **(
-                    {"config": _ctrl_config_for_vault(getattr(c, "config", None))}
-                    if include_secrets
-                    else {}
-                ),
-            }
-            for c in controllers
-        ]
+                config = dict(c.config or {})
+                for k in CONTROLLER_SECRET_CONFIG_KEYS:
+                    if k in config:
+                        opened, value = secrets.open(
+                            row, ["config", k], config.pop(k), "controllers"
+                        )
+                        if opened:
+                            config[k] = value
+                row["config"] = config
+            data["controllers"].append(row)
+        if for_undo:
+            add_login_fingerprints(
+                data["controllers"], controllers, [CONTROLLER_LOGIN], _CORE_REDACTED
+            )
 
         # --- Credentials (the credential vault) ---
         #
@@ -2989,36 +3176,19 @@ class BackupService:
         cred_result = await self.db.execute(cred_query)
         credentials = list(cred_result.scalars().all())
 
-        def _cred_secret(value: str | None) -> str | None:
-            if not include_secrets:
-                return None
-            if isinstance(value, str) and value and is_encrypted(value):
-                return decrypt_credential(value)
-            return value
-
-        data["credentials"] = [
-            {
-                "id": str(c.id),
-                "organization_id": str(c.organization_id),
-                "site_id": str(c.site_id) if c.site_id else None,
-                "name": c.name,
-                "description": c.description,
-                "credential_type": str(c.credential_type),
-                "scope": str(c.scope),
-                "vendor": c.vendor,
-                "username": c.username,
-                "encrypted_password": _cred_secret(c.encrypted_password),
-                "api_key": _cred_secret(c.api_key),
-                "token": _cred_secret(c.token),
-                "ssh_private_key": _cred_secret(c.ssh_private_key),
-                "certificate": _cred_secret(c.certificate),
-                "snmp_community": _cred_secret(c.snmp_community),
-                "options": c.options or {},
-                "is_default": c.is_default,
-                "is_active": c.is_active,
-            }
-            for c in credentials
-        ]
+        data["credentials"] = []
+        for c in credentials:
+            row = _export_columns(c, include_secrets=include_secrets)
+            sealed = {name: row.pop(name) for name in CREDENTIAL_SECRET_FIELDS}
+            if include_secrets:
+                secrets.columns(row, sealed, "credentials")
+            else:
+                row.update(dict.fromkeys(CREDENTIAL_SECRET_FIELDS))
+            data["credentials"].append(row)
+        if for_undo:
+            add_login_fingerprints(
+                data["credentials"], credentials, [_CREDENTIAL_LOGIN], _CORE_REDACTED
+            )
 
         # --- Devices ---
         if include_devices:
@@ -3045,30 +3215,7 @@ class BackupService:
                 query = query.where(Device.site_id == site_id)
             result = await self.db.execute(query)
             devices = result.scalars().all()
-            data["devices"] = [
-                {
-                    "id": str(d.id),
-                    "name": d.name,
-                    "device_type": str(getattr(d, "device_type", "")),
-                    "vendor": getattr(d, "vendor", None),
-                    "model": getattr(d, "model", None),
-                    "ip_address": str(d.ip_address) if getattr(d, "ip_address", None) else None,
-                    "external_id": getattr(d, "external_id", None),
-                    "credential_id": str(d.credential_id)
-                    if getattr(d, "credential_id", None)
-                    else None,
-                    "mac_address": getattr(d, "mac_address", None),
-                    "hostname": getattr(d, "hostname", None),
-                    "firmware_version": getattr(d, "firmware_version", None),
-                    "serial_number": getattr(d, "serial_number", None),
-                    "status": str(getattr(d, "status", "")),
-                    "site_id": str(d.site_id) if getattr(d, "site_id", None) else None,
-                    "controller_id": str(d.controller_id)
-                    if getattr(d, "controller_id", None)
-                    else None,
-                }
-                for d in devices
-            ]
+            data["devices"] = [_export_columns(d, include_secrets=include_secrets) for d in devices]
 
         # --- Configuration-only user profiles ---
         if include_users and not include_secrets:
@@ -3101,6 +3248,9 @@ class BackupService:
                     "first_name": getattr(u, "first_name", None),
                     "last_name": getattr(u, "last_name", None),
                     "display_name": getattr(u, "display_name", None),
+                    # A config restore writes these three (user_profile_fields).
+                    "language": getattr(u, "language", None),
+                    "preferences": _without_secrets(getattr(u, "preferences", None)),
                     "role": str(getattr(u, "role", "")),
                     "is_active": getattr(u, "is_active", True),
                     "organization_id": str(u.organization_id)
@@ -3177,7 +3327,15 @@ class BackupService:
             from app.services.backup_contributors.account_security import FORMAT, collect_snapshot
 
             if include_users:
-                data.update(await collect_snapshot(self.db, org_id, site_id=site_id))
+                data.update(
+                    await collect_snapshot(self.db, org_id, site_id=site_id, secrets=secrets)
+                )
+                # A site deleted since it was read above. The archive has it, with its
+                # controllers, as it was then.
+                live = {site["id"] for site in data["sites"]}
+                data["deleted_sites"] = [
+                    site for site in data["deleted_sites"] if site["id"] not in live
+                ]
             else:
                 data.update(
                     account_security_format=FORMAT, users=[], sso_providers=[], user_site_access=[]
@@ -3200,25 +3358,8 @@ class BackupService:
                 )
                 result = await self.db.execute(ar_q)
                 rules = result.scalars().all()
-                # Real column names. The old block also read `is_enabled`, which
-                # the model does not have either -- getattr's default quietly
-                # returned True for every rule regardless of its actual status.
                 data["automation_rules"] = [
-                    {
-                        "id": str(r.id),
-                        "organization_id": str(r.organization_id),
-                        "name": r.name,
-                        "description": r.description,
-                        "trigger_type": r.trigger_type,
-                        "trigger_config": r.trigger_config,
-                        "conditions": r.conditions,
-                        "actions": r.actions,
-                        "status": r.status,
-                        "priority": r.priority,
-                        "cooldown_seconds": r.cooldown_seconds,
-                        "max_triggers_per_hour": r.max_triggers_per_hour,
-                    }
-                    for r in rules
+                    _export_columns(r, include_secrets=include_secrets) for r in rules
                 ]
             except Exception:
                 # Raise, never store []: an archive that says "no automation rules"
@@ -3237,7 +3378,7 @@ class BackupService:
 
         return {
             "version": "2.0",
-            "schema_version": 2,
+            "schema_version": _EXPORT_SCHEMA_VERSION,
             "created_at": datetime.now(UTC).isoformat(),
             "freesdn_version": _settings.APP_VERSION,
             "organization_id": str(org_id),
@@ -3274,9 +3415,12 @@ class BackupService:
         creation_guard: Any | None = None,
         backup_id: UUID | None = None,
         before_transfer: Callable[[], Awaitable[None]] | None = None,
+        for_undo: bool = False,
     ) -> Backup:
         """Create a backup: collect → compress → encrypt → store → record.
 
+        ``for_undo`` is the snapshot taken before a restore, and only that: it carries a
+        keyed hash of each login, so that the undo knows which are still the same.
         ``backup_id`` names the archive in advance: a scheduled occurrence records it
         before the attempt, so a worker that resumes can find what the attempt left.
         ``before_transfer`` runs just before the archive leaves this process: before a
@@ -3411,6 +3555,7 @@ class BackupService:
                 # keys, password hashes) into the payload — which is then sealed under
                 # the passphrase below. Contributors ignore this key for a config snapshot.
                 "include_secrets": include_secrets,
+                "for_undo": for_undo,
             }
             await checkpoint()
             archive = await self._assemble_backup_archive(
@@ -3481,6 +3626,8 @@ class BackupService:
             # 5. Store
             await checkpoint()
             if creation_guard is None:
+                if storage_type not in LOCAL_PATH_STORAGE_TYPES:
+                    require_storage_location(storage_type, storage_location_id)
                 backend, loc_id = await self._resolve_storage(storage_type, storage_location_id)
             else:
                 backend, loc_id = await creation_guard.backend()
@@ -3604,11 +3751,22 @@ class BackupService:
             # schedule's newest complete one (tasks/backup.py). [] says complete; NULL
             # is left for archives recorded before 27.01, whose completeness is unknown.
             backup.omitted_contributors = list(archive.manifest.omitted_contributors)
+            notes = list(self.collect_warnings)
             if self._collect_omissions:
-                backup.error_message = (
+                notes.insert(
+                    0,
                     "Incomplete backup — these modules failed to collect and are "
-                    "NOT in this archive: " + "; ".join(self._collect_omissions)
-                )[:2000]
+                    "NOT in this archive: " + "; ".join(self._collect_omissions),
+                )
+            if notes:
+                backup.error_message = "\n".join(notes)[:_MAX_NOTES]
+            if include_secrets:
+                # An archive that lacks some restores, but it is no substitute for one that
+                # has every secret: ``cleanup_expired_backups`` reads this.
+                backup.metadata_json = {
+                    **(backup.metadata_json or {}),
+                    "secrets_left_out": self.secrets_left_out,
+                }
 
             await self.db.commit()
             await self.db.refresh(backup)
@@ -3637,7 +3795,9 @@ class BackupService:
             else:
                 backup.error_message = reply_text(
                     backup_failure_detail(
-                        BackupInputError(str(e)) if isinstance(e, BackupArtifactError) else e,
+                        BackupInputError(exception_text(e))
+                        if isinstance(e, BackupArtifactError)
+                        else e,
                         "Backup creation failed; review storage access and retry.",
                     )
                 )
@@ -3701,10 +3861,11 @@ class BackupService:
         """
         Import a configuration file. Returns summary of imported items.
 
-        NOTE C5: ONLY the .fsdn format is accepted. The old raw-JSON and
-        gzip-JSON paths bypassed the SHA-256 checksum check entirely and
-        let an attacker hand us arbitrary JSON to ingest. The .fsdn format
-        carries an integrity-verified header + checksum.
+        Two kinds of file are read: a ``.fsdn`` of this installation, encrypted or
+        not, and the JSON of :meth:`export_config` (E508). Neither proves who wrote
+        it: the checksum of a ``.fsdn`` finds damage, and anyone can compute it. What
+        keeps a crafted file out is ``plan_config_import``, which checks every record
+        of either kind, and the endpoint, which only a super administrator reaches.
 
         NOTE H4: organization_id is required and forced onto every inserted
         record. Any record with a foreign organization_id is rejected.
@@ -3715,21 +3876,18 @@ class BackupService:
             )
         self.org_id = organization_id
 
-        # NOTE C5: only .fsdn files are accepted now. The first 4 bytes are
-        # the big-endian header length; reject anything that doesn't start
-        # with a plausible .fsdn binary header.
         if not file_data or len(file_data) < 8:
             return {
                 "success": False,
                 "dry_run": dry_run,
                 "message": (
-                    "Import file is too small to be a valid .fsdn archive. "
-                    "Only .fsdn format (with SHA-256 integrity verification) "
-                    "is accepted; raw JSON imports have been removed."
+                    "Import file is too small to be a configuration. Import takes a "
+                    ".fsdn file of this installation or the JSON file of Export."
                 ),
             }
         try:
-            config = self._parse_fsdn_file(file_data)
+            # On a thread, as for a vault: opening an encrypted file derives its key.
+            config = await anyio.to_thread.run_sync(self._parse_import_file, file_data)
         except Exception as e:
             logger.warning("Config import archive rejected (%s)", type(e).__name__)
             return {
@@ -3737,8 +3895,8 @@ class BackupService:
                 "dry_run": dry_run,
                 "message": backup_failure_detail(
                     e,
-                    "Invalid .fsdn file. Only the .fsdn format with a verified "
-                    "SHA-256 checksum is accepted.",
+                    "Invalid .fsdn file. Import takes a .fsdn file of this installation "
+                    "or the JSON file of Export.",
                 ),
             }
 
@@ -3789,6 +3947,7 @@ class BackupService:
                 "created_at": created_at.isoformat() if created_at else None,
                 "product_version": archive.manifest.source_version,
             }
+        from app.services.backup_contributors.account_security_codec import ACCOUNT_SETUP_STEPS
         from app.services.backup_import import ConfigImportError, plan_config_import
 
         try:
@@ -3802,6 +3961,7 @@ class BackupService:
                     overwrite_existing=overwrite_existing,
                     dry_run=dry_run,
                     controller_secret_fields=CONTROLLER_SECRET_CONFIG_KEYS,
+                    filtered_json_fields=_FILTERED_JSON,
                 )
         except ConfigImportError as exc:
             await self.db.rollback()
@@ -3832,11 +3992,13 @@ class BackupService:
         message = (
             "Dry run complete — no changes applied" if dry_run else "Import completed successfully"
         )
+        notes = [f"{note}." for note in plan.notes()]
         if plan.new_disabled_users:
-            message += (
-                ". New user profiles are disabled and have no usable password; "
-                "complete account setup and access grants before activation."
+            notes.append(
+                f"New user profiles are disabled and have no password. {ACCOUNT_SETUP_STEPS}"
             )
+        if notes:
+            message = f"{message}. {' '.join(notes)}"
         return {
             "success": True,
             "dry_run": dry_run,
@@ -3844,6 +4006,31 @@ class BackupService:
             "message": message,
             "metadata": meta,
         }
+
+    def _parse_import_file(self, raw: bytes) -> dict[str, Any]:
+        """The content of a ``.fsdn`` file or of the JSON that Export writes (E508).
+
+        A ``.fsdn`` starts with its header's length in four bytes, so its first byte is 0:
+        neither ``{`` nor the first byte of gzip.
+        """
+        if raw[:2] == b"\x1f\x8b":
+            raw = _bounded_gunzip(raw)
+        elif raw[:1] != b"{":
+            return self._parse_fsdn_file(raw)
+        try:
+            export = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise BackupInputError(
+                "This JSON file is damaged or incomplete. Export the configuration again."
+            ) from None
+        if not isinstance(export, dict) or not isinstance(export.get("data"), dict):
+            raise BackupInputError("This JSON file is not a FreeSDN configuration export.")
+        if export.get("schema_version") != _EXPORT_SCHEMA_VERSION:
+            raise BackupInputError(
+                "This export was made by a FreeSDN version with another file layout. "
+                "Export the configuration again with this version."
+            )
+        return export
 
     def _parse_fsdn_file(self, raw: bytes) -> dict[str, Any]:
         """Parse our binary .fsdn backup format."""
@@ -3855,11 +4042,30 @@ class BackupService:
         if hashlib.sha256(payload).hexdigest() != header.get("checksum"):
             raise BackupInputError("Checksum verification failed — file may be corrupted")
 
-        # Decrypt if needed
-        if header.get("encrypted"):
+        if header.get("secrets"):
             raise BackupInputError(
-                "Encrypted backup detected — use the restore endpoint with the backup ID instead of import"
+                "This is a Full backup (.fsdnvault). Import takes a configuration snapshot "
+                "(.fsdn). Restore a Full backup from its row in the list, or in the setup "
+                "of a new installation."
             )
+        # Decrypt if needed, with this installation's key as in a restore (E508).
+        if header.get("encrypted"):
+            key_id = header.get("key_id")
+            if not key_id:
+                # Written before the header named its key: only the backup's row has it.
+                raise BackupInputError(
+                    "This encrypted backup does not name its key. Restore it from its row in "
+                    "the list (the restore endpoint with the backup ID) instead of importing it."
+                )
+            try:
+                payload = self.encryption.decrypt(payload, str(key_id))
+            except ValueError:
+                raise  # a damaged key descriptor, not a wrong key
+            except Exception:
+                raise BackupInputError(
+                    "This file cannot be opened with this installation's key. It was made by "
+                    "another installation, or before the SECRET_KEY of this one was changed."
+                ) from None
 
         # Decompress
         if header.get("compressed"):
@@ -4032,7 +4238,6 @@ class BackupService:
         restore_automation: bool = True,
         overwrite_existing: bool = False,
         dry_run: bool = True,
-        target_site_id: UUID | None = None,
         organization_id: UUID | None = None,
         initiated_by_id: UUID | None = None,
         contributors: list[str] | None = None,
@@ -4064,17 +4269,6 @@ class BackupService:
         if backup.include_secrets:
             restore_users = True
 
-        if target_site_id:
-            from app.models.core import Site
-
-            target_site = await self.db.get(Site, target_site_id)
-            if (
-                not target_site
-                or target_site.organization_id != organization_id
-                or target_site.deleted_at is not None
-            ):
-                raise ValueError(f"Target site {target_site_id} not found")
-
         # Create RestoreJob
         job = RestoreJob(
             backup_id=backup.id,
@@ -4086,7 +4280,6 @@ class BackupService:
             restore_automation=restore_automation,
             overwrite_existing=overwrite_existing,
             dry_run=dry_run,
-            target_site_id=target_site_id,
             initiated_by_id=initiated_by_id,
         )
         self.db.add(job)
@@ -4227,6 +4420,7 @@ class BackupService:
                 "overwrite_existing": overwrite_existing,
                 "restore_devices": restore_devices,
                 "restore_users": restore_users,
+                "restore_automation": restore_automation,
                 # Vault restore: contributors restore secret fields (logins, creds) and
                 # RE-ENCRYPT them under THIS instance's SECRET_KEY (the payload arrived
                 # decrypted-then-passphrase-sealed). Ignored by config-snapshot restores.
@@ -4553,6 +4747,7 @@ class BackupService:
         overwrite_existing: bool,
         restore_devices: bool,
         restore_users: bool,
+        restore_automation: bool = True,
         include_secrets: bool = False,
     ) -> dict[str, Any]:
         """Restore sites, credentials and their consumers in dependency order.
@@ -4570,16 +4765,25 @@ class BackupService:
         from app.models.automation import AutomationRuleRecord
         from app.models.sso import SSOProvider
         from app.services.backup_contributors.account_security import (
+            UNLIMITED_ROLES,
             administrator_bits,
             destination_fields,
+            left_out_fields,
             merge_existing_user,
             require_administrator_survivors,
             require_same_provider_security,
             validate_snapshot,
+            without_left_out,
         )
         from app.services.backup_contributors.account_security_codec import (
             AccountSecurityFormatError,
         )
+        from app.services.backup_contributors.restore_helpers import (
+            controller_serves_site,
+            kept_login_note,
+            with_kept_logins,
+        )
+        from app.services.backup_contributors.vault_settings import VAULT_LEFT_OUT, record_name
 
         if self.org_id is None:
             raise ValueError("BackupService.org_id must be set before _restore_data")
@@ -4598,6 +4802,7 @@ class BackupService:
                 )
         preserved_destination_users: set[UUID] = set()
         administrator_transitions: list[tuple[bool, bool, bool, bool]] = []
+        administrators_deleted_here: list[tuple[bool, bool]] = []
 
         # NOTE H4/H5: identical blocked-field set on BOTH update and insert.
         # A config-snapshot restore blocks identity/secret fields (they're never in the
@@ -4650,18 +4855,22 @@ class BackupService:
         user_profile_fields = {"full_name", "language", "preferences"}
         user_create_fields = user_profile_fields | {"email", "username"}
 
+        # A login the archive lacks stays with the address it was entered for, as in every
+        # module (``StoredLogin``): the address in the file never gets the password of today.
+        logins = {Controller: [CONTROLLER_LOGIN], Credential: [_CREDENTIAL_LOGIN]}
+        redacted = {} if include_secrets else _CORE_REDACTED
+
         result: dict[str, Any] = {}
         restore_map = [
             ("sites", Site),
             # Restore dependencies before consumers in both preview and apply.
             ("credentials", Credential),
             ("controllers", Controller),
-            # Collected since the feature shipped, but nothing ever restored
-            # them -- the rules rode along in the file and were dropped on the
-            # way back in. They reference only the organization, so ordering
-            # against the rest does not matter.
-            ("automation_rules", AutomationRuleRecord),
         ]
+        if restore_automation:
+            # They reference only the organization, so ordering against the rest does
+            # not matter. Switched off, the current rules stay as they are (E458).
+            restore_map.append(("automation_rules", AutomationRuleRecord))
         if restore_devices:
             restore_map.append(("devices", Device))
         if restore_users:
@@ -4685,7 +4894,7 @@ class BackupService:
         # is advisory and revalidates without locks when actually applied.
         loaded: dict[tuple[Any, UUID], Any] = {}
         accepted: dict[tuple[Any, UUID], Any] = {}
-        moved_parents: set[tuple[Any, UUID]] = set()
+        moved_controllers: set[UUID] = set()
 
         async def load(model: Any, identifier: Any) -> Any:
             if identifier is None:
@@ -4703,15 +4912,21 @@ class BackupService:
                 loaded[key] = (await self.db.execute(query)).scalars().first()
             return loaded[key]
 
+        # Sites the archive has as deleted, for a grant still names them. The grant opens
+        # nothing and keeps its user limited: without it the account would come back with
+        # every site. Only grants may refer to a deleted site.
+        deleted_sites: set[UUID] = set()
+
         async def owned(model: Any, row: Any) -> bool:
             if row is None or getattr(row, "deleted_at", None) is not None:
                 return False
             if model in (Controller, Device):
                 return await owned(Site, await load(Site, row.site_id))
             if model is UserSiteAccess:
-                return await owned(Site, await load(Site, row.site_id)) and await owned(
-                    User, await load(User, row.user_id)
-                )
+                return (
+                    await site_is_deleted(row.site_id)
+                    or await owned(Site, await load(Site, row.site_id))
+                ) and await owned(User, await load(User, row.user_id))
             return getattr(row, "organization_id", None) == self.org_id
 
         async def reference(model: Any, identifier: Any) -> Any:
@@ -4723,6 +4938,103 @@ class BackupService:
                 return accepted[key]
             row = await load(model, identity)
             return row if await owned(model, row) else None
+
+        live = {site.get("id") for site in data.get("sites", [])}
+        for record in data["deleted_sites"] if security_restore else ():
+            identity = UUID(record["id"])
+            stored = await load(Site, identity)
+            if stored is None and record["id"] in live:
+                # Deleted while the vault was made, which then named it twice. Its live
+                # entry is restored below, and the grant refers to that.
+                continue
+            if stored is not None and stored.organization_id != self.org_id:
+                raise AccountSecurityFormatError(
+                    "Account-security destination ownership conflicts with the archive."
+                )
+            if stored is None and not dry_run:
+                self.db.add(
+                    Site(
+                        id=identity,
+                        organization_id=self.org_id,
+                        name=record["name"],
+                        slug=record["slug"],
+                        deleted_at=datetime.fromisoformat(record["deleted_at"]),
+                    )
+                )
+                await self.db.flush()
+            deleted_sites.add(identity)
+
+        async def foreign(model: Any, identifier: Any) -> bool:
+            """A stored row of another organization, unlike one deleted or absent here."""
+            row = await load(model, identifier)
+            if row is not None and model in (Controller, Device):
+                row = await load(Site, row.site_id)
+            return row is not None and getattr(row, "organization_id", None) != self.org_id
+
+        async def deleted_here(model: Any, identifier: Any) -> bool:
+            """A record of this organization that was deleted on this system."""
+            row = await load(model, identifier)
+            return (
+                row is not None
+                and row.deleted_at is not None
+                and not await foreign(model, identifier)
+            )
+
+        async def site_is_deleted(site_id: Any) -> bool:
+            """A site deleted on this system, or one this archive brings as deleted."""
+            identity = UUID(str(site_id))
+            if await load(Site, identity) is None:
+                return identity in deleted_sites
+            return await deleted_here(Site, identity)
+
+        async def grant_has_nothing_to_restore(site_id: Any, user_id: Any) -> bool:
+            """A grant of an account deleted here, or of one that was here before, on a
+            deleted site.
+
+            It opens nothing. The account keeps its own if it has one, and does not become
+            limited to nothing by the archive's if it was given every site since. An account
+            this restore creates gets it: without a grant it would reach every site.
+            """
+            return await deleted_here(User, user_id) or (
+                await site_is_deleted(site_id) and await owned(User, await load(User, user_id))
+            )
+
+        def opens_here(secret: Any) -> bool:
+            """False only for a ciphertext this instance's key does not open."""
+            from app.core.crypto import decrypt_credential, is_encrypted
+
+            if isinstance(secret, str) and is_encrypted(secret):
+                try:
+                    decrypt_credential(secret)
+                except ValueError:
+                    return False
+            return True
+
+        async def grants_here(user_id: UUID) -> list[Any]:
+            """Site, level and the deletion of the site, for every grant the account has."""
+            query = (
+                select(UserSiteAccess.site_id, UserSiteAccess.access_level, Site.deleted_at)
+                .join(Site, Site.id == UserSiteAccess.site_id)
+                .where(UserSiteAccess.user_id == user_id)
+            )
+            return list((await self.db.execute(query)).all())
+
+        def serves(controller: Any, site_id: Any) -> bool:
+            config = getattr(controller, "config", None)
+            return controller_serves_site(controller.site_id, config, site_id)
+
+        async def known_site_mappings(mappings: Any) -> dict[str, Any]:
+            """The mappings to a site of this organization. A deleted site is in no
+            archive, and discovery cannot put a device in a site that does not exist."""
+            kept = {}
+            for upstream, target in (mappings if isinstance(mappings, dict) else {}).items():
+                try:
+                    site = accepted.get((Site, UUID(str(target)))) or await load(Site, target)
+                except ValueError:
+                    continue
+                if site is not None and not await foreign(Site, target):
+                    kept[upstream] = target
+            return kept
 
         for key, model_cls in restore_map:
             columns = {prop.key: prop.columns[0] for prop in model_cls.__mapper__.column_attrs}
@@ -4737,6 +5049,19 @@ class BackupService:
             updated = 0
             skipped = 0
             rejected_org = 0
+            # Reported apart from another organization's records: E330, E340.
+            rejected_deleted = 0
+            rejected_parent = 0
+            credentials_missing = 0
+            controllers_missing = 0
+            # Names for the report (E614, E617): what the backup could not open, kept as it
+            # is here or missing now; what was deleted here; who lost the last site limit.
+            login_kept: list[str] = []
+            login_missing: list[str] = []
+            deleted_names: list[str] = []
+            unlimited_here: list[str] = []
+            # One sentence per record that kept its login and has another address in the file.
+            address_kept: list[str] = []
 
             for record in records:
                 # Only explicit vault recovery can reinstate account access.
@@ -4813,14 +5138,87 @@ class BackupService:
                     raise ValueError("Core restore contains duplicate resource identifiers.")
                 seen.add(pk)
                 existing = await load(model_cls, pk)
+                if model_cls is UserSiteAccess and await grant_has_nothing_to_restore(
+                    getattr(existing, "site_id", record.get("site_id")),
+                    getattr(existing, "user_id", record.get("user_id")),
+                ):
+                    # One site deleted since the backup refused every account.
+                    if record.get("site_id") not in deleted_sites:
+                        rejected_deleted += 1
+                    skipped += 1
+                    continue
                 if existing is not None and not await owned(model_cls, existing):
-                    if security_restore and model_cls in (User, UserSiteAccess, SSOProvider):
+                    from_elsewhere = await foreign(model_cls, pk)
+                    if (
+                        security_restore
+                        and model_cls in (User, UserSiteAccess, SSOProvider)
+                        and (from_elsewhere or model_cls is not User)
+                    ):
                         raise AccountSecurityFormatError(
                             "Account-security destination ownership conflicts with the archive."
                         )
-                    rejected_org += 1
+                    if from_elsewhere:
+                        rejected_org += 1
+                    else:
+                        # One account deleted since the backup refused every account (E617).
+                        rejected_deleted += 1
+                        deleted_names.append(record_name(record))
+                        if security_restore and model_cls is User:
+                            administrators_deleted_here.append(
+                                administrator_bits(record["is_active"], record["role"])
+                            )
                     skipped += 1
                     continue
+                # A value the source could not open. An account can also lack a second
+                # factor it never finished setting up, which nobody misses.
+                lost_secret = bool(
+                    "mfa_secret" in left_out_fields(record)
+                    if model_cls is User
+                    else include_secrets and record.get(VAULT_LEFT_OUT)
+                )
+                marks = list(record.get(VAULT_LEFT_OUT) or ()) if model_cls in logins else []
+                if model_cls is Controller:
+                    if isinstance(record.get("config"), dict):
+                        if not include_secrets:
+                            # A config snapshot has no ``config``. One that somebody wrote
+                            # into the file brings no login.
+                            record["config"] = _CORE_REDACTED["config"](record["config"])
+                        for k in CONTROLLER_SECRET_CONFIG_KEYS:
+                            # A vault made before 27.01 carries a Proxmox token secret
+                            # under the key of the system that made it (E331). One that
+                            # cannot be opened here is no secret, and the start-up key
+                            # check would refuse a system that has only such ones.
+                            if not opens_here(record["config"].get(k)):
+                                del record["config"][k]
+                                marks.append(["config", k])
+                                lost_secret = True
+                        if "site_mappings" in record["config"]:
+                            record["config"]["site_mappings"] = await known_site_mappings(
+                                record["config"]["site_mappings"]
+                            )
+                    elif existing is None and record.get("site_mappings"):
+                        # A config snapshot has no ``config`` (it holds the login), only
+                        # the mappings: without them the devices of a mapped site have
+                        # no controller to belong to.
+                        record["config"] = {
+                            "site_mappings": await known_site_mappings(record["site_mappings"])
+                        }
+                another: dict[str, Any] = {}
+                has_a_login = model_cls not in logins
+                if existing is not None and overwrite_existing and model_cls in logins:
+                    written = {
+                        k: v for k, v in record.items() if k in columns and k not in _BLOCKED_FIELDS
+                    }
+                    values, another, marked_stays = with_kept_logins(
+                        existing,
+                        written,
+                        logins[model_cls],
+                        redacted,
+                        marks,
+                        None if include_secrets else record.get(LOGIN_FINGERPRINTS),
+                    )
+                    has_a_login = marked_stays
+                    record = {k: v for k, v in record.items() if k not in written} | values
 
                 # Validate effective references, including values retained when
                 # overwrite is disabled. A payload claim alone never authorizes
@@ -4832,31 +5230,60 @@ class BackupService:
                         return archived[field]
                     return getattr(row, field, None) if row is not None else None
 
+                async def gone(credential_id: Any) -> bool:
+                    """A credential deleted, or in no archive and not here."""
+                    return await reference(Credential, credential_id) is None and not (
+                        await foreign(Credential, credential_id)
+                    )
+
                 refs_valid = True
+                foreign_parent = False
                 if model_cls in (Controller, Device, Credential):
                     site_id = value("site_id")
                     site = await reference(Site, site_id)
                     refs_valid = site is not None or (model_cls is Credential and site_id is None)
+                    foreign_parent = site is None and await foreign(Site, site_id)
                     if model_cls in (Controller, Device) and refs_valid:
+                        # A credential may be deleted while a device still names it, and
+                        # it may be one of another site: the app allows both, so neither
+                        # may cost the operator the device (E330).
+                        if (
+                            (existing is None or overwrite_existing)
+                            and record.get("credential_id") is not None
+                            and await gone(record["credential_id"])
+                        ):
+                            credentials_missing += 1
+                            if existing is None:
+                                record["credential_id"] = None
+                            else:
+                                del record["credential_id"]  # keeps the one it has now
                         credential_id = value("credential_id")
-                        if credential_id is not None:
-                            credential = await reference(Credential, credential_id)
-                            refs_valid = credential is not None and (
-                                getattr(credential, "site_id", None) is None
-                                or credential.site_id == site_id
-                            )
+                        if credential_id is not None and await foreign(Credential, credential_id):
+                            refs_valid, foreign_parent = False, True
                         if model_cls is Device and value("controller_id") is not None:
                             controller = await reference(Controller, value("controller_id"))
-                            refs_valid = (
-                                refs_valid
-                                and controller is not None
-                                and controller.site_id == site_id
-                            )
+                            if controller is None:
+                                refs_valid = False
+                                if await foreign(Controller, value("controller_id")):
+                                    foreign_parent = True
+                            elif (existing is None or overwrite_existing) and not serves(
+                                controller, site_id
+                            ):
+                                # Its site is no longer mapped to the controller. The device
+                                # is there all the same, so it comes back without it.
+                                controllers_missing += 1
+                                current = await reference(
+                                    Controller, getattr(existing, "controller_id", None)
+                                )
+                                if current is not None and serves(current, site_id):
+                                    del record["controller_id"]  # keeps the one it has now
+                                else:
+                                    record["controller_id"] = None
                 elif model_cls is UserSiteAccess:
                     refs_valid = (
-                        await reference(Site, value("site_id")) is not None
-                        and await reference(User, value("user_id")) is not None
-                    )
+                        await site_is_deleted(value("site_id"))
+                        or await reference(Site, value("site_id")) is not None
+                    ) and await reference(User, value("user_id")) is not None
                 elif model_cls is Site and value("site_group_id") is not None:
                     refs_valid = await reference(SiteGroup, value("site_group_id")) is not None
                 elif model_cls is User and include_secrets and value("sso_provider_id") is not None:
@@ -4866,7 +5293,10 @@ class BackupService:
                         raise AccountSecurityFormatError(
                             "Account-security restore requires every referenced parent."
                         )
-                    rejected_org += 1
+                    if foreign_parent:
+                        rejected_org += 1
+                    else:
+                        rejected_parent += 1
                     skipped += 1
                     continue
                 if (
@@ -4902,6 +5332,7 @@ class BackupService:
                     portable = portable_security_record
                     if model_cls is SSOProvider and existing is not None:
                         require_same_provider_security(portable, existing)
+                        portable = without_left_out(portable)
                     elif model_cls is User:
                         if (existing is None or overwrite_existing) and portable[
                             "sso_provider_id"
@@ -4929,26 +5360,39 @@ class BackupService:
                         if existing is None:
                             portable = {**portable, "token_version": portable["token_version"] + 1}
                         elif overwrite_existing:
-                            current_grants = {
-                                (str(site), level)
-                                for site, level in (
-                                    await self.db.execute(
-                                        select(
-                                            UserSiteAccess.site_id, UserSiteAccess.access_level
-                                        ).where(UserSiteAccess.user_id == existing.id)
-                                    )
-                                ).all()
-                            }
+                            # A grant on a site deleted here reaches nothing: neither one
+                            # the archive still has nor one that is only here (E329) is a
+                            # conflict.
                             archived_grants = {
                                 (row["site_id"], row["access_level"])
                                 for row in data["user_site_access"]
                                 if row["user_id"] == str(existing.id)
+                                and not await grant_has_nothing_to_restore(
+                                    row["site_id"], existing.id
+                                )
+                            }
+                            current_grants = {
+                                (str(site), level)
+                                for site, level, deleted_at in await grants_here(existing.id)
+                                if deleted_at is None
                             }
                             portable = merge_existing_user(
                                 portable, existing, current_grants, archived_grants
                             )
                         else:
                             preserved_destination_users.add(existing.id)
+                        if (
+                            existing is not None
+                            and existing.role not in UNLIMITED_ROLES
+                            and any(
+                                row["user_id"] == str(existing.id)
+                                for row in data["user_site_access"]
+                            )
+                            and not await grants_here(existing.id)
+                        ):
+                            # The backup limits it to a site that is deleted here, and here
+                            # nothing limits it any more. The restore changes neither.
+                            unlimited_here.append(record_name(portable))
                     record = destination_fields(portable, provider=model_cls is SSOProvider)
                     if model_cls is User and (existing is None or overwrite_existing):
                         before_bits = (
@@ -4963,11 +5407,11 @@ class BackupService:
                             record[field] = UUID(str(record[field]))
                 if existing:
                     if (
-                        model_cls in (Controller, Credential)
+                        model_cls is Controller
                         and overwrite_existing
                         and value("site_id") != existing.site_id
                     ):
-                        moved_parents.add((model_cls, pk))
+                        moved_controllers.add(pk)
                     # H4: never touch a row owned by a different org.
                     existing_org = getattr(existing, "organization_id", None)
                     if existing_org and existing_org != self.org_id:
@@ -5004,6 +5448,12 @@ class BackupService:
                             ):
                                 continue
                             if k != "id" and k in columns and k not in _BLOCKED_FIELDS:
+                                if (
+                                    not include_secrets
+                                    and k in _FILTERED_JSON
+                                    and isinstance(v, dict)
+                                ):
+                                    v = {**(getattr(existing, k) or {}), **v}
                                 setattr(existing, k, v)
                         if model_cls is User and include_secrets:
                             from sqlalchemy import update
@@ -5060,6 +5510,11 @@ class BackupService:
                     # A database rejection fails the complete contributor. Do
                     # not retain success counts or accept its parent identity.
                     await self.db.flush()
+                if another:
+                    address_kept.append(kept_login_note(key, record, another))
+                elif lost_secret and (existing is None or overwrite_existing):
+                    here = existing is not None and has_a_login
+                    (login_kept if here else login_missing).append(record_name(record))
                 if existing is not None:
                     if dry_run and overwrite_existing:
                         fields = {field: getattr(existing, field) for field in columns}
@@ -5086,42 +5541,54 @@ class BackupService:
                 "updated": updated,
                 "skipped": skipped,
                 "rejected_cross_org": rejected_org,
+                **{
+                    name: count
+                    for name, count in (
+                        ("rejected_deleted", rejected_deleted),
+                        ("rejected_parent", rejected_parent),
+                        ("credentials_missing", credentials_missing),
+                        ("controllers_missing", controllers_missing),
+                    )
+                    if count
+                },
+                **{
+                    name: names
+                    for name, names in (
+                        ("deleted_names", deleted_names),
+                        ("login_kept", login_kept),
+                        ("login_missing", login_missing),
+                        ("address_kept", address_kept),
+                        ("unlimited_here", unlimited_here),
+                    )
+                    if names
+                },
             }
 
-        # A parent may move only if every retained dependent remains coherent.
+        # A controller may move only if every retained dependent remains coherent.
         # Check the final accepted graph, including rows omitted from the archive
         # and rows whose incoming edits were rejected. Preview uses virtual rows;
         # application uses flushed rows and locks every retained dependent. A
         # failure is a contributor error: its dispatcher savepoint rolls back ALL
         # core writes, including earlier accepted records.
-        for model, identity in moved_parents:
-            parent = accepted[(model, identity)]
-            if model is Credential and parent.site_id is None:
-                continue  # Organization-wide credentials may serve any owned site.
-            dependents = (
-                ((Device, "controller_id"),)
-                if model is Controller
-                else (
-                    (Controller, "credential_id"),
-                    (Device, "credential_id"),
-                )
+        # A credential is not such a parent: a device may use one of another site.
+        for identity in moved_controllers:
+            parent = accepted[(Controller, identity)]
+            query = (
+                select(Device)
+                .where(Device.controller_id == identity)
+                .execution_options(populate_existing=True)
             )
-            for child_model, field in dependents:
-                query = (
-                    select(child_model)
-                    .where(
-                        getattr(child_model, field) == identity,
+            if not dry_run:
+                query = query.with_for_update()
+            for stored in (await self.db.execute(query)).scalars().all():
+                child = accepted.get((Device, stored.id), stored)
+                still_its_own = getattr(child, "controller_id", None) == identity
+                if still_its_own and not controller_serves_site(
+                    parent.site_id, getattr(parent, "config", None), child.site_id
+                ):
+                    raise ValueError(
+                        "Core restore would leave dependent resources in another site."
                     )
-                    .execution_options(populate_existing=True)
-                )
-                if not dry_run:
-                    query = query.with_for_update()
-                for stored in (await self.db.execute(query)).scalars().all():
-                    child = accepted.get((child_model, stored.id), stored)
-                    if getattr(child, field, None) == identity and child.site_id != parent.site_id:
-                        raise ValueError(
-                            "Core restore would leave dependent resources in another site."
-                        )
 
         if not dry_run:
             await self.db.flush()
@@ -5131,6 +5598,7 @@ class BackupService:
                 self.org_id,
                 administrator_transitions,
                 dry_run=dry_run,
+                deleted_here=administrators_deleted_here,
             )
         return result
 
@@ -5423,8 +5891,8 @@ class BackupService:
         """Get backup statistics."""
         # when the request caller is site-limited, constrain every
         # aggregate (status / size / recent / schedule counts) to their granted
-        # sites; org-level (site_id IS NULL) backups stay visible. None =
-        # unrestricted / admin / background context (no-op).
+        # sites. A backup or a schedule of the whole organization is not among them, as in
+        # the lists. None = unrestricted / admin / background context (no-op).
         _granted = site_ids_for_request()
         if organization_id:
             base_source = self._scoped_backup_select(organization_id).subquery()
@@ -5432,13 +5900,9 @@ class BackupService:
             if site_id:
                 base = base.where(Backup.site_id == site_id)
             if _granted is not None:
-                base = base.where(or_(Backup.site_id.is_(None), Backup.site_id.in_(_granted)))
+                base = base.where(Backup.site_id.in_(_granted))
 
-            _src_grant = (
-                or_(base_source.c.site_id.is_(None), base_source.c.site_id.in_(_granted))
-                if _granted is not None
-                else None
-            )
+            _src_grant = base_source.c.site_id.in_(_granted) if _granted is not None else None
             status_query = select(
                 base_source.c.status,
                 func.count(base_source.c.id),
@@ -5469,20 +5933,14 @@ class BackupService:
                 BackupSchedule.organization_id == organization_id,
             )
             if _granted is not None:
-                _sched_grant = or_(
-                    BackupSchedule.site_id.is_(None), BackupSchedule.site_id.in_(_granted)
-                )
+                _sched_grant = BackupSchedule.site_id.in_(_granted)
                 enabled_q = enabled_q.where(_sched_grant)
                 disabled_q = disabled_q.where(_sched_grant)
         else:
             base = select(Backup)
             if site_id:
                 base = base.where(Backup.site_id == site_id)
-            _bk_grant = (
-                or_(Backup.site_id.is_(None), Backup.site_id.in_(_granted))
-                if _granted is not None
-                else None
-            )
+            _bk_grant = Backup.site_id.in_(_granted) if _granted is not None else None
             if _granted is not None:
                 base = base.where(_bk_grant)
 
@@ -5512,9 +5970,7 @@ class BackupService:
                 BackupSchedule.is_enabled.is_(False)
             )
             if _granted is not None:
-                _sched_grant = or_(
-                    BackupSchedule.site_id.is_(None), BackupSchedule.site_id.in_(_granted)
-                )
+                _sched_grant = BackupSchedule.site_id.in_(_granted)
                 enabled_q = enabled_q.where(_sched_grant)
                 disabled_q = disabled_q.where(_sched_grant)
 
@@ -5572,6 +6028,7 @@ class BackupService:
         return await self.db.get(BackupSchedule, schedule_id)
 
     async def create_schedule(self, **kwargs: Any) -> BackupSchedule:
+        require_storage_location(kwargs.get("storage_type"), kwargs.get("storage_location_id"))
         # Calculate next_run_at from cron expression
         next_run = self._calculate_next_run(
             kwargs.get("cron_expression", "0 2 * * *"),
@@ -5608,6 +6065,15 @@ class BackupService:
             "retention_days",
             "max_backups",
         }
+        # An explicit null empties these: "every site", "back to local storage". It was
+        # dropped, and the old value stayed while the page said "updated" (E333). The
+        # other columns cannot hold a null, so for them it still means "not sent".
+        _NULLABLE = {"description", "site_id", "device_ids", "storage_location_id"}
+        if kwargs.get("is_enabled") or {"storage_type", "storage_location_id"} & kwargs.keys():
+            require_storage_location(
+                kwargs.get("storage_type") or schedule.storage_type,
+                kwargs.get("storage_location_id", schedule.storage_location_id),
+            )
         # Validate before mutating the ORM row. Enabling through PUT follows
         # the same missed-run policy as the dedicated toggle endpoint.
         next_run = None
@@ -5625,7 +6091,7 @@ class BackupService:
                 "UTC" if tz is None else tz,
             )
         for k, v in kwargs.items():
-            if v is not None and k in _ALLOWED and hasattr(schedule, k):
+            if (v is not None or k in _NULLABLE) and k in _ALLOWED and hasattr(schedule, k):
                 setattr(schedule, k, v)
         if next_run is not None:
             schedule.next_run_at = next_run
@@ -5646,6 +6112,7 @@ class BackupService:
         if not schedule:
             return None
         if is_enabled:
+            require_storage_location(schedule.storage_type, schedule.storage_location_id)
             schedule.next_run_at = self._calculate_next_run(
                 "0 2 * * *" if schedule.cron_expression is None else schedule.cron_expression,
                 "UTC" if schedule.timezone is None else schedule.timezone,
@@ -5724,10 +6191,33 @@ class BackupService:
                 json.dumps(sensitive, separators=(",", ":"))
             )
         loc = StorageLocation(**kwargs)
+        if loc.is_default:
+            await self._clear_default_location(loc.organization_id)
         self.db.add(loc)
         await self.db.commit()
         await self.db.refresh(loc)
         return loc
+
+    async def _clear_default_location(self, organization_id: UUID | None) -> None:
+        """Take "default" from the location that has it; the caller gives it to another.
+
+        Both were the default before (E515). The organization's row is locked until the
+        commit: two requests at once would each miss the other's uncommitted choice, and
+        a new location has no row of its own to lock yet.
+        """
+        from app.models.core import Organization
+
+        if organization_id is None:
+            return  # the list below would be that of every organization
+        await self.db.execute(
+            select(Organization.id)
+            .where(Organization.id == organization_id, Organization.deleted_at.is_(None))
+            .with_for_update(key_share=True)
+        )
+        for loc in await self.list_storage_locations(organization_id=organization_id):
+            # Read again: this session may have loaded it before it had the lock.
+            await self.db.refresh(loc, ["is_default"])
+            loc.is_default = False
 
     async def update_storage_location(self, loc_id: UUID, **kwargs: Any) -> StorageLocation | None:
         loc = await self.db.get(StorageLocation, loc_id)
@@ -5781,8 +6271,11 @@ class BackupService:
                 json.dumps(credentials, separators=(",", ":"))
             )
 
+        if kwargs.get("is_default"):
+            await self._clear_default_location(loc.organization_id)
         for k, v in kwargs.items():
-            if v is not None and k in _ALLOWED and hasattr(loc, k):
+            # An explicit null empties the description, the one nullable field (E333).
+            if (v is not None or k == "description") and k in _ALLOWED and hasattr(loc, k):
                 setattr(loc, k, v)
         await self.db.commit()
         await self.db.refresh(loc)
@@ -5792,6 +6285,27 @@ class BackupService:
         loc = await self.db.get(StorageLocation, loc_id)
         if not loc:
             return False
+        # The database would only empty the schedule's location: a local or NFS schedule
+        # went on into this server's default folder and a remote one failed on every run,
+        # both without a word (E334). One that is off counts too: nothing would show that
+        # it had a location once it is turned on again.
+        names = (
+            await self.db.scalars(
+                select(BackupSchedule.name)
+                .where(
+                    BackupSchedule.storage_location_id == loc_id,
+                    BackupSchedule.deleted_at.is_(None),
+                )
+                .order_by(BackupSchedule.name)
+            )
+        ).all()
+        if names:
+            more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+            raise StorageLocationInUse(
+                f"Backup schedules still use this storage location: {', '.join(names[:5])}{more}. "
+                "Choose another location for them first, or delete them. This includes "
+                "schedules that are turned off."
+            )
         await self.db.delete(loc)
         await self.db.commit()
         return True
@@ -5968,7 +6482,8 @@ class BackupService:
         A schedule's newest complete archive is kept even when it has expired:
         while the newer runs fail or come out partial, it is the only copy that
         can restore everything. Until a schedule has one, its archives from before
-        27.01 (completeness unknown) are kept too (``backup_retention``).
+        27.01 (completeness unknown) are kept too (``backup_retention``). So is the last
+        whole full backup, until there is a newer one that can be read.
         """
         now = datetime.now(UTC)
         query = select(Backup.id).where(
@@ -5980,10 +6495,17 @@ class BackupService:
         )
         result = await self.db.execute(query)
         expired = result.scalars().all()
+        vaults = set((await self.db.scalars(whole_vaults())).all())
+        silent: set[UUID | None] = set()
+        stored: dict[UUID, bool] = {}
 
         deleted = 0
         for backup_id in expired:
             try:
+                if backup_id in vaults and not await self._has_a_newer_vault(
+                    backup_id, stored, silent
+                ):
+                    continue
                 if await self.delete_backup(backup_id):
                     deleted += 1
             except Exception as exc:
@@ -5997,6 +6519,58 @@ class BackupService:
                 )
 
         return deleted
+
+    async def _has_a_newer_vault(
+        self, backup_id: UUID, stored: dict[UUID, bool], silent: set[UUID | None]
+    ) -> bool:
+        """Whether a newer whole full backup is there to restore, so that this one can go.
+
+        Its storage has to open the way a restore opens it, and has to say that the file is
+        there, whole. What cannot be told counts as no. A cleanup asks once: ``stored`` has
+        the answers, ``silent`` the storage locations that gave none.
+        """
+        backup = await self.db.get(Backup, backup_id)
+        if backup is None:
+            return False
+        for newer in (await self.db.scalars(newer_whole_vaults(backup))).all():
+            if newer.storage_location_id in silent:
+                continue
+            try:
+                if newer.id not in stored:
+                    stored[newer.id] = await self._is_stored(newer)
+                if stored[newer.id]:
+                    return True
+            except Exception as exc:
+                silent.add(newer.storage_location_id)
+                logger.warning(
+                    "Full backup %s cannot be read (%s); an older one is kept",
+                    newer.id,
+                    type(exc).__name__,
+                )
+        return False
+
+    async def _is_stored(self, backup: Backup) -> bool:
+        """Whether the storage of this backup has its file, with the size that was recorded."""
+        import asyncio
+
+        kind, config, _ = await self._storage_settings(
+            str(backup.storage_type), backup.storage_location_id
+        )
+        path = str(backup.storage_path)
+        size = (recorded_identity(backup.metadata_json) or {}).get("bytes") or backup.file_size
+
+        async def ask() -> bool:
+            backend = get_storage_backend(kind, config)
+            return await backend.exists(path) and size in (None, await backend.get_size(path))
+
+        if kind == "truenas":  # reads its controller with a database session of this event loop
+            return await asyncio.wait_for(ask(), _STORAGE_ANSWER_SECONDS)
+        return await answer_within(_STORAGE_ANSWER_SECONDS, ask)
+
+
+#: How long the cleanup waits for a storage to say that a backup is there. Its task has 120
+#: seconds for all of them.
+_STORAGE_ANSWER_SECONDS = 10.0
 
 
 _FIRST_INSTALL_UNDO_RETENTION_DAYS = 7
@@ -6013,7 +6587,10 @@ async def capture_first_install_undo_point(db: AsyncSession, organization_id: UU
     snapshot that failed or lacks a module refuses the restore, as a normal restore
     refuses then too."""
     from app.models.core import Organization
-    from app.services.backup_contributors.rollback import ROLLBACK_BACKUP_TYPE
+    from app.services.backup_contributors.rollback import (
+        ADDRESS_NOT_UNDONE,
+        ROLLBACK_BACKUP_TYPE,
+    )
 
     held = await db.scalar(
         select(Organization.id).where(
@@ -6038,7 +6615,8 @@ async def capture_first_install_undo_point(db: AsyncSession, organization_id: UU
                     "this snapshot to undo that restore. Configuration only: credential "
                     "secrets, user password hashes and roles are NOT in this snapshot "
                     "and are left exactly as the restore left them, and rows the "
-                    f"restore CREATED are not removed. Retention: {days} days."
+                    f"restore CREATED are not removed. {ADDRESS_NOT_UNDONE} "
+                    f"Retention: {days} days."
                 ),
                 backup_type=ROLLBACK_BACKUP_TYPE,
                 include_devices=True,
@@ -6047,6 +6625,7 @@ async def capture_first_install_undo_point(db: AsyncSession, organization_id: UU
                 include_users=True,
                 include_automation=True,
                 include_secrets=False,
+                for_undo=True,
                 is_encrypted=True,
                 retention_days=days,
                 organization_id=organization_id,

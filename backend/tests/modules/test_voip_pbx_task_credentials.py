@@ -18,6 +18,7 @@ tasks to the same factory by observing what the adapter is constructed with.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -120,7 +121,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(freepbx_pkg, "FreePBXAdapter", _Recorder)
     # sync_cdr records its outcome on the (here unmapped) PBX row and holds a
     # per-PBX lock; neither is what these tests are about.
-    monkeypatch.setattr(tasks, "_record_cdr_state", lambda *_a, **_kw: None)
+    monkeypatch.setattr(tasks, "_record_cdr_state", AsyncMock())
     monkeypatch.setattr(
         tasks,
         "_get_adapter",

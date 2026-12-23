@@ -21,6 +21,7 @@ from app.core.dependencies import CurrentUser, require_permissions
 from app.core.device_slot import GATEWAY_MOVED, gateway_address, gateway_slot_key
 from app.core.url_secrets import reply_text
 from app.db import get_session
+from app.modules.firewall.gateway_api import ConfirmCutOff
 from app.modules.gateway.adapter_helpers import build_adapter, get_gateway
 from app.services.adapter_staging import AdapterStagingService
 from app.services.device_writes import audited_device_action
@@ -198,11 +199,10 @@ async def dns_lookup(
     org_id = _org_id(current_user)
     gw = await get_gateway(db, body.gateway_id, organization_id=org_id, current_user=current_user)
     adapter = build_adapter(gw)
+    # No adapter can ask for a record type (OPNsense's and OpenWrt's lookups take only the
+    # name), and passing one was a 500 on those two (E121).
     async with adapter:
-        result = await adapter.run_dns_lookup(
-            body.hostname,
-            record_type=body.record_type,
-        )
+        result = await adapter.run_dns_lookup(body.hostname)
     if not result.success:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
@@ -213,11 +213,16 @@ async def dns_lookup(
 
 # ── POST  /gateway/diagnostics/backup ────────────────────────────────────
 
+# A backup saves a file on the gateway and a service restart interrupts it: changes of the
+# device, so both need what the firewall module's own backup and service control need, not
+# ``gateway.diagnostics`` (operators hold that one). The ``gateway.manage_*`` permissions
+# are for FreeSDN's own VLAN, DHCP, DNS and role records, not for a gateway's services.
+
 
 @router.post("/backup")
 async def trigger_backup(
     gateway_id: UUID,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("gateway.diagnostics"))],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     db: DbSession,
 ):
     """Trigger a configuration backup on the gateway."""
@@ -285,8 +290,9 @@ async def get_firmware_info(
 @router.post("/restart-service")
 async def restart_service(
     body: ServiceRestartRequest,
-    current_user: Annotated[CurrentUser, Depends(require_permissions("gateway.diagnostics"))],
+    current_user: Annotated[CurrentUser, Depends(require_permissions("firewall.manage_rules"))],
     db: DbSession,
+    confirm_cut_off: ConfirmCutOff = False,
 ):
     """Restart a named service on the gateway."""
     if body.service_name not in _ALLOWED_SERVICES:
@@ -303,6 +309,10 @@ async def restart_service(
     address = gateway_address(gw)
 
     async def _restart():
+        from app.services.adapter_opnsense_firewall import (
+            refuse_while_rules_wait,
+            started_service_feature,
+        )
         from app.services.vpn_orchestration import (
             VPNOrchestrationService,
             gateway_identity,
@@ -321,6 +331,15 @@ async def restart_service(
                 raise HTTPException(status.HTTP_409_CONFLICT, detail=reason)
         adapter = build_adapter(now)
         async with adapter:
+            if now.vendor == "opnsense":
+                # OpenVPN loads the saved rules, as on the gateway's Services page (E709).
+                await refuse_while_rules_wait(
+                    db,
+                    now.id,
+                    started_service_feature(body.service_name),
+                    getattr(adapter, "client", None),
+                    confirm_cut_off,
+                )
             return await adapter.restart_service(body.service_name)
 
     result = await audited_device_action(

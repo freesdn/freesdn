@@ -12,12 +12,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Coroutine
+from concurrent.futures import Future
 from functools import wraps
+from threading import Thread
 from typing import Any, cast
 
 import anyio
 
 logger = logging.getLogger(__name__)
+
+#: The operations of ``complete_before_stop`` under way, and when each must be over, on the
+#: event loop's clock.
+_until: dict[asyncio.Task[Any], float] = {}
 
 
 def complete_before_cancellation[**P, R](
@@ -72,3 +78,59 @@ def complete_before_cancellation[**P, R](
         return cast(R, result)
 
     return owned
+
+
+def complete_before_stop[**P, R](
+    function: Callable[P, Coroutine[Any, Any, R]],
+) -> Callable[P, Coroutine[Any, Any, R]]:
+    """``complete_before_cancellation``, for a write that must not end half way: a stop of
+    FreeSDN waits for it as well (``admitted_work_done``).
+
+    A stop cancels the requests that are left after their drain and does not wait for them:
+    the teardown runs, and the process ends with whatever they were at (E587).
+    """
+
+    @wraps(function)
+    async def noted(*args: P.args, **kwargs: P.kwargs) -> R:
+        from app.core.controller_reach import REQUEST_SECONDS, request_time_left
+
+        task = cast("asyncio.Task[Any]", asyncio.current_task())
+        left = request_time_left()
+        _until[task] = asyncio.get_running_loop().time() + (
+            REQUEST_SECONDS if left is None else left
+        )
+        try:
+            return await function(*args, **kwargs)
+        finally:
+            del _until[task]
+
+    return complete_before_cancellation(noted)
+
+
+async def answer_within[R](seconds: float, ask: Callable[[], Coroutine[Any, Any, R]]) -> R:
+    """The answer of a question that may hang in the kernel, as on a dead NFS mount.
+
+    ``ask`` gets a thread and an event loop of its own. After ``seconds`` (TimeoutError) both
+    are left behind: nothing waits for them, not even the end of the process. So this is for a
+    question only, and it may not use anything that belongs to this event loop.
+    """
+    answer: Future[R] = Future()
+    answer.set_running_or_notify_cancel()  # so that a late answer finds it open
+
+    def run() -> None:
+        try:
+            answer.set_result(asyncio.run(ask()))
+        except BaseException as error:  # noqa: BLE001 - raised where it is waited for
+            answer.set_exception(error)
+
+    Thread(target=run, name="answer-within", daemon=True).start()
+    return await asyncio.wait_for(asyncio.wrap_future(answer), seconds)
+
+
+async def admitted_work_done() -> None:
+    """Wait for the operations of ``complete_before_stop`` under way, each no longer than its
+    request may take. With the requests' drain before it that ends inside gunicorn's graceful
+    timeout: a request takes ``REQUEST_SECONDS`` at most, and none begins during a stop."""
+    if _until:
+        left = max(_until.values()) - asyncio.get_running_loop().time()
+        await asyncio.wait(set(_until), timeout=max(0.0, left))

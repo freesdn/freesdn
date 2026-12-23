@@ -135,8 +135,8 @@ def _canonical_event_json(event: Any) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
 
 
-def _compute_event_hmac(prev_hash: str | None, event: Any) -> str:
-    key = _resolve_hmac_key()
+def _compute_event_hmac(prev_hash: str | None, event: Any, key: bytes | None = None) -> str:
+    key = key or _resolve_hmac_key()
     msg = (prev_hash or "").encode("utf-8") + _canonical_event_json(event)
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
@@ -1301,6 +1301,9 @@ class AccessControlService:
         checked = 0
         unchained = 0
         last_seen_hmac: str | None = None
+        # Events stored before AUDIT_HMAC_KEY was set are signed with SECRET_KEY. That key
+        # counts up to the first event signed with the current one, never after it (E545).
+        earlier_key = (settings.SECRET_KEY or "").encode() if settings.AUDIT_HMAC_KEY else b""
         for row in rows:
             checked += 1
             if row.row_hmac is None:
@@ -1319,14 +1322,19 @@ class AccessControlService:
                     ),
                 }
 
-            expected = _compute_event_hmac(row.prev_hash, row)
-            if not hmac.compare_digest(expected, row.row_hmac):
+            if hmac.compare_digest(_compute_event_hmac(row.prev_hash, row), row.row_hmac):
+                earlier_key = b""
+            elif not earlier_key or not hmac.compare_digest(
+                _compute_event_hmac(row.prev_hash, row, earlier_key), row.row_hmac
+            ):
                 return {
                     "valid": False,
                     "checked": checked,
                     "unchained": unchained,
                     "broken_at": str(row.id),
-                    "broken_reason": "row_hmac mismatch (row body modified)",
+                    "broken_reason": (
+                        "row_hmac mismatch (row body modified, or signed with another key)"
+                    ),
                 }
             last_seen_hmac = row.row_hmac
 
@@ -1424,4 +1432,4 @@ def relock_door_after(door_id: str) -> dict[str, Any]:
         return asyncio.run(_do_relock(UUID(door_id)))
     except Exception as exc:
         logger.exception("Failed to re-lock door %s after unlock window", door_id)
-        return {"success": False, "error": reply_text(str(exc))}
+        return {"success": False, "error": reply_text(exc)}

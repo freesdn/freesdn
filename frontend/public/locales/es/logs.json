@@ -23,7 +23,6 @@
       "api": "API",
       "auth": "Autenticación",
       "device": "Dispositivo",
-      "database": "Base de datos",
       "system": "Sistema",
       "user": "Acción de usuario",
       "network": "Red",
@@ -64,7 +63,8 @@
         "failedLogins24h": "Inicios de sesión fallidos (24 h)",
         "ipBlocksActive": "Bloqueos de IP activos",
         "avgResponse": "Respuesta media",
-        "p95Subtitle": "P95: {{ms}}"
+        "p95Subtitle": "P95: {{ms}}",
+        "platformOnly": "Solo administradores de la plataforma"
       },
       "activity": {
         "title": "Actividad de 7 días",
@@ -107,7 +107,8 @@
       "request": "Solicitud:",
       "device": "Dispositivo:",
       "site": "Sitio:",
-      "copyRequestId": "Copiar ID de solicitud"
+      "copyRequestId": "Copiar ID de solicitud",
+      "duration": "Duración:"
     },
     "allLogs": {
       "loadError": "No se pudieron cargar los registros. Inténtalo de nuevo.",
@@ -119,21 +120,27 @@
       "exportCsv": "CSV",
       "stats": {
         "totalEvents": "Eventos totales",
-        "errors": "Errores",
+        "errors": "Errores y críticos",
         "warnings": "Advertencias",
         "errorRate": "Tasa de errores",
         "avgResponse": "Respuesta media"
       },
       "charts": {
-        "hourlyActivity": "Actividad por hora",
-        "levelDistribution": "Distribución por nivel"
+        "eachDay": "Actividad por día",
+        "eachDayHelp": "Una barra por cada día en tu zona horaria, del más antiguo al más reciente. Los días sin eventos no aparecen.",
+        "eachHour": "Actividad por hora (UTC)",
+        "eachHourHelp": "Una barra por cada hora, de la más antigua a la más reciente. Las horas sin eventos no aparecen.",
+        "hourlyActivity": "Actividad por hora del día (UTC)",
+        "levelDistribution": "Distribución por nivel",
+        "hourlyHelp": "Se suman todos los días del intervalo elegido. Las horas sin eventos no aparecen."
       },
       "filters": {
         "label": "Filtros:",
         "level": "Nivel: {{value}}",
         "source": "Fuente: {{value}}",
         "search": "Búsqueda: {{value}}",
-        "clearAll": "Borrar todo"
+        "clearAll": "Borrar todo",
+        "remove": "Quitar filtro: {{filter}}"
       },
       "empty": {
         "title": "No se encontraron entradas de registro",
@@ -145,6 +152,12 @@
         "previous": "Anterior",
         "next": "Siguiente",
         "pageOf": "Página {{page}} de {{pages}}"
+      },
+      "exportCut": {
+        "early": "El archivo no contiene todas las filas",
+        "earlyDescription": "Contiene las filas más recientes: una exportación se detiene en 50.000 filas, 32 MB o tras 40 segundos. Elige un intervalo más corto o un filtro para exportar el resto.",
+        "title": "El archivo no contiene todas las filas ({{max}} de {{total}})",
+        "description": "Es el máximo de una exportación. Elige un intervalo más corto o un filtro para exportar el resto."
       }
     }
   }

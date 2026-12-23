@@ -91,7 +91,8 @@
     "status": {
       "upToDate": "已是最新",
       "critical": "关键",
-      "updateAvailable": "有可用更新"
+      "updateAvailable": "有可用更新",
+      "unknown": "未知"
     },
     "grouped": {
       "deviceCount": "{{count}} 台设备",
@@ -115,6 +116,7 @@
       "releaseNotes": "发行说明"
     },
     "jobs": {
+      "newestOnly": "显示最近 {{shown}} 个任务，共 {{total}} 个",
       "status": "状态",
       "version": "版本",
       "devices": "设备",
@@ -129,7 +131,8 @@
       "completed": "已完成 ({{count}})",
       "inProgress": "进行中 ({{count}})",
       "failed": "失败 ({{count}})",
-      "pending": "待处理",
+      "pending": "待处理 ({{count}})",
+      "notRun": "未执行 ({{count}})",
       "perDeviceHint": "任务运行中或完成后可查看每台设备的详情。点击任务以刷新。",
       "startedAt": "开始：{{time}}",
       "completedAt": "完成：{{time}}",
@@ -184,7 +187,9 @@
       "releaseTypes": {
         "stable": "稳定版",
         "beta": "测试版",
-        "rc": "候选版本"
+        "rc": "候选版本",
+        "hotfix": "热修复版",
+        "nightly": "每夜构建版"
       }
     },
     "scheduleDialog": {

@@ -205,7 +205,7 @@ class _SnapshotDownloadResponse(Response):
                     # archive access. Preserve their safe refusal status.
                     raise
                 except BackupArtifactError as error:
-                    raise HTTPException(409, reply_text(str(error))) from None
+                    raise HTTPException(409, reply_text(error)) from None
                 except DownloadCapacityError:
                     raise HTTPException(
                         503,

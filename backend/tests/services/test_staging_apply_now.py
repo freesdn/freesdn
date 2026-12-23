@@ -26,6 +26,7 @@ from sqlalchemy import select
 import app.core.runtime_flags as rf
 from app.adapters.base import AdapterResult
 from app.adapters.exceptions import AdapterRefusedError
+from app.core.url_secrets import REPLY_TEXT_HIDDEN
 from app.db.models import Controller
 from app.models.core import Organization, Site
 from app.models.staging import AdapterPendingChange
@@ -157,6 +158,34 @@ async def test_a_device_refusal_keeps_the_device_s_reason(db_session, scope, wri
     (row,) = await _rows(db_session)
     assert row.status == "failed"
     assert row.failure_reason == reason
+
+
+async def test_a_refusal_that_may_hold_a_credential_is_hidden_in_the_row_and_the_event(
+    db_session, scope, writable, monkeypatch
+) -> None:
+    """E88: the device's own words were kept as they came, and sent to every subscriber."""
+    from app.core.events import EventBus, get_event_bus
+
+    sent: list[Any] = []
+
+    async def _seen(self: EventBus, event: Any) -> None:
+        sent.append(event)
+
+    monkeypatch.setattr(EventBus, "_dispatch_local", _seen)
+
+    async def _perform() -> None:
+        raise AdapterRefusedError(
+            "OPNsense refused: Apply refused. password=hunter2", adapter_id="opnsense"
+        )
+
+    with pytest.raises(AdapterRefusedError):
+        await AdapterStagingService(db_session).apply_now(**_kwargs(scope), perform=_perform)
+    (row,) = await _rows(db_session)
+    assert row.status == "failed"
+    assert row.failure_reason == REPLY_TEXT_HIDDEN
+    assert get_event_bus() is not None
+    failed = [e for e in sent if e.event_type == "controller.change.failed"]
+    assert [e.payload["failure_reason"] for e in failed] == [REPLY_TEXT_HIDDEN]
 
 
 async def test_a_refused_result_is_recorded_and_raised_as_mapped(

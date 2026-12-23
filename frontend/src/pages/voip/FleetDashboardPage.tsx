@@ -19,6 +19,7 @@ import {
   Activity, Server, HardDrive, Plus, Search, AlertTriangle,
 } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -35,6 +36,8 @@ import { vendorLabel } from '@/components/ui/type-badge';
 import { pollUntilFinal } from '@/lib/api/liveRead';
 export default function FleetDashboardPage() {
   const { t } = useTranslation('voip');
+  // The server's own rule for adding a phone (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   const navigate = useNavigate();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
@@ -48,7 +51,9 @@ export default function FleetDashboardPage() {
   const dash: FleetDashboard | null = dashRes?.data ?? null;
 
   const totalPhones = dash?.total_phones ?? 0;
-  const online = dash?.online ?? 0;
+  // The server counts a phone in a call apart from the online ones; it is online all the same.
+  const inCall = dash?.in_call ?? 0;
+  const online = (dash?.online ?? 0) + inCall;
   const offline = dash?.offline ?? 0;
   const sipReg = dash?.sip_registered ?? 0;
   const sipUnreg = dash?.sip_unregistered ?? 0;
@@ -59,6 +64,7 @@ export default function FleetDashboardPage() {
   const maint = dash?.by_lifecycle?.maintenance ?? 0;
   const disco = dash?.by_lifecycle?.discovered ?? 0;
   const onboarding = dash?.by_lifecycle?.onboarding ?? 0;
+  const updating = dash?.by_lifecycle?.firmware_updating ?? 0;
   const decomm = dash?.by_lifecycle?.decommissioned ?? 0;
 
   const topVendors = Object.entries(dash?.by_vendor ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
@@ -79,7 +85,7 @@ export default function FleetDashboardPage() {
           onClick: () => navigate('/voip/discovery'),
         }}
         secondaryActions={[
-          { label: t('FleetDashboardPage.actions.addPhone'), icon: Plus, onClick: () => navigate('/voip/phones?action=add') },
+          { label: t('FleetDashboardPage.actions.addPhone'), icon: Plus, onClick: () => navigate('/voip/phones?action=add'), disabled: !mayWrite },
           { label: t('FleetDashboardPage.actions.viewAllPhones'), icon: Phone, onClick: () => navigate('/voip/phones') },
         ]}
       />
@@ -100,7 +106,7 @@ export default function FleetDashboardPage() {
         unavailable={isError && !dash}
         stats={[
           { title: t('FleetDashboardPage.stats.totalPhones'), value: totalPhones, icon: Phone, variant: 'primary' },
-          { title: t('FleetDashboardPage.stats.online'), value: online, icon: CheckCircle, variant: 'success' },
+          { title: t('FleetDashboardPage.stats.online'), value: online, icon: CheckCircle, variant: 'success', description: inCall > 0 ? t('FleetDashboardPage.stats.inCall', { count: inCall }) : undefined },
           { title: t('FleetDashboardPage.stats.offline'), value: offline, icon: XCircle, variant: 'destructive' },
           { title: t('FleetDashboardPage.stats.sipRegistered'), value: sipReg, icon: Wifi, variant: 'success' },
           { title: t('FleetDashboardPage.stats.recentlyDiscovered'), value: discovered, icon: Radar, variant: 'info', description: t('FleetDashboardPage.stats.last24h') },
@@ -135,6 +141,7 @@ export default function FleetDashboardPage() {
               <LifecycleBar label={t('FleetDashboardPage.lifecycle.onboarding')} value={onboarding} total={totalPhones} color="bg-cyan-500" icon={Upload} />
               <LifecycleBar label={t('FleetDashboardPage.lifecycle.managed')} value={managed} total={totalPhones} color="bg-success" icon={CheckCircle} />
               <LifecycleBar label={t('FleetDashboardPage.lifecycle.maintenance')} value={maint} total={totalPhones} color="bg-warning" icon={Wrench} />
+              <LifecycleBar label={t('FleetDashboardPage.lifecycle.firmwareUpdating')} value={updating} total={totalPhones} color="bg-primary" icon={Download} />
               <LifecycleBar label={t('FleetDashboardPage.lifecycle.decommissioned')} value={decomm} total={totalPhones} color="bg-muted-foreground" icon={XCircle} />
             </div>
           </CardContent>
@@ -224,15 +231,15 @@ function LifecycleBar({ label, value, total, color, icon: Icon }: {
 }) {
   const pct = total > 0 ? (value / total) * 100 : 0;
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-2 sm:gap-3">
       <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
-      <span title={label} className="w-28 text-sm font-medium truncate">{label}</span>
+      <span title={label} className="w-32 sm:w-36 text-sm font-medium truncate">{label}</span>
       <div className="flex-1 bg-muted rounded-full h-5 overflow-hidden">
         <div className={cn('h-full rounded-full transition-all', color)}
-          style={{ width: `${Math.max(pct, 1)}%` }} />
+          style={{ width: `${value > 0 ? Math.max(pct, 1) : 0}%` }} />
       </div>
-      <span className="w-12 text-xs text-right text-muted-foreground font-mono">{value}</span>
-      <span className="w-14 text-xs text-right text-muted-foreground">{formatPercent(pct, 0)}</span>
+      <span className="w-8 sm:w-12 text-xs text-right text-muted-foreground font-mono">{value}</span>
+      <span className="w-10 sm:w-14 text-xs text-right text-muted-foreground">{formatPercent(pct, 0)}</span>
     </div>
   );
 }

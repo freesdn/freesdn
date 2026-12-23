@@ -12,13 +12,14 @@ import asyncio
 import contextvars
 import logging
 import time
+from collections.abc import Collection
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import case, func, or_, select, update
+from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import selectinload
 
 from app.core.celery_app import celery_app
@@ -31,14 +32,22 @@ from app.core.events import (
     publish_controller_event,
     publish_device_event,
 )
+from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 from app.db.models import Controller, ControllerStatus, Device
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.models.core import Organization, Site
-from app.models.devices import normalize_device_type
-from app.services.adapter_factory import build_adapter_for_controller
+from app.models.devices import (
+    device_mac,
+    device_mac_column,
+    device_status_after,
+    device_was_seen,
+    normalize_device_type,
+)
+from app.services.adapter_factory import build_adapter_for_controller, upstream_sites
 from app.services.controller_sync import deep_sync_controller
 from app.services.device_sync import apply_source_name
+from app.services.ztp import SITE_ASSIGNED, says_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -88,9 +97,92 @@ _PLACEHOLDER_MACS = frozenset({"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"})
 
 
 def _real_mac(mac: str | None) -> str:
-    """The MAC upper-cased, or "" for none or a placeholder."""
-    value = (mac or "").strip().upper()
+    """The MAC as a device holds it (``device_mac``), or "" for none or a placeholder."""
+    value = (device_mac(mac) or "").upper()
     return "" if value in _PLACEHOLDER_MACS else value
+
+
+def _is_recorder_channel(discovered: Any) -> bool:
+    """A recorder's channel, which its adapter lists after the recorder with the
+    recorder's own MAC and serial. The cameras module keeps the channels; as devices they
+    all were the recorder's row, which took the last channel's name, type and status."""
+    raw = getattr(discovered, "raw_data", None) or {}
+    return "parent_nvr_id" in raw or "parent_nvr_serial" in raw
+
+
+async def _sites_not_read(adapter: Any, read: set[str]) -> list[str]:
+    """The names of the controller's own sites that no deep sync reads: not mapped (only
+    the first site needs no mapping), or mapped to a site that is gone. Their devices are
+    imported all the same, so the result says what is missing beside them: their ports,
+    SSIDs and clients (the alert poll reads the same sites). A controller that does not
+    answer this names none: the sync itself is made, or still to be made."""
+    if not hasattr(adapter, "set_active_site"):
+        return []
+    try:
+        listed = await adapter.get_sites()
+    except Exception as exc:  # noqa: BLE001 - only the note is missing
+        logger.warning("The sites a deep sync left out were not read (%s)", type(exc).__name__)
+        return []
+    if not read:  # without a mapping: the one the sync went into, or the first
+        entered = getattr(adapter, "get_active_site_id", lambda: None)()
+        read = {str(entered)} if entered else {str(site.get("id")) for site in listed[:1]}
+    return [str(s.get("name") or s.get("id")) for s in listed if str(s.get("id")) not in read]
+
+
+async def _deep_sync(session: Any, controller: Controller, permitted: set[UUID]) -> dict[str, Any]:
+    """Deep sync of a controller: once, or once per FreeSDN site its own sites are mapped
+    to. A site that fails is logged and the others go on. ``sites_not_read`` names the
+    controller's sites that were left out (``_sites_not_read``)."""
+    controller_id, name = controller.id, controller.name
+    # Same shared assembly as the discovery adapter: the credentials it needs are
+    # the same (Proxmox token, Omada cloud).
+    deep_adapter = build_adapter_for_controller(controller)
+    async with deep_adapter:
+        by_site: dict[UUID, list[str]] = {}
+        for upstream, site_id in await upstream_sites(deep_adapter, controller):
+            if site_id in permitted:
+                by_site.setdefault(site_id, []).append(upstream)
+        if not by_site:
+            summary = await deep_sync_controller(
+                session, deep_adapter, controller, site_id=str(controller.site_id)
+            )
+            await session.commit()
+            left_out = await _sites_not_read(deep_adapter, set())
+            return {**summary, **({"sites_not_read": left_out} if left_out else {})}
+        left_out = await _sites_not_read(
+            deep_adapter, {upstream for ids in by_site.values() for upstream in ids}
+        )
+        extra = {"sites_not_read": left_out} if left_out else {}
+        summaries: dict[str, Any] = {}
+        for site_id, upstream_ids in by_site.items():
+            try:
+                summaries[str(site_id)] = await deep_sync_controller(
+                    session,
+                    deep_adapter,
+                    controller,
+                    site_id=site_id,
+                    upstream_sites=upstream_ids,
+                )
+                await session.commit()
+            except Exception:
+                logger.exception("Deep sync of a site of controller %s failed", name)
+                await session.rollback()
+                controller = await _reloaded(session, controller_id)
+                summaries[str(site_id)] = {"error": True}
+        return {"sites": summaries, **extra}
+
+
+async def _reloaded(session: Any, controller_id: Any) -> Controller:
+    """The controller and its site read again: a rollback expires both, and an expired
+    column cannot be read outside a query. Raises when it was deleted meanwhile: the
+    rest of the run has nothing to write to."""
+    result = await session.execute(
+        select(Controller)
+        .options(selectinload(Controller.site))
+        .where(Controller.id == controller_id, Controller.deleted_at.is_(None))
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one()
 
 
 async def _gateway_box_host(session: Any, controller: Any) -> str | None:
@@ -154,8 +246,208 @@ def _resolve_device_site_id(
     return controller.site_id
 
 
+#: The longest texts the columns of ``devices.devices`` hold.
+_LONGEST = {
+    "name": 255,
+    "model": 100,
+    "vendor": 100,
+    "firmware_version": 50,
+    "serial_number": 100,
+    "ip_address": 45,
+    "mac_address": 17,
+}
+
+
+def _field_that_does_not_fit(device_data: Any) -> str | None:
+    """The first text of a reported device its column refuses: too long, or with a NUL."""
+    for field, longest in _LONGEST.items():
+        value = getattr(device_data, field, None)
+        if field == "mac_address":
+            value = _real_mac(value)  # as it is looked for and stored
+        if isinstance(value, str) and (len(value) > longest or "\x00" in value):
+            return field
+    return None
+
+
+def _left_out(controller_id: str, exc: Exception) -> None:
+    """Say that one device was not stored. Never the text of ``exc``: it has the values."""
+    logger.warning(
+        "Discovery of controller %s left out one device: the database refused it (%s)",
+        controller_id,
+        type(getattr(exc, "orig", None) or exc).__name__,
+    )
+
+
+def _without_nul(value: Any) -> Any:
+    """``value`` as a JSON column can hold it: PostgreSQL refuses a NUL in any of its texts."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {_without_nul(k): _without_nul(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_without_nul(v) for v in value]
+    return value
+
+
+def _names_a_place(location: Any) -> bool:
+    """Whether a controller says where a device is. An empty or null ``location`` says
+    nothing, nor does one that holds such values only; 0 is a coordinate."""
+    if isinstance(location, dict):
+        return any(value not in (None, "") for value in location.values())
+    return location not in (None, "", [])
+
+
+def _follow_the_mapping(device: Device, site_id: UUID | None, live_sites: set[UUID]) -> None:
+    """Move a device to the site its controller's mapping names, unless zero-touch
+    provisioning assigned its site (E413) and that one is still in use. Out of a deleted
+    or disabled one it comes back to the mapped site, as any other device does."""
+    data = device.discovery_data or {}
+    if data.get(SITE_ASSIGNED):
+        if device.site_id in live_sites:
+            return
+        device.discovery_data = {k: v for k, v in data.items() if k != SITE_ASSIGNED}
+    if site_id and device.site_id != site_id:
+        device.site_id = site_id
+
+
+async def _one_listing_each(
+    session: Any,
+    found: list[Any],
+    controller: Controller,
+    own_sites: Any,
+    not_read: Collection[str],
+) -> list[Any]:
+    """``found`` with one listing of each device that waits to be adopted. Several sites of
+    an Omada controller can list such a device. Each listing counted, and the last one moved
+    the device to its site, away from the one that a rule had been made for (E671).
+
+    The one that counts is of the site that is stored with the device, else of one that is
+    its site here, else the first. None does when another site has adopted the device, nor
+    when the stored site is one of ``not_read``: that one may still list it."""
+    listings: dict[str, list[Any]] = {}
+    for device in found:
+        if (device.raw_data or {}).get("_omada_site_id") and (mac := _real_mac(device.mac_address)):
+            listings.setdefault(mac, []).append(device)
+    waiting = {
+        mac: [device for device in rows if says_waiting(device.raw_data)]
+        for mac, rows in listings.items()
+        if len(rows) > 1 or not_read
+    }
+    if not any(waiting.values()):
+        return found
+    known = await session.execute(
+        select(
+            Device.mac_address,
+            Device.site_id,
+            Device.device_metadata["_omada_site_id"].astext.label("upstream"),
+        ).where(
+            device_mac_column().in_([mac for mac, rows in waiting.items() if rows]),
+            Device.site_id.in_(own_sites),
+            Device.deleted_at.is_(None),
+        )
+    )
+    stored = {_real_mac(row.mac_address): row for row in known}
+    mappings: dict[str, str] = controller.site_mappings or {}
+    left_out: set[int] = set()
+    for mac, rows in waiting.items():
+        at = stored.get(mac)
+        counts = rows[0] if rows else None
+        if len(rows) < len(listings[mac]) or (at and at.upstream in not_read):
+            counts = None
+        elif at:
+            near = [d for d in rows if d.raw_data["_omada_site_id"] == at.upstream] or [
+                d for d in rows if _resolve_device_site_id(d, controller, mappings) == at.site_id
+            ]
+            counts = next(iter(near), counts)
+        left_out.update(id(device) for device in rows if device is not counts)
+    return [device for device in found if id(device) not in left_out]
+
+
+#: How long one run holds its controller, at most: the hard time limit of its task.
+_RUN_LOCK_SECONDS = 720
+
+
+def _not_syncing() -> Any:
+    """What a controller is where nobody knows what it was before "syncing". Only a stored
+    error says something: a good sync long ago does not make a controller nobody reaches
+    connected, and the next status check settles "unknown"."""
+    return case(
+        (Controller.last_error.is_not(None), ControllerStatus.ERROR.value),
+        else_=ControllerStatus.UNKNOWN.value,
+    )
+
+
+async def take_back_syncing() -> None:
+    """End each "syncing" that no run ends any more; for the scheduled health check.
+
+    A killed worker leaves its lock behind, and the run that is given again in its place
+    finds it and does nothing. Older than that lock can be, "syncing" has no run under way:
+    each run stamps it when it starts (``_stamp_syncing``), and one that still waits for a
+    worker stores its own end. Also with auto sync off, where no scheduled run comes by."""
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                update(Controller)
+                .where(
+                    Controller.alive(),
+                    Controller.status == ControllerStatus.SYNCING,
+                    Controller.updated_at < func.now() - timedelta(seconds=_RUN_LOCK_SECONDS),
+                )
+                .values(status=_not_syncing())
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+    except Exception:  # noqa: BLE001 - the health check goes on
+        logger.warning("Could not look for controllers left on syncing", exc_info=True)
+
+
+async def _stamp_syncing(controller_id: str) -> None:
+    """Date the "syncing" of a run from its start: "Sync now" stored it when it was asked
+    for, and the run may have waited for a worker since."""
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                update(Controller)
+                .where(
+                    Controller.id == controller_id,
+                    Controller.alive(),
+                    Controller.status == ControllerStatus.SYNCING,
+                )
+                .values(updated_at=func.now())
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+    except Exception:  # noqa: BLE001 - at worst the status is taken back early
+        logger.warning("Could not date the sync of controller %s", controller_id)
+
+
+async def _leave_syncing(controller_id: str, status: str | None) -> None:
+    """Take a controller out of "syncing" when its run is over, to ``status``.
+
+    "Sync now" stores "syncing" before it queues the run. One that was skipped (the
+    controller busy) or refused left it there, and the status checks leave "syncing" to
+    the discovery (E416). ``status`` is then the one "Sync now" found."""
+    unknown = status in (None, "", ControllerStatus.SYNCING.value)
+    before: Any = _not_syncing() if unknown else status
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                update(Controller)
+                .where(
+                    Controller.id == controller_id,
+                    Controller.alive(),
+                    Controller.status == ControllerStatus.SYNCING,
+                )
+                .values(status=before)
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+    except Exception:  # noqa: BLE001 - the run's own answer stands
+        logger.warning("Could not restore the status of controller %s", controller_id)
+
+
 async def _discover_devices_for_controller(
-    controller_id: str, *, slot_wait: float = 0.0
+    controller_id: str, *, slot_wait: float = 0.0, status_before: str | None = None
 ) -> dict[str, Any]:
     """Per-controller solo-locked wrapper around the discovery impl.
 
@@ -166,12 +458,16 @@ async def _discover_devices_for_controller(
     in-flight (locked) rows, fails to see them, and INSERTS duplicate device
     records (no DB unique constraint catches it). One discovery per controller
     at a time eliminates the race; an overlapping call returns early.
+
+    ``status_before``: the controller's status before "Sync now" set it to "syncing".
     """
     from app.core.celery_app import acquire_solo_lock, release_solo_lock
 
     lock_key = f"discover_devices:{controller_id}"
-    lock_token = acquire_solo_lock(lock_key, ttl_seconds=720)
+    lock_token = acquire_solo_lock(lock_key, ttl_seconds=_RUN_LOCK_SECONDS)
     if not lock_token:
+        # The status stays as it is: the run in progress ends "syncing" below. Where that
+        # one was killed and only its lock is left, ``take_back_syncing`` does.
         logger.info("Discovery already running for controller %s; skipping overlap", controller_id)
         return {
             "success": True,
@@ -179,7 +475,9 @@ async def _discover_devices_for_controller(
             "reason": "already_running",
             "controller_id": controller_id,
         }
+    leave = status_before
     try:
+        await _stamp_syncing(controller_id)
         state: dict[str, Any] = {}
         token = _discovery_run.set(state)
         try:
@@ -198,7 +496,7 @@ async def _discover_devices_for_controller(
                             organization_id=state["org"],
                             controller_id=controller_id,
                             controller_name=state["name"],
-                            error=reply_text(type(exc).__name__),
+                            error=reply_text(failure_name(exc)),
                         )
                     )
                 raise
@@ -228,9 +526,14 @@ async def _discover_devices_for_controller(
                             error="DiscoveryFailed",
                         )
                     )
+            if result.get("success") and not result.get("skipped"):
+                # It stored "connected" itself, before its longer half: a second "Sync
+                # now" meanwhile set "syncing" again, and its own run was skipped.
+                leave = ControllerStatus.CONNECTED.value
             return result
         finally:
             _discovery_run.reset(token)
+            await _leave_syncing(controller_id, leave)
     finally:
         release_solo_lock(lock_key, lock_token)
 
@@ -381,7 +684,12 @@ async def _discover_devices_for_controller_impl(
                 site_mappings: dict[str, str] = controller.site_mappings or {}
 
                 # Discover devices (returns DiscoveredDevice objects)
-                discovered_devices = await adapter.discover_devices()
+                discovered_devices = [
+                    found
+                    for found in await adapter.discover_devices()
+                    if not _is_recorder_channel(found)
+                ]
+                not_read: Collection[str] = getattr(adapter, "sites_not_read", ())
 
             # Recheck after adapter I/O, then hold shared authority row locks
             # through the inventory transaction. A changed controller/site
@@ -397,13 +705,14 @@ async def _discover_devices_for_controller_impl(
             )
             if current_site_id != source_site_id:
                 raise _DiscoveryDeviceScopeConflict
+            in_organization = Site.organization_id == organization_id
             permitted_sites = set(
                 (
                     await session.scalars(
                         select(Site.id)
                         .join(Organization, Site.organization_id == Organization.id)
                         .where(
-                            Site.organization_id == organization_id,
+                            in_organization,
                             Site.deleted_at.is_(None),
                             Site.is_active.is_(True),
                             Organization.deleted_at.is_(None),
@@ -416,6 +725,10 @@ async def _discover_devices_for_controller_impl(
             )
             if source_site_id not in permitted_sites:
                 raise _DiscoveryDeviceScopeConflict
+            # Its devices are looked for at the organization's other sites as well. One at a
+            # deleted or disabled site was not found, its MAC address refused the new row,
+            # and with that one the whole discovery failed.
+            own_sites = select(Site.id).where(in_organization)
             # Validate every requested mapping before any inventory changes.
             for discovered in discovered_devices:
                 if getattr(discovered, "device_type", None) == "hypervisor":
@@ -426,6 +739,22 @@ async def _discover_devices_for_controller_impl(
                 ):
                     raise _DiscoveryDeviceScopeConflict
 
+            storable = []
+            for discovered in discovered_devices:
+                is_node = getattr(discovered, "device_type", None) == "hypervisor"
+                if not is_node and (field := _field_that_does_not_fit(discovered)) is not None:
+                    # Looked for or stored, it failed the statement and with it every other.
+                    logger.warning(
+                        "Discovery of controller %s left out one device: its %s cannot be stored",
+                        controller_id,
+                        field,
+                    )
+                    continue
+                storable.append(discovered)
+            discovered_devices = await _one_listing_each(
+                session, storable, controller, own_sites, not_read
+            )
+
             gateway_box_host = await _gateway_box_host(session, controller)
 
             # Track counts
@@ -433,22 +762,36 @@ async def _discover_devices_for_controller_impl(
             updated_count = 0
 
             # Pre-load all live devices by MAC to avoid N+1 queries.
-            # MACs are stored uppercase (normalized on create/update) so we
-            # can query directly without func.upper(), allowing index usage.
+            # Compared in one spelling: a phone the VoIP module had stored in lower case
+            # was not found, and got a second device.
             all_macs = [m for m in (_real_mac(d.mac_address) for d in discovered_devices) if m]
             existing_devices_map: dict[str, Device] = {}
+            # MACs a live row, of any organization, holds in this spelling already.
+            spelled: set[str] = set()
             if all_macs:
+                spelled = set(
+                    (
+                        await session.scalars(
+                            select(Device.mac_address).where(
+                                Device.mac_address.in_(all_macs), Device.deleted_at.is_(None)
+                            )
+                        )
+                    ).all()
+                )
                 existing_result = await session.execute(
                     select(Device)
                     .where(
-                        Device.mac_address.in_(all_macs),
-                        Device.site_id.in_(permitted_sites),
+                        device_mac_column().in_(all_macs),
+                        Device.site_id.in_(own_sites),
                         Device.deleted_at.is_(None),
                     )
                     .with_for_update(skip_locked=True)
                 )
-                for dev in existing_result.scalars().all():
-                    key = dev.mac_address.upper() if dev.mac_address else ""
+                # Of two rows made for one MAC, the one spelled as devices are.
+                for dev in sorted(
+                    existing_result.scalars().all(), key=lambda d: d.mac_address not in spelled
+                ):
+                    key = _real_mac(dev.mac_address)
                     if key and key not in existing_devices_map:
                         existing_devices_map[key] = dev
 
@@ -462,7 +805,7 @@ async def _discover_devices_for_controller_impl(
                 select(Device)
                 .where(
                     Device.controller_id == controller.id,
-                    Device.site_id.in_(permitted_sites),
+                    Device.site_id.in_(own_sites),
                     Device.deleted_at.is_(None),
                     or_(
                         Device.mac_address.is_(None),
@@ -528,42 +871,61 @@ async def _discover_devices_for_controller_impl(
                     # The gateway's own device stands for this box. A copy made
                     # before (a tunnel may name it) is still kept up to date above.
                     continue
+                raw = _without_nul(device_data.raw_data or {})
+                if not _names_a_place(raw.get("location")):
+                    raw.pop("location", None)  # none said: the stored one stays
                 if existing_device:
                     previous_status = existing_device.status
-                    # Reassign to current controller if it was orphaned
-                    if existing_device.controller_id != controller.id:
-                        existing_device.controller_id = controller.id
-                    # Normalize MAC to uppercase for consistent indexing
-                    if mac_upper and existing_device.mac_address != mac_upper:
-                        existing_device.mac_address = mac_upper
-                    elif not mac_upper and not _real_mac(existing_device.mac_address):
-                        existing_device.mac_address = None
-                    # Update existing device. Its name only where the operator did not
-                    # rename it (R5, B28's rule): the controller's name went over a local
-                    # rename at every run.
-                    apply_source_name(existing_device, device_data.name)
-                    existing_device.ip_address = device_data.ip_address
-                    existing_device.model = device_data.model
-                    existing_device.firmware_version = device_data.firmware_version
-                    existing_device.status = device_data.status
-                    # Merge device_metadata so we keep PoE budget, capabilities etc.
-                    if device_data.raw_data:
-                        old_meta = existing_device.device_metadata or {}
-                        old_meta.update(device_data.raw_data)
-                        existing_device.device_metadata = old_meta
-                        # Populate runtime stats from raw Omada data
-                        if device_data.raw_data.get("uptimeLong"):
-                            existing_device.uptime_seconds = device_data.raw_data["uptimeLong"]
-                        if device_data.raw_data.get("cpuUtil") is not None:
-                            existing_device.cpu_usage_percent = device_data.raw_data["cpuUtil"]
-                        if device_data.raw_data.get("memUtil") is not None:
-                            existing_device.memory_usage_percent = device_data.raw_data["memUtil"]
+                    try:
+                        # In a SAVEPOINT, as a new one below: a value the table refuses
+                        # leaves out this device and not the controller's others.
+                        async with session.begin_nested():
+                            # Reassign to current controller if it was orphaned
+                            if existing_device.controller_id != controller.id:
+                                existing_device.controller_id = controller.id
+                            # Normalize MAC to uppercase for consistent indexing, unless
+                            # another row holds it so: the index would refuse the device.
+                            if mac_upper and existing_device.mac_address != mac_upper:
+                                if mac_upper not in spelled:
+                                    existing_device.mac_address = mac_upper
+                            elif not mac_upper and not _real_mac(existing_device.mac_address):
+                                existing_device.mac_address = None
+                            # Update existing device. Its name only where the operator did not
+                            # rename it (R5, B28's rule): the controller's name went over a local
+                            # rename at every run.
+                            apply_source_name(existing_device, device_data.name)
+                            existing_device.ip_address = device_data.ip_address
+                            existing_device.model = device_data.model
+                            existing_device.firmware_version = device_data.firmware_version
+                            existing_device.status = device_status_after(
+                                previous_status, device_data.status
+                            )
+                            # Merge device_metadata so we keep PoE budget, capabilities etc.
+                            if raw:
+                                # A new dictionary: changed in place, the stored one was never
+                                # written again. The controller's ``location`` counts too: the
+                                # access point's page stores only one it has sent there.
+                                existing_device.device_metadata = {
+                                    **(existing_device.device_metadata or {}),
+                                    **raw,
+                                }
+                                # Populate runtime stats from raw Omada data
+                                if raw.get("uptimeLong"):
+                                    existing_device.uptime_seconds = raw["uptimeLong"]
+                                if raw.get("cpuUtil") is not None:
+                                    existing_device.cpu_usage_percent = raw["cpuUtil"]
+                                if raw.get("memUtil") is not None:
+                                    existing_device.memory_usage_percent = raw["memUtil"]
 
-                    # Update site_id if mapping resolved differently
-                    if resolved_site_id and existing_device.site_id != resolved_site_id:
-                        existing_device.site_id = resolved_site_id
-
-                    existing_device.last_seen = datetime.now(UTC)
+                            _follow_the_mapping(existing_device, resolved_site_id, permitted_sites)
+                            if device_was_seen(device_data.status):
+                                existing_device.last_seen = datetime.now(UTC)
+                            await session.flush()
+                    except StatementError as exc:
+                        _left_out(controller_id, exc)
+                        await session.refresh(existing_device)
+                        continue
+                    resolved_site_str = str(existing_device.site_id)
                     updated_count += 1
 
                     await publish_device_event(
@@ -605,7 +967,6 @@ async def _discover_devices_for_controller_impl(
                         )
                 else:
                     # Create new device from DiscoveredDevice
-                    raw = device_data.raw_data or {}
                     new_device = Device(
                         controller_id=controller.id,
                         site_id=resolved_site_id,
@@ -628,8 +989,10 @@ async def _discover_devices_for_controller_impl(
                         status=device_data.status,
                         serial_number=device_data.serial_number,
                         is_adopted=False,
-                        last_seen=datetime.now(UTC),
-                        device_metadata=device_data.raw_data,
+                        last_seen=(
+                            datetime.now(UTC) if device_was_seen(device_data.status) else None
+                        ),
+                        device_metadata=raw,
                         uptime_seconds=raw.get("uptimeLong"),
                         cpu_usage_percent=raw.get("cpuUtil"),
                         memory_usage_percent=raw.get("memUtil"),
@@ -656,7 +1019,7 @@ async def _discover_devices_for_controller_impl(
                             select(Device)
                             .where(
                                 Device.mac_address == (mac_upper or mac_address),
-                                Device.site_id.in_(permitted_sites),
+                                Device.site_id.in_(own_sites),
                                 Device.deleted_at.is_(None),
                             )
                             .with_for_update()
@@ -664,22 +1027,30 @@ async def _discover_devices_for_controller_impl(
                         winner = conflict.scalar_one_or_none()
                         if winner is None:
                             # The global unique MAC backstop may belong to a
-                            # different tenant. Refuse, never load/rehome it.
-                            raise _DiscoveryDeviceScopeConflict from None
-                        if winner is not None:
-                            winner.controller_id = controller.id
-                            apply_source_name(winner, device_data.name)
-                            winner.ip_address = device_data.ip_address
-                            winner.model = device_data.model
-                            winner.firmware_version = device_data.firmware_version
-                            winner.status = device_data.status
-                            if resolved_site_id and winner.site_id != resolved_site_id:
-                                winner.site_id = resolved_site_id
+                            # different tenant: never load/rehome it. This device is
+                            # left out; the controller's others are stored.
+                            logger.warning(
+                                "Discovery of controller %s left out one device: its MAC "
+                                "address is that of a device outside this organization",
+                                controller_id,
+                            )
+                            continue
+                        winner.controller_id = controller.id
+                        apply_source_name(winner, device_data.name)
+                        winner.ip_address = device_data.ip_address
+                        winner.model = device_data.model
+                        winner.firmware_version = device_data.firmware_version
+                        winner.status = device_status_after(winner.status, device_data.status)
+                        _follow_the_mapping(winner, resolved_site_id, permitted_sites)
+                        if device_was_seen(device_data.status):
                             winner.last_seen = datetime.now(UTC)
-                            updated_count += 1
+                        updated_count += 1
                         # Skip the create-only DEVICE_DISCOVERED event + ZTP eval —
                         # this MAC was already created (and evaluated) by the
                         # winning controller in this wave.
+                        continue
+                    except StatementError as exc:
+                        _left_out(controller_id, exc)
                         continue
                     created_count += 1
                     # Register a freshly-created MAC-less device so a second
@@ -768,19 +1139,7 @@ async def _discover_devices_for_controller_impl(
             # --- Deep sync: import ports, VLANs, SSIDs, LAGs, topology, clients ---
             deep_sync_summary: dict[str, Any] = {}
             try:
-                # Same shared assembly as the discovery adapter above: this
-                # is the "later deep-sync adapter" the old per-vendor kwargs
-                # block was duplicated for, and it needs the identical
-                # credentials (TrueNAS api_key, Proxmox token, Omada cloud).
-                deep_adapter = build_adapter_for_controller(controller)
-                async with deep_adapter:
-                    deep_sync_summary = await deep_sync_controller(
-                        session,
-                        deep_adapter,
-                        controller,
-                        site_id=str(controller.site_id),
-                    )
-                await session.commit()
+                deep_sync_summary = await _deep_sync(session, controller, permitted_sites)
                 logger.info(
                     "Deep sync completed for controller %s: %s",
                     controller.name,
@@ -796,6 +1155,31 @@ async def _discover_devices_for_controller_impl(
                     controller.name,
                 )
                 await session.rollback()
+                controller = await _reloaded(session, controller_id)
+
+            # The row as it is now, held for one short transaction: this session read it
+            # before the controller was contacted, minutes ago. Writing that copy's
+            # config back undid whatever an operator saved meanwhile (E396): the new
+            # password was gone, and the old one went to the new address. Read again
+            # also because a deep sync's rollback expires it, and an expired column
+            # raises outside a query: a good discovery ended as a failed one (E417).
+            sync_duration = round(time.monotonic() - sync_start, 2)
+            controller = (
+                await session.execute(
+                    select(Controller)
+                    .options(selectinload(Controller.site))
+                    .where(Controller.id == controller_id)
+                    # As much as the UPDATE takes itself: FOR UPDATE also waits for every
+                    # insert of a device of this controller (``_raise_reach_revision``).
+                    .with_for_update(of=Controller, key_share=True)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one()
+            controller.config = {
+                **(controller.config or {}),
+                "last_sync_duration_seconds": sync_duration,
+            }
+            await session.commit()
 
             # Publish sync completed event
             await publish_controller_event(
@@ -811,13 +1195,6 @@ async def _discover_devices_for_controller_impl(
                 site_id=str(controller.site_id) if controller.site_id else None,
                 organization_id=str(controller.site.organization_id) if controller.site else None,
             )
-
-            # Track sync duration
-            sync_duration = round(time.monotonic() - sync_start, 2)
-            config = dict(controller.config or {})
-            config["last_sync_duration_seconds"] = sync_duration
-            controller.config = config
-            await session.commit()
 
             return {
                 "success": True,
@@ -861,7 +1238,7 @@ async def _discover_devices_for_controller_impl(
             failure = {"success": False, "controller_id": controller_id, "error": error}
             try:
                 await session.rollback()
-                current = await session.scalar(
+                authority = (
                     select(Controller)
                     .join(Site, Controller.site_id == Site.id)
                     .join(Organization, Site.organization_id == Organization.id)
@@ -877,8 +1254,17 @@ async def _discover_devices_for_controller_impl(
                         Organization.is_active.is_(True),
                     )
                     .execution_options(populate_existing=True)
-                    .with_for_update(of=(Controller, Site, Organization))
                 )
+                # The controller as its UPDATE takes it, then its site and organization,
+                # which are only read. FOR UPDATE waited for the devices an import was
+                # adding under this controller, while their next row waited for it.
+                current = await session.scalar(
+                    authority.with_for_update(of=Controller, key_share=True)
+                )
+                if current is not None:
+                    current = await session.scalar(
+                        authority.with_for_update(of=(Site, Organization), read=True)
+                    )
                 if current is None:
                     await session.rollback()
                     return {
@@ -940,12 +1326,15 @@ async def _discover_devices_for_controller_impl(
 
 
 @celery_app.task(bind=True, max_retries=3, soft_time_limit=600, time_limit=720)
-def discover_devices_for_controller(self: Any, controller_id: str) -> dict[str, Any]:
+def discover_devices_for_controller(
+    self: Any, controller_id: str, status_before: str | None = None
+) -> dict[str, Any]:
     """
     Celery task to discover devices from a specific controller.
 
     Args:
         controller_id: UUID of the controller to sync
+        status_before: its status before "Sync now" set it to "syncing"
 
     Returns:
         Discovery result dictionary
@@ -954,7 +1343,9 @@ def discover_devices_for_controller(self: Any, controller_id: str) -> dict[str, 
         # Asked for by an operator ("Sync now"): wait a while for a poll that
         # is talking to the controller to finish, rather than skip.
         return asyncio.run(
-            _discover_devices_for_controller(controller_id, slot_wait=_MANUAL_SLOT_WAIT)
+            _discover_devices_for_controller(
+                controller_id, slot_wait=_MANUAL_SLOT_WAIT, status_before=status_before
+            )
         )
     except Exception as e:
         logger.exception("Discovery task failed for controller %s", controller_id)
@@ -987,14 +1378,6 @@ def _interval_due(last_sync: datetime | None, interval_seconds: int | None, now:
     return now - last_sync >= timedelta(seconds=interval - 30)
 
 
-def _controller_sync_floor() -> int:
-    """CONTROLLER_SYNC_MIN_INTERVAL_SECONDS: the gentlest a scheduled discovery
-    of one controller may be, whatever the controller's own interval says."""
-    from app.core.config import settings
-
-    return max(300, int(settings.CONTROLLER_SYNC_MIN_INTERVAL_SECONDS))
-
-
 async def _discover_all_devices(
     organization_id: str | None = None,
     site_id: str | None = None,
@@ -1010,6 +1393,7 @@ async def _discover_all_devices(
     from uuid import UUID as _UUID
 
     from app.db.models import Site
+    from app.schemas.core import sync_interval_that_applies
 
     async with AsyncSessionLocal() as session:
         # Get enabled, non-deleted controllers (org/site scoped if asked)
@@ -1032,11 +1416,11 @@ async def _discover_all_devices(
             q = q.where(Controller.sync_enabled.is_(True))
         rows = (await session.execute(q)).all()
         now = datetime.now(UTC)
-        floor = _controller_sync_floor()
         controller_ids = [
             str(cid)
             for cid, last_sync, interval in rows
-            if organization_id or _interval_due(last_sync, max(int(interval or 0), floor), now)
+            if organization_id
+            or _interval_due(last_sync, sync_interval_that_applies(int(interval or 0)), now)
         ]
         if not organization_id:
             # The scheduled run leaves a controller the health check found

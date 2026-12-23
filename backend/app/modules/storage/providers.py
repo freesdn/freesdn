@@ -61,8 +61,9 @@ class StorageReading:
     """One controller's contribution to the org-wide rollup."""
 
     pools: list[Any]
-    alerts: list[dict[str, Any]]
-    disk_temps: dict[str, Any]
+    #: None when the appliance did not give them: not the same as none active.
+    alerts: list[dict[str, Any]] | None
+    disk_temps: dict[str, Any] | None
 
 
 class StorageProvider(Protocol):

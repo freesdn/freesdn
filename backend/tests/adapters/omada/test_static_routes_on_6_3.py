@@ -28,6 +28,8 @@ from tests.adapters.omada.test_snmp_syslog_on_6_3 import UNSUPPORTED, _install
 HOME = f"{SETTING}/transmission/staticRoutings"
 OLDER = f"{SETTING}/routing/static"
 WAN = "1_7005dbf15d00491c"
+#: The lab's 6.3.0.111, for an interface route without the key (2026-12-22).
+NEXT_HOP_REQUIRED = -34297
 
 
 class FakeStaticRouteController(FakeProfilesController):
@@ -38,6 +40,7 @@ class FakeStaticRouteController(FakeProfilesController):
         self.routes: dict[str, dict[str, Any]] = {}
         self.sent: list[tuple[str, str, Any]] = []
         self.keeps = True
+        self.takes_no_hop = False  # 5.15 does
 
     def route(self, path: str, params: httpx.QueryParams) -> httpx.Response:
         if not self.older and path == HOME:
@@ -57,6 +60,12 @@ class FakeStaticRouteController(FakeProfilesController):
         if method == "DELETE":
             self.routes.pop(path.rsplit("/", 1)[1], None)
             return _ok(None)
+        if body.get("routeType") == 1 and "nextHopIp" not in body and not self.takes_no_hop:
+            return _err(
+                NEXT_HOP_REQUIRED,
+                "Next Hop is required when Interface is a WAN port and the connection type "
+                "is Dynamic IP or Static IP.",
+            )
         rid = path.rsplit("/", 1)[1] if method == "PUT" else f"sr-{len(self.routes) + 1}"
         if any(r["name"] == body["name"] and r["id"] != rid for r in self.routes.values()):
             return _err(-33006, "This name already exists in this site.")

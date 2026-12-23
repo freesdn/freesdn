@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Text, and_, case, cast, func, select
 from sqlalchemy import update as sa_update
 
 from app.core.celery_app import celery_app
@@ -30,13 +30,14 @@ from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.models.alert_rules import Alert, AlertStatus
 from app.models.core import Organization
-from app.models.notification import NotificationDelivery, NotificationProviderRecord
+from app.models.notification import NotificationDelivery
 from app.services.notification import (
     DeliveryResult,
     DeliveryStatus,
     NotificationChannel,
     NotificationPayload,
     NotificationService,
+    failed_tries,
 )
 
 logger = logging.getLogger("freesdn.tasks.notification_retry")
@@ -105,6 +106,14 @@ RETRY_SWEEP_GRACE_SECONDS = 600
 RETRY_SWEEP_CLAIM_SECONDS = 900
 #: The most retries one sweep sends again.
 RETRY_SWEEP_LIMIT = 100
+#: How long a message waits for its providers' limits before it is given up: the day an
+#: alert has to be announced (``ANNOUNCE_GIVE_UP_SECONDS``).
+LIMIT_WAIT_MAX_SECONDS = 24 * 3600
+#: How often a waiting message is looked at again before its limit opens: meanwhile a
+#: provider may be repaired, added or given a higher limit.
+LIMIT_LOOK_SECONDS = 3600
+#: The severities a sweep sends first, most severe first; any other comes after them.
+_SEVERITY_ORDER = {"critical": 0, "error": 1, "high": 1, "warning": 2, "medium": 2, "low": 3}
 
 
 def retry_due_at(attempt: int, now: datetime | None = None) -> datetime:
@@ -149,6 +158,11 @@ def retry_payload(
 #: The payload key naming an attempt the retry task claimed and has not recorded yet.
 CLAIMED = "claimed_attempt"
 
+#: The payload key naming the provider a claimed attempt is trying (its record's id).
+#: When the worker stops there, the message may have gone out: the attempt is made again
+#: through that provider only, never through another (E547).
+THROUGH = "claimed_provider"
+
 #: The payload key naming an attempt the sweep has sent once more after its worker
 #: stopped holding it. Stopped holding it again, it counts as sent: a provider that took
 #: it while each worker died before the record was sent it on every sweep (12-18 review).
@@ -158,6 +172,13 @@ RESENT = "resent_attempt"
 #: A firing notification's retry whose alert has resolved (or is gone) is not sent: it
 #: arrived after the resolve notification and read as an alert still open (G05-8 M4).
 ALERT_ENDED = "Not sent: its alert resolved before this retry"
+
+#: Why a firing notification's retry waits while its alert is suppressed (E128).
+ALERT_SUPPRESSED = "Waiting: its alert is suppressed"
+
+#: The payload key naming since when (epoch seconds) a message waits for its providers'
+#: limits. The time its alert is suppressed is not counted.
+LIMITED_SINCE = "limited_since"
 
 
 async def record_retry_intent(
@@ -202,8 +223,10 @@ def schedule_retry(
     attempt: int = 1,
     max_retries: int = DEFAULT_MAX_RETRIES,
     alert_id: str | None = None,
+    due: datetime | None = None,
 ) -> bool:
-    """Return whether the broker accepted scheduling the next bounded attempt.
+    """Return whether the broker accepted scheduling the next bounded attempt, at ``due``
+    when that is before the back-off is over.
 
     The caller owns committing the failed delivery before this operation.
     False means no acknowledgement, not proof that a timed-out broker could
@@ -241,6 +264,10 @@ def schedule_retry(
         return False
 
     countdown = _backoff_minutes(attempt) * 60
+    if due is not None:
+        # Rounded up: a moment before a limit opens, it is still reached.
+        early = int((due - datetime.now(UTC)).total_seconds()) + 1
+        countdown = min(countdown, max(early, 0))
 
     try:
         retry_notification_delivery.apply_async(
@@ -334,6 +361,161 @@ async def _alert_ended(
     return {"success": False, "error": "alert_resolved", "dead_letter": True}
 
 
+async def _suppressed_until(session: Any, alert_uuid: UUID) -> datetime | None:
+    """When the alert's suppression ends, or None while it is not suppressed."""
+    until: datetime | None = (
+        await session.execute(
+            select(Alert.suppressed_until).where(
+                Alert.id == alert_uuid,
+                Alert.suppressed.is_(True),
+                Alert.suppressed_until > datetime.now(UTC),
+            )
+        )
+    ).scalar_one_or_none()
+    return until
+
+
+def _limited_since(delivery: Any) -> float | None:
+    """Since when this message waits for its providers' limits; None when it does not."""
+    payload = delivery.retry_payload
+    since = payload.get(LIMITED_SINCE) if isinstance(payload, dict) else None
+    return float(since) if isinstance(since, int | float) else None
+
+
+async def _put_off(
+    session: Any,
+    delivery: Any,
+    *,
+    attempt: int,
+    until: datetime,
+    reason: str,
+    payload: dict[str, Any],
+    limited: bool = False,
+) -> dict[str, Any]:
+    """Leave this retry, unsent, to the first sweep after ``until``: no provider can take
+    it until then, or the alert is suppressed (E125, E128).
+
+    No attempt is used up, so waiting never moves a message to the dead letters, and
+    ``reason`` is on the delivery until it is sent. The sweep takes it, not a task queued
+    with the wait: a wait of hours outlasts the time the broker holds a task before it
+    gives it to another worker. ``payload``: what the retry sends, recorded where the
+    delivery has none. ``limited``: it waits for the providers' limits, and since when is
+    kept with it (:data:`LIMIT_WAIT_MAX_SECONDS`)."""
+    from app.services.adapter_staging import storable_json
+
+    since = _limited_since(delivery)
+    kept = delivery.retry_payload
+    kept = dict(kept) if isinstance(kept, dict) else storable_json(payload)
+    # Also of an attempt that had begun: one failed, and the limit of another holds.
+    for key in (LIMITED_SINCE, CLAIMED, THROUGH):
+        kept.pop(key, None)
+    if limited:
+        kept[LIMITED_SINCE] = since if since is not None else datetime.now(UTC).timestamp()
+    values: dict[str, Any] = {
+        "attempt": attempt - 1,
+        "retry_payload": kept,
+        # The sweep takes a retry this long past its due time.
+        "retry_due_at": until - timedelta(seconds=RETRY_SWEEP_GRACE_SECONDS),
+        "last_error": reason,
+        "error_message": reason,
+    }
+    await session.execute(
+        sa_update(NotificationDelivery)
+        .where(NotificationDelivery.id == delivery.id)
+        .values(**values)
+    )
+    await session.commit()
+    logger.info(
+        "notification.delivery.retry_put_off delivery_id=%s until=%s reason=%s",
+        delivery.id,
+        until.isoformat(),
+        reason,
+    )
+    return {"success": False, "put_off": True, "error": reason}
+
+
+async def _wait_for_limit(
+    session: Any,
+    delivery: Any,
+    *,
+    attempt: int,
+    until: datetime,
+    reason: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Leave to ``until`` a retry that no provider took and at least one was not asked, as
+    its own hourly or daily limit is reached. ``reason``: what each of them said. It is
+    looked at again within :data:`LIMIT_LOOK_SECONDS`, and at the end of its day at the
+    latest: left to the end of a daily limit, it waited up to two."""
+    now = datetime.now(UTC)
+    since = _limited_since(delivery)
+    began = now if since is None else datetime.fromtimestamp(since, UTC)
+    ends = began + timedelta(seconds=LIMIT_WAIT_MAX_SECONDS)
+    if now < ends:
+        return await _put_off(
+            session,
+            delivery,
+            attempt=attempt,
+            until=min(until, now + timedelta(seconds=LIMIT_LOOK_SECONDS), ends),
+            reason=reason,
+            limited=True,
+            payload=payload,
+        )
+    # A storm larger than the limit lets through never gets out: its oldest messages
+    # said, days later, what was long over (E125).
+    reason = (
+        f"Given up: it waited over {LIMIT_WAIT_MAX_SECONDS // 3600} hours "
+        f"for a provider's limit ({reason})"
+    )
+    await _mark_dead_letter(
+        session, delivery_id=str(delivery.id), attempt=attempt - 1, error=reason
+    )
+    await session.commit()
+    logger.error("notification.delivery.retry_limited_too_long delivery_id=%s", delivery.id)
+    return {"success": False, "error": reason, "dead_letter": True}
+
+
+async def _claim(
+    session: Any, delivery: Any, *, attempt: int, provider_id: str, payload: dict[str, Any]
+) -> bool:
+    """Claim the attempt, and the provider it tries, before the send. Whether this worker
+    has it.
+
+    A copy of this retry waiting on the row's lock took it as soon as a failed commit's
+    rollback let it go, found the attempt before this one and sent again before the send
+    was recorded. Claimed, the row names this attempt: a copy
+    refuses it, and the sweep sends it again only once the claim has lapsed (a worker
+    stopped between the claim and the record). The payload names the claimed attempt until
+    the attempt is recorded: the sweep tells such a claim from an attempt that ran, and
+    sends the claimed one again, the last one included (12-17 late review, Medium)."""
+    kept = delivery.retry_payload
+    if not isinstance(kept, dict):
+        # A retry queued after its intent's savepoint failed has no payload on
+        # its row: the claim records this task's own, or a worker stopped before
+        # the send left an attempt the sweep cannot rebuild (12-18 review). As
+        # JSONB holds it: a NUL in the body (a webhook's answer quoted in it) may
+        # be what failed the intent, and it failed the claim too, so the retry
+        # was never sent (12-18 recheck). The send keeps the body as it came.
+        from app.services.adapter_staging import storable_json
+
+        kept = storable_json(payload)
+    claimed = await session.execute(
+        sa_update(NotificationDelivery)
+        .where(
+            NotificationDelivery.id == delivery.id,
+            NotificationDelivery.success.is_(False),
+            NotificationDelivery.attempt.in_((attempt - 1, attempt)),
+        )
+        .values(
+            attempt=attempt,
+            retry_due_at=datetime.now(UTC) + timedelta(seconds=RETRY_SWEEP_CLAIM_SECONDS),
+            retry_payload={**kept, CLAIMED: attempt, THROUGH: provider_id},
+        )
+    )
+    await session.commit()
+    return bool(claimed.rowcount)
+
+
 async def _do_retry(
     *,
     delivery_id: str,
@@ -355,6 +537,17 @@ async def _do_retry(
     again a minute later, :data:`UNCOMMITTED_LOOKS` times. An attempt that failed and
     whose next one cannot be queued is moved to the dead letters, never left as a
     failed attempt nothing will retry.
+
+    It begins with the channel's first provider and goes on to the next one as a first
+    send does (E547). ``provider_id``: the one provider to go through, whose earlier try
+    had no clear end. The delivery is the message's row through all its attempts; a
+    provider that stands in for the first one gets a row of its own for each try.
+
+    When none took it and one is at its own limit, the next attempt comes when that limit
+    opens, or after the usual back-off if one that failed may work by then, whichever is
+    sooner. An attempt in which no provider that may work later was asked is not used up,
+    nor is the last one: a message never ends because it met a limit, but after
+    :data:`LIMIT_WAIT_MAX_SECONDS`.
 
     The row lock prevents concurrent workers from sending the same committed
     attempt. A provider effect followed by a failed database commit is still
@@ -446,126 +639,130 @@ async def _do_retry(
                     return ended
 
             service = NotificationService(session)
-            runtime = None
-            if provider_uuid is not None:
-                # No fallback from an explicit stale, disabled or foreign ID.
-                record = (
-                    await session.execute(
-                        select(NotificationProviderRecord).where(
-                            NotificationProviderRecord.id == provider_uuid,
-                            NotificationProviderRecord.organization_id == organization_uuid,
-                            NotificationProviderRecord.channel == ch_enum.value,
-                            NotificationProviderRecord.is_enabled.is_(True),
-                        )
+            enabled = await service.enabled_providers(organization_uuid, ch_enum)
+            # No fallback from an explicit stale, disabled or foreign ID.
+            order = [
+                record for record in enabled if provider_uuid is None or record.id == provider_uuid
+            ]
+            if not order:
+                error = "No provider available for retry"
+                if provider_uuid is not None:
+                    error = (
+                        "Not sent again: the provider that may have delivered it was switched "
+                        "off or deleted, and through another it could arrive twice"
                     )
-                ).scalar_one_or_none()
-                if record is not None:
-                    runtime = service._build_runtime_provider(record)
-            elif organization_uuid is not None:
-                # A fresh worker has no in-memory providers. Load only this org.
-                await service.load_providers_from_db(organization_id=organization_uuid)
-                runtime = service._providers.get(ch_enum)
-            else:
-                # list_providers(None) means all organizations for management.
-                # A platform-scoped delivery may use only a platform provider.
-                record = (
-                    await session.execute(
-                        select(NotificationProviderRecord)
-                        .where(
-                            NotificationProviderRecord.organization_id.is_(None),
-                            NotificationProviderRecord.channel == ch_enum.value,
-                            NotificationProviderRecord.is_enabled.is_(True),
-                        )
-                        .order_by(
-                            NotificationProviderRecord.is_default.desc(),
-                            NotificationProviderRecord.created_at.desc(),
-                            NotificationProviderRecord.id,
-                        )
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-                if record is not None:
-                    runtime = service._build_runtime_provider(record)
-
-            if runtime is None:
+                    # A first send says why it failed in the second one only.
+                    if earlier := delivery.last_error or delivery.error_message:
+                        error = f"{earlier}. {error}"
                 await _mark_dead_letter(
-                    session,
-                    delivery_id=delivery_id,
-                    attempt=attempt,
-                    error="No provider available for retry",
+                    session, delivery_id=delivery_id, attempt=attempt, error=error
                 )
                 await session.commit()
+                logger.error(
+                    "notification.delivery.retry_no_provider delivery_id=%s provider_id=%s",
+                    delivery_id,
+                    provider_id,
+                )
                 return {"success": False, "error": "no_provider", "dead_letter": True}
 
-            # The attempt is claimed before the send. A copy of this retry waiting on the
-            # row's lock took it as soon as a failed commit's rollback let it go, found
-            # the attempt before this one and sent again before the send was recorded.
-            # Claimed, the row names this attempt: a copy
-            # refuses it, and the sweep sends it again only once the claim has lapsed
-            # (a worker stopped between the claim and the record). The payload names
-            # the claimed attempt until the attempt is recorded: the sweep tells such a
-            # claim from an attempt that ran, and sends the claimed one again, the last
-            # one included (12-17 late review, Medium).
-            if alert_uuid is not None:
-                # Again, after the provider lookup, in the claim's transaction.
-                ended = await _alert_ended(
-                    session,
-                    delivery_id=delivery_id,
-                    alert_uuid=alert_uuid,
-                    attempt=attempt,
-                    hold=True,
+            def intent(through: str | None) -> dict[str, Any]:
+                return retry_payload(
+                    provider_id=through,
+                    recipient=recipient,
+                    body=body,
+                    body_html=body_html,
+                    max_retries=max_retries,
+                    organization_id=organization_id,
+                    alert_id=alert_id,
                 )
-                if ended is not None:
-                    return ended
-            claimed: dict[str, Any] = {
-                "attempt": attempt,
-                "retry_due_at": datetime.now(UTC) + timedelta(seconds=RETRY_SWEEP_CLAIM_SECONDS),
-            }
-            if isinstance(delivery.retry_payload, dict):
-                claimed["retry_payload"] = {**delivery.retry_payload, CLAIMED: attempt}
-            else:
-                # A retry queued after its intent's savepoint failed has no payload on
-                # its row: the claim records this task's own, or a worker stopped before
-                # the send left an attempt the sweep cannot rebuild (12-18 review). As
-                # JSONB holds it: a NUL in the body (a webhook's answer quoted in it) may
-                # be what failed the intent, and it failed the claim too, so the retry
-                # was never sent (12-18 recheck). The send keeps the body as it came.
-                from app.services.adapter_staging import storable_json
 
-                claimed["retry_payload"] = storable_json(
-                    {
-                        **retry_payload(
-                            provider_id=provider_id,
-                            recipient=recipient,
-                            body=body,
-                            body_html=body_html,
-                            max_retries=max_retries,
-                            organization_id=organization_id,
-                            alert_id=alert_id,
-                        ),
-                        CLAIMED: attempt,
-                    }
-                )
-            await session.execute(
-                sa_update(NotificationDelivery)
-                .where(NotificationDelivery.id == delivery_uuid)
-                .values(**claimed)
+            payload = NotificationPayload(
+                title=title, body=body, body_html=body_html, severity=delivery.severity
             )
-            await session.commit()
-            payload = NotificationPayload(title=title, body=body, body_html=body_html)
-            try:
-                result: DeliveryResult = await runtime.send(recipient, payload)
-            except Exception:
-                result = DeliveryResult(
-                    success=False,
+            tries: list[DeliveryResult] = []
+            #: When the limits of the providers that were not asked open again.
+            openings: list[datetime] = []
+            #: Whether one that was asked may take the message later.
+            soon = False
+            #: The row of a provider that stood in for the first one, when it took it.
+            stand_in: dict[str, Any] | None = None
+            for record in order:
+                runtime = service.runtime_provider(record)
+                if alert_uuid is not None:
+                    # Again, after the provider lookup, in the claim's transaction, and
+                    # before each provider: the one before took its time to fail.
+                    ended = await _alert_ended(
+                        session,
+                        delivery_id=delivery_id,
+                        alert_uuid=alert_uuid,
+                        attempt=attempt,
+                        hold=True,
+                    )
+                    if ended is not None:
+                        return ended
+                    quiet_until = await _suppressed_until(session, alert_uuid)
+                    if quiet_until is not None:
+                        return await _put_off(
+                            session,
+                            delivery,
+                            attempt=attempt,
+                            until=quiet_until,
+                            reason=ALERT_SUPPRESSED,
+                            payload=intent(provider_id),
+                        )
+                # The provider's limits hold for a retry as for a first send, which counts
+                # against them the same way: sent without asking, every message the limit
+                # had stopped went out minutes later (E125).
+                limited = await service._rate_limit_closed(runtime)
+                if limited is not None:
+                    # Nothing went out through it: the next one sends.
+                    openings.append(limited[1])
+                    tries.append(
+                        DeliveryResult(
+                            success=False,
+                            channel=ch_enum,
+                            status=DeliveryStatus.FAILED,
+                            error=f"Provider {limited[0]}",
+                            provider=record.provider_type,
+                        )
+                    )
+                    continue
+                if not await _claim(
+                    session,
+                    delivery,
+                    attempt=attempt,
+                    provider_id=str(record.id),
+                    payload=intent(provider_id),
+                ):
+                    await service.give_back(runtime)  # nothing is sent
+                    return {"success": False, "error": "delivery_not_retryable"}
+                result = await service.try_provider(
+                    runtime,
+                    recipient,
+                    payload,
                     channel=ch_enum,
-                    status=DeliveryStatus.FAILED,
-                    error="Notification retry failed",
-                    provider=getattr(runtime, "provider_type", None),
+                    instead_of=enabled[0].name if record is not enabled[0] else None,
                 )
+                tries.append(result)
+                if len(tries) > 1:
+                    row = {
+                        "user_id": delivery.user_id,
+                        "organization_id": organization_uuid,
+                        "channel": ch_enum,
+                        "result": result,
+                        "payload": payload,
+                        "category_override": delivery.category,
+                        "severity_override": delivery.severity,
+                    }
+                    await service._track_delivery(**row)
+                    stand_in = row if result.success else None
+                if result.success or result.unclear:
+                    break
+                soon = soon or is_transient_error(result.error)
 
+            result = tries[-1]
             if result.success:
-                sent = {
+                sent: dict[str, Any] = {
                     "status": result.status.value,
                     "success": True,
                     "attempt": attempt,
@@ -577,7 +774,19 @@ async def _do_retry(
                     "sent_at": datetime.now(UTC),
                     "retry_due_at": None,
                     "retry_payload": None,
+                    **({"provider": result.provider} if result.provider else {}),
                 }
+                if stand_in is not None:
+                    # The other provider's row says it was sent, and this one that its
+                    # own failed: at most one of a message's rows ever says "sent".
+                    failed = reply_text(failed_tries(tries[:-1]))
+                    sent = {
+                        "attempt": attempt,
+                        "last_error": failed,
+                        "error_message": f"{failed}. Sent through another provider instead",
+                        "retry_due_at": None,
+                        "retry_payload": None,
+                    }
                 await session.execute(
                     sa_update(NotificationDelivery)
                     .where(
@@ -596,7 +805,7 @@ async def _do_retry(
                     # still holds this attempt's claim; the first error stands either way.
                     with suppress(Exception):
                         await session.rollback()
-                    await _record_sent_again(delivery_uuid, attempt, sent)
+                    await _record_sent_again(delivery_uuid, attempt, sent, stand_in)
                     raise
                 logger.info(
                     "notification.delivery.retry_completed delivery_id=%s attempt=%d",
@@ -605,12 +814,26 @@ async def _do_retry(
                 )
                 return {"success": True, "attempt": attempt, "status": result.status.value}
 
-            if attempt >= max_retries or not is_transient_error(result.error):
+            error = reply_text(failed_tries(tries))
+            due = retry_due_at(attempt)
+            waits = bool(openings) and not result.unclear
+            if waits:
+                due = min(due, *openings) if soon else min(openings)
+                if not soon or attempt >= max_retries:
+                    return await _wait_for_limit(
+                        session,
+                        delivery,
+                        attempt=attempt,
+                        until=due,
+                        reason=error or "",
+                        payload=intent(provider_id),
+                    )
+            if attempt >= max_retries or not is_transient_error(error):
                 await _mark_dead_letter(
                     session,
                     delivery_id=delivery_id,
                     attempt=attempt,
-                    error=reply_text(result.error),
+                    error=error,
                 )
                 await session.commit()
                 logger.error(
@@ -618,8 +841,15 @@ async def _do_retry(
                     delivery_id,
                     attempt,
                 )
-                return {"success": False, "dead_letter": True, "error": reply_text(result.error)}
+                return {"success": False, "dead_letter": True, "error": error}
 
+            # The next attempt begins with the first provider again; after a try with no
+            # clear end, through that one only.
+            through = result.through or provider_id
+            following = intent(through)
+            if waits:
+                # Its day of waiting for a limit goes on.
+                following[LIMITED_SINCE] = _limited_since(delivery) or datetime.now(UTC).timestamp()
             # The next attempt's payload as JSONB holds it, as the claim's: a NUL in the
             # body failed this record, the claim stayed, and the sweep sent this attempt
             # again in place of the next (12-18). The next send keeps the body.
@@ -632,36 +862,27 @@ async def _do_retry(
                     status=DeliveryStatus.FAILED.value,
                     success=False,
                     attempt=attempt,
-                    last_error=reply_text(result.error),
-                    error_message=reply_text(result.error),
-                    retry_due_at=retry_due_at(attempt),
-                    retry_payload=storable_json(
-                        retry_payload(
-                            provider_id=provider_id,
-                            recipient=recipient,
-                            body=body,
-                            body_html=body_html,
-                            max_retries=max_retries,
-                            organization_id=organization_id,
-                            alert_id=alert_id,
-                        )
-                    ),
+                    last_error=error,
+                    error_message=error,
+                    retry_due_at=due,
+                    retry_payload=storable_json(following),
                 )
             )
             await session.commit()
             scheduled = schedule_retry(
                 delivery_id=delivery_id,
-                provider_id=provider_id,
+                provider_id=through,
                 channel=channel,
                 recipient=recipient,
                 title=title,
                 body=body,
                 body_html=body_html,
                 organization_id=organization_id,
-                error=reply_text(result.error),
+                error=error,
                 attempt=attempt,
                 max_retries=max_retries,
                 alert_id=alert_id,
+                due=due if waits else None,
             )
             if not scheduled:
                 # Recorded with the row above: the sweep sends it (G11-1).
@@ -674,9 +895,9 @@ async def _do_retry(
                     "success": False,
                     "rescheduled": False,
                     "left_to_sweep": True,
-                    "error": reply_text(result.error),
+                    "error": error,
                 }
-            return {"success": False, "rescheduled": scheduled, "error": reply_text(result.error)}
+            return {"success": False, "rescheduled": scheduled, "error": error}
     except Exception:
         # Includes a failed/uncertain commit after a provider effect. Never
         # report successful persistence or serialize database/transport secrets.
@@ -684,13 +905,16 @@ async def _do_retry(
         return {"success": False, "error": "retry_state_unavailable"}
 
 
-async def _record_sent_again(delivery_id: UUID, attempt: int, sent: dict[str, Any]) -> None:
+async def _record_sent_again(
+    delivery_id: UUID, attempt: int, sent: dict[str, Any], stand_in: dict[str, Any] | None
+) -> None:
     """Record a send whose commit failed, in a fresh session, while the row still holds
     this attempt's claim (best effort: a database still down leaves it for the sweep
-    once the claim lapses)."""
+    once the claim lapses). ``stand_in``: the row of the provider that took it in place
+    of the first."""
     with suppress(Exception):
         async with AsyncSessionLocal() as session:
-            await session.execute(
+            recorded = await session.execute(
                 sa_update(NotificationDelivery)
                 .where(
                     NotificationDelivery.id == delivery_id,
@@ -699,6 +923,8 @@ async def _record_sent_again(delivery_id: UUID, attempt: int, sent: dict[str, An
                 )
                 .values(**sent)
             )
+            if stand_in is not None and recorded.rowcount:
+                await NotificationService(session)._track_delivery(**stand_in)
             await session.commit()
 
 
@@ -743,8 +969,8 @@ def _swept_kwargs(row: Any) -> dict[str, Any] | None:
     None when they cannot be rebuilt (no payload, retries used up, or arguments the
     retry task refuses: a provider id that is no UUID, a channel it does not know).
 
-    An attempt claimed and never recorded is sent again under its own number; the
-    sweep reopens the claim (:func:`_reopened`)."""
+    An attempt claimed and never recorded is sent again under its own number, through
+    the provider it was trying; the sweep reopens the claim (:func:`_reopened`)."""
     from app.core.channel_secrets import is_sealed, open_value
 
     payload = row.retry_payload
@@ -754,6 +980,8 @@ def _swept_kwargs(row: Any) -> dict[str, Any] | None:
     # sent: the retry cannot be rebuilt.
     recipient, body = open_value(payload.get("recipient")), payload.get("body")
     body_html, provider_id = payload.get("body_html"), payload.get("provider_id")
+    if _abandoned(row):
+        provider_id = payload.get(THROUGH) or provider_id
     max_retries = payload.get("max_retries")
     owner = payload.get("organization_id")
     alert_id = payload.get("alert_id")
@@ -805,7 +1033,9 @@ def _reopened(row: Any) -> dict[str, Any]:
     before it, which the retry task takes, and the payload without the claim."""
     if not _abandoned(row):
         return {}
-    payload = {k: v for k, v in row.retry_payload.items() if k != CLAIMED}
+    payload = {k: v for k, v in row.retry_payload.items() if k not in (CLAIMED, THROUGH)}
+    if row.retry_payload.get(THROUGH):
+        payload["provider_id"] = row.retry_payload[THROUGH]
     payload[RESENT] = row.attempt
     return {"attempt": row.attempt - 1, "retry_payload": payload}
 
@@ -819,26 +1049,65 @@ async def _sweep_due_retries(limit: int = RETRY_SWEEP_LIMIT) -> dict[str, int]:
     sweep's copy send it once. One that cannot be rebuilt goes to the dead letters, as
     does one of an organization made inactive or deleted: the retry task refuses those
     and leaves them as they are, so each sweep would queue them again.
-    """
+
+    The most severe go first, then the newest: a provider's limit lets the first few
+    through when its hour begins, and after a storm a critical alert waited for days
+    behind hundreds of older messages that were due at the same moment (E125). The
+    providers take turns: the critical backlog of one at its limit filled every sweep,
+    and nothing went out through the others, of other organizations too."""
     now = datetime.now(UTC)
     sends: list[dict[str, Any]] = []
     lost = 0
+    due = (
+        NotificationDelivery.retry_due_at.is_not(None),
+        NotificationDelivery.retry_due_at <= now - timedelta(seconds=RETRY_SWEEP_GRACE_SECONDS),
+        NotificationDelivery.retry_dead_letter.is_(False),
+        NotificationDelivery.success.is_(False),
+        NotificationDelivery.status == DeliveryStatus.FAILED.value,
+    )
+    # A retry recorded before deliveries kept their alert's severity says "info": the
+    # alert's own counts. Compared as text, as what a row holds need not be an id.
+    severity = case(
+        _SEVERITY_ORDER,
+        value=func.lower(func.coalesce(Alert.severity, NotificationDelivery.severity)),
+        else_=len(_SEVERITY_ORDER),
+    )
+    newest = (NotificationDelivery.sent_at.desc(), NotificationDelivery.id)
+    turns = (
+        select(
+            NotificationDelivery.id,
+            severity.label("severity"),
+            func.row_number()
+            .over(
+                partition_by=(
+                    NotificationDelivery.organization_id,
+                    NotificationDelivery.channel,
+                    NotificationDelivery.retry_payload["provider_id"].astext,
+                ),
+                order_by=(severity, *newest),
+            )
+            .label("turn"),
+        )
+        .outerjoin(
+            Alert,
+            and_(
+                NotificationDelivery.severity == "info",
+                cast(Alert.id, Text) == NotificationDelivery.retry_payload["alert_id"].astext,
+            ),
+        )
+        .where(*due)
+        .subquery()
+    )
     async with AsyncSessionLocal() as session:
         rows = list(
             (
                 await session.execute(
                     select(NotificationDelivery)
-                    .where(
-                        NotificationDelivery.retry_due_at.is_not(None),
-                        NotificationDelivery.retry_due_at
-                        <= now - timedelta(seconds=RETRY_SWEEP_GRACE_SECONDS),
-                        NotificationDelivery.retry_dead_letter.is_(False),
-                        NotificationDelivery.success.is_(False),
-                        NotificationDelivery.status == DeliveryStatus.FAILED.value,
-                    )
-                    .order_by(NotificationDelivery.retry_due_at)
+                    .join(turns, turns.c.id == NotificationDelivery.id)
+                    .where(*due)
+                    .order_by(turns.c.turn, turns.c.severity, *newest)
                     .limit(limit)
-                    .with_for_update(skip_locked=True)
+                    .with_for_update(skip_locked=True, of=NotificationDelivery)
                 )
             )
             .scalars()
@@ -917,8 +1186,9 @@ async def _sweep_due_retries(limit: int = RETRY_SWEEP_LIMIT) -> dict[str, int]:
     name="app.tasks.notification_retry.retry_notification_delivery",
     bind=True,
     max_retries=0,  # We own retry scheduling ourselves via schedule_retry().
-    soft_time_limit=60,
-    time_limit=120,
+    # Several providers, each with half a minute to answer, and within the claim.
+    soft_time_limit=300,
+    time_limit=360,
 )
 def retry_notification_delivery(
     self: Any,

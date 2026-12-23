@@ -35,10 +35,10 @@ async def test_the_export_window_is_the_requested_instant_in_utc(
 ) -> None:
     adapter = SimpleNamespace(disconnect=AsyncMock(), ensure_recorded=AsyncMock())
     camera = SimpleNamespace(id=uuid4(), channel_id=1, name="Door")
-    audit = SimpleNamespace(log=AsyncMock())
+    record = AsyncMock()
     monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())
     monkeypatch.setattr(api, "_get_adapter_for_camera", AsyncMock(return_value=(adapter, 1)))
-    monkeypatch.setattr(api, "AuditService", lambda **_kwargs: audit)
+    monkeypatch.setattr(api, "record_before_handing_out", record)
     user = SimpleNamespace(
         id=uuid4(), email="a@example.com", organization_id=uuid4(), has_min_role=lambda _r: True
     )
@@ -50,7 +50,7 @@ async def test_the_export_window_is_the_requested_instant_in_utc(
     end = expected.replace("00:00Z", "00:30Z")
     adapter.ensure_recorded.assert_awaited_once_with(expected, end)
     assert response.headers["X-Export-Range"] == f"{expected}/{end}"
-    logged = audit.log.await_args.kwargs["extra_metadata"]
+    logged = record.await_args.kwargs["extra_metadata"]
     assert (logged["start"], logged["end"]) == (expected, end)
     day, clock = expected[:10].replace("-", ""), expected[11:19].replace(":", "")
     assert f"clip_{camera.id}_{day}_{clock}_wm.mp4" in response.headers["Content-Disposition"]
@@ -75,10 +75,10 @@ async def test_the_export_says_how_its_window_allowed_for_the_recorder_clock(mon
         stream_clip_watermarked=stream,
     )
     camera = SimpleNamespace(id=uuid4(), channel_id=1, name="Door")
-    audit = SimpleNamespace(log=AsyncMock())
+    record = AsyncMock()
     monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())
     monkeypatch.setattr(api, "_get_adapter_for_camera", AsyncMock(return_value=(adapter, 1)))
-    monkeypatch.setattr(api, "AuditService", lambda **_kwargs: audit)
+    monkeypatch.setattr(api, "record_before_handing_out", record)
     user = SimpleNamespace(
         id=uuid4(), email="a@example.com", organization_id=uuid4(), has_min_role=lambda _r: True
     )
@@ -93,7 +93,7 @@ async def test_the_export_says_how_its_window_allowed_for_the_recorder_clock(mon
     assert headers["X-Export-Recorder-Clock-Offset"] == "-809"
     assert headers["X-Export-Recorder-Clock-Shift"] == "-809"
     assert headers["X-Export-Recorder-Clock-Measured-At"] == "2026-12-07T10:05:03Z"
-    logged = audit.log.await_args.kwargs["extra_metadata"]["recorder_clock"]
+    logged = record.await_args.kwargs["extra_metadata"]["recorder_clock"]
     assert logged == clock.details(start, end)
     assert [c async for c in response.body_iterator] == [b"mp4"]
     assert overlays[0].endswith("recorder clock -809 s")
@@ -103,10 +103,10 @@ async def test_an_adapter_without_a_clock_read_says_it_was_not_measured(monkeypa
     start = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)
     adapter = SimpleNamespace(disconnect=AsyncMock())
     camera = SimpleNamespace(id=uuid4(), channel_id=1, name="Door")
-    audit = SimpleNamespace(log=AsyncMock())
+    record = AsyncMock()
     monkeypatch.setattr(api, "_enforce_camera_access", AsyncMock())
     monkeypatch.setattr(api, "_get_adapter_for_camera", AsyncMock(return_value=(adapter, 1)))
-    monkeypatch.setattr(api, "AuditService", lambda **_kwargs: audit)
+    monkeypatch.setattr(api, "record_before_handing_out", record)
     user = SimpleNamespace(
         id=uuid4(), email="a@example.com", organization_id=uuid4(), has_min_role=lambda _r: True
     )
@@ -118,5 +118,5 @@ async def test_an_adapter_without_a_clock_read_says_it_was_not_measured(monkeypa
     assert response.headers["X-Export-Recorder-Clock-Offset"] == "not measured"
     assert response.headers["X-Export-Recorder-Clock-Shift"] == "0"
     assert response.headers["X-Export-Recorder-Range"] == response.headers["X-Export-Range"]
-    logged = audit.log.await_args.kwargs["extra_metadata"]["recorder_clock"]
+    logged = record.await_args.kwargs["extra_metadata"]["recorder_clock"]
     assert "could not be read" in logged["recorder_clock_note"]

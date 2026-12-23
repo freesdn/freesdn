@@ -140,3 +140,39 @@ async def test_a_pbx_row_without_voicemail_keeps_the_stored_value() -> None:
     svc = _service([stored])
     await svc._upsert_extension_rows(uuid4(), [{"extension": "7920", "name": "desk"}])
     assert stored.voicemail_enabled is False and stored.display_name == "desk"
+
+
+@pytest.mark.parametrize(
+    ("on_the_pbx", "name", "number"),
+    [
+        ('"Front Desk" <5550107920>', "Front Desk", "5550107920"),
+        ("<5550107920>", None, "5550107920"),
+        ("5550107920", None, "5550107920"),
+        ("", None, None),
+        ("hidden", None, None),
+        ('"Front Desk" <555010792055501079205550107920>', None, None),
+    ],
+)
+async def test_the_outbound_caller_id_is_read_as_name_and_number(on_the_pbx, name, number) -> None:
+    """E439: the whole value went into the number's 20 characters. A PBX that has none
+    clears the stored one: an update of one half sent the old other half back."""
+    stored = _row("7920")
+    stored.caller_id_name, stored.caller_id_number = "Old", "100"
+    svc = _service([stored])
+
+    await svc._upsert_extension_rows(
+        uuid4(),
+        [{"extension": n, "name": "desk", "outboundcid": on_the_pbx} for n in ("7920", "7921")],
+    )
+
+    for row in (stored, *svc.db.added):
+        assert (row.caller_id_name, row.caller_id_number) == (name, number)
+        assert row.settings["outboundcid"] == on_the_pbx
+
+
+async def test_a_pbx_row_without_a_caller_id_keeps_the_stored_one() -> None:
+    stored = _row("7920")
+    stored.caller_id_name, stored.caller_id_number = "Desk", "100"
+    svc = _service([stored])
+    await svc._upsert_extension_rows(uuid4(), [{"extension": "7920", "name": "desk"}])
+    assert (stored.caller_id_name, stored.caller_id_number) == ("Desk", "100")

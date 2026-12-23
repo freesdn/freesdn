@@ -1,4 +1,10 @@
 {
+  "syncFloor": {
+    "raised": "The shortest interval is {{seconds}} seconds ({{time}}). A shorter one is raised to it when you save.",
+    "controllerHelp": "FreeSDN does not sync a controller more often than every 10 minutes, unless the server is set up differently. A shorter time here has no effect.",
+    "controller": "the server waits at least 10 minutes by default",
+    "gateway": "the server waits at least 30 minutes by default"
+  },
   "welcome": "Welcome to FreeSDN",
   "welcomeUser": "Welcome, {{name}}!",
   "appName": "FreeSDN",
@@ -37,6 +43,7 @@
   "opensInNewTab": "(opens in a new tab)",
   "view": "View",
   "viewNamed": "View {{name}}",
+  "viewOnlyNote": "Your access lets you view this page, but not change anything on it.",
   "editNamed": "Edit {{name}}",
   "deleteNamed": "Delete {{name}}",
   "enableNamed": "Enable {{name}}",
@@ -164,7 +171,33 @@
     "syncing": "Syncing",
     "on": "On",
     "off": "Off",
-    "lease_lost": "Interrupted (lease lost)"
+    "lease_lost": "Interrupted (lease lost)",
+    "mitigating": "Mitigating",
+    "suppressed": "Suppressed",
+    "draft": "Draft"
+  },
+  "alertTypes": {
+    "threshold": "Threshold",
+    "backup_job_failed": "Backup failed",
+    "camera_motion_detected": "Motion detected",
+    "firmware_update_available": "Firmware update available",
+    "hypervisor_node_memory": "Node memory",
+    "network_device_offline": "Device offline",
+    "network_rf_utilization": "Channel utilization",
+    "network_uplink_flap": "Uplink flapping",
+    "network_wan_latency": "WAN latency",
+    "power_poe_budget": "PoE budget",
+    "storage_pool_capacity": "Pool capacity",
+    "voip_registration_lost": "Registration lost"
+  },
+  "notificationCategories": {
+    "system": "System",
+    "security": "Security",
+    "device": "Device",
+    "network": "Network",
+    "alert": "Alert",
+    "user": "User",
+    "billing": "Billing"
   },
   "cronExpression": "Cron expression",
   "accessLevel": "Access level",
@@ -283,7 +316,7 @@
       "yourOrg": "your-org"
     },
     "hints": {
-      "urlSlug": "Used in URLs: freesdn.org/{{slug}}"
+      "urlSlug": "Short unique name for this organization."
     },
     "errors": {
       "load": "Failed to load organizations ({{status}})",
@@ -294,11 +327,11 @@
     "confirm": {
       "delete": {
         "title": "Delete organization \"{{name}}\"?",
-        "description": "It is removed from FreeSDN and cannot be restored from the interface. Scheduled work for its sites, such as config backups, stops."
+        "description": "It is removed from FreeSDN and cannot be restored from the interface. Its members are signed out and cannot sign in. Scheduled work for its sites, such as config backups, stops."
       },
       "deleteMany": {
         "title": "Delete the selected organizations?",
-        "description": "They are removed from FreeSDN and cannot be restored from the interface. Scheduled work for their sites, such as config backups, stops.",
+        "description": "They are removed from FreeSDN and cannot be restored from the interface. Their members are signed out and cannot sign in. Scheduled work for their sites, such as config backups, stops.",
         "confirmLabel": "Delete organizations"
       }
     }
@@ -461,6 +494,8 @@
     }
   },
   "DetectionConfigPanel": {
+    "slotsInUse": "The camera has a fixed number of these, and all are on. Turn one off to use it for another area.",
+    "noSlots": "The camera lists none, and FreeSDN cannot add one.",
     "title": "Detection & analytics",
     "save": "Save",
     "loading": "Loading…",
@@ -494,7 +529,12 @@
       "noRules": "No rules configured on this camera.",
       "rule": "Rule {{id}}",
       "addRule": "Add line",
-      "editTitle": "Draw line-crossing tripwire"
+      "editTitle": "Draw line-crossing tripwire",
+      "direction": {
+        "both": "Both directions",
+        "left-to-right": "Left to right",
+        "right-to-left": "Right to left"
+      }
     },
     "intrusion": {
       "enableLabel": "Enable intrusion detection",
@@ -945,12 +985,11 @@
       "enabled": "Enabled",
       "disabled": "Disabled",
       "manage": "Manage",
-      "enable": "Enable",
-      "deleteAccount": "Delete account"
+      "enable": "Enable"
     },
     "emailDialog": {
       "title": "Change email address",
-      "description": "Enter your new email address. You'll need to verify it before it becomes active.",
+      "description": "The new address takes effect at once and signs you out on every device. Sign in with it the next time.",
       "currentEmail": "Current email",
       "newEmail": "New email",
       "newEmailPlaceholder": "Enter new email address",
@@ -958,22 +997,11 @@
     },
     "passwordDialog": {
       "title": "Change password",
-      "description": "Enter your current password and choose a new one.",
+      "description": "Enter your current password and choose a new one. This signs you out on every device and revokes your API keys.",
       "currentPassword": "Current password",
       "newPassword": "New password",
       "confirmPassword": "Confirm new password",
       "submit": "Change password"
-    },
-    "deleteDialog": {
-      "title": "Delete account",
-      "description": "This action cannot be undone. This will permanently delete your account and remove all associated data.",
-      "warningHeading": "Warning",
-      "warningData": "• All your personal data will be deleted",
-      "warningKeys": "• API keys and sessions will be revoked",
-      "warningIrreversible": "• This action is irreversible",
-      "confirmPrefix": "Type",
-      "confirmSuffix": "to confirm",
-      "submit": "Delete my account"
     },
     "actions": {
       "cancel": "Cancel",
@@ -985,13 +1013,11 @@
       "fillAllFields": "Please fill in all fields",
       "passwordsDoNotMatch": "New passwords do not match",
       "passwordTooShort": "Password must be at least 8 characters",
-      "changePasswordFailed": "Failed to change password",
-      "typeDeleteToConfirm": "Please type DELETE to confirm",
-      "deleteAccountFailed": "Failed to delete account"
+      "changePasswordFailed": "Failed to change password"
     },
     "success": {
-      "emailUpdated": "Email updated successfully. Please verify your new email.",
-      "passwordChanged": "Password changed successfully"
+      "emailUpdated": "Email updated. Signing you out…",
+      "passwordChanged": "Password changed. Signing you out…"
     },
     "time": {
       "justNow": "Just now",
@@ -1017,19 +1043,19 @@
       "lastName": "Last name",
       "organization": "Organization",
       "none": "None",
-      "roles": "Roles"
+      "roles": "Roles",
+      "organizationNotLoaded": "The name could not be loaded"
     },
     "password": {
       "title": "Change password",
       "current": "Current password",
       "new": "New password",
       "confirm": "Confirm new password",
-      "showPasswords": "Show passwords"
+      "showPasswords": "Show passwords",
+      "signsOut": "Changing the password signs you out on every device, this one included, and revokes all your API keys."
     },
     "mfa": {
       "title": "Two-factor authentication",
-      "scanInstructions": "Scan the QR code with your authenticator app (Google Authenticator, Authy, etc.)",
-      "qrCodeAlt": "MFA QR code",
       "manualEntryKey": "Manual entry key:",
       "backupCodes": "Backup codes (save these!):",
       "enterCode": "Enter code from app to verify:",
@@ -1040,18 +1066,17 @@
       "statusDisabledDescription": "Add an extra layer of security to your account",
       "disable": "Disable MFA",
       "enable": "Enable MFA",
-      "copyKey": "Copy manual entry key"
+      "copyKey": "Copy manual entry key",
+      "signsOut": "Turning two-factor authentication on or off signs you out on every device, this one included.",
+      "manualInstructions": "In your authenticator app (Google Authenticator, Authy or another one), add an account by entering a setup key: type the key below and choose \"time-based\". Save the backup codes now, they are not shown again."
     },
     "messages": {
       "profileUpdated": "Profile updated successfully",
       "profileUpdateFailed": "Failed to update profile",
       "passwordsDoNotMatch": "Passwords do not match",
-      "passwordChanged": "Password changed successfully",
       "passwordChangeFailed": "Failed to change password",
       "mfaSetupFailed": "Failed to setup MFA",
-      "mfaEnabled": "MFA enabled successfully",
       "mfaInvalidCode": "Invalid MFA code",
-      "mfaDisabled": "MFA disabled successfully",
       "mfaDisableFailed": "Failed to disable MFA"
     }
   },
@@ -1111,7 +1136,8 @@
       "noRecordings": "No recordings in this time range",
       "notSupported": "Timeline not available for this camera model"
     },
-    "playbackPosition": "Playback position"
+    "playbackPosition": "Playback position",
+    "loading": "Loading recordings…"
   },
   "vendorSupport": {
     "tiers": {
@@ -1134,7 +1160,7 @@
     },
     "status": {
       "placeholder": "Status",
-      "all": "All status",
+      "all": "All statuses",
       "online": "Online",
       "offline": "Offline",
       "recording": "Recording"
@@ -1218,6 +1244,17 @@
     "body": "What you typed here has not been saved and will be lost.",
     "leave": "Leave page",
     "stay": "Stay"
+  },
+  "AskedRequest": {
+    "title": "Continue anyway?",
+    "goAhead": "Continue"
+  },
+  "RecordOnly": {
+    "title": "Not deleted",
+    "body": "You can remove only FreeSDN's record. The device stays as it is.",
+    "action": "Remove only the record",
+    "keep": "Keep it",
+    "done": "Only FreeSDN's record was removed"
   },
   "ConfirmDialog": {
     "confirm": "Confirm",
@@ -1318,6 +1355,7 @@
       "run": "run"
     },
     "change": {
+      "asked": "Not applied yet, the server asks: {{question}}",
       "targetLabel": "Target:",
       "noTargetId": "No target id",
       "applyAria": "Apply {{feature}}",
@@ -1327,10 +1365,9 @@
       "heldBy": "An older change to the same object, made {{when}}, goes first: apply or discard it, then this one."
     },
     "readOnly": {
-      "title": "Apply refused: API is read-only",
-      "setPrefix": "Set",
-      "legacyPrefix": "(or the legacy",
-      "middle": ") on the API server, OR your operator role lacks"
+      "title": "Apply refused: read-only mode is on",
+      "hint": "Read-only mode is switched in Settings. ADAPTER_READ_ONLY=true in the server environment always wins and cannot be lifted there.",
+      "openSettings": "Open Settings"
     },
     "loadError": {
       "title": "Could not load pending changes",
@@ -1344,7 +1381,7 @@
       "pending": {
         "aria": "Pending changes",
         "heading": "Pending",
-        "bulkDisabledTooltip": "Bulk apply disabled: the queue contains a reboot, firmware install, or restore operation. Apply those individually.",
+        "bulkDisabledTooltip": "Apply all is off: the queue contains a change that must be confirmed on its own, such as a reboot, a firmware install or a restore. Apply those one by one.",
         "nothingStaged": "Nothing staged."
       },
       "applying": {
@@ -1367,6 +1404,8 @@
       }
     },
     "confirmApply": {
+      "askedTitle": "The server asks before it applies this change",
+      "askedTypedBefore": "To apply it anyway, type",
       "title": "Apply change?",
       "bodyBefore": "This will push the staged change to",
       "bodyAfter": ".",
@@ -1378,6 +1417,9 @@
       "body": "The staged change will be removed without touching the live device."
     },
     "bulkApply": {
+      "asked_one": "Applied: {{applied}}. One change was not: the server asks for a confirmation first. It still waits; apply it on its own.",
+      "asked_other": "Applied: {{applied}}. {{count}} changes were not: the server asks for a confirmation first. They still wait; apply them one by one.",
+      "behindAsked": "waits for the change to the same object above",
       "title": "Apply all pending changes?",
       "bodyBefore_one": "{{count}} change will be pushed to",
       "bodyBefore_other": "{{count}} changes will be pushed to",
@@ -1414,28 +1456,28 @@
       "body": "This change may already be live on the device. Confirm only after you have checked the device: this clears it from the queue and does not undo anything."
     },
     "provider": {
-      "heading": "Provider tasks",
-      "description": "Accepted requests are tracked separately from completion. Observation never retries the write.",
+      "heading": "Proxmox tasks",
+      "description": "Proxmox accepting a request does not mean that it is done, so FreeSDN follows the task. Checking never sends the change again.",
       "acceptedTitle": "Request accepted",
-      "acceptedDescription": "{{gatewayName}} accepted the request. Provider completion is not yet verified.",
-      "bulkPaused": "Bulk apply paused. Verify the provider task before applying the remaining changes.",
+      "acceptedDescription": "{{gatewayName}} accepted the request. It is not known yet whether it finished.",
+      "bulkPaused": "Applying is paused. Check the Proxmox task before you apply the remaining changes.",
       "checked": "Last checked: {{when}}",
-      "verify": "Review the task on Proxmox before continuing. A failed or unobserved task may have made partial changes; do not blindly repeat it.",
+      "verify": "Check the task on Proxmox before you go on. A task that failed, or whose result is not known, may have made part of its changes: do not repeat it without checking.",
       "status": {
-        "pending": "Accepted, awaiting observation",
+        "pending": "Accepted, waiting for the result",
         "running": "Running on Proxmox",
-        "succeeded": "Provider task completed",
+        "succeeded": "Completed on Proxmox",
         "warnings": "Completed with warnings",
-        "failed": "Provider task failed. Verify the changes.",
-        "unknown": "Outcome unverified"
+        "failed": "Failed on Proxmox. Check what it changed.",
+        "unknown": "Result not known"
       },
       "pendingRestart": "The configuration is saved, but the current guest settings still differ. Arrange a restart; FreeSDN will check again without repeating the write.",
       "stateVerified": "The requested guest state was verified by reading the provider configuration.",
       "deletionVerified": "The deletion task completed and the guest ID was verified unused. This does not certify storage erasure.",
-      "nodePowerManual": "Verify host power/reboot through an independent management path before resolving this receipt. A lost connection does not prove completion. Until it is resolved, FreeSDN refuses further writes to this Proxmox controller.",
+      "nodePowerManual": "Check the host's power or reboot another way, such as its console, before you mark this as resolved. A lost connection does not prove that it is done. Until it is resolved, FreeSDN refuses further changes to this Proxmox controller.",
       "haVerified": "The requested HA configuration was verified. Workload health and successful failover are not verified.",
-      "certificateVerified": "Stored leaf and configured TLS endpoint verified. This does not verify every endpoint, full chain trust or private-key erasure.",
-      "certificateVerify": "Certificate activation is not fully verified. Check the configured endpoint and console recovery path before resolving. Do not repeat the write blindly.",
+      "certificateVerified": "The stored certificate and the address FreeSDN connects to were checked. Other addresses, the full chain of trust and the removal of the old key were not.",
+      "certificateVerify": "It is not certain that the new certificate is in use. Check the address FreeSDN connects to, and that you can reach the node's console, before you mark this as resolved. Do not repeat the change without checking.",
       "creationVerified": "The new guest's configuration was read back from Proxmox and matches the request. Whether the guest boots or is reachable is not verified.",
       "backupJobVerified": "The backup job's configuration was read back from Proxmox and matches the request. Backups made by the job are not verified.",
       "firewallVerified": "The firewall configuration was read back from Proxmox and matches the request. Whether traffic is filtered as intended is not verified.",
@@ -1446,15 +1488,15 @@
       "taskStillRunning": "The stop was requested, but the task is still running. FreeSDN checks again without repeating the request.",
       "migrationRunning": "The migration is still running. FreeSDN checks again without repeating the request.",
       "verifiedWithWarnings": "The change was verified, but Proxmox reported warnings. Read the task log on Proxmox before continuing.",
-      "certificateManual": "This node is not the one FreeSDN connects to, so FreeSDN could not check the certificate change. Check the node and its console recovery path, then mark this resolved. Do not repeat the write blindly. Until it is resolved, FreeSDN refuses further writes to this Proxmox controller.",
+      "certificateManual": "This node is not the one FreeSDN connects to, so FreeSDN could not check the certificate change. Check the node, and that you can reach its console, then mark this as resolved. Do not repeat the change without checking. Until it is resolved, FreeSDN refuses further changes to this Proxmox controller.",
       "nodePowerAwaiting": "Proxmox accepted the request. FreeSDN is waiting to see it happen and checks every 30 seconds for up to 15 minutes, without repeating it. Until then this change cannot be discarded and other writes to this cluster wait.",
       "nodeRebootNotYet": "The node still answers with the boot it had before the request: the reboot has not happened yet. FreeSDN checks every 30 seconds for up to 15 minutes. Until then this change cannot be discarded and other writes to this cluster wait.",
       "nodeRebootAwaitingReturn": "The node does not answer: it is down or coming back. FreeSDN checks every 30 seconds for up to 15 minutes. Until then this change cannot be discarded and other writes to this cluster wait.",
       "nodeShutdownAwaitingReport": "The cluster still reports the node online, or could not be asked. FreeSDN checks every 30 seconds for up to 15 minutes. Until then this change cannot be discarded and other writes to this cluster wait.",
       "nodeRebootVerified": "The node answered with a boot time after the request, so it restarted. Its guests were not checked.",
       "nodeShutdownVerified": "The cluster FreeSDN talks to reports the node offline. That is the cluster's view; it does not prove the power is off.",
-      "nodeShutdownSingleManual": "No other node can report the shutdown of a single node. Verify it through an independent management path before resolving this receipt. Until it is resolved, FreeSDN refuses further writes to this Proxmox controller.",
-      "nodeShutdownConnectedManual": "This is the node FreeSDN talks to, so no node is left to report its shutdown. Verify it through an independent management path before resolving this receipt. Until it is resolved, FreeSDN refuses further writes to this Proxmox controller."
+      "nodeShutdownSingleManual": "No other node can report the shutdown of a single node. Check it another way, such as its console, before you mark this as resolved. Until it is resolved, FreeSDN refuses further changes to this Proxmox controller.",
+      "nodeShutdownConnectedManual": "This is the node FreeSDN talks to, so no node is left to report its shutdown. Check it another way, such as its console, before you mark this as resolved. Until it is resolved, FreeSDN refuses further changes to this Proxmox controller."
     }
   },
   "CameraAccessPanel": {
@@ -1475,37 +1517,36 @@
     },
     "levels": {
       "viewer": {
-        "label": "Viewer",
-        "desc": "Live view only"
+        "label": "Viewer"
       },
       "operator": {
-        "label": "Operator",
-        "desc": "+ PTZ, playback"
+        "label": "Operator"
       },
       "full": {
-        "label": "Full",
-        "desc": "+ export, config"
+        "label": "Full"
       }
     },
     "capabilities": {
       "live": "Live view",
       "playback": "Playback",
-      "ptz": "PTZ control",
+      "ptz": "Moving the camera",
       "export": "Export",
-      "configure": "Configure"
+      "configure": "Settings changes by automations"
     },
     "empty": {
       "title": "No custom access grants",
       "descBefore": "All users with the",
-      "descAfter": "role permission can view this camera. Add grants to restrict or extend access for specific users."
+      "descAfter": "role permission can view this camera. Add a grant to limit what one user can do here, or to give a viewer playback."
     },
     "info": {
       "heading": "How camera access works:",
       "orgAdmins": "Org admins always have full access to all cameras",
-      "siteAdmins": "Site admins have operator-level access by default",
-      "explicitGrants": "Explicit grants override role-based defaults",
+      "siteAdmins": "Site admins can use all camera functions by default, including export and settings",
+      "explicitGrants": "A grant replaces these defaults, but only within what the user's role allows: it can give a viewer playback, not PTZ or export",
       "groupGrants": "Group grants apply to all cameras in the group",
-      "timeLimited": "Time-limited grants expire automatically"
+      "timeLimited": "Time-limited grants expire automatically",
+      "otherRoles": "By default, operators can watch live, play back and move cameras; viewers can only watch live",
+      "notLimited": "A grant does not limit starting or stopping a patrol, or changing camera settings: the user's role decides that"
     },
     "form": {
       "userLabel": "User",
@@ -1514,9 +1555,9 @@
       "expiresLabel": "Expires in (days)",
       "expiresPlaceholder": "Never",
       "options": {
-        "viewer": "Viewer (live only)",
-        "operator": "Operator (+ PTZ, playback)",
-        "full": "Full (+ export, config)"
+        "viewer": "Viewer (live view)",
+        "operator": "Operator (+ playback, PTZ if the role allows it)",
+        "full": "Full (+ export if the role allows it)"
       }
     },
     "toasts": {
@@ -1539,7 +1580,7 @@
     "loading": "Loading…",
     "empty": "No discovered hosts yet. Run a scan from an agent, or from the Agent scan tab.",
     "selectAllAria": "Select all adoptable",
-    "probeTooltip": "Deep probe this host (FINGERPRINT_DEVICE)",
+    "probeTooltip": "Deep probe this host",
     "columns": {
       "ip": "IP",
       "mac": "MAC",
@@ -1550,6 +1591,7 @@
       "probe": "Probe"
     },
     "status": {
+      "moved": "Same MAC address as {{name}}, which has the address {{ip}}",
       "adopted": "Adopted",
       "new": "New",
       "known": "Known · {{detail}}",
@@ -1622,19 +1664,14 @@
       "iot": "IoT",
       "sensor": "Sensor",
       "controller": "Controller",
-      "other": "Other"
+      "omada_controller": "Omada controller",
+      "unifi_controller": "UniFi controller",
+      "storage": "Storage",
+      "other": "Other",
+      "unknown": "Unknown type"
     }
   },
   "WallCell": {
-    "eventLabels": {
-      "motion": "Motion",
-      "lineCross": "Line cross",
-      "intrusion": "Intrusion",
-      "tamper": "Tamper",
-      "videoLoss": "Video lost",
-      "face": "Face",
-      "audio": "Audio"
-    },
     "replay": {
       "unavailable": "Replay unavailable",
       "label": "Replay"
@@ -1645,7 +1682,10 @@
       "err": "ERR",
       "live": "LIVE",
       "rec": "REC",
-      "snapshotUnavailable": "Snapshot unavailable"
+      "snapshotUnavailable": "Snapshot unavailable",
+      "liveLimit": "Live limit reached ({{count}})",
+      "liveLimitHint": "Only {{count}} tiles play live at once. Switch to snapshots to see this camera.",
+      "liveLimitHint_one": "Only {{count}} tile plays live at once. Switch to snapshots to see this camera."
     },
     "actions": {
       "enlarge": "Enlarge",
@@ -1708,13 +1748,12 @@
   },
   "DiscoveryStats": {
     "stats": {
-      "totalScans": "Total scans",
-      "devicesFound": "Devices found",
-      "devicesAdopted": "Adopted",
+      "recentScans": "Recent scans",
+      "latestFound": "Found by the latest scan",
       "activeScans": "Active scans",
-      "pendingDevices": "Pending",
-      "failedScans": "Failed"
-    }
+      "failedScans": "Failed scans"
+    },
+    "scope": "Network scans of the last hour, at most 20."
   },
   "EmptyState": {
     "noResults": {
@@ -1872,12 +1911,15 @@
       "gotoPreset1": "Go to preset 1",
       "gotoPreset1Named": "Go to preset 1 ({{name}})",
       "noPreset1": "This camera has no preset 1, so there is nothing to go to.",
-      "failed": "The camera did not move: {{reason}}"
+      "failed": "The camera did not move: {{reason}}",
+      "stopFailed": "The camera did not confirm the Stop, so it may still be moving. Press Stop again."
     },
     "presets": {
       "title": "Presets",
-      "none": "No presets saved on this camera.",
-      "presetName": "Preset {{id}}"
+      "none": "No presets saved in FreeSDN.",
+      "presetName": "Preset {{id}}",
+      "loading": "Loading presets…",
+      "offline": "Presets cannot be used while the camera is offline."
     },
     "stream": {
       "connecting": "Connecting to stream…",
@@ -1915,7 +1957,8 @@
     "badges": {
       "ptz": "PTZ",
       "audio": "Audio"
-    }
+    },
+    "snapshotFailed": "The snapshot could not be saved"
   },
   "LoginPageComponent": {
     "tagline": "Vendor-agnostic network management",
@@ -1925,8 +1968,8 @@
     "mfa": {
       "subtitle": "Two-factor authentication",
       "heading": "Verify your identity",
-      "instructions": "Enter the 6-digit code from your authenticator app",
-      "codeLabel": "Authentication code",
+      "instructions": "Enter the 6-digit code from your authenticator app, or one of your backup codes.",
+      "codeLabel": "Authentication code or backup code",
       "verifying": "Verifying…",
       "verifyButton": "Verify code",
       "backToLogin": "Back to login"
@@ -1942,15 +1985,14 @@
       "hidePassword": "Hide password",
       "showPassword": "Show password",
       "signingIn": "Signing in…",
-      "signIn": "Sign In",
+      "signIn": "Sign in",
       "noAccount": "Don't have an account?",
       "requestAccess": "Request access"
     },
-    "footer": {
-      "agreePrefix": "By signing in, you agree to our",
-      "termsOfService": "Terms of service",
-      "and": "and",
-      "privacyPolicy": "Privacy policy"
+    "notices": {
+      "passwordChanged": "Your password was changed and your API keys were revoked. Sign in with the new password.",
+      "mfaEnabled": "Two-factor authentication is on. Sign in again; you will be asked for a code.",
+      "mfaDisabled": "Two-factor authentication is off. Sign in again."
     }
   },
   "AgentSettingsPanel": {
@@ -1959,7 +2001,7 @@
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "Optional notes about this agent",
       "enabledLabel": "Enabled",
-      "enabledHelp": "When off, the agent's API key is rejected and no new tasks can be dispatched. The current WebSocket stays connected until the daemon reconnects.",
+      "enabledHelp": "A disabled agent is disconnected and cannot reconnect until you enable it again.",
       "pollIntervalLabel": "REST poll interval (seconds)",
       "pollIntervalHelp": "Legacy fallback for REST-polling agents. WebSocket-based daemons (the default) ignore this; safe to leave at 30."
     },
@@ -1992,7 +2034,7 @@
   },
   "ForgotPasswordPage": {
     "tagline": "Vendor-agnostic network management",
-    "title": "Forgot Password?",
+    "title": "Forgot password?",
     "subtitle": "Enter your email and we'll send you a reset link",
     "emailLabel": "Email",
     "actions": {
@@ -2004,6 +2046,9 @@
       "title": "Check your email",
       "description": "If an account exists for <strong>{{email}}</strong>, you will receive a password reset link shortly.",
       "spamHint": "Didn't receive the email? Check your spam folder or try again in a few minutes."
+    },
+    "errors": {
+      "notSent": "The request was not sent. Try again in a few minutes."
     }
   },
   "NetworkHealthWidget": {
@@ -2046,17 +2091,6 @@
     }
   },
   "CameraEventAlerts": {
-    "eventTypes": {
-      "motionDetected": "Motion detected",
-      "lineCrossing": "Line crossing",
-      "intrusion": "Intrusion",
-      "tampering": "Tampering",
-      "videoLoss": "Video loss",
-      "diskError": "Disk error",
-      "diskFull": "Disk full",
-      "illegalAccess": "Illegal access",
-      "alarmInput": "Alarm input"
-    },
     "badge": {
       "cameraEvents": "Camera events",
       "unacknowledgedTooltip_one": "{{count}} unacknowledged event",
@@ -2081,6 +2115,7 @@
     }
   },
   "SiteSelector": {
+    "unknown": "{{count}} unknown",
     "ariaLabel": {
       "selector": "Site selector",
       "search": "Search sites"
@@ -2094,7 +2129,9 @@
     },
     "deviceCount": "{{count}} devices",
     "deviceCount_one": "{{count}} device",
-    "offline": "{{count}} offline",
+    "notOnline": "{{count}} not online",
+    "oneSite": "One site",
+    "loading": "Loading sites…",
     "manageSites": "Manage sites"
   },
   "GreetingCard": {
@@ -2187,14 +2224,6 @@
         "title": "Fingerprint devices",
         "description": "Probe HTTP/RTSP/SNMP to identify vendors"
       },
-      "portScan": {
-        "title": "Port scan",
-        "description": "Scan common ports (22, 80, 443, 554, 8080, etc.)"
-      },
-      "autoAdopt": {
-        "title": "Auto-Adopt",
-        "description": "Automatically adopt devices with high-confidence driver matches"
-      },
       "timeout": "Timeout (seconds)",
       "threads": "Concurrent threads"
     },
@@ -2208,7 +2237,8 @@
       "timeoutBadge": "{{seconds}}s timeout",
       "threadsBadge": "{{count}} threads",
       "threadsBadge_one": "{{count}} thread",
-      "info": "The scan will probe the specified targets and identify devices on your network. This may take several minutes depending on the target range."
+      "info": "The scan will probe the specified targets and identify devices on your network. This may take several minutes depending on the target range.",
+      "controllerInfo": "FreeSDN reads the devices this controller already knows. There are no options to set."
     },
     "actions": {
       "back": "Back",
@@ -2217,7 +2247,18 @@
       "startScan": "Start scan"
     }
   },
+  "SameDevice": {
+    "bodyMoved": "{{name}} changes from {{from}} to {{ip}} and keeps everything else. No new device is added. Confirm this only if the device has moved: a router has the same MAC address in every network, and a repeater answers for the machines behind it.",
+    "doneMoved": "{{name}} has the IP address {{ip}} now",
+      "action": "This host is {{name}}…",
+      "title": "Is this host {{name}}?",
+      "body": "{{name}} gets this host's MAC address ({{mac}}) and IP address ({{ip}}) and keeps everything else. No new device is added. The MAC address cannot be taken back.",
+      "confirm": "Yes, same device",
+      "done": "{{name}} has the MAC address {{mac}} now",
+      "failed": "The device was not changed"
+  },
   "AdoptDeviceDialog": {
+    "taken": "The address {{ip}} already belongs to {{names}} at this site, so this host cannot be added as a new device.",
     "title": "Adopt device · {{ip}}",
     "submitLabel": "Adopt device",
     "defaultCredentialName": "{{ip}} credential",
@@ -2248,6 +2289,9 @@
       "password": "Password"
     },
     "credentials": {
+      "none": "No credential",
+      "optional": "The generic driver only lists the device, so it needs no credential. You can assign one later on the device's page.",
+      "notListed": "Your account cannot see the stored credentials. The device is added without one, and an administrator can assign it later on the device's page.",
       "useExisting": "Use existing",
       "createNew": "Create new",
       "selectPlaceholder": "Select a credential…",
@@ -2269,7 +2313,8 @@
       "sidebar": "Camera sidebar"
     },
     "actions": {
-      "fill": "Fill ({{count}})"
+      "fill": "Fill ({{count}})",
+      "showAll": "All cameras"
     },
     "streamMode": {
       "snapshots": "Snapshots",
@@ -2365,9 +2410,8 @@
       "title": "Holiday definitions",
       "nvrLevel": "NVR-Level",
       "loading": "Loading holidays…",
-      "help": "Define up to 32 holidays. These date ranges apply to all cameras on this NVR for holiday recording schedules.",
-      "addHoliday": "Add holiday",
-      "empty": "No holidays configured",
+      "help": "These dates apply to all cameras on this NVR. Edit names, dates and which holidays are on, then save. FreeSDN cannot add or delete holidays or change their mode: do that on the NVR.",
+      "empty": "This NVR has no holidays. Add them on the NVR itself.",
       "namePlaceholder": "Holiday name",
       "saved": "Saved",
       "failed": "Failed",
@@ -2387,6 +2431,10 @@
       "saveSuccess": "Holiday schedule saved.",
       "saveError": "Failed to save holiday schedule.",
       "unavailable": "Holiday recording schedule not available for this camera."
+    },
+    "modes": {
+      "week": "Week",
+      "month": "Month"
     }
   },
   "PTZToursPanel": {
@@ -2426,7 +2474,8 @@
     "refused": "The camera answered but did not accept the request.",
     "refusedCode": "The camera answered but did not accept the request (HTTP {{code}}).",
     "startAccepted": "The camera accepted the start. It does not report whether the tour is running.",
-    "stopAccepted": "The camera accepted the stop."
+    "stopAccepted": "The camera accepted the stop.",
+    "offline": "The camera is offline, so its tours cannot be read."
   },
   "ErrorBoundary": {
     "root": {
@@ -2490,11 +2539,10 @@
       "servicesHealthy": "{{healthy}}/{{total}} services healthy",
       "servicesHealthy_one": "{{healthy}}/{{total}} service healthy"
     },
-    "resources": {
-      "heading": "Resources",
+    "averages": {
+      "heading": "Average across devices",
       "cpu": "CPU",
-      "memory": "Memory",
-      "disk": "Disk"
+      "memory": "Memory"
     },
     "service": {
       "latencyMs": "{{latency}}ms"
@@ -2554,7 +2602,7 @@
       "zone": "Z{{id}}"
     },
     "grid": {
-      "label": "Motion area, 22 by 18 cells. Row {{row}}, column {{col}}: {{state}}. Arrow keys move, Space switches the cell.",
+      "label": "Motion area, 22 by {{rows}} cells. Row {{row}}, column {{col}}: {{state}}. Arrow keys move, Space switches the cell.",
       "on": "on",
       "off": "off"
     }
@@ -2670,31 +2718,28 @@
   },
   "RegisterPage": {
     "tagline": "Vendor-agnostic network management",
-    "heading": "Create Account",
-    "subheading": "Enter your details to get started",
+    "heading": "Create account",
+    "subheading": "This works only if registration is on for this server (server setting ALLOW_REGISTRATION, off by default). Otherwise ask an administrator for an account.",
     "submit": "Create account",
     "submitting": "Creating account…",
     "passwordMismatch": "Passwords do not match",
     "haveAccount": "Already have an account?",
     "signIn": "Sign in",
     "success": {
-      "title": "Registration successful!",
-      "description": "Your account has been created. You can now sign in with your credentials.",
+      "title": "Registration sent",
+      "description": "If the details are valid, your account has been created. An administrator may have to activate it, or add it to an organization, before you can use it.",
       "goToLogin": "Go to login"
     },
     "fields": {
       "firstName": "First name",
       "lastName": "Last name",
       "email": "Email",
-      "organizationName": "Organization name",
-      "optional": "(optional)",
       "password": "Password",
       "confirmPassword": "Confirm password"
     },
     "placeholders": {
       "firstName": "John",
-      "lastName": "Doe",
-      "organizationName": "Acme Inc."
+      "lastName": "Doe"
     },
     "passwordRules": {
       "minLength": "At least 12 characters",
@@ -2702,12 +2747,6 @@
       "uppercase": "At least one uppercase letter",
       "number": "At least one number",
       "special": "At least one special character"
-    },
-    "legal": {
-      "prefix": "By creating an account, you agree to our",
-      "terms": "Terms of service",
-      "and": "and",
-      "privacy": "Privacy policy"
     }
   },
   "CommandPalette": {
@@ -2721,8 +2760,8 @@
     },
     "sync": {
       "none": {
-        "title": "No controllers found",
-        "description": "There are no controllers available to sync."
+        "title": "Nothing to sync",
+        "description": "There is no enabled controller."
       },
       "started": {
         "title": "Controller sync started",
@@ -2991,6 +3030,7 @@
       "Phone Templates": "Phone Templates",
       "Phone Discovery": "Phone Discovery",
       "Hypervisor": "Hypervisor",
+      "Storage": "Storage",
       "Backups": "Backups",
       "Access Control": "Access Control",
       "Alerts": "Alerts",
@@ -3135,11 +3175,29 @@
     "edgeLabel": "Link from {{from}} to {{to}}"
   },
   "DemoBanner": {
-    "text": "Demo - read-only, sample data.",
+    "text": "Demo with sample data.",
+    "changesOff": "Changes are switched off here.",
     "docs": "Docs",
     "getFreeSDN": "Get FreeSDN",
     "blockedTitle": "Read-only demo",
     "blockedMessage": "Demo mode: changes are disabled"
+  },
+  "DemoStart": {
+    "title": "One place for equipment from different vendors",
+    "body": "FreeSDN connects to the controllers and devices you already have and shows them together. The network in this demo is invented. On your own FreeSDN, changes reach real equipment.",
+    "close": "Close this card",
+    "devices": {
+      "title": "See all devices",
+      "body": "Switches, access points, firewalls, cameras and phones in one list."
+    },
+    "firewall": {
+      "title": "Open a firewall",
+      "body": "Rules, port forwards, VPN and logs of an OPNsense pair."
+    },
+    "changes": {
+      "title": "Look at waiting changes",
+      "body": "Changes that reach the firewall only when someone applies them."
+    }
   },
   "securityEventTypes": {
     "login_success": "Successful login",
@@ -3287,5 +3345,25 @@
   },
   "StatsGrid": {
     "unavailable": "Could not be read"
+  },
+  "cameraEventTypes": {
+    "motion": "Motion",
+    "lineCross": "Line crossing",
+    "intrusion": "Intrusion",
+    "face": "Face",
+    "tamper": "Tampering",
+    "videoLoss": "Video loss",
+    "licensePlate": "License plate",
+    "diskError": "Disk error",
+    "diskFull": "Disk full",
+    "illegalAccess": "Illegal access",
+    "alarmInput": "Alarm input"
+  },
+  "recordingLimit": {
+    "notSupported": "Recordings of this camera cannot be searched, so no day has a mark.",
+    "month": "Only the first {{count}} recordings of this month were read. Later days can have recordings without a mark.",
+    "range": "Only the first {{count}} recordings of this time were read. Choose a shorter time to see the rest.",
+    "month_one": "Only the first {{count}} recording of this month was read. Later days can have recordings without a mark.",
+    "range_one": "Only the first {{count}} recording of this time was read. Choose a shorter time to see the rest."
   }
 }

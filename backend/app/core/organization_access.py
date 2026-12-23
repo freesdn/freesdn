@@ -42,6 +42,15 @@ logger = logging.getLogger(__name__)
 # that is already at the top of the range, so the bulk bump does the same.
 _TOKEN_VERSION_CEILING = 2**31 - 1
 
+#: What an account gets when it, or its organization, is switched on. Whoever tried to sign
+#: in while waiting for that must not find a locked account.
+NO_SIGN_IN_LOCK: dict[str, Any] = {"failed_login_attempts": 0, "locked_until": None}
+
+#: The one answer to a refused password, local or of a directory. It covers an account that
+#: waits for activation or is disabled, and saying which of them it is would tell a stranger
+#: that it exists.
+WRONG_LOGIN = "Wrong login, or the account is not active."
+
 
 def is_super_admin(user: Any) -> bool:
     """True for the platform ``super_admin`` role (str or enum, User or row)."""
@@ -90,7 +99,9 @@ async def organization_admits(session: AsyncSession, principal: Any) -> bool:
     return organization_state_admits(principal, organization)
 
 
-async def sign_out_organization_members(session: AsyncSession, org_id: UUID) -> int:
+async def sign_out_organization_members(
+    session: AsyncSession, org_id: UUID, *, readmitted: bool = False
+) -> int:
     """Revoke every session of the organization's users, effective at once.
 
     Bumps ``token_version`` (which every access and refresh token, the auth
@@ -98,7 +109,8 @@ async def sign_out_organization_members(session: AsyncSession, org_id: UUID) -> 
     against) and marks the users' session rows revoked, the same pair of writes
     ``/auth/logout-all`` makes. Super admins are left signed in, matching the
     admission rule above. API keys are not deleted: they stop working while the
-    organization is retired, and work again if it is reactivated.
+    organization is retired, and work again if it is reactivated. ``readmitted`` says
+    that it is just being reactivated, which also lifts the locks of its users.
 
     Returns the number of users signed out.
     """
@@ -130,7 +142,7 @@ async def sign_out_organization_members(session: AsyncSession, org_id: UUID) -> 
     await session.execute(
         update(User)
         .where(User.id.in_(member_ids), User.token_version < _TOKEN_VERSION_CEILING)
-        .values(token_version=User.token_version + 1)
+        .values(token_version=User.token_version + 1, **(NO_SIGN_IN_LOCK if readmitted else {}))
     )
     await session.execute(
         update(UserSession)

@@ -1140,9 +1140,11 @@ async def get_current_user(
     # require_permissions), so deep resolvers (_resolve_site_context,
     # _resolve_controller_or_gateway) can enforce the per-user site grant
     # regardless of which auth dependency the endpoint declares. Request-local.
+    from app.core.audit_context import name_audit_caller
     from app.core.site_access import current_user_var, request_need_var
 
     current_user_var.set(current_user)
+    name_audit_caller(current_user)
     # A site a request that changes something reaches must be one the caller's grant
     # lets it change (S3: a read grant let its holder change what it could see).
     request_need_var.set(request_need(request))

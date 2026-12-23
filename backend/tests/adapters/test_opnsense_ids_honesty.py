@@ -16,6 +16,7 @@ Found on the lab's OPNsense 26.7 (2026-12-06), each answered as a success:
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -23,12 +24,18 @@ import pytest
 
 import app.adapters.opnsense.adapter as adapter_mod
 from app.adapters.opnsense.adapter import OPNsenseAdapter
-from app.adapters.opnsense.client import NotAppliedError, OPNsenseClient, OPNsenseNotFoundError
+from app.adapters.opnsense.client import (
+    NotAppliedError,
+    OPNsenseAPIError,
+    OPNsenseClient,
+    OPNsenseNotFoundError,
+)
 
 
 @pytest.fixture(autouse=True)
 def _no_settle_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(adapter_mod, "_IDS_SETTLE_S", 0)
+    monkeypatch.setattr(adapter_mod, "_IDS_RULE_SEVERITY", {}, raising=False)
 
 
 def _client(gets: dict[str, Any], posts: dict[str, Any]) -> tuple[OPNsenseClient, list]:
@@ -59,6 +66,157 @@ def _adapter(*states: str) -> tuple[OPNsenseAdapter, AsyncMock]:
     api.get_ids_status.side_effect = _status
     adapter._api = api  # type: ignore[assignment]
     return adapter, api
+
+
+# ─── alerts ──────────────────────────────────────────────────────────────────
+
+
+# The class of each rule in these tests, as ``getRuleInfo`` gives it on the lab's 26.7.
+RULE_CLASS = {
+    2006446: "web-application-attack",
+    2000536: "attempted-recon",
+    2100366: "misc-activity",
+    2210000: "tcp-connection",
+    9000001: "##none##",
+}
+
+
+def _alerts(*sids: Any) -> dict[str, Any]:
+    """Alerts as OPNsense 26.7 lists them: its script writes the signature's text over
+    Suricata's ``alert`` object, so the severity in it is gone."""
+    return {
+        "rows": [
+            {
+                "timestamp": "2026-12-22T01:00:00.000000+0100",
+                "event_type": "alert",
+                "in_iface": "vtnet1",
+                "src_ip": "198.51.100.77",
+                "src_port": 40000,
+                "dest_ip": "192.0.2.20",
+                "dest_port": 443,
+                "proto": "TCP",
+                "alert": f"rule {sid}",
+                "alert_sid": sid,
+                "alert_action": "blocked",
+                "filepos": 1200,
+                "fileid": "none",
+            }
+            for sid in sids
+        ]
+    }
+
+
+def _rules(api: AsyncMock) -> list[str]:
+    """Installed rules on ``api``; the signature ids it is asked for."""
+    asked: list[str] = []
+
+    async def _rule(sid: str) -> dict[str, Any]:
+        asked.append(sid)
+        known = RULE_CLASS.get(int(sid))
+        return {} if known is None else {"sid": int(sid), "classtype": known}
+
+    api.get_ids_rule.side_effect = _rule
+    return asked
+
+
+def _said(result: Any) -> list[str]:
+    assert result.success, result.error
+    return [str(alert["severity"]) for alert in result.data["alerts"]]
+
+
+async def test_an_alerts_severity_is_its_rules() -> None:
+    """E216: no alert row names a severity, so every OPNsense alert was "medium". Its rule's
+    class says it (Suricata's own priority); a rule without a known class, or one no longer
+    installed, says nothing and stays "medium". Each rule is asked for once."""
+    adapter, api = _adapter("running")
+    asked = _rules(api)
+    api.get_ids_alerts.return_value = _alerts(
+        2006446, 2000536, 2006446, 2100366, 2210000, 9000001, 4242
+    )
+    expected = ["critical", "high", "critical", "medium", "low", "medium", "medium"]
+    result = await adapter.get_ids_alerts()
+    assert _said(result) == expected
+    assert {alert["action"] for alert in result.data["alerts"]} == {"blocked"}
+    assert asked == ["2006446", "2000536", "2100366", "2210000", "9000001", "4242"]
+    # Another adapter for the same firewall asks for none again; another firewall's does.
+    again, again_api = _adapter("running")
+    again_asked = _rules(again_api)
+    again._api.port = api.port
+    again_api.get_ids_alerts.return_value = _alerts(2006446, 4242)
+    assert _said(await again.get_ids_alerts()) == ["critical", "medium"]
+    assert again_asked == []
+    again.host = "192.0.2.2"
+    await again.get_ids_alerts()
+    assert again_asked == ["2006446", "4242"]
+
+
+async def test_an_alert_read_looks_up_a_few_rules_at_a_time() -> None:
+    """E216: a log full of different signatures is worked through read by read."""
+    adapter, api = _adapter("running")
+    asked = _rules(api)
+    sids = [*range(1, adapter_mod._IDS_LOOKUPS + 3), 2006446]
+    api.get_ids_alerts.return_value = _alerts(*sids)
+    assert _said(await adapter.get_ids_alerts())[-1] == "medium"
+    assert len(asked) == adapter_mod._IDS_LOOKUPS
+    assert _said(await adapter.get_ids_alerts())[-1] == "critical"
+    assert asked == [str(sid) for sid in sids]
+
+
+@pytest.mark.parametrize("fails", ["refused", "hangs"])
+async def test_a_rule_that_cannot_be_looked_up_does_not_fail_the_alerts(
+    fails: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E216: the alerts are shown, the lookups end for this read, and the next one tries
+    again; what was learnt stays."""
+    monkeypatch.setattr(adapter_mod, "_IDS_LOOKUP_S", 0.05)
+    adapter, api = _adapter("running")
+    asked = _rules(api)
+    answers = api.get_ids_rule.side_effect
+
+    async def _second_fails(sid: str) -> dict[str, Any]:
+        if sid == "2000536":
+            asked.append(sid)
+            if fails == "hangs":
+                await asyncio.sleep(5)
+            raise OPNsenseAPIError("OPNsense API 403", status_code=403)
+        return await answers(sid)
+
+    api.get_ids_rule.side_effect = _second_fails
+    api.get_ids_alerts.return_value = _alerts(2006446, 2000536, 2210000)
+    assert _said(await adapter.get_ids_alerts()) == ["critical", "medium", "medium"]
+    assert asked == ["2006446", "2000536"]
+    api.get_ids_rule.side_effect = answers
+    assert _said(await adapter.get_ids_alerts()) == ["critical", "high", "low"]
+
+
+async def test_a_rule_is_asked_for_by_its_signature_id() -> None:
+    path = "/api/ids/settings/getRuleInfo/2000536"
+    client, _sent = _client({path: {"sid": 2000536, "classtype": "attempted-recon"}}, {})
+    assert (await client.get_ids_rule("2000536"))["classtype"] == "attempted-recon"
+    client, _sent = _client({path: []}, {})
+    assert await client.get_ids_rule("2000536") == {}
+
+
+async def test_an_alerts_severity_is_suricatas_number_or_a_word() -> None:
+    """E216: where a row does name a severity, 1 is the most severe."""
+    adapter, api = _adapter("running")
+    given = [1, "2", 3, 4, 255, "high", "Critical", "low", None, "", "?"]
+    api.get_ids_alerts.return_value = {"rows": [{"alert_severity": s} for s in given]}
+    result = await adapter.get_ids_alerts()
+    assert result.success, result.error
+    assert [str(a["severity"]) for a in result.data["alerts"]] == [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "low",
+        "high",
+        "critical",
+        "low",
+        "medium",
+        "medium",
+        "medium",
+    ]
 
 
 # ─── rules ───────────────────────────────────────────────────────────────────

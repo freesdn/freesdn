@@ -257,7 +257,6 @@ class GatewaySystemService(GatewayServiceBase):
         async def _apply(c: Any) -> Any:
             ctrl = await self._get_controller(c.controller_id, c.organization_id)
             client = await self._get_client(ctrl)
-            omada_site_id = c.omada_site_id or ""
             payload = c.payload or {}
             target_id = c.target_id
 
@@ -317,6 +316,7 @@ class GatewaySystemService(GatewayServiceBase):
                 return await method(payload)
 
             # Site-scoped
+            omada_site_id = await self._omada_site_of_change(ctrl, client, c)
             if c.feature == "site.reboot_schedule":
                 if c.operation == "create":
                     return await method(omada_site_id, payload)

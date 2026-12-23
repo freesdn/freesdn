@@ -16,12 +16,16 @@ from typing import Any, Literal
 from typing import Any as _Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.dependencies import is_unscoped_superuser, require_permissions
+from app.core.dependencies import (
+    get_current_active_user,
+    is_unscoped_superuser,
+    require_permissions,
+)
 from app.core.redis_client import get_async_redis
 from app.db import get_session
 
@@ -139,7 +143,8 @@ async def set_adapter_read_only_state(
             detail=(
                 "Read-only mode is set by ADAPTER_READ_ONLY=true in the server environment, "
                 "so the Settings switch cannot turn it off. Set ADAPTER_READ_ONLY=false in "
-                "the environment (.env) and restart FreeSDN to allow device writes."
+                "the file the installation reads (.env.lite, .env.pro or .env.max) and run "
+                "./install.sh again to allow device writes."
             ),
         ) from exc
     except Exception as exc:  # noqa: BLE001
@@ -225,6 +230,32 @@ class SystemInfoResponse(BaseModel):
     database: DatabaseInfo
     redis: RedisInfo
     components: list[ComponentVersion]
+
+
+class SyncIntervalFloors(BaseModel):
+    """The shortest interval, in seconds, a scheduled sync keeps on this server."""
+
+    controller_min_seconds: int = Field(
+        description="CONTROLLER_SYNC_MIN_INTERVAL_SECONDS: controllers of every type."
+    )
+    gateway_min_seconds: int = Field(
+        description="GATEWAY_SYNC_MIN_INTERVAL_SECONDS: firewall gateways."
+    )
+
+
+@router.get("/sync-intervals", response_model=SyncIntervalFloors)
+async def get_sync_interval_floors(
+    _user: Any = Depends(get_current_active_user),
+) -> Any:
+    """The floors in force for a controller's and a gateway's own sync interval.
+
+    A lower interval is raised to its floor when it is saved, so a form can say the real
+    limit. For every signed-in user: who may add a controller need not read the settings.
+    """
+    return SyncIntervalFloors(
+        controller_min_seconds=settings.CONTROLLER_SYNC_MIN_INTERVAL_SECONDS,
+        gateway_min_seconds=settings.GATEWAY_SYNC_MIN_INTERVAL_SECONDS,
+    )
 
 
 @router.get("/info", response_model=SystemInfoResponse)

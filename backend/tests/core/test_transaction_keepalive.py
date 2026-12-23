@@ -115,3 +115,28 @@ async def test_a_tracked_turn_is_prolonged_while_the_block_runs(monkeypatch):
     assert count >= 3
     assert all(abs(seconds - 3 * 0.02) < 1e-9 for seconds in prolonged[:count])
     assert len(prolonged) == count
+
+
+async def test_a_writes_session_is_kept_and_holds_taken_or_let_go_meanwhile_stay_so():
+    """E208: a guarded load waits inside its request's transaction, which nobody kept. On
+    leaving only that one is taken out again: a hold let go meanwhile does not come back
+    (it would be pinged closed), one taken meanwhile stays, and so does the same session
+    for a block around this one."""
+    session, before, taken = _Connection(), _Connection(), _Connection()
+
+    async def write() -> tuple[object, ...]:
+        keepalive.track(before)
+        with keepalive.kept_with(session):
+            with keepalive.kept_with(session):
+                keepalive.untrack(before)
+                keepalive.track(taken)
+            async with keepalive.keep_alive(every=0.02):
+                await asyncio.sleep(0.1)
+        return keepalive._HELD.get()
+
+    # A task of its own: what it tracks ends with its context.
+    left = await asyncio.create_task(write())
+
+    assert left == (taken,)
+    assert session.queries >= 2 and taken.queries >= 2
+    assert before.queries == 0

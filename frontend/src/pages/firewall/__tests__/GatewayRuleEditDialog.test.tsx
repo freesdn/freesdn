@@ -112,7 +112,7 @@ describe('FirewallRuleFormDialog editing a rule', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Update' }));
     await waitFor(() => expect(api.updateFirewallRule).toHaveBeenCalledTimes(1));
     // D5: the rule as the list returned it travels as `opened`, the same object, untouched.
-    expect(api.updateFirewallRule).toHaveBeenCalledWith(GW, OPN.uuid, { sequence: 1, opened: OPN });
+    expect(api.updateFirewallRule).toHaveBeenCalledWith(GW, OPN.uuid, { sequence: 1, opened: OPN }, false);
     expect(vi.mocked(api.updateFirewallRule).mock.calls[0][2].opened).toBe(OPN);
     expect(api.pushRule).not.toHaveBeenCalled();
   });
@@ -128,6 +128,6 @@ describe('FirewallRuleFormDialog editing a rule', () => {
     await waitFor(() => expect(api.updateFirewallRule).toHaveBeenCalledTimes(1));
     expect(api.updateFirewallRule).toHaveBeenCalledWith(GW, '1700000001', {
       enabled: true, description: 'No SSH from guest VLAN', opened: PFSENSE,
-    });
+    }, false);
   });
 });

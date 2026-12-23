@@ -19,7 +19,8 @@ Supported features::
     mikrotik.ip.pool       create | update | delete
 
 The IP-address row is immutable on RouterOS in practice (operators
-delete + re-add to renumber); only create/delete are exposed.
+delete + re-add to renumber); only create/delete are exposed. The address FreeSDN
+reaches the router at cannot be deleted (409, nothing written).
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from fastapi import HTTPException
 
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_mikrotik_clears import refuse_emptied_fields
+from app.services.adapter_mikrotik_interfaces import listed_row, management_address
 from app.services.adapter_redaction import redact_secrets
 
 # (feature, operation) → bound MikroTik client method name.
@@ -46,6 +48,29 @@ _APPLY: dict[tuple[str, str], str] = {
     ("mikrotik.ip.pool", "update"): "update_ip_pool",
     ("mikrotik.ip.pool", "delete"): "delete_ip_pool",
 }
+
+
+async def refuse_deleting_our_address(client: Any, target_id: str, address: str | None) -> None:
+    """Refuse to delete the address FreeSDN reaches the router at.
+
+    Deleting it cut FreeSDN off with nothing to undo it but the router's console or
+    Winbox; the interface, VLAN and bridge writes already refused the same outcome. A row
+    that is switched off, and every other address, goes as before.
+    """
+    if not address:
+        return
+    row = listed_row(await client.get_ip_addresses(), target_id, "address")
+    if str(row.get("disabled", "")).lower() in ("true", "yes"):
+        return
+    if str(row.get("address", "")).split("/")[0] == address:
+        raise HTTPException(
+            409,
+            detail=(
+                f"FreeSDN reaches this router at {address}: deleting that address would "
+                "cut FreeSDN off from the router. Nothing was changed; make this change "
+                "on the router itself"
+            ),
+        )
 
 
 class GatewayMikrotikIPService(GatewayServiceBase):
@@ -130,6 +155,9 @@ class GatewayMikrotikIPService(GatewayServiceBase):
 
     # ── Apply path ───────────────────────────────────────────────────
 
+    async def _management_address(self, client: Any) -> str | None:
+        return await management_address(str(getattr(client, "host", "") or ""))
+
     def build_applier(self, change: Any) -> Any:
         async def _apply(c: Any) -> Any:
             ctrl = await self._resolve_controller_or_gateway(c.controller_id, c.organization_id)
@@ -183,6 +211,9 @@ class GatewayMikrotikIPService(GatewayServiceBase):
                     }
                     return await method(address, interface, force=True, **extra)
                 if c.operation == "delete":
+                    await refuse_deleting_our_address(
+                        client, target_id, await self._management_address(client)
+                    )
                     return await method(target_id, force=True)
 
             # IP pools: create takes (name, ranges, **kw); update

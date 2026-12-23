@@ -30,12 +30,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user
 from app.core.dependencies import (
+    CurrentUser,
     is_platform_super_admin,
     is_unscoped_org_admin,
     is_unscoped_superuser,
@@ -77,7 +78,11 @@ from app.schemas.security_audit import (
     SecuritySummaryResponse,
     UserActivityResponse,
 )
-from app.services.security_audit import PersistentSecurityAuditService
+from app.services.security_audit import (
+    PersistentSecurityAuditService,
+    canonical_address,
+    is_the_server,
+)
 
 router = APIRouter()
 
@@ -89,7 +94,7 @@ Svc = PersistentSecurityAuditService
 # =============================================================================
 
 
-def require_admin(user: User) -> None:
+def require_admin(user: User | CurrentUser) -> None:
     # scope-aware. A raw ``user.role`` check ignores the API-key
     # scope ceiling, so a super_admin/org_admin who minted a deliberately-narrowed
     # (read-only) key would still pass and reach the WRITE surfaces this gates
@@ -212,7 +217,7 @@ async def list_security_events(
 async def get_security_event(
     event_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: User = Depends(get_current_active_user),
+    user: User = Depends(require_permissions("audit:read")),
 ) -> Any:
     """Get a single security event."""
     event = await Svc.get_security_event(session, event_id, organization_id=_org_id(user))
@@ -251,7 +256,7 @@ async def review_security_event(
 @router.get("/summary", response_model=SecuritySummaryResponse)
 async def get_security_summary(
     session: AsyncSession = Depends(get_session),
-    user: User = Depends(get_current_active_user),
+    user: User = Depends(require_permissions("audit:read")),
     period: str | None = Query("7d"),
 ) -> Any:
     """Get security summary for a period."""
@@ -286,6 +291,7 @@ async def list_anomalies(
     items, total = await Svc.get_anomalies(
         session,
         organization_id=_org_id(user),
+        is_super_admin=_is_super_admin(user),
         resolved=resolved,
         severity=severity,
         start_date=start,
@@ -319,6 +325,7 @@ async def resolve_anomaly(
         resolved_by=user.id,
         resolution_notes=body.resolution_notes,
         organization_id=_org_id(user),
+        is_super_admin=is_unscoped_superuser(user),
     )
     if not anomaly:
         raise HTTPException(status_code=404, detail="Anomaly not found")
@@ -335,10 +342,23 @@ async def resolve_anomaly(
 async def get_user_activity(
     user_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: User = Depends(get_current_active_user),
+    user: CurrentUser = Depends(get_current_active_user),
 ) -> Any:
-    """Get activity summary for a user."""
-    data = await Svc.get_user_activity(session, user_id, organization_id=_org_id(user))
+    """Get activity summary for a user: one's own, or anybody's for an administrator.
+
+    ``audit:read`` opened everybody's to every role down to viewer (E505); the same rows
+    under ``/audit/logs/user/{id}`` ask for this. A limited API key needs it still.
+    """
+    if user.id != user_id:
+        require_admin(user)
+    elif user.is_scoped and not user.has_permission("audit:read"):
+        raise HTTPException(status_code=403, detail="Permission denied: audit:read required")
+    data = await Svc.get_user_activity(
+        session,
+        user_id,
+        organization_id=_org_id(user),
+        accessible_site_ids=site_ids_for_request(user),
+    )
     # Convert ORM objects in recent_events / recent_actions
     data["recent_events"] = [
         SecurityEventResponse.model_validate(e) for e in data.get("recent_events", [])
@@ -405,6 +425,7 @@ async def list_blocked_ips(
 @router.post("/ip/block", response_model=IPBlockResponse, status_code=201)
 async def block_ip(
     body: IPBlockCreate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_active_user),
 ) -> Any:
@@ -416,8 +437,28 @@ async def block_ip(
 
     ``write=True`` also rejects a SCOPED super_admin key — a narrowed
     credential may never mutate platform-global block state.
+
+    The block refuses new sign-ins (``Svc.is_sign_in_refused``), so nobody can block
+    the address they are signed in from: they could not sign in again to undo it. The
+    server itself is no address to block either.
+
+    An outer reverse proxy, or an office, is one address for everybody behind it. So an
+    address in FORWARDED_ALLOW_IPS, or one from which more than one active account signed
+    in lately, is refused with 409 and who would be shut out, until the caller sends
+    ``confirm_shared: true``. The same for an address from which only the caller did.
     """
     require_super_admin(user, write=True)
+    own_address = request.client.host if request.client else None
+    if own_address and canonical_address(own_address) == canonical_address(body.ip_address):
+        raise HTTPException(
+            status_code=400,
+            detail="You are signed in from this address; blocking it would lock you out",
+        )
+    if is_the_server(body.ip_address):
+        raise HTTPException(
+            status_code=400,
+            detail="This is the server itself; a block would refuse everybody",
+        )
     # The expiry the caller gave was dropped: every manual block lasted the
     # default 24 hours (lab, 2026-12-10).
     if body.expires_at is not None:
@@ -425,11 +466,19 @@ async def block_ip(
             raise HTTPException(status_code=422, detail="expires_at needs a time zone")
         if body.expires_at <= datetime.now(UTC):
             raise HTTPException(status_code=422, detail="expires_at is in the past")
+    if not body.confirm_shared:
+        shut_out = await Svc.shut_out_by_a_block(session, body.ip_address, caller_id=user.id)
+        if shut_out:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{shut_out} Confirm to block it all the same (confirm_shared=true)",
+            )
     record = await Svc.block_ip(
         session,
         ip_address=body.ip_address,
         reason=body.reason,
-        details=body.details,
+        # Only the brute-force sweep makes automatic blocks, which have exceptions.
+        details={k: v for k, v in (body.details or {}).items() if k != "auto_blocked"},
         expires_at=body.expires_at,
     )
     await session.commit()
@@ -524,6 +573,7 @@ async def export_security_data(
         end_date=body.end_date,
         max_rows=body.max_rows,
         organization_id=_org_id(user),
+        is_super_admin=is_unscoped_superuser(user),
     )
     ext = "csv" if body.format == "csv" else "json"
     filename = f"security_{body.export_type}_{datetime.now(UTC).strftime('%Y%m%d')}.{ext}"
@@ -671,10 +721,17 @@ async def _query_audit_logs_site_scoped(
     return list(rows), total
 
 
+async def _audit_log_reader(user: User = Depends(get_current_active_user)) -> User:
+    """An administrator, as ``/audit/logs`` asks for the same rows. ``audit:read``, which
+    every role down to viewer holds, opened them here (E505)."""
+    require_admin(user)
+    return user
+
+
 @router.get("/audit-logs", response_model=AuditLogListResponse)
 async def list_audit_logs(
     session: AsyncSession = Depends(get_session),
-    user: User = Depends(get_current_active_user),
+    user: User = Depends(_audit_log_reader),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     start_date: datetime | None = None,
@@ -743,7 +800,7 @@ async def list_audit_logs(
 async def get_audit_log(
     log_id: UUID,
     session: AsyncSession = Depends(get_session),
-    user: User = Depends(get_current_active_user),
+    user: User = Depends(_audit_log_reader),
 ) -> Any:
     """Get a single audit log entry."""
     record = await Svc.get_audit_log(session, log_id, organization_id=_org_id(user))

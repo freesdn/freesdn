@@ -48,7 +48,7 @@ const tpl = (n: number, name: string, vlan_id: number, purpose: string, subnet: 
 });
 
 export const vlanTemplates: S['VLANTemplateResponse'][] = [
-  tpl(1, 'Standard corporate', 10, 'general', '10.10.10.0/24', '10.10.10.1', 'Staff workstations; the site octet is changed when applied.'),
+  tpl(1, 'Standard corporate', 10, 'general', '10.10.10.0/24', '10.10.10.1', 'Staff workstations; every site gets the subnet as it is here.'),
   tpl(2, 'Guest internet only', 20, 'guest', '10.10.20.0/24', '10.10.20.1', 'Client isolation on, no route to internal VLANs.'),
   tpl(3, 'Voice', 30, 'voip', '10.10.30.0/24', '10.10.30.1', 'SIP handsets with LLDP-MED.'),
   tpl(4, 'Cameras', 40, 'cameras', '10.10.40.0/24', '10.10.40.1', 'Surveillance; NVR is the only allowed peer.'),
@@ -225,8 +225,7 @@ export const orchestrationOverview = (q: Record<string, unknown>) => {
 };
 
 // ── Imported gateway cache (sync_service.py) ────────────────────────────────
-// The response rows carry no site_id, so each is kept beside its site for the
-// ?site_id= filter the endpoints apply.
+// Each row is kept beside its site for the ?site_id= filter the endpoints apply.
 type Sited<T> = { site: string; row: T };
 const synced = iso(7);
 
@@ -235,6 +234,8 @@ const importedRules: Sited<S['ImportedRuleResponse']>[] = firewallRules.map((r, 
   site: r.site_id,
   row: {
     id: id('c7400000', i + 1),
+    site_id: r.site_id,
+    device_id: r.device_id,
     external_id: `rule-${String(i + 1).padStart(4, '0')}`,
     rule_index: r.rule_order,
     name: r.name,
@@ -255,6 +256,8 @@ const importedNat: Sited<S['ImportedNATResponse']>[] = firewallNatRules.map((r, 
   site: r.site_id,
   row: {
     id: id('c7500000', i + 1),
+    site_id: r.site_id,
+    device_id: r.device_id,
     external_id: `nat-${String(i + 1).padStart(4, '0')}`,
     name: r.name,
     description: r.description ?? null,
@@ -272,6 +275,8 @@ const importedVpn: Sited<S['ImportedVPNResponse']>[] = firewallVpnTunnels.map((t
   site: t.site_id,
   row: {
     id: id('c7600000', i + 1),
+    site_id: t.site_id,
+    device_id: t.device_id,
     external_id: `${t.vpn_type}-${i + 1}`,
     name: t.name,
     description: t.description ?? null,
@@ -291,6 +296,8 @@ const iface = (
   site,
   row: {
     id: id('c7700000', n),
+    site_id: site,
+    device_id: site === demoIds.hq ? 'dev-fw-hq' : 'dev-fw-dc-01',
     external_id: name,
     name,
     description,
@@ -302,6 +309,7 @@ const iface = (
     mtu: if_type === 'wireguard' ? 1420 : 1500,
     is_enabled: true,
     is_up: up,
+    status: up ? 'up' : 'down',
     parent_interface: parent,
     vlan_tag: vlan,
     stats: up ? { rx_bytes: 9_000_000_000 * (n % 7 + 1), tx_bytes: 6_000_000_000 * (n % 5 + 1) } : {},

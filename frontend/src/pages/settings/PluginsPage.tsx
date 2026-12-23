@@ -583,11 +583,11 @@ function PluginSupervision({ pluginId }: { pluginId: string }) {
             <div key={name} className="flex items-center gap-2">
               <code className="text-[11px]">{name}</code>
               <span className="tabular-nums">
-                {op.calls} calls
+                {t('PluginsPage.supervision.calls', { count: op.calls })}
                 {op.errors > 0 && (
                   <span className="text-destructive">
                     {' '}
-                    · {op.errors} err ({formatPercent(op.error_rate * 100, 0)})
+                    · {t('PluginsPage.supervision.errors', { count: op.errors })} ({formatPercent(op.error_rate * 100, 0)})
                   </span>
                 )}
                 {op.p95_seconds !== null && <> · p95 {formatElapsedMs(op.p95_seconds * 1000)}</>}
@@ -963,7 +963,7 @@ export default function PluginsPage() {
   // the marketplace and comparing version numbers by eye.
   const { data: catalogue } = useQuery<{ plugins: { plugin_id: string; slug: string; latest_version: string }[] }>({
     queryKey: ['marketplace-plugins', 'for-updates'],
-    queryFn: () => api.get('/marketplace/plugins/?page_size=200').then((r) => r.data),
+    queryFn: () => api.get('/marketplace/plugins/?per_page=100').then((r) => r.data),
     staleTime: 60_000,
   });
 
@@ -1073,7 +1073,7 @@ export default function PluginsPage() {
           { title: t('PluginsPage.stats.enabled.title'), value: stats.enabled, icon: Power, variant: 'success', description: t('PluginsPage.stats.enabled.description') },
           { title: t('PluginsPage.stats.disabled.title'), value: stats.disabled, icon: PowerOff, variant: 'default', description: t('PluginsPage.stats.disabled.description') },
           { title: t('PluginsPage.stats.errors.title'), value: stats.error, icon: AlertCircle, variant: 'destructive', description: t('PluginsPage.stats.errors.description') },
-          { title: t('PluginsPage.stats.updates.title'), value: stats.updatable, icon: ArrowUpCircle, variant: stats.updatable > 0 ? 'warning' : 'default', description: t('PluginsPage.stats.updates.description') },
+          { title: t('PluginsPage.stats.updates.title'), value: catalogue ? stats.updatable : '-', icon: ArrowUpCircle, variant: stats.updatable > 0 ? 'warning' : 'default', description: t('PluginsPage.stats.updates.description') },
         ]}
       />
 

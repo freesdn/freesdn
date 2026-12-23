@@ -18,7 +18,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
   Server, Plus, RefreshCw, Trash2, Link2,
-  CheckCircle, XCircle, MoreHorizontal,
+  CheckCircle, CircleOff, XCircle, MoreHorizontal,
   Users, ExternalLink, AlertTriangle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -45,6 +45,7 @@ import {
 import { voipApi } from '@/lib/api';
 import { pbxListQuery } from './voipQueries';
 import { cn } from '@/lib/utils';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { StatsGrid } from '@/components/ui/stats-grid';
@@ -75,17 +76,6 @@ const PBX_TYPE_OPTIONS = [
   { value: 'freepbx', label: 'FreePBX', labelKey: 'pbxTypes.freepbx.label', descKey: 'pbxTypes.freepbx.description', defaultPort: 443 },
 ] as const;
 
-function PBXStatusBadge({ status }: { status?: string }) {
-  const { t } = useTranslation('voip');
-  if (status === 'online' || status === 'connected') {
-    return <StatusBadge variant="online">{t('PBXPage.status.online')}</StatusBadge>;
-  }
-  if (status === 'error' || status === 'unreachable') {
-    return <StatusBadge variant="error">{t('PBXPage.status.error')}</StatusBadge>;
-  }
-  return <StatusBadge variant="unknown">{t('PBXPage.status.unknown')}</StatusBadge>;
-}
-
 export default function PBXPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
@@ -96,10 +86,14 @@ export default function PBXPage() {
   const { toast } = useToast();
   const confirm = useConfirm();
   const { maturityFor } = useAdapterMaturity();
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
+  // A row goes by its own site; deleting removes a record, which takes an "admin" level there.
+  const mayWriteAt = useMayWriteAt();
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [testResult, setTestResult] = useState<any>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useRememberedState<string>('statusFilter', 'all');
+  const [statusFilter, setStatusFilter] = useRememberedState<string>('enabledFilter', 'all');
   const [selected, setSelected] = useState<PBXSystem[]>([]);
 
   const [form, setForm] = useState({
@@ -119,23 +113,20 @@ export default function PBXPage() {
 
   // ── Queries ──
 
-  const { data: pbxRes, isLoading, isError, refetch } = useQuery({
+  const { data: pbxRes, isLoading, isError, error, refetch } = useQuery({
     ...pbxListQuery(selectedSiteId),
     refetchInterval: pollUntilFinal(30_000),
   });
 
-  const allSystems: PBXSystem[] = pbxRes?.data?.items ?? pbxRes?.data ?? [];
+  const allSystems: PBXSystem[] = pbxRes?.data.items ?? [];
   const systems = allSystems.filter((s) => {
     const q = searchQuery.trim().toLowerCase();
     if (q) {
       const hay = `${s.name} ${s.ip_address} ${s.pbx_type} ${s.description ?? ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
-    if (statusFilter !== 'all') {
-      const isOnline = s.is_active;
-      if (statusFilter === 'online' && !isOnline) return false;
-      if (statusFilter === 'offline' && isOnline) return false;
-    }
+    if (statusFilter === 'enabled') return s.is_active;
+    if (statusFilter === 'disabled') return !s.is_active;
     return true;
   });
   const hasActiveFilters = searchQuery !== '' || statusFilter !== 'all';
@@ -179,7 +170,7 @@ export default function PBXPage() {
   const testMutation = useMutation({
     mutationFn: (data: any) => voipApi.testPBXConnection(data),
     onSuccess: (res) => setTestResult(res?.data ?? { status: 'success', message: t('PBXPage.test.connected') }),
-    onError: () => setTestResult({ status: 'error', message: t('PBXPage.test.connectionFailed') }),
+    onError: (err) => setTestResult({ status: 'error', message: getApiErrorMessage(err, t('PBXPage.test.connectionFailed')) }),
   });
 
   // ── Helpers ──
@@ -253,7 +244,10 @@ export default function PBXPage() {
     {
       id: 'status',
       header: t('PBXPage.columns.status'),
-      cell: (row) => <PBXStatusBadge status={row.is_active ? 'connected' : 'offline'} />,
+      // FreeSDN stores whether the PBX is enabled, not whether it answers.
+      cell: (row) => row.is_active
+        ? <StatusBadge variant="success" hideIcon>{t('PBXPage.status.enabled')}</StatusBadge>
+        : <StatusBadge variant="neutral" hideIcon>{t('PBXPage.status.disabled')}</StatusBadge>,
     },
     {
       id: 'connection',
@@ -289,7 +283,7 @@ export default function PBXPage() {
             <DropdownMenuItem onClick={() => navigate(`/voip/pbx/${row.id}`)}>
               <Server className="h-4 w-4 mr-2" /> {t('PBXPage.rowActions.viewDashboard')}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={syncMutation.isPending} onClick={() => syncMutation.mutate(row.id)}>
+            <DropdownMenuItem disabled={!mayWriteAt('voip.manage_phones', row.site_id) || syncMutation.isPending} onClick={() => syncMutation.mutate(row.id)}>
               <RefreshCw className="h-4 w-4 mr-2" /> {t('PBXPage.rowActions.syncNow')}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => navigate(`/voip/extensions?pbx=${row.id}`)}>
@@ -301,6 +295,7 @@ export default function PBXPage() {
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
+              disabled={!mayWriteAt('voip.manage_phones', row.site_id, 'admin')}
               onClick={async () => {
                 const ok = await confirm({
                   title: t('PBXPage.confirm.delete.title', { name: row.name }),
@@ -363,7 +358,7 @@ export default function PBXPage() {
 
   // ── Stats ──
 
-  const onlineCount = allSystems.filter((s) => s.is_active).length;
+  const enabledCount = allSystems.filter((s) => s.is_active).length;
   const totalExt = allSystems.reduce((s, p) => s + (p.extension_count ?? 0), 0);
   // A failed first read has no systems to count: say so rather than 0.
   const systemsUnknown = isError && !pbxRes;
@@ -375,12 +370,14 @@ export default function PBXPage() {
         icon={Server}
         title={t('PBXPage.header.title')}
         titleBadge={<CapabilityMaturityBadge capabilityId="voip_freepbx_write" />}
-        description={t('PBXPage.header.description', isLoading || systemsUnknown ? { count: '-' as unknown as number, online: '-' } : { count: allSystems.length, online: onlineCount })}
+        description={t('PBXPage.header.description', isLoading || systemsUnknown ? { count: '-' as unknown as number, enabled: '-' } : { count: allSystems.length, enabled: enabledCount })}
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[{ label: t('PBXPage.actions.export'), icon: Download, onClick: exportPbxCsv, disabled: allSystems.length === 0 }]}
-        primaryAction={{ label: t('PBXPage.actions.addPBX'), icon: Plus, onClick: () => { resetForm(); setShowAddDialog(true); } }}
+        primaryAction={{ label: t('PBXPage.actions.addPBX'), icon: Plus, onClick: () => { resetForm(); setShowAddDialog(true); }, disabled: !mayWrite }}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       {isError && (
         <Card className="border-destructive">
@@ -403,20 +400,16 @@ export default function PBXPage() {
             description: t('PBXPage.stats.totalPBX.description'),
           },
           {
-            title: t('PBXPage.stats.online.title'),
-            value: pbxCount(onlineCount),
+            title: t('PBXPage.stats.enabled.title'),
+            value: pbxCount(enabledCount),
             icon: CheckCircle,
             variant: 'success',
-            description: systemsUnknown ? undefined : allSystems.length > 0
-              ? t('PBXPage.stats.online.reachable', { percent: Math.round((onlineCount / allSystems.length) * 100) })
-              : t('PBXPage.stats.online.noPBX'),
           },
           {
-            title: t('PBXPage.stats.offlineError.title'),
-            value: pbxCount(allSystems.length - onlineCount),
-            icon: XCircle,
-            variant: 'destructive',
-            description: t('PBXPage.stats.offlineError.description'),
+            title: t('PBXPage.stats.disabled.title'),
+            value: pbxCount(allSystems.length - enabledCount),
+            icon: CircleOff,
+            variant: 'default',
           },
           {
             title: t('PBXPage.stats.totalExtensions.title'),
@@ -442,8 +435,8 @@ export default function PBXPage() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('PBXPage.toolbar.allStatuses')}</SelectItem>
-            <SelectItem value="online">{t('PBXPage.status.online')}</SelectItem>
-            <SelectItem value="offline">{t('PBXPage.toolbar.offlineError')}</SelectItem>
+            <SelectItem value="enabled">{t('PBXPage.status.enabled')}</SelectItem>
+            <SelectItem value="disabled">{t('PBXPage.status.disabled')}</SelectItem>
           </SelectContent>
         </Select>
         {hasActiveFilters && (
@@ -464,7 +457,9 @@ export default function PBXPage() {
         data={systems} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
-        selectable
+        error={isError ? error : undefined}
+        onRetry={() => void refetch()}
+        selectable={mayWrite}
         onSelectionChange={setSelected}
         searchable={false}
         itemName={t('PBXPage.itemNamePlural')}
@@ -480,7 +475,7 @@ export default function PBXPage() {
           <div className="flex flex-col items-center gap-3 py-12">
             <Server className="h-12 w-12 text-muted-foreground/30" />
             <p className="text-muted-foreground">{t('PBXPage.empty.title')}</p>
-            <Button onClick={() => { resetForm(); setShowAddDialog(true); }}>
+            <Button disabled={!mayWrite} onClick={() => { resetForm(); setShowAddDialog(true); }}>
               <Plus className="h-4 w-4 mr-2" /> {t('PBXPage.empty.addFirst')}
             </Button>
           </div>
@@ -496,6 +491,7 @@ export default function PBXPage() {
           {
             label: t('PBXPage.bulk.syncAll'),
             icon: RefreshCw,
+            disabled: !selected.every((s) => mayWriteAt('voip.manage_phones', s.site_id)),
             onClick: () => {
               selected.forEach((s) => syncMutation.mutate(s.id));
               setSelected([]);
@@ -505,6 +501,7 @@ export default function PBXPage() {
             label: t('PBXPage.bulk.delete'),
             icon: Trash2,
             variant: 'destructive',
+            disabled: !selected.every((s) => mayWriteAt('voip.manage_phones', s.site_id, 'admin')),
             onClick: handleBulkDelete,
           },
         ]}

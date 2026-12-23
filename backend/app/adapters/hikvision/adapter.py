@@ -49,7 +49,7 @@ import hashlib
 import ipaddress
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Mapping
 from datetime import UTC, datetime, timedelta
 from time import monotonic as _monotonic
 from typing import Any, ClassVar
@@ -80,6 +80,7 @@ from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    CapabilityNotSupportedError,
     FootageNotYetRecordedError,
 )
 from app.adapters.exceptions import (
@@ -89,7 +90,9 @@ from app.adapters.http_utils import CircuitBreaker
 from app.adapters.recorder_clock import MAX_AGE_S as RECORDER_CLOCK_MAX_AGE_S
 from app.adapters.recorder_clock import RecorderClock
 from app.core.http_client import build_async_client
+from app.core.tls_errors import with_tls_reason
 from app.core.url_host import url_host
+from app.core.url_secrets import exception_text
 from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
 
 logger = logging.getLogger(__name__)
@@ -451,6 +454,30 @@ def _safe_int(value: str | None, default: int = 0) -> int:
         return default
 
 
+def _disk_id(hdd_el: ET.Element) -> int | None:
+    """A disk's id; None when the recorder gives none (it read as disk 0)."""
+    text = _findtext(hdd_el, "id")
+    return int(text) if text.isascii() and text.isdigit() else None
+
+
+#: What a recorder says of a disk (its status, or its S.M.A.R.T. result) that is good news,
+#: and what is no news: a sleeping disk, a test still running.
+_DISK_GOOD = frozenset({"ok", "good", "normal", "passed"})
+_DISK_NO_NEWS = frozenset({"", "unknown", "idle", "testing"})
+
+
+def _disk_health(disk: Mapping[str, Any]) -> bool | None:
+    """Whether the recorder says this disk is healthy; None when it does not say.
+
+    Bad news from either answer counts: a disk whose status was "error" and that had no
+    S.M.A.R.T. answer was counted as healthy (E456)."""
+    words = {str(disk.get(key) or "").strip().lower() for key in ("status", "smart_status")}
+    words -= _DISK_NO_NEWS
+    if not words:
+        return None
+    return words <= _DISK_GOOD
+
+
 def _bounded(value: Any, low: int, high: int) -> int:
     number = int(value)
     if not low <= number <= high:
@@ -538,6 +565,10 @@ _MAX_XML_BYTES = 8 * 1024 * 1024
 # rows. Matches the 1..256 bound _validate_channel already enforces.
 _MAX_CHANNELS = 256
 
+#: A recording search reads page after page while the recorder says it has more; this
+#: bounds one that never stops saying so.
+_MAX_SEARCH_SEGMENTS = 10_000
+
 # Font for the burned-in export watermark (Alpine font-dejavu, installed by
 # backend/Dockerfile).
 WATERMARK_FONT = "/usr/share/fonts/dejavu/DejaVuSans.ttf"
@@ -614,6 +645,103 @@ def _isapi_read_error(response: Any) -> dict[str, Any]:
     if reason:
         error["unsupported"] = reason
     return error
+
+
+def _unknown_id_refusal(
+    what: str, asked: list[dict[str, Any]], known: Mapping[int, Any]
+) -> dict[str, Any] | None:
+    """The refusal of a write that names a mask or rule the camera does not have.
+
+    A camera has a fixed set of them, and one it did not list was skipped: the others
+    were written back and success answered, so a new privacy mask read as saved while
+    the area stayed in view (E166). Checked before anything is sent; the API tells it
+    from the camera's own refusal by ``unknown_ids``.
+    """
+    unknown = [entry.get("id") for entry in asked if entry.get("id") not in known]
+    if not unknown:
+        return None
+    has = ", ".join(str(i) for i in sorted(known)) or "none"
+    named = ", ".join("without an id" if i is None else str(i) for i in unknown)
+    return {
+        "success": False,
+        "unknown_ids": unknown,
+        "error": f"The camera has no {what} {named} (it has: {has}). Nothing was changed.",
+    }
+
+
+_HOLIDAY_DAYS = {
+    "start_month": "startMonth",
+    "start_day": "startDay",
+    "end_month": "endMonth",
+    "end_day": "endDay",
+}
+
+
+def _holiday_fields(h_el: ET.Element) -> dict[str, ET.Element | None]:
+    """The elements of a ``<holiday>`` FreeSDN writes, by field; None for one this
+    holiday does not have."""
+    dates = _find_first(h_el, "holidayDate", "HolidayDate")
+    return {
+        "enabled": _find(h_el, "enabled"),
+        "name": _find(h_el, "holidayName"),
+        **{
+            field: _find(dates, tag) if dates is not None else None
+            for field, tag in _HOLIDAY_DAYS.items()
+        },
+    }
+
+
+def _holiday_row(h_el: ET.Element) -> dict[str, Any]:
+    """One ``<holiday>`` as FreeSDN shows it. ``id`` is 0 for one without an id."""
+    texts = {
+        field: (el.text or "").strip() if el is not None else ""
+        for field, el in _holiday_fields(h_el).items()
+    }
+    return {
+        "id": _safe_int(_findtext(h_el, "id", "0")),
+        "enabled": texts["enabled"].lower() == "true",
+        "name": texts["name"],
+        "mode": _findtext(h_el, "holidayMode", "date"),  # date | week | month
+        **{field: _safe_int(texts[field] or "1") for field in _HOLIDAY_DAYS},
+    }
+
+
+def _holiday_refusal(asked: list[dict[str, Any]], known: Mapping[int, Any]) -> str | None:
+    """Why the recorder cannot store this list of holidays, or None when it can.
+
+    FreeSDN changes the holidays the recorder has: whether one is on, its name and its
+    dates. A row it does not have, one left out and another mode were skipped, the rest
+    written back and success answered, so a holiday read as saved or removed while the
+    recorder kept its own (E454). ``known`` has each holiday's element by its id.
+    """
+
+    def named(row: dict[str, Any]) -> str:
+        number = f"id {row['id']}" if row.get("id") else "without an id"
+        return f'"{row.get("name") or "unnamed"}" ({number})'
+
+    left = dict(known)
+    for row in asked:
+        hid = row.get("id")
+        h_el = left.pop(hid, None) if hid else None
+        if hid is None or h_el is None:
+            return (
+                f"The recorder has no holiday {named(row)}, or it is in the list twice. "
+                "FreeSDN cannot add one."
+            )
+        now = _holiday_row(h_el)
+        if row.get("mode", now["mode"]) != now["mode"]:
+            return (
+                f"FreeSDN cannot change the type of the holiday {named(now)} "
+                f"from {now['mode']} to {row['mode']}."
+            )
+        for field, el in _holiday_fields(h_el).items():
+            if el is None and row.get(field, now[field]) != now[field]:
+                what = field.replace("_", " ")
+                return f"The recorder has no {what} to change on the holiday {named(now)}."
+    if left:
+        gone = _holiday_row(next(iter(left.values())))
+        return f"The holiday {named(gone)} is not in the list, and FreeSDN cannot remove one."
+    return None
 
 
 def _isapi_write_result(response: Any, *, context: str = "") -> dict[str, Any]:
@@ -874,6 +1002,9 @@ class HikvisionAdapter(BaseAdapter):
         self.base_url = _isapi_base_url(host, kwargs.get("port"))
         self.auth = DigestAuthHandler(username, password)
         self.device_info: dict[str, str] = {}
+        #: False once a channel list was asked for and no endpoint gave one: an NVR sync
+        #: must not read that as an NVR without channels.
+        self.channel_list_read = True
         self._client: httpx.AsyncClient | None = None
         self._channel: int = kwargs.get("channel", 1)
         # the previous ``_request``
@@ -919,7 +1050,7 @@ class HikvisionAdapter(BaseAdapter):
                 return AdapterResult.fail(f"HTTP {response.status_code}")
         except Exception as e:
             logger.error("Hikvision test_connection failed: %s", e)
-            return AdapterResult.fail("Device communication error")
+            return AdapterResult.fail(with_tls_reason("Device communication error", e))
 
     async def connect(self) -> bool:
         """Connect to Hikvision device using Digest authentication."""
@@ -1131,13 +1262,14 @@ class HikvisionAdapter(BaseAdapter):
                 status_map = {
                     s.get("id"): bool(s.get("online"))
                     for s in await self.get_channel_status_list()
-                    if s.get("id") is not None
+                    if s.get("id") is not None and s.get("online_reported", True)
                 }
             except Exception:  # noqa: BLE001 — status is best-effort, never block discovery
                 status_map = {}
             for ch in channels:
                 if ch.get("id") in status_map:
                     ch["online"] = status_map[ch["id"]]
+                    ch["online_reported"] = True
             for ch in channels:
                 ch_id = ch.get("id", 0)
                 caps = [
@@ -1171,6 +1303,9 @@ class HikvisionAdapter(BaseAdapter):
                         "channel_id": ch_id,
                         "enabled": ch.get("enabled", True),
                         "online": ch.get("online", False),
+                        # False when neither the list nor the status said: a sync
+                        # then keeps the status it has (E164).
+                        "online_reported": ch.get("online_reported", True),
                         "source_ip": ch.get("source_ip", ""),
                         "source_port": ch.get("source_port", 0),
                         "protocol": ch.get("protocol", ""),
@@ -1789,6 +1924,11 @@ class HikvisionAdapter(BaseAdapter):
         Returns a list of track dicts with channel ID, recording status, codec, etc.
         ``enabled`` is the recording schedule switch, ``codec`` and ``resolution`` come
         from the track's own description; a flag the device does not report is None.
+        Empty for a device that records nothing itself.
+
+        Raises:
+            AdapterError: the tracks could not be read. An empty list said that the
+                recorder records nothing (E633).
         """
         if not self._connected or not self._client:
             await self.connect()
@@ -1796,12 +1936,12 @@ class HikvisionAdapter(BaseAdapter):
         try:
             url = urljoin(self.base_url, "/ISAPI/ContentMgmt/record/tracks")
             response = await self._http.get(url, timeout=15.0)
-            if response.status_code != 200:
+            if _isapi_unsupported(response):
                 return []
-
-            root = _parse_xml(response.text)
-            if root is None:
-                return []
+            root = _parse_xml(response.text) if response.status_code == 200 else None
+            # ISAPI also puts a refusal in a ResponseStatus with HTTP 200.
+            if root is None or _strip_ns(root.tag) == "ResponseStatus":
+                raise AdapterError(f"answered HTTP {response.status_code} without a list")
 
             tracks: list[dict[str, Any]] = []
             for track_el in _findall(root, "Track"):
@@ -1854,7 +1994,9 @@ class HikvisionAdapter(BaseAdapter):
             return tracks
         except Exception as exc:
             logger.warning("Failed to get recording tracks: %s", exc)
-            return []
+            raise AdapterError(
+                "The recording tracks could not be read", adapter_id="hikvision"
+            ) from exc
 
     async def get_channel_capabilities(
         self,
@@ -1916,7 +2058,7 @@ class HikvisionAdapter(BaseAdapter):
 
         All sub-queries are launched concurrently via asyncio.gather for
         maximum throughput.  Each is wrapped so a single failure does not
-        block the rest.
+        block the rest; ``recording_tracks`` is None when they could not be read.
 
         Designed to power a comprehensive NVR dashboard.
         """
@@ -1941,7 +2083,7 @@ class HikvisionAdapter(BaseAdapter):
             _safe(self.get_time_info(), {}),
             _safe(self.get_network_interfaces(), []),
             _safe(self.get_storage_info(), {}),
-            _safe(self.get_recording_tracks(), []),
+            _safe(self.get_recording_tracks(), None),
         )
 
         info["system_status"] = sys_status
@@ -1978,11 +2120,15 @@ class HikvisionAdapter(BaseAdapter):
             ("/ISAPI/Streaming/channels", self._parse_streaming_channels),
         ]
 
+        self.channel_list_read = False
         for path, parser in _ENDPOINTS:
             try:
                 url = urljoin(self.base_url, path)
                 resp = await self._http.get(url, timeout=15.0)
-                if resp.status_code == 200:
+                root = _parse_xml(resp.text) if resp.status_code == 200 else None
+                # ISAPI also puts a refusal in a ResponseStatus with HTTP 200.
+                if root is not None and _strip_ns(root.tag) != "ResponseStatus":
+                    self.channel_list_read = True
                     channels = parser(resp.text)
                     if channels:
                         logger.info(
@@ -2012,10 +2158,12 @@ class HikvisionAdapter(BaseAdapter):
                 logger.warning("NVR reported > %d channels — truncating", _MAX_CHANNELS)
                 break
             _cid = _findtext(ch_el, "id")
+            state = _findtext(ch_el, "online", "").lower()
             ch: dict[str, Any] = {
                 "id": _safe_int(_cid),
                 "name": _clamp_name(_findtext(ch_el, "name"), f"Channel {_cid}"),
-                "online": _findtext(ch_el, "online", "").lower() == "true",
+                "online": state == "true",
+                "online_reported": state in ("true", "false"),
                 "enabled": True,
             }
 
@@ -2450,10 +2598,16 @@ class HikvisionAdapter(BaseAdapter):
             start_time: ISO 8601 (``2024-01-15T00:00:00Z``).
             end_time: ISO 8601.
             event_type: Optional filter (``CMR`` = continuous, ``VMD`` = motion).
-            max_results: Max items per response page.
+            max_results: Max items per response page. Every page is read: a recorder
+                that has more says so, and only the first page used to be returned.
 
         Returns:
             List of recording segments with start/end times and playback URIs.
+
+        Raises:
+            CapabilityNotSupportedError: the device says it has no recording search.
+            AdapterError: the search failed. It returned an empty list, which read as
+                "no footage" (E167).
         """
         if not self._connected or not self._client:
             await self.connect()
@@ -2475,24 +2629,28 @@ class HikvisionAdapter(BaseAdapter):
         start_local = self._to_device_local_iso(str(start_time), offset, shift_s)
         end_local = self._to_device_local_iso(str(end_time), offset, shift_s)
 
-        xml_data = (
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            "<CMSearchDescription>"
-            f"<searchID>{_xml_esc(search_id)}</searchID>"
-            f"<trackIDList><trackID>{int(track_id)}</trackID></trackIDList>"
-            "<timeSpanList><timeSpan>"
-            f"<startTime>{_xml_esc(start_local)}</startTime>"
-            f"<endTime>{_xml_esc(end_local)}</endTime>"
-            "</timeSpan></timeSpanList>"
-            f"<maxResults>{max_results}</maxResults>"
-            "<searchResultPostion>0</searchResultPostion>"
-            "<metadataList><metadataDescriptor>//recordType.meta.std-cgi.com"
-            "</metadataDescriptor></metadataList>"
-            "</CMSearchDescription>"
-        )
-
-        try:
-            url = urljoin(self.base_url, "/ISAPI/ContentMgmt/search")
+        url = urljoin(self.base_url, "/ISAPI/ContentMgmt/search")
+        # The NVR reports segment times as device-local wall-clock with a
+        # literal Z; normalize to REAL UTC so the API/timeline/playback all
+        # agree (offset was already fetched for the search window).
+        recordings: list[dict[str, Any]] = []
+        while True:
+            position = len(recordings)
+            xml_data = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                "<CMSearchDescription>"
+                f"<searchID>{_xml_esc(search_id)}</searchID>"
+                f"<trackIDList><trackID>{int(track_id)}</trackID></trackIDList>"
+                "<timeSpanList><timeSpan>"
+                f"<startTime>{_xml_esc(start_local)}</startTime>"
+                f"<endTime>{_xml_esc(end_local)}</endTime>"
+                "</timeSpan></timeSpanList>"
+                f"<maxResults>{max_results}</maxResults>"
+                f"<searchResultPostion>{position}</searchResultPostion>"
+                "<metadataList><metadataDescriptor>//recordType.meta.std-cgi.com"
+                "</metadataDescriptor></metadataList>"
+                "</CMSearchDescription>"
+            )
             response = await self._http.post(
                 url,
                 content=xml_data,
@@ -2500,11 +2658,22 @@ class HikvisionAdapter(BaseAdapter):
                 timeout=30.0,
             )
             if response.status_code != 200:
-                return []
+                reason = _isapi_unsupported(response)
+                if reason:
+                    raise CapabilityNotSupportedError(
+                        f"The device has no recording search ({reason})", adapter_id="hikvision"
+                    )
+                raise AdapterError(
+                    f"The recording search answered HTTP {response.status_code}",
+                    adapter_id="hikvision",
+                )
 
             root = _parse_xml(response.text)
-            if root is None:
-                return []
+            if root is None or _strip_ns(root.tag) == "ResponseStatus":
+                # ISAPI also puts a refusal in a ResponseStatus with HTTP 200.
+                raise AdapterError(
+                    "The recording search was not answered with a result", adapter_id="hikvision"
+                )
 
             # The CMSearchResult nests <searchMatchItem> under <matchList>;
             # _findall only matches DIRECT children, so search under matchList
@@ -2523,10 +2692,6 @@ class HikvisionAdapter(BaseAdapter):
                     channel,
                     status_str,
                 )
-            # The NVR reports segment times as device-local wall-clock with a
-            # literal Z; normalize to REAL UTC so the API/timeline/playback all
-            # agree (offset was already fetched for the search window).
-            recordings: list[dict[str, Any]] = []
             for item in _findall(match_list, "searchMatchItem") if match_list is not None else []:
                 time_span = _find(item, "timeSpan")
                 media_uri = _find(item, "mediaSegmentDescriptor")
@@ -2557,15 +2722,27 @@ class HikvisionAdapter(BaseAdapter):
 
                 recordings.append(rec)
 
-            logger.debug(
-                "Recording search ch=%d returned %d segments",
-                channel,
-                len(recordings),
-            )
-            return recordings
-        except Exception as exc:
-            logger.error("Failed to search recordings: %s", exc)
-            return []
+            if _findtext(root, "responseStatusStrg", "").upper() != "MORE":
+                break
+            if len(recordings) == position:
+                raise AdapterError(
+                    "The recording search said there was more and gave nothing",
+                    adapter_id="hikvision",
+                )
+            if len(recordings) >= _MAX_SEARCH_SEGMENTS:
+                logger.warning(
+                    "Recording search ch=%d stopped at %d segments; the recorder has more",
+                    channel,
+                    len(recordings),
+                )
+                break
+
+        logger.debug(
+            "Recording search ch=%d returned %d segments",
+            channel,
+            len(recordings),
+        )
+        return recordings
 
     def get_playback_url(
         self,
@@ -3281,7 +3458,7 @@ class HikvisionAdapter(BaseAdapter):
         except AdapterError as exc:
             # The camera's own refusal (``_put_isapi_document``), without credentials.
             logger.warning("set_image_settings refused: %s", exc)
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": exception_text(exc)}
         except Exception as exc:
             logger.error("set_image_settings failed: %s", exc)
             return {"success": False, "error": "Device configuration update failed"}
@@ -3393,7 +3570,7 @@ class HikvisionAdapter(BaseAdapter):
             hdd_list_el = _find(root, "hddList") or root
             for hdd_el in _findall(hdd_list_el, "hdd"):
                 d: dict[str, Any] = {
-                    "id": _safe_int(_findtext(hdd_el, "id")),
+                    "id": _disk_id(hdd_el),
                     "name": _findtext(hdd_el, "hddName", ""),
                     "capacity_mb": _safe_int(_findtext(hdd_el, "capacity")),
                     "free_mb": _safe_int(_findtext(hdd_el, "freeSpace")),
@@ -3427,11 +3604,9 @@ class HikvisionAdapter(BaseAdapter):
             used_gb = round(used_mb / 1024, 1) if used_mb else 0.0
             pct = round((used_mb / total_mb) * 100, 1) if total_mb else 0.0
 
-            # Count healthy vs unhealthy disks
-            healthy = sum(
-                1 for d in disks if d.get("smart_status") in ("ok", "good", "normal", None)
-            )
-            unhealthy = len(disks) - healthy
+            # A disk the recorder says nothing about is in neither count.
+            health = [_disk_health(d) for d in disks]
+            healthy, unhealthy = health.count(True), health.count(False)
 
             return {
                 "total_gb": total_gb,
@@ -3466,12 +3641,12 @@ class HikvisionAdapter(BaseAdapter):
                 return
 
             # Build lookup by HDD id
-            disk_map = {d["id"]: d for d in disks}
+            disk_map = {d["id"]: d for d in disks if d["id"] is not None}
 
             hdd_list_el = _find(root, "hddList") or root
             for hdd_el in _findall(hdd_list_el, "hdd"):
-                hdd_id = _safe_int(_findtext(hdd_el, "id"))
-                disk = disk_map.get(hdd_id)
+                hdd_id = _disk_id(hdd_el)
+                disk = disk_map.get(hdd_id) if hdd_id is not None else None
                 if not disk:
                     continue
 
@@ -3592,8 +3767,10 @@ class HikvisionAdapter(BaseAdapter):
             except Exception as exc:
                 logger.debug("SMART status for HDD %s unavailable: %s", hdd_id, exc)
 
-        # Fetch SMART for all disks concurrently
-        await asyncio.gather(*[_fetch_smart(d) for d in disks], return_exceptions=True)
+        # Fetch SMART for all disks concurrently (it is asked for by the disk's id)
+        await asyncio.gather(
+            *[_fetch_smart(d) for d in disks if d["id"] is not None], return_exceptions=True
+        )
 
     # =========================================================================
     # Motion Detection
@@ -3804,11 +3981,12 @@ class HikvisionAdapter(BaseAdapter):
                     rid = _safe_int(_findtext(r_el, "id", "0"))
                     region_map[rid] = r_el
 
+                refusal = _unknown_id_refusal("privacy mask", config["regions"], region_map)
+                if refusal is not None:
+                    return refusal
+
                 for region_data in config["regions"]:
-                    rid = region_data.get("id")
-                    if rid is None or rid not in region_map:
-                        continue
-                    r_el = region_map[rid]
+                    r_el = region_map[region_data["id"]]
 
                     # Patch enabled flag for region
                     if "enabled" in region_data:
@@ -3942,10 +4120,12 @@ class HikvisionAdapter(BaseAdapter):
                     rid = _safe_int(_findtext(r_el, "id", "0"))
                     rule_map[rid] = r_el
 
+                refusal = _unknown_id_refusal("line", config["rules"], rule_map)
+                if refusal is not None:
+                    return refusal
+
                 for rule_data in config["rules"]:
-                    rid = rule_data.get("id")
-                    if rid is None or rid not in rule_map:
-                        continue
+                    rid = rule_data["id"]
                     r_el = rule_map[rid]
 
                     if "enabled" in rule_data:
@@ -4087,11 +4267,12 @@ class HikvisionAdapter(BaseAdapter):
                     rid = _safe_int(_findtext(r_el, "id", "0"))
                     rule_map[rid] = r_el
 
+                refusal = _unknown_id_refusal("intrusion area", config["rules"], rule_map)
+                if refusal is not None:
+                    return refusal
+
                 for rule_data in config["rules"]:
-                    rid = rule_data.get("id")
-                    if rid is None or rid not in rule_map:
-                        continue
-                    r_el = rule_map[rid]
+                    r_el = rule_map[rule_data["id"]]
 
                     if "enabled" in rule_data:
                         en_el = _find(r_el, "enabled")
@@ -4787,27 +4968,7 @@ class HikvisionAdapter(BaseAdapter):
                 return {"error": "Invalid XML"}
             holidays: list[dict[str, Any]] = []
             for h_el in _findall(root, "holiday"):
-                hid = _safe_int(_findtext(h_el, "id", "0"))
-                enabled = _findtext(h_el, "enabled", "false").lower() == "true"
-                name = _findtext(h_el, "holidayName", "")
-                mode = _findtext(h_el, "holidayMode", "date")  # date | week | month
-                start_el = _find(h_el, "holidayDate") or _find(h_el, "HolidayDate")
-                start_month = _safe_int(_findtext(start_el, "startMonth", "1")) if start_el else 1
-                start_day = _safe_int(_findtext(start_el, "startDay", "1")) if start_el else 1
-                end_month = _safe_int(_findtext(start_el, "endMonth", "1")) if start_el else 1
-                end_day = _safe_int(_findtext(start_el, "endDay", "1")) if start_el else 1
-                holidays.append(
-                    {
-                        "id": hid,
-                        "enabled": enabled,
-                        "name": name,
-                        "mode": mode,
-                        "start_month": start_month,
-                        "start_day": start_day,
-                        "end_month": end_month,
-                        "end_day": end_day,
-                    }
-                )
+                holidays.append(_holiday_row(h_el))
             return {"holidays": holidays}
         except Exception as exc:
             logger.error("get_holidays failed: %s", exc)
@@ -4838,38 +4999,30 @@ class HikvisionAdapter(BaseAdapter):
                 return {"success": False, "error": "Invalid XML"}
 
             # Build map of existing holiday elements by id
-            existing = {}
-            for h_el in _findall(root, "holiday"):
-                hid = _safe_int(_findtext(h_el, "id", "0"))
-                existing[hid] = h_el
+            existing = {
+                _safe_int(_findtext(h_el, "id", "0")): h_el for h_el in _findall(root, "holiday")
+            }
+            refusal = _holiday_refusal(holidays, existing)
+            if refusal:
+                return {
+                    "success": False,
+                    "refused": True,
+                    "error": f"{refusal} Nothing was changed.",
+                }
 
             for h_data in holidays:
-                hid = h_data.get("id")  # type: ignore[assignment]
-                if hid is None or hid not in existing:
-                    continue
-                h_el = existing[hid]
-                if "enabled" in h_data:
-                    en_el = _find(h_el, "enabled")
-                    if en_el is not None:
-                        en_el.text = "true" if h_data["enabled"] else "false"
-                if "name" in h_data:
-                    nm_el = _find(h_el, "holidayName")
-                    if nm_el is not None:
+                h_el = existing[h_data["id"]]
+                now = _holiday_row(h_el)
+                for field, el in _holiday_fields(h_el).items():
+                    if el is None or h_data.get(field, now[field]) == now[field]:
+                        continue
+                    if field == "enabled":
+                        el.text = "true" if h_data[field] else "false"
+                    elif field == "name":
                         # Sanitize: strip non-alphanumeric/space/dash/underscore
-                        safe_name = re.sub(r"[^\w\s\-]", "", str(h_data["name"]))[:64]
-                        nm_el.text = safe_name
-                date_el = _find(h_el, "holidayDate") or _find(h_el, "HolidayDate")
-                if date_el is not None:
-                    for field, tag in [
-                        ("start_month", "startMonth"),
-                        ("start_day", "startDay"),
-                        ("end_month", "endMonth"),
-                        ("end_day", "endDay"),
-                    ]:
-                        if field in h_data:
-                            t_el = _find(date_el, tag)
-                            if t_el is not None:
-                                t_el.text = str(int(h_data[field]))
+                        el.text = re.sub(r"[^\w\s\-]", "", str(h_data[field]))[:64]
+                    else:
+                        el.text = str(int(h_data[field]))
 
             xml_body = _serialize_isapi(root)
             put_resp = await self._http.put(
@@ -5283,9 +5436,11 @@ class HikvisionAdapter(BaseAdapter):
         min_temp: float = 0.0,
         max_temp: float = 100.0,
         *,
+        alert_enabled: bool = True,
         force: bool = False,
     ) -> AdapterResult:
-        """Set temperature alert thresholds on a thermal camera.
+        """Set temperature alert thresholds on a thermal camera. ``alert_enabled``
+        False turns the camera's rule off (it was written as on whatever was asked).
 
         write — gated; channel validated.
         """
@@ -5298,7 +5453,7 @@ class HikvisionAdapter(BaseAdapter):
             '<?xml version="1.0" encoding="UTF-8"?>'
             "<ThermometryAlarmRule>"
             f"<id>{channel}</id>"
-            "<enabled>true</enabled>"
+            f"<enabled>{'true' if alert_enabled else 'false'}</enabled>"
             "<ThermometryAlarmRuleType>temperatureOverHighThreshold</ThermometryAlarmRuleType>"
             f"<highThreshold>{min(max_temp, 550)}</highThreshold>"
             f"<lowThreshold>{max(min_temp, -40)}</lowThreshold>"

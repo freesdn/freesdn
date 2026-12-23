@@ -10,6 +10,7 @@
 
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -67,6 +68,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { PageHeader, PageToolbar } from '@/components/layout';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import {
@@ -87,6 +89,7 @@ import { formatSpan } from '@/lib/duration';
 import { keyLabel } from '@/lib/statusText';
 import { formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
+import { readAllPages } from '@/lib/api/readAllPages';
 
 
 /* ============================================================
@@ -192,6 +195,12 @@ const STATUS_OPTIONS: Array<{ value: string; labelKey: string }> = [
   { value: 'unknown', labelKey: 'unknown' },
 ];
 
+/** A state in the words of the status filter; the badge's own words are "Warning", "Error" and "Syncing". */
+function statusLabel(status: string, t: TFunction): string {
+  const option = STATUS_OPTIONS.find((s) => s.value === status);
+  return option ? t(`DevicesPage.statusOptions.${option.labelKey}`) : keyLabel(status);
+}
+
 
 /* ============================================================
    Utility Functions
@@ -255,6 +264,11 @@ export default function DevicesPage() {
   // sent it, the button simply 400'd, which hid the missing dialog. Fixing the
   // payload without adding this would turn a broken button into a dangerous one.
   const [rebootTargets, setRebootTargets] = useState<string[]>([]);
+  // The server's own rules (devices.py).
+  const mayReboot = useMayWrite('device:reboot');
+  const mayDelete = useMayWrite('device:delete');
+  // A row goes by its own site.
+  const mayWriteAt = useMayWriteAt();
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
@@ -282,23 +296,16 @@ export default function DevicesPage() {
   // ---- Data ----
   const { data: devices = [], isLoading, isError, refetch, dataUpdatedAt } = useQuery<Device[]>({
     queryKey: ['devices', { siteId: selectedSiteId }],
-    queryFn: async () => {
-      const r = await devicesApi.getAll({
-        per_page: 500,
-        ...(selectedSiteId ? { site_id: selectedSiteId } : {}),
-      });
-      return r.data.items ?? [];
-    },
+    queryFn: () => readAllPages<Device>(500, (page) =>
+      devicesApi.getAll({ page, per_page: 500, ...(selectedSiteId ? { site_id: selectedSiteId } : {}) })),
     // No poll: the global WebSocket invalidates ['devices'] on every
     // device_discovered/updated/status_change, discovery_complete,
     // port_link_*/status and nvr.* event (useWebSocket.ts).
   });
 
-  // Aggregate, org/site-wide device stats. The `devices` list above is capped
-  // at 500 rows, so the headline counts and the by-type breakdown are sourced
-  // from this server-side aggregate to stay correct even past the cap. (The
+  // Aggregate, org/site-wide device stats: the headline counts and the by-type breakdown come from the server. (The
   // aggregate has no vendor / managed / CPU-mem data, those stay list-derived.)
-  const { data: aggStats } = useQuery<DeviceAggStats>({
+  const { data: aggStats, refetch: refetchStats } = useQuery<DeviceAggStats>({
     queryKey: ['device-stats', { siteId: selectedSiteId }],
     queryFn: async () => {
       const r = await devicesApi.getStats(selectedSiteId ?? undefined);
@@ -552,11 +559,11 @@ export default function DevicesPage() {
           <Tooltip>
             <TooltipTrigger asChild>
               <span tabIndex={0} className="inline-flex">
-                <StatusBadge variant={toStatusVariant(d.status)} size="sm" />
+                <StatusBadge variant={toStatusVariant(d.status)} size="sm" label={statusLabel(d.status, t)} />
               </span>
             </TooltipTrigger>
             <TooltipContent side="right">
-              <p className="text-xs">{keyLabel(d.status)}</p>
+              <p className="text-xs">{statusLabel(d.status, t)}</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -716,19 +723,16 @@ export default function DevicesPage() {
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={() => setRebootTargets([d.id])}
-                disabled={d.status !== 'online' || rebootMutation.isPending}
+                disabled={!mayWriteAt('device:reboot', d.site_id) || d.status !== 'online' || rebootMutation.isPending}
               >
                 <Power className="mr-2 h-4 w-4" /> {t('DevicesPage.actions.reboot')}
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled>
-                <Download className="mr-2 h-4 w-4" /> {t('DevicesPage.actions.exportConfig')}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       ),
     },
-  ], [navigate, rebootMutation, t]);
+  ], [navigate, rebootMutation, mayWriteAt, t]);
 
 
   // ---- Error ----
@@ -756,7 +760,8 @@ export default function DevicesPage() {
         icon={HardDrive}
         title={t('DevicesPage.title')}
         description={isLoading ? t('DevicesPage.descriptionShort') : t('DevicesPage.description', { count: devices.length, n: devices.length })}
-        onRefresh={() => refetch()}
+        // The cards count on the server, the table lists: reload both, or they disagree.
+        onRefresh={() => Promise.all([refetch(), refetchStats()])}
         refreshing={isLoading}
         actions={
           <div className="flex items-center gap-2">
@@ -771,6 +776,8 @@ export default function DevicesPage() {
           </div>
         }
       />
+
+      <ViewOnlyNote show={!mayReboot && !mayDelete} />
 
       {/* Tabs: Dashboard (analytics) vs Devices (list) */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
@@ -822,7 +829,9 @@ export default function DevicesPage() {
             description:
               stats.degraded > 0
                 ? t('DevicesPage.stats.offline.degraded', { n: stats.degraded })
-                : t('DevicesPage.stats.offline.needsAttention'),
+                : stats.offline > 0
+                  ? t('DevicesPage.stats.offline.needsAttention')
+                  : undefined,
           },
           {
             title: t('DevicesPage.stats.pending.title'),
@@ -1058,9 +1067,9 @@ export default function DevicesPage() {
         itemName={t('DevicesPage.itemName')}
         onClear={() => setSelectedDevices([])}
         actions={[
-          { label: t('DevicesPage.bulkActions.reboot'), icon: RefreshCw, onClick: handleBulkReboot },
+          { label: t('DevicesPage.bulkActions.reboot'), icon: RefreshCw, onClick: handleBulkReboot, disabled: !selectedDevices.every((d) => mayWriteAt('device:reboot', d.site_id)) },
           { label: t('DevicesPage.bulkActions.export'), icon: Download, onClick: handleBulkExport },
-          { label: t('DevicesPage.bulkActions.delete'), icon: Trash2, variant: 'destructive', onClick: () => setBulkDeleteOpen(true) },
+          { label: t('DevicesPage.bulkActions.delete'), icon: Trash2, variant: 'destructive', onClick: () => setBulkDeleteOpen(true), disabled: !selectedDevices.every((d) => mayWriteAt('device:delete', d.site_id)) },
         ]}
       />
 

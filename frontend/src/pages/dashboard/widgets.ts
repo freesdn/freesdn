@@ -53,7 +53,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   {
     id: 'traffic',
     label: 'Network traffic',
-    description: 'Aggregate upload / download over the last 24h',
+    description: 'Total upload and download, as the devices count it',
     icon: BarChart3,
     category: 'Overview',
     colSpan: 2,
@@ -99,7 +99,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   // ── Performance ────────────────────────────────────────────────────
   {
     id: 'network-health',
-    label: 'Network Health',
+    label: 'Network health',
     description: 'Latency, throughput, packet loss and uptime',
     icon: Activity,
     category: 'Performance',
@@ -147,7 +147,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   {
     id: 'audit-activity',
     label: 'Audit activity',
-    description: 'Recent audit events grouped by severity level',
+    description: 'Recent audit events by result',
     icon: Eye,
     category: 'Security',
     colSpan: 1,
@@ -157,7 +157,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   // ── Network ────────────────────────────────────────────────────────
   {
     id: 'wifi-bands',
-    label: 'Wi-fi band mix',
+    label: 'Wi-Fi band mix',
     description: '2.4 / 5 / 6 GHz client distribution',
     icon: Signal,
     category: 'Network',
@@ -184,7 +184,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   },
   {
     id: 'poe-budget',
-    label: 'PoE power budget',
+    label: 'PoE power',
     description: 'Total PoE wattage delivered across switches',
     icon: Zap,
     category: 'Network',
@@ -223,7 +223,7 @@ export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
   {
     id: 'system-status',
     label: 'System status',
-    description: 'Backend service health and resource usage',
+    description: 'Health of the FreeSDN services and average load of the devices',
     icon: Server,
     category: 'System',
     colSpan: 1,

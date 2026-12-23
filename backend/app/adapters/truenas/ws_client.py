@@ -47,6 +47,7 @@ from websockets.exceptions import WebSocketException
 
 from app.adapters.appliance_tls import appliance_tls_context
 from app.adapters.apply_context import (
+    answered_as_refused,
     count_device_read,
     count_device_write,
     http_answer_verdict,
@@ -66,6 +67,7 @@ from app.adapters.truenas.constants import (
     JOB_POLL_INTERVAL_SEC,
     JOB_POLL_TIMEOUT_SEC,
     MAX_RESPONSE_BYTES,
+    SCRUB_REFUSAL_WAIT_SEC,
     UPLOAD_PATH,
     UPLOAD_POST_TIMEOUT_SEC,
     WS_METHOD_ALERTS,
@@ -98,6 +100,7 @@ from app.adapters.truenas.constants import (
     WS_PATH,
 )
 from app.core.http_client import build_async_client, checked_addresses
+from app.core.tls_errors import with_tls_reason
 from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
@@ -237,7 +240,9 @@ class TrueNASWSClient:
                 raise failure
         except ssl.SSLCertVerificationError as exc:
             # Certificate failure is terminal; do not try the legacy transport.
-            raise AdapterAuthenticationError("TrueNAS TLS certificate verification failed") from exc
+            raise AdapterAuthenticationError(
+                with_tls_reason("TrueNAS could not be reached safely", exc)
+            ) from exc
         except TimeoutError as exc:
             # A handshake TIMEOUT means the host is unreachable — surface it as a
             # timeout (504) so the adapter does NOT fall back to a doomed REST
@@ -475,23 +480,30 @@ class TrueNASWSClient:
         """Active middleware alerts (``alert.list``) — disk faults, pool
         degradation, temperature thresholds, etc."""
         data = await self._call(WS_METHOD_ALERTS, [])
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            raise TrueNASAPIError("TrueNAS alert.list returned non-list")
+        return data
 
     async def disk_temperatures(self) -> dict[str, float]:
         """Per-disk temperatures in °C (``disk.temperatures`` with an empty
         name list = all disks). Returns ``{devname: tempC}``."""
         data = await self._call(WS_METHOD_DISK_TEMPS, [[]])
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            raise TrueNASAPIError("TrueNAS disk.temperatures returned non-object")
+        return data
 
     async def list_services(self) -> list[dict[str, Any]]:
         """System services (``service.query``) — SMB/NFS/iSCSI/SSH state."""
         data = await self._call(WS_METHOD_SERVICES, [])
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            raise TrueNASAPIError("TrueNAS service.query returned non-list")
+        return data
 
-    async def data_protection_counts(self) -> dict[str, int]:
+    async def data_protection_counts(self) -> dict[str, int | None]:
         """Configured data-protection task counts (snapshot / replication /
-        cloud-sync). A zero count is a real coverage gap worth surfacing."""
-        out: dict[str, int] = {}
+        cloud-sync). A zero count is a real coverage gap worth surfacing; one that
+        could not be read is None, not 0 (E265)."""
+        out: dict[str, int | None] = {}
         for key, method in (
             ("snapshot_tasks", WS_METHOD_SNAPSHOT_TASKS),
             ("replication", WS_METHOD_REPLICATION),
@@ -499,9 +511,9 @@ class TrueNASWSClient:
         ):
             try:
                 r = await self._call(method, [])
-                out[key] = len(r) if isinstance(r, list) else 0
+                out[key] = len(r) if isinstance(r, list) else None
             except (TrueNASAPIError, AdapterConnectionError, AdapterTimeoutError):
-                out[key] = 0
+                out[key] = None
         return out
 
     # ------------------------------------------------------------------
@@ -825,14 +837,29 @@ class TrueNASWSClient:
         dashboard already surfaces scrub state, which is where progress belongs.
         Waiting here would hold the apply request open for hours. No job id
         means no scrub started, and that is an error, not a success.
+
+        TrueNAS refuses a scrub inside the job (one already runs on the pool, no such
+        pool): the call answers a job id all the same, and the job fails at once. So the
+        job is looked at for a moment (E264); one still running then is a scrub.
         """
-        job_id = await self._call(WS_METHOD_SCRUB, [pool_name, "START"])
+        answer = await self._call(WS_METHOD_SCRUB, [pool_name, "START"])
         try:
-            return int(job_id)
+            job_id = int(answer)
         except (TypeError, ValueError) as exc:
             raise TrueNASAPIError(
-                f"{WS_METHOD_SCRUB} started no scrub on {pool_name}: it answered {job_id!r}"
+                f"{WS_METHOD_SCRUB} started no scrub on {pool_name}: it answered {answer!r}"
             ) from exc
+        try:
+            job = await self.job_wait(job_id, timeout=SCRUB_REFUSAL_WAIT_SEC)
+        except Exception as exc:  # noqa: BLE001 - the scrub was sent; only its job is unread
+            logger.debug("TrueNAS scrub job %s not settled: %s", job_id, exc)
+            return job_id
+        if str(job.get("state") or "").upper() != "SUCCESS":
+            answered_as_refused()
+            raise TrueNASAPIError(
+                f"TrueNAS did not scrub {pool_name}: {job.get('error') or job.get('state')}"
+            )
+        return job_id
 
     async def unused_disks(self) -> list[dict[str, Any]]:
         """Disks in no imported pool: ``disk.details`` (24.10 and later; a list for

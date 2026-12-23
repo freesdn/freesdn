@@ -40,9 +40,11 @@ import {
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayInsightsApi } from '@/lib/api/gatewayInsights';
-import { controllersApi } from '@/lib/api/controllers';
+import { everyController } from '@/lib/api/everyRow';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
+import { statusText } from '@/lib/statusText';
+import { controllerBytes, controllerTime } from '../gateway-firmware/controllerValue';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
 import { ObjectView } from '@/components/object-view/ObjectView';
 
@@ -58,7 +60,7 @@ export default function GatewayInsightsPage() {
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-insights', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -106,7 +108,7 @@ export default function GatewayInsightsPage() {
 
       {ready && (
         <Tabs value={tab} onValueChange={setTab} className="w-full">
-          <TabsList className="flex-wrap">
+          <TabsList>
             <TabsTrigger value="top-talkers">
               <TrendingUp className="mr-2 h-4 w-4" /> {t('GatewayInsightsPage.tabs.topTalkers')}
             </TabsTrigger>
@@ -215,13 +217,13 @@ function TopTalkersCard({
                     </Badge>
                   </TableCell>
                   <TableCell className="text-xs">
-                    {String(it.rx ?? it.rxBytes ?? '-')}
+                    {it.rx == null ? controllerBytes(it.rxBytes) : String(it.rx)}
                   </TableCell>
                   <TableCell className="text-xs">
-                    {String(it.tx ?? it.txBytes ?? '-')}
+                    {it.tx == null ? controllerBytes(it.txBytes) : String(it.tx)}
                   </TableCell>
                   <TableCell className="text-xs">
-                    {String(it.total ?? it.totalBytes ?? it.bytes ?? '-')}
+                    {it.total == null ? controllerBytes(it.totalBytes ?? it.bytes) : String(it.total)}
                   </TableCell>
                 </TableRow>
               ))}
@@ -294,7 +296,7 @@ function AnomaliesCard({
               {items.map((it, i) => (
                 <TableRow key={i}>
                   <TableCell className="text-xs text-muted-foreground">
-                    {String(it.timestamp ?? it.detectedAt ?? '-')}
+                    {controllerTime(it.timestamp ?? it.detectedAt)}
                   </TableCell>
                   <TableCell>
                     <Badge
@@ -306,7 +308,7 @@ function AnomaliesCard({
                             : 'secondary'
                       }
                     >
-                      {String(it.severity ?? '-')}
+                      {statusText(t, it.severity == null ? null : String(it.severity))}
                     </Badge>
                   </TableCell>
                   <TableCell>
@@ -385,7 +387,7 @@ function AiSuggestionsCard({
                     </p>
                   </div>
                   {it.severity ? (
-                    <Badge variant="outline">{String(it.severity)}</Badge>
+                    <Badge variant="outline">{statusText(t, String(it.severity))}</Badge>
                   ) : null}
                 </div>
               </div>

@@ -73,7 +73,7 @@ async def test_outer_preheader_deadline_preserves_CORS_and_closes_before_504(
 async def test_outer_cleanup_owns_real_close_across_repeated_cancellation(
     tmp_path, monkeypatch, request, caplog, kind, close_failure,
 ):
-    response, _path, _identity = fixture(tmp_path, size=127, seconds=.05 if kind == "deadline" else 5)
+    response, _path, _identity = fixture(tmp_path, size=127, seconds=5)
     entered, release = threading.Event(), threading.Event()
     original = DownloadSnapshot.close
     physical_closes = []
@@ -93,11 +93,18 @@ async def test_outer_cleanup_owns_real_close_across_repeated_cancellation(
     scopes = []
     outcome = []
 
+    async def send(message):
+        if kind == "deadline" and message["type"] == "http.response.start":
+            # The deadline runs out while the body is held back, however long a busy
+            # machine took to get to the header.
+            scope[SCOPE_KEY].deadline.deadline = anyio.current_time() + .05
+        await sink.send(message)
+
     async def run():
         with anyio.CancelScope() as cancel_scope:
             scopes.append(cancel_scope)
             try:
-                await middleware(scope, sink.receive, sink.send)
+                await middleware(scope, sink.receive, send)
             except BaseException as error:
                 outcome.append(error)
                 raise

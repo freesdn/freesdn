@@ -410,7 +410,8 @@ class TestDeviceControl:
     async def test_locate_device_ap(self, adapter: OmadaAdapter):
         result = await adapter.locate_device("AA-BB-CC-DD-EE-02")
         assert result.success
-        assert result.data["action"] == "locate"
+        # The controller takes no duration, and the LED blinks until it is told to stop (E571).
+        assert result.data is not None and "duration" not in result.data
 
     @pytest.mark.asyncio
     async def test_locate_device_not_ap_rejected(self, adapter: OmadaAdapter):
@@ -581,20 +582,29 @@ class TestAdapterErrors:
         assert ports == []
 
     @pytest.mark.asyncio
-    async def test_get_vlans_error_returns_empty(self, adapter: OmadaAdapter):
+    async def test_get_vlans_error_is_raised(self, adapter: OmadaAdapter):
+        """An empty list read as "no VLANs", which the sync takes for "all removed"."""
         adapter._client.get_networks = AsyncMock(side_effect=RuntimeError("boom"))
-        vlans = await adapter.get_vlans()
-        assert vlans == []
+        with pytest.raises(RuntimeError):
+            await adapter.get_vlans()
 
     @pytest.mark.asyncio
-    async def test_get_clients_error_returns_empty(self, adapter: OmadaAdapter):
+    async def test_get_clients_error_is_not_an_empty_list(self, adapter: OmadaAdapter):
+        """An empty list says that every client left (E571)."""
         adapter._client.get_clients = AsyncMock(side_effect=RuntimeError("boom"))
-        clients = await adapter.get_clients()
-        assert clients == []
+        with pytest.raises(RuntimeError):
+            await adapter.get_clients()
+
+    @pytest.mark.asyncio
+    async def test_get_port_profiles_error_is_not_an_empty_list(self, adapter: OmadaAdapter):
+        """The sync answered "0 profiles" for a list that was not read (E571)."""
+        adapter._client.get_port_profiles = AsyncMock(side_effect=RuntimeError("boom"))
+        with pytest.raises(RuntimeError):
+            await adapter.get_port_profiles()
 
     @pytest.mark.asyncio
     async def test_set_port_poe_validation_error(self, adapter: OmadaAdapter):
-        adapter._client.set_port_poe = AsyncMock(
+        adapter._client.change_switch_port = AsyncMock(
             side_effect=OmadaValidationError("invalid port")
         )
         result = await adapter.set_port_poe("AA-BB-CC-DD-EE-01", 999, True)

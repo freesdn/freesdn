@@ -38,13 +38,13 @@ describe('SDN guest and host observations', () => {
   it('fetches only on demand and explains name matches and native flags', async () => {
     renderWithProviders(<SdnAttachments controllerId="controller" />);
     expect(hypervisorApi.inspectSdnAttachments).not.toHaveBeenCalled();
-    expect(screen.getByText(/SDN apply remains blocked/)).toBeInTheDocument();
+    expect(screen.getByText(/SDN changes cannot be applied from FreeSDN/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /apply|delete|create/i })).not.toBeInTheDocument();
     await inspect(); await screen.findByText('net0 → v1');
     expect(hypervisorApi.inspectSdnAttachments).toHaveBeenCalledExactlyOnceWith('controller');
     expect(screen.getByText('Configured VNet name: Name visible; connectivity unverified')).toBeInTheDocument();
     expect(screen.getByText(/Running VNet name: Name not visible/)).toBeInTheDocument();
-    expect(screen.getByText(/Interface name on the guest node: Target observation unavailable/)).toBeInTheDocument();
+    expect(screen.getByText(/Interface name on the guest node: Target could not be read/)).toBeInTheDocument();
     expect(screen.getByText('Configured firewall flag: No')).toBeInTheDocument();
     expect(screen.getByText('Native active flag: No')).toBeInTheDocument();
     expect(screen.getByText(/Host pending diffs and result metadata are not inspected/)).toBeInTheDocument();
@@ -72,11 +72,11 @@ describe('SDN guest and host observations', () => {
     await inspect(); await screen.findByText('net0 → v1');
     let reject!: (error: Error) => void;
     vi.mocked(hypervisorApi.inspectSdnAttachments).mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
-    await userEvent.click(screen.getByRole('button', { name: 'Refresh attachment observations' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Read interfaces again' }));
     expect(screen.queryByText('net0 → v1')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Refresh attachment observations' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Read interfaces again' })).toBeDisabled();
     reject(new Error('secret native config'));
-    await screen.findByText(/Previous data must not be treated as current/);
+    await screen.findByText(/Do not rely on what was shown before/);
     expect(screen.queryByText('net0 → v1')).not.toBeInTheDocument();
     expect(screen.queryByText(/secret native/)).not.toBeInTheDocument();
     expect(hypervisorApi.inspectSdnAttachments).toHaveBeenCalledTimes(2);
@@ -84,7 +84,7 @@ describe('SDN guest and host observations', () => {
   it('rejects a response bound to a different controller', async () => {
     respond({ ...observation(), controller_id: 'foreign' });
     renderWithProviders(<SdnAttachments controllerId="controller" />);
-    await inspect(); await screen.findByText(/Previous data must not be treated as current/);
+    await inspect(); await screen.findByText(/Do not rely on what was shown before/);
     expect(screen.queryByText('net0 → v1')).not.toBeInTheDocument();
   });
   it('clears observations and restores an explicit request after changing controllers', async () => {
@@ -103,7 +103,7 @@ describe('SDN guest and host observations', () => {
     data.hosts[0].interfaces = Array.from({ length: 51 }, (_, i) => ({ iface: `if${i}`, interface_type: 'eth' }));
     respond(data); renderWithProviders(<SdnAttachments controllerId="controller" />);
     await inspect(); await screen.findByText(/5 omitted by the selection limit/);
-    expect(screen.getByRole('alert')).toHaveTextContent(/must not be treated as empty/);
+    expect(screen.getByRole('alert')).toHaveTextContent(/do not treat them as empty/);
     expect(screen.getByText(/snapshots, passthrough devices/)).toBeInTheDocument();
     expect(screen.getByText('Showing the first 50 of 51 returned entries.')).toBeInTheDocument();
     expect(screen.queryByText('if50 · eth')).not.toBeInTheDocument();

@@ -60,7 +60,7 @@ class _Adapter:
         return None
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
+        if name.startswith("_") or name == "set_active_site":  # Omada's alone
             raise AttributeError(name)
 
         async def _call(*_a: Any, **_k: Any) -> Any:
@@ -220,6 +220,7 @@ def _vlan_push(monkeypatch, w, adapter):
         name="cams",
         description=None,
         external_id=None,
+        network_metadata=None,
     )
     return lambda s: m._push_vlan_to_controller(
         s, net, action="create", actor_id=w.user.id

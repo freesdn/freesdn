@@ -18,6 +18,7 @@ from sqlalchemy import select
 from starlette.requests import Request
 
 from app.api.v1.endpoints import users as users_ep
+from app.core.dependencies import CurrentUser
 from app.core.security import get_password_hash
 from app.models.core import Organization, User
 from app.schemas.core import UserCreate
@@ -79,7 +80,10 @@ async def test_a_user_without_an_organization_is_refused(db_session, role) -> No
 
     with pytest.raises(HTTPException) as refused:
         await users_ep.create_user(
-            request=_request(), user_data=data, session=db_session, current_user=admin
+            request=_request(),
+            user_data=data,
+            session=db_session,
+            current_user=CurrentUser(admin, permissions=[]),
         )
 
     assert refused.value.status_code == 422
@@ -93,7 +97,10 @@ async def test_a_user_with_an_organization_is_still_created(db_session) -> None:
     data = _new_user(organization_id=org.id)
 
     created = await users_ep.create_user(
-        request=_request(), user_data=data, session=db_session, current_user=admin
+        request=_request(),
+        user_data=data,
+        session=db_session,
+        current_user=CurrentUser(admin, permissions=[]),
     )
 
     assert created.organization_id == org.id

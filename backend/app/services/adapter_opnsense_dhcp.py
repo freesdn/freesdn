@@ -43,7 +43,7 @@ from app.adapters.opnsense.dhcp26 import StaticMapFieldError
 from app.adapters.validation import validate_id
 from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_opnsense_firewall import search_rows
+from app.services.adapter_opnsense_firewall import refuse_while_rules_wait, search_rows
 
 # (feature, operation) → bound client method name.
 _APPLY: dict[tuple[str, str], str] = {
@@ -79,11 +79,7 @@ class GatewayOpnsenseDhcpService(GatewayServiceBase):
         stock 26.x) Dnsmasq's and Kea's rows, each with ``dhcp_server``."""
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        # close the httpx pool deterministically.
-        try:
-            leases = await client.get_dhcp_leases_any()
-        finally:
-            await client.close()
+        leases = await client.get_dhcp_leases_any()
         return {
             "controller_id": controller_id,
             "items": search_rows(leases),
@@ -97,10 +93,7 @@ class GatewayOpnsenseDhcpService(GatewayServiceBase):
         address or client id and the Kea reservations, each with ``dhcp_server``."""
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            mappings = await client.get_dhcp_static_mappings_any()
-        finally:
-            await client.close()
+        mappings = await client.get_dhcp_static_mappings_any()
         return {
             "controller_id": controller_id,
             "items": search_rows(mappings),
@@ -173,18 +166,16 @@ class GatewayOpnsenseDhcpService(GatewayServiceBase):
                     "opnsense.dhcp.apply",
                     "opnsense.dhcp.kea_apply",
                 ):
+                    await refuse_while_rules_wait(self.db, c.controller_id, c.feature, client)
                     # No payload, no target — just commit.
                     return await method(force=True)
                 raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
             except NotInEffectError as exc:
                 # No DHCP server would use the map: nothing was written, say why.
-                raise HTTPException(409, detail=reply_text(str(exc))) from exc
+                raise HTTPException(409, detail=reply_text(exc)) from exc
             except StaticMapFieldError as exc:
-                raise HTTPException(400, detail=reply_text(str(exc))) from exc
+                raise HTTPException(400, detail=reply_text(exc)) from exc
             except StaticMapNotFoundError as exc:
-                raise HTTPException(404, detail=reply_text(str(exc))) from exc
-            finally:
-                # close the httpx pool deterministically.
-                await client.close()
+                raise HTTPException(404, detail=reply_text(exc)) from exc
 
         return _apply

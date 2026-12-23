@@ -28,6 +28,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { CopyButton } from '@/components/ui/copy-button';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
@@ -47,6 +48,8 @@ interface DeviceDetailsDialogProps {
     is_manageable?: boolean;
   }>;
   suggestions?: string[];
+  /** The site the device would be added to; without it, the page's own. */
+  siteId?: string;
 }
 
 const PORT_SERVICES: Record<number, string> = {
@@ -88,8 +91,11 @@ export default function DeviceDetailsDialog({
   onAdopt,
   allDriverMatches = [],
   suggestions = [],
+  siteId,
 }: DeviceDetailsDialogProps) {
   const { t } = useTranslation('common');
+  // The server's own rule for adopting (discovery.py).
+  const mayAdopt = useMayWrite('discovery:write', siteId);
   if (!device) return null;
 
   const isAdopted = device.is_adopted || device.status === 'adopted';
@@ -124,7 +130,7 @@ export default function DeviceDetailsDialog({
             </Button>
           )}
           {!isAdopted && onAdopt && (
-            <Button size="sm" className="text-xs gap-1.5 ml-auto" onClick={() => onAdopt(device)}>
+            <Button size="sm" className="text-xs gap-1.5 ml-auto" disabled={!mayAdopt} onClick={() => onAdopt(device)}>
               {t('DeviceDetailsDialog.actions.adoptDevice')}
             </Button>
           )}

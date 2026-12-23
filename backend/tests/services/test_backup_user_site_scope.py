@@ -116,11 +116,11 @@ async def valid_full_security_source(f):
             f.db, f.org.id, {"include_users": True, "include_secrets": True,
                              "include_devices": False, "include_automation": False},
         )
-    for name, site in [("foreign-site", "a"), ("deleted-site", "b")]:
-        result = await f.db.execute(update(UserSiteAccess).where(
-            UserSiteAccess.user_id == f.users[name].id,
-        ).values(site_id=f.sites[site].id))
-        assert result.rowcount == 1
+    # The user of a deleted site is a valid source: the grant travels with its site.
+    result = await f.db.execute(update(UserSiteAccess).where(
+        UserSiteAccess.user_id == f.users["foreign-site"].id,
+    ).values(site_id=f.sites["a"].id))
+    assert result.rowcount == 1
     await f.db.flush()
     f.security_fixture_repaired = True
 
@@ -177,7 +177,16 @@ async def restore_collected_users(f, payload):
     service = BackupService(f.db)
     service.org_id = f.org.id
     result = await service._restore_data(
-        {key: payload.data[key] for key in ("account_security_format", "users", "sso_providers", "user_site_access")},
+        {
+            key: payload.data[key]
+            for key in (
+                "account_security_format",
+                "users",
+                "sso_providers",
+                "user_site_access",
+                "deleted_sites",
+            )
+        },
         dry_run=False,
         overwrite_existing=False,
         restore_devices=False,
@@ -222,6 +231,165 @@ async def test_actual_restore_cannot_recreate_unselected_users_without_grants(ac
         for grant in owned:
             if grant.access_level == "read":
                 assert not principal.has_site_permission("devices:write", grant.site_id)
+
+
+@pytest.mark.parametrize("site_row", ["gone", "deleted", "live"])
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_a_user_whose_only_site_was_deleted_travels_in_the_vault(accounts, site_row, dry_run):
+    """One such user refused the vault of the whole organization. Without the grant the
+    restored user could use every site, so it travels with its deleted site: to a new
+    server, to the same one, and to one where the site is still there."""
+    f = accounts
+    user_id, site_id = f.users["deleted-site"].id, f.sites["deleted"].id
+    await f.db.execute(delete(UserSiteAccess).where(
+        UserSiteAccess.user_id == f.users["foreign-site"].id))
+
+    payload = await CoreBackupContributor().collect(f.db, f.org.id, {
+        "include_users": True, "include_secrets": True,
+        "include_devices": False, "include_automation": False})
+
+    assert str(site_id) not in {site["id"] for site in payload.data["sites"]}
+    [site] = payload.data["deleted_sites"]
+    assert site["id"] == str(site_id) and site["deleted_at"]
+    assert "deleted_sites" not in payload.counts
+    archived = json.loads(json.dumps(payload.data, default=str))
+
+    f.db.expunge_all()
+    await f.db.execute(delete(UserSiteAccess).where(UserSiteAccess.user_id == user_id))
+    await f.db.execute(delete(User).where(User.id == user_id))
+    if site_row == "gone":
+        await f.db.execute(delete(Site).where(Site.id == site_id))
+    if site_row == "live":
+        await f.db.execute(update(Site).where(Site.id == site_id).values(deleted_at=None))
+    keys = ("users", "user_site_access", "deleted_sites")
+    only = {"users": "id", "user_site_access": "user_id"}
+    result = await restore_core(f, {
+        key: [row for row in archived[key] if key not in only or row[only[key]] == str(user_id)]
+        for key in keys}, dry_run=dry_run)
+
+    assert result["users"]["created"] == result["user_site_access"]["created"] == 1
+    grants = list((await f.db.scalars(
+        select(UserSiteAccess).where(UserSiteAccess.user_id == user_id))).all())
+    restored = await f.db.get(User, user_id)
+    if dry_run:
+        assert grants == [] and restored is None
+        assert (await f.db.get(Site, site_id) is None) is (site_row == "gone")
+        return
+    [grant] = grants
+    assert (grant.site_id, grant.access_level) == (site_id, "read")
+    assert ((await f.db.get(Site, site_id)).deleted_at is None) is (site_row == "live")
+    principal = CurrentUser(restored, permissions=["devices:read"],
+                            accessible_site_ids={grant.site_id})
+    assert principal.is_site_limited
+    assert not principal.can_access_site(f.sites["a"].id)
+
+
+async def test_a_site_deleted_while_the_vault_is_made_is_in_it_once(accounts, monkeypatch):
+    """The sites and the accounts are read one after the other. The site stood in the vault
+    as live and as deleted, and no restore took that."""
+    from app.services.backup_contributors import account_security
+
+    f = accounts
+    await f.db.execute(delete(UserSiteAccess).where(
+        UserSiteAccess.user_id == f.users["foreign-site"].id))
+    site_id, collect = f.sites["a"].id, account_security.collect_snapshot
+
+    async def deleted_in_between(session, *args, **kwargs):
+        await session.execute(
+            update(Site).where(Site.id == site_id).values(deleted_at=datetime.now(UTC)))
+        return await collect(session, *args, **kwargs)
+
+    monkeypatch.setattr(account_security, "collect_snapshot", deleted_in_between)
+    data = (await CoreBackupContributor().collect(f.db, f.org.id, {
+        "include_users": True, "include_secrets": True,
+        "include_devices": False, "include_automation": False})).data
+
+    assert str(site_id) in {site["id"] for site in data["sites"]}
+    assert {site["id"] for site in data["deleted_sites"]} == {str(f.sites["deleted"].id)}
+    assert str(site_id) in {grant["site_id"] for grant in data["user_site_access"]}
+
+
+@pytest.mark.parametrize("site_row", ["gone", "deleted"])
+async def test_a_vault_with_a_site_live_and_deleted_is_restored(accounts, site_row):
+    """Such vaults exist. The live entry counts where the site is not there; where it still
+    stands as deleted it stays so. The dry run says the same as the restore."""
+    f = accounts
+    user_id, site_id = f.users["deleted-site"].id, f.sites["deleted"].id
+    await f.db.execute(delete(UserSiteAccess).where(
+        UserSiteAccess.user_id == f.users["foreign-site"].id))
+    data = json.loads(json.dumps((await CoreBackupContributor().collect(f.db, f.org.id, {
+        "include_users": True, "include_secrets": True,
+        "include_devices": False, "include_automation": False})).data, default=str))
+    [site] = data["deleted_sites"]
+    archived = {
+        "sites": [{key: site[key] for key in ("id", "organization_id", "name", "slug")}],
+        "deleted_sites": [site],
+        "users": [row for row in data["users"] if row["id"] == str(user_id)],
+        "user_site_access": [
+            row for row in data["user_site_access"] if row["user_id"] == str(user_id)],
+    }
+    f.db.expunge_all()
+    await f.db.execute(delete(UserSiteAccess).where(UserSiteAccess.user_id == user_id))
+    await f.db.execute(delete(User).where(User.id == user_id))
+    if site_row == "gone":
+        await f.db.execute(delete(Site).where(Site.id == site_id))
+
+    foreseen = await restore_core(f, archived, dry_run=True)
+    done = await restore_core(f, archived)
+
+    assert foreseen == done
+    assert done["sites"]["created"] == (site_row == "gone")
+    assert done["users"]["created"] == done["user_site_access"]["created"] == 1
+    restored = await f.db.get(Site, site_id, populate_existing=True)
+    assert (restored.deleted_at is None) is (site_row == "gone")
+    [grant] = list((await f.db.scalars(
+        select(UserSiteAccess).where(UserSiteAccess.user_id == user_id))).all())
+    assert (grant.site_id, grant.access_level) == (site_id, "read")
+
+
+@pytest.mark.parametrize("wrong", ["not_deleted", "no_grant", "other_organization", "twice"])
+async def test_a_vault_cannot_bring_any_other_site_as_deleted(accounts, wrong):
+    from app.services.backup_contributors.account_security import validate_snapshot
+    from app.services.backup_contributors.account_security_codec import (
+        AccountSecurityFormatError,
+    )
+
+    f = accounts
+    await f.db.execute(delete(UserSiteAccess).where(
+        UserSiteAccess.user_id == f.users["foreign-site"].id))
+    data = (await CoreBackupContributor().collect(f.db, f.org.id, {
+        "include_users": True, "include_secrets": True,
+        "include_devices": False, "include_automation": False})).data
+    assert validate_snapshot(data, f.org.id)["deleted_sites"]
+    [site] = data["deleted_sites"]
+    change = {
+        "not_deleted": {"deleted_at": None},
+        "no_grant": {"id": str(uuid4())},
+        "other_organization": {"organization_id": str(f.other.id)},
+        "twice": {},
+    }[wrong]
+    data["deleted_sites"] = [{**site, **change}] * (2 if wrong == "twice" else 1)
+    with pytest.raises(AccountSecurityFormatError):
+        validate_snapshot(data, f.org.id)
+
+
+async def test_a_deleted_site_of_another_organization_is_no_target(accounts):
+    """The archive names a site id that belongs to somebody else here."""
+    from app.services.backup_contributors.account_security_codec import (
+        AccountSecurityFormatError,
+    )
+
+    f = accounts
+    await f.db.execute(delete(UserSiteAccess).where(
+        UserSiteAccess.user_id == f.users["foreign-site"].id))
+    data = (await CoreBackupContributor().collect(f.db, f.org.id, {
+        "include_users": True, "include_secrets": True,
+        "include_devices": False, "include_automation": False})).data
+    await f.db.execute(update(Site).where(Site.id == f.sites["deleted"].id).values(
+        organization_id=f.other.id))
+    with pytest.raises(AccountSecurityFormatError, match="ownership"):
+        await restore_core(f, {key: data[key] for key in (
+            "users", "user_site_access", "deleted_sites")})
 
 
 async def create_user_archive(f, root, target, secrets):

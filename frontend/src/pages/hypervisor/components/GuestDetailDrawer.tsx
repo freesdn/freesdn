@@ -21,6 +21,7 @@ import {
   RefreshCw,
   Save,
 } from 'lucide-react';
+import { useMayOperate } from '../useMayOperate';
 import {
   Sheet,
   SheetContent,
@@ -52,7 +53,8 @@ import { useConfirm } from '@/hooks';
 import { hypervisorApi } from '@/lib/api';
 import type { HypervisorVM } from '@/lib/api';
 import { FirewallPanel } from './FirewallPanel';
-import { clearableCloudInit, formatBytes, formatUptime } from './helpers';
+import { clearableCloudInit, formatBytes, formatUptime, osTypeLabel } from './helpers';
+import { statusText } from '@/lib/statusText';
 import { statusBadge } from './StatusBadge';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDecimal } from '@/lib/number';
@@ -60,6 +62,7 @@ import { formatDecimal } from '@/lib/number';
 interface GuestDetailDrawerProps {
   vm: HypervisorVM;
   controllerId: string;
+  controllerName?: string;
   isOpen: boolean;
   onClose: () => void;
   onAction: (params: { node: string; vmType: string; vmid: number; action: string }) => void;
@@ -70,11 +73,13 @@ type Section = 'overview' | 'firewall' | 'config' | 'cloudinit';
 export function GuestDetailDrawer({
   vm,
   controllerId,
+  controllerName,
   isOpen,
   onClose,
   onAction,
 }: GuestDetailDrawerProps) {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   const { toast } = useToast();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -246,6 +251,7 @@ export function GuestDetailDrawer({
         <div className="flex gap-2 mt-4">
           {vm.status !== 'running' && (
             <Button
+              disabled={!mayOperate}
               size="sm"
               onClick={() =>
                 onAction({ node: vm.node, vmType: vm.vm_type, vmid: vm.vmid, action: 'start' })
@@ -257,6 +263,7 @@ export function GuestDetailDrawer({
           {vm.status === 'running' && (
             <>
               <Button
+                disabled={!mayOperate}
                 size="sm"
                 variant="outline"
                 onClick={() => confirmPowerAction('shutdown')}
@@ -264,6 +271,7 @@ export function GuestDetailDrawer({
                 <Power className="h-3 w-3 mr-1" /> {t('GuestDetailDrawer.actions.shutdown')}
               </Button>
               <Button
+                disabled={!mayOperate}
                 size="sm"
                 variant="outline"
                 onClick={() => confirmPowerAction('reboot')}
@@ -313,7 +321,7 @@ export function GuestDetailDrawer({
                 <p className="text-xs text-muted-foreground">{t('GuestDetailDrawer.overview.memory')}</p>
                 <Progress value={vm.memory_percent} className="h-2 mt-1" />
                 <p className="text-sm mt-1">
-                  {t('GuestDetailDrawer.overview.memoryValue', { used: vm.memory_used_mb, total: vm.memory_mb })}
+                  {t('GuestDetailDrawer.overview.memoryValue', { used: formatDecimal(vm.memory_used_mb, 0), total: formatDecimal(vm.memory_mb, 0) })}
                 </p>
               </div>
               <div>
@@ -355,14 +363,14 @@ export function GuestDetailDrawer({
               {vm.os_type && (
                 <div>
                   <p className="text-xs text-muted-foreground">{t('GuestDetailDrawer.overview.osType')}</p>
-                  <p className="text-sm">{vm.os_type}</p>
+                  <p className="text-sm">{vm.os_type === 'other' ? t('GuestDetailDrawer.overview.osOther') : osTypeLabel(vm.os_type)}</p>
                 </div>
               )}
               {vm.ha_state && (
                 <div>
                   <p className="text-xs text-muted-foreground">{t('GuestDetailDrawer.overview.haState')}</p>
                   <Badge variant="outline" className="text-xs">
-                    {vm.ha_state}
+                    {statusText(t, vm.ha_state)}
                   </Badge>
                 </div>
               )}
@@ -390,7 +398,7 @@ export function GuestDetailDrawer({
           </div>
         )}
 
-        {activeSection === 'firewall' && <FirewallPanel controllerId={controllerId} guest={vm} />}
+        {activeSection === 'firewall' && <FirewallPanel controllerId={controllerId} controllerName={controllerName} guest={vm} />}
 
         {/* ── Config section ───────────────────────────────────────────────── */}
         {activeSection === 'config' && (
@@ -508,7 +516,7 @@ export function GuestDetailDrawer({
                   <Button
                     size="sm"
                     onClick={() => updateCiMutation.mutate()}
-                    disabled={updateCiMutation.isPending || ciUnchanged || netProblem('addressList', ciNameserver)}
+                    disabled={!mayOperate || updateCiMutation.isPending || ciUnchanged || netProblem('addressList', ciNameserver)}
                   >
                     {updateCiMutation.isPending ? (
                       <Loader2 className="h-3 w-3 mr-1 animate-spin" />
@@ -521,7 +529,7 @@ export function GuestDetailDrawer({
                     size="sm"
                     variant="outline"
                     onClick={() => setRegenerateConfirmOpen(true)}
-                    disabled={regenerateCiMutation.isPending}
+                    disabled={!mayOperate || regenerateCiMutation.isPending}
                   >
                     {regenerateCiMutation.isPending ? (
                       <Loader2 className="h-3 w-3 mr-1 animate-spin" />

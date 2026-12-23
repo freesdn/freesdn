@@ -24,7 +24,11 @@ import {
   closestCenter,
   useSensor,
   useSensors,
+  type Active,
+  type Announcements,
   type DragEndEvent,
+  type Over,
+  type UniqueIdentifier,
 } from '@dnd-kit/core';
 import {
   SortableContext,
@@ -43,6 +47,7 @@ import {
   Shield,
   Trash2,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -73,6 +78,7 @@ import {
   type MikroTikFirewallNATRule,
 } from '@/lib/api';
 import { getRouterId } from './_shared';
+import { otherSettings } from './ruleMatch';
 import { flagOn } from '@/lib/vendorFlag';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
@@ -169,13 +175,16 @@ function actionVariant(action: unknown): 'default' | 'destructive' | 'secondary'
 
 // ── Sortable row component for filter rules ─────────────────────────────
 
+const FILTER_COLUMNS = ['protocol', 'src-address', 'dst-address', 'dst-port', 'in-interface'] as const;
+const NAT_COLUMNS = ['protocol', 'src-address', 'dst-address', 'dst-port', 'to-addresses', 'to-ports'] as const;
+
 /**
  * The RouterOS match keys a rule may leave out. A column for one no rule sets reads "-" in every row (a router
  * whose rules match on no in-interface, say), so the table leaves it out, as the other gateway tables do.
  * With no rows every column stays.
  */
-type FilterMatchKey = 'protocol' | 'src-address' | 'dst-address' | 'dst-port' | 'in-interface';
-type NatMatchKey = 'protocol' | 'src-address' | 'dst-address' | 'dst-port' | 'to-addresses' | 'to-ports';
+type FilterMatchKey = (typeof FILTER_COLUMNS)[number];
+type NatMatchKey = (typeof NAT_COLUMNS)[number];
 export function filledKeys<K extends string>(rows: readonly Record<string, unknown>[], keys: readonly K[]): Set<K> {
   if (rows.length === 0) return new Set(keys);
   return new Set(keys.filter((k) => rows.some((r) => asStr(r[k]) !== '-')));
@@ -185,14 +194,17 @@ interface SortableFilterRowProps {
   row: MikroTikFirewallFilterRule;
   /** Match columns at least one rule fills. */
   show: Set<FilterMatchKey>;
+  /** Some rule has a setting without a column, so the table has one for those. */
+  showOther: boolean;
   onEdit: (row: MikroTikFirewallFilterRule) => void;
   onDelete: (row: MikroTikFirewallFilterRule) => void;
   /** When true, grip is non-interactive (in-flight reorder). */
   dragDisabled?: boolean;
 }
 
-function SortableFilterRow({ row, show, onEdit, onDelete, dragDisabled }: SortableFilterRowProps) {
+function SortableFilterRow({ row, show, showOther, onEdit, onDelete, dragDisabled }: SortableFilterRowProps) {
   const { t } = useTranslation('firewall');
+  const mayWrite = useMayWrite('network:write');
   const id = getRouterId(row);
   // human-readable label for the edit/delete buttons. Prefer
   // the operator-set comment, then fall back to chain/action shape,
@@ -209,7 +221,7 @@ function SortableFilterRow({ row, show, onEdit, onDelete, dragDisabled }: Sortab
     transform,
     transition,
     isDragging,
-  } = useSortable({ id });
+  } = useSortable({ id, attributes: { roleDescription: t('MikroTikFirewallTab.drag.role') } });
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -245,6 +257,7 @@ function SortableFilterRow({ row, show, onEdit, onDelete, dragDisabled }: Sortab
       {show.has('dst-address') && <td className="px-3 py-2 text-xs font-mono">{asStr(row['dst-address'])}</td>}
       {show.has('dst-port') && <td className="px-3 py-2 text-xs">{asStr(row['dst-port'])}</td>}
       {show.has('in-interface') && <td className="px-3 py-2 text-xs">{asStr(row['in-interface'])}</td>}
+      {showOther && <td className="px-3 py-2 text-xs font-mono break-words max-w-[320px]">{otherSettings(row, FILTER_COLUMNS) || '-'}</td>}
       <td className="px-3 py-2">
         <Badge variant={flagOn(row.disabled) ? 'secondary' : 'default'}>
           {flagOn(row.disabled) ? t('MikroTikFirewallTab.no') : t('MikroTikFirewallTab.yes')}
@@ -256,7 +269,7 @@ function SortableFilterRow({ row, show, onEdit, onDelete, dragDisabled }: Sortab
           <Button
             variant="ghost"
             size="sm"
-            disabled={!id}
+            disabled={!mayWrite || !id}
             aria-label={t('MikroTikFirewallTab.aria.editFilterRule', { label: ruleLabel })} title={t('MikroTikFirewallTab.aria.editFilterRule', { label: ruleLabel })}
             onClick={() => onEdit(row)}
           >
@@ -265,7 +278,7 @@ function SortableFilterRow({ row, show, onEdit, onDelete, dragDisabled }: Sortab
           <Button
             variant="ghost"
             size="sm"
-            disabled={!id}
+            disabled={!mayWrite || !id}
             aria-label={t('MikroTikFirewallTab.aria.deleteFilterRule', { label: ruleLabel })} title={t('MikroTikFirewallTab.aria.deleteFilterRule', { label: ruleLabel })}
             onClick={() => onDelete(row)}
           >
@@ -291,6 +304,8 @@ export function MikroTikFirewallTab({
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_firewall.py).
+  const mayWrite = useMayWrite('network:write');
   const ctx = gatewayName ? `${gatewayName}: ` : '';
 
   const [filterFormOpen, setFilterFormOpen] = useState(false);
@@ -330,11 +345,13 @@ export function MikroTikFirewallTab({
   );
   const natRows: MikroTikFirewallNATRule[] = natQ.data?.data.items ?? [];
   const filterShow = filledKeys<FilterMatchKey>(
-    filterRows as unknown as Record<string, unknown>[], ['protocol', 'src-address', 'dst-address', 'dst-port', 'in-interface'],
+    filterRows as unknown as Record<string, unknown>[], FILTER_COLUMNS,
   );
+  const filterHasOther = filterRows.some((r) => otherSettings(r, FILTER_COLUMNS) !== '');
   const natShow = filledKeys<NatMatchKey>(
-    natRows as unknown as Record<string, unknown>[], ['protocol', 'src-address', 'dst-address', 'dst-port', 'to-addresses', 'to-ports'],
+    natRows as unknown as Record<string, unknown>[], NAT_COLUMNS,
   );
+  const natHasOther = natRows.some((r) => otherSettings(r, NAT_COLUMNS) !== '');
 
   // Build id-keyed lookup and seed local order if we haven't touched it.
   const filterById = useMemo(() => {
@@ -370,6 +387,26 @@ export function MikroTikFirewallTab({
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
+
+  // What a screen reader hears while a rule is moved; without these dnd-kit speaks its own English.
+  const dragWords = (id: UniqueIdentifier) => {
+    const row = filterById.get(String(id));
+    return {
+      rule: row && asStr(row.comment) !== '-' ? asStr(row.comment) : `${asStr(row?.chain)} ${asStr(row?.action)}`,
+      position: localOrder.indexOf(String(id)) + 1,
+      total: localOrder.length,
+    };
+  };
+  const movedTo = (key: 'over' | 'end') => ({ active, over }: { active: Active; over: Over | null }) =>
+    over
+      ? t(`MikroTikFirewallTab.drag.${key}`, { ...dragWords(active.id), position: dragWords(over.id).position })
+      : t('MikroTikFirewallTab.drag.cancel', dragWords(active.id));
+  const dragAnnouncements: Announcements = {
+    onDragStart: ({ active }) => t('MikroTikFirewallTab.drag.start', dragWords(active.id)),
+    onDragOver: movedTo('over'),
+    onDragEnd: movedTo('end'),
+    onDragCancel: ({ active }) => t('MikroTikFirewallTab.drag.cancel', dragWords(active.id)),
+  };
 
   function handleDragEnd(event: DragEndEvent) {
     // lock DnD while a reorder is in-flight. A second drag
@@ -688,6 +725,9 @@ export function MikroTikFirewallTab({
         dst: asStr(r['dst-address']),
         dstPort: asStr(r['dst-port']),
         inIface: asStr(r['in-interface']),
+        toAddresses: '-',
+        toPorts: '-',
+        other: otherSettings(r, FILTER_COLUMNS),
         comment: asStr(r.comment),
       };
     }
@@ -701,6 +741,9 @@ export function MikroTikFirewallTab({
       dst: asStr(r['dst-address']),
       dstPort: asStr(r['dst-port']),
       inIface: '-',
+      toAddresses: asStr(r['to-addresses']),
+      toPorts: asStr(r['to-ports']),
+      other: otherSettings(r, NAT_COLUMNS),
       comment: asStr(r.comment),
     };
   })();
@@ -749,7 +792,7 @@ export function MikroTikFirewallTab({
                   <Button
                     size="sm"
                     onClick={() => reorderMut.mutate(localOrder)}
-                    disabled={reorderMut.isPending}
+                    disabled={!mayWrite || reorderMut.isPending}
                   >
                     {reorderMut.isPending && (
                       <Loader2 className="h-4 w-4 animate-spin mr-1" />
@@ -758,7 +801,7 @@ export function MikroTikFirewallTab({
                   </Button>
                 </>
               )}
-              <Button size="sm" onClick={openNewFilter}>
+              <Button disabled={!mayWrite} size="sm" onClick={openNewFilter}>
                 <Plus className="h-4 w-4 mr-1" /> {t('MikroTikFirewallTab.actions.addRule')}
               </Button>
             </div>
@@ -775,7 +818,7 @@ export function MikroTikFirewallTab({
               variant="compact"
               title={t('MikroTikFirewallTab.filter.emptyTitle')}
               description={t('MikroTikFirewallTab.filter.emptyDescription')}
-              action={{ label: t('MikroTikFirewallTab.actions.addRule'), icon: Plus, onClick: openNewFilter }}
+              action={mayWrite ? { label: t('MikroTikFirewallTab.actions.addRule'), icon: Plus, onClick: openNewFilter } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -783,6 +826,10 @@ export function MikroTikFirewallTab({
                 sensors={sensors}
                 collisionDetection={closestCenter}
                 onDragEnd={handleDragEnd}
+                accessibility={{
+                  screenReaderInstructions: { draggable: t('MikroTikFirewallTab.drag.instructions') },
+                  announcements: dragAnnouncements,
+                }}
               >
                 <table className="w-full text-sm">
                   <thead>
@@ -795,6 +842,7 @@ export function MikroTikFirewallTab({
                       {filterShow.has('dst-address') && <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.dst')}</th>}
                       {filterShow.has('dst-port') && <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.dstPort')}</th>}
                       {filterShow.has('in-interface') && <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.inIface')}</th>}
+                      {filterHasOther && <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.other')}</th>}
                       <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.enabled')}</th>
                       <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.comment')}</th>
                       <th className="px-3 py-2 font-medium text-right">{t('MikroTikFirewallTab.columns.actions')}</th>
@@ -810,9 +858,10 @@ export function MikroTikFirewallTab({
                           key={getRouterId(row)}
                           row={row}
                           show={filterShow}
+                          showOther={filterHasOther}
                           onEdit={openEditFilter}
                           onDelete={(r) => setDeleteTarget({ kind: 'filter', row: r })}
-                          dragDisabled={reorderMut.isPending}
+                          dragDisabled={!mayWrite || reorderMut.isPending}
                         />
                       ))}
                     </tbody>
@@ -832,7 +881,7 @@ export function MikroTikFirewallTab({
               <CardTitle>{t('MikroTikFirewallTab.nat.title')}</CardTitle>
               <CardDescription>{t('MikroTikFirewallTab.nat.description')}</CardDescription>
             </div>
-            <Button size="sm" onClick={openNewNat}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewNat}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikFirewallTab.actions.addNatRule')}
             </Button>
           </div>
@@ -848,7 +897,7 @@ export function MikroTikFirewallTab({
               variant="compact"
               title={t('MikroTikFirewallTab.nat.emptyTitle')}
               description={t('MikroTikFirewallTab.nat.emptyDescription')}
-              action={{ label: t('MikroTikFirewallTab.actions.addNatRule'), icon: Plus, onClick: openNewNat }}
+              action={mayWrite ? { label: t('MikroTikFirewallTab.actions.addNatRule'), icon: Plus, onClick: openNewNat } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -863,6 +912,7 @@ export function MikroTikFirewallTab({
                     {natShow.has('dst-port') && <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.dstPort')}</th>}
                     {natShow.has('to-addresses') && <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.toAddrs')}</th>}
                     {natShow.has('to-ports') && <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.toPorts')}</th>}
+                    {natHasOther && <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.other')}</th>}
                     <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.enabled')}</th>
                     <th className="px-3 py-2 font-medium">{t('MikroTikFirewallTab.columns.comment')}</th>
                     <th className="px-3 py-2 font-medium text-right">{t('MikroTikFirewallTab.columns.actions')}</th>
@@ -887,6 +937,7 @@ export function MikroTikFirewallTab({
                         {natShow.has('dst-port') && <td className="px-3 py-2 text-xs">{asStr(row['dst-port'])}</td>}
                         {natShow.has('to-addresses') && <td className="px-3 py-2 text-xs font-mono">{asStr(row['to-addresses'])}</td>}
                         {natShow.has('to-ports') && <td className="px-3 py-2 text-xs">{asStr(row['to-ports'])}</td>}
+                        {natHasOther && <td className="px-3 py-2 text-xs font-mono break-words max-w-[320px]">{otherSettings(row, NAT_COLUMNS) || '-'}</td>}
                         <td className="px-3 py-2">
                           <Badge variant={flagOn(row.disabled) ? 'secondary' : 'default'}>
                             {flagOn(row.disabled) ? t('MikroTikFirewallTab.no') : t('MikroTikFirewallTab.yes')}
@@ -898,7 +949,7 @@ export function MikroTikFirewallTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikFirewallTab.aria.editNatRule', { label: natLabel })} title={t('MikroTikFirewallTab.aria.editNatRule', { label: natLabel })}
                               onClick={() => openEditNat(row)}
                             >
@@ -907,7 +958,7 @@ export function MikroTikFirewallTab({
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikFirewallTab.aria.deleteNatRule', { label: natLabel })} title={t('MikroTikFirewallTab.aria.deleteNatRule', { label: natLabel })}
                               onClick={() => setDeleteTarget({ kind: 'nat', row })}
                             >
@@ -1199,6 +1250,20 @@ export function MikroTikFirewallTab({
                 <>
                   <dt className="text-muted-foreground">{t('MikroTikFirewallTab.columns.inIface')}</dt>
                   <dd className="font-mono">{deleteRuleDetails.inIface}</dd>
+                </>
+              )}
+              {deleteTarget?.kind === 'nat' && (
+                <>
+                  <dt className="text-muted-foreground">{t('MikroTikFirewallTab.columns.toAddrs')}</dt>
+                  <dd className="font-mono">{deleteRuleDetails.toAddresses}</dd>
+                  <dt className="text-muted-foreground">{t('MikroTikFirewallTab.columns.toPorts')}</dt>
+                  <dd className="font-mono">{deleteRuleDetails.toPorts}</dd>
+                </>
+              )}
+              {deleteRuleDetails.other && (
+                <>
+                  <dt className="text-muted-foreground">{t('MikroTikFirewallTab.columns.other')}</dt>
+                  <dd className="font-mono break-words min-w-0">{deleteRuleDetails.other}</dd>
                 </>
               )}
               <dt className="text-muted-foreground">{t('MikroTikFirewallTab.fields.comment')}</dt>

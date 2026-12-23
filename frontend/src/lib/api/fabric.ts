@@ -17,6 +17,8 @@ export interface FabricOperation {
   accepts: string[];
   permission: string | null;
   write: boolean;
+  /** Takes effect the moment the step runs (a phone call), so there is nothing to sign off. */
+  live_action?: boolean;
   feature: string | null;
   tier: OperationTier;
   provider_id: string;

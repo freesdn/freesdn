@@ -27,6 +27,8 @@ from app.models.enterprise import DeviceGroup
 from app.schemas.alert_rules import (
     DURATION_THRESHOLD_ONLY,
     HIDDEN_SETTING_UNKNOWN,
+    METRIC_REQUIRED,
+    METRIC_RULE_TYPES,
     PATTERN_NULLABLE_KEPT,
     RULE_BEING_CHECKED,
     RULE_CHANGED,
@@ -43,6 +45,7 @@ from app.schemas.alert_rules import (
     AlertRuleStatsResponse,
     AlertRuleUpdate,
     AlertSuppress,
+    named_metric,
     named_targets,
     shown_scope_ids,
     unreadable_number,
@@ -52,6 +55,7 @@ from app.services.alert_rules import (
     AlertRuleService,
     RuleBeingChecked,
     effective_auto_resolve_seconds,
+    never_counted,
     read_by_a_browser,
 )
 
@@ -241,13 +245,15 @@ async def _shown(db: AsyncSession, rules: list[Any]) -> list[Any]:
     """``rules``, each told why the worker leaves it alone (G05-4): the reply reads
     ``paused_reason``, ``paused_reason_code`` and ``paused_site_name`` from the rule as
     it reads its columns. Attributes of the answer only, never stored."""
-    from app.services.alert_rules import paused_reasons
+    from app.services.alert_rules import CONDITIONS_UNREADABLE, paused_reasons
 
     paused = await paused_reasons(db, rules)
     for rule in rules:
         why = paused.get(rule.id)
         rule.paused_reason = why.text if why else None
-        rule.paused_reason_code = why.code if why else None
+        # The reply names the author's codes only, so this one goes out as its text.
+        author_code = why is not None and why.code != CONDITIONS_UNREADABLE
+        rule.paused_reason_code = why.code if why and author_code else None
         rule.paused_site_name = why.site_name if why else None
     return rules
 
@@ -431,6 +437,34 @@ async def update_alert_rule(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=TARGETS_REQUIRED
         )
+    # A pattern rule over events nobody records never fires (E548): refused when the edit
+    # makes it one, names such an event or turns it on. Any other edit of one stored
+    # before is not, so it can still be renamed or turned off.
+    why = None
+    if update_fields.get("rule_type", rule.rule_type) == "pattern":
+        why = never_counted(update_fields.get("conditions", rule.conditions))
+    if why is not None and (
+        str(rule.rule_type) != "pattern"
+        or why != never_counted(rule.conditions)
+        or (update_fields.get("status") == "active" and str(rule.status) != "active")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"This rule would do nothing: {why}",
+        )
+    # A rule of a metric stored without one is not checked, and can still be renamed.
+    # A save of its conditions or its type, or one that turns it on, has to name one.
+    if (
+        "conditions" in update_fields
+        or "rule_type" in update_fields
+        or (update_fields.get("status") == "active" and str(rule.status) != "active")
+    ) and (
+        update_fields.get("rule_type", rule.rule_type) in METRIC_RULE_TYPES
+        and named_metric(update_fields.get("conditions", rule.conditions)) is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=METRIC_REQUIRED
+        )
     data = body.model_dump(exclude_unset=True)
     data.pop("expected", None)
     if "scope_ids" in data and data["scope_ids"] is not None:
@@ -502,7 +536,7 @@ async def update_alert_rule(
             data["auto_resolve_after_seconds"] = _timeout_to_store(rule, data)
         except ValueError as refused:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(str(refused))
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(refused)
             ) from None
     updated = await service.update_rule(rule_id, data, updated_by=user.id)
     await db.commit()
@@ -730,8 +764,13 @@ async def resolve_alert(
         user.id,
         note=body.resolution_note if body else None,
     )
-    if not result:
+    from app.services.opnsense_waiting_loads import resolved_by_a_person, still_to_settle
+
+    # One that a rule or a plugin resolved first, and that only a person can settle, takes
+    # this as the answer (E876).
+    if not result and not still_to_settle(alert):
         raise HTTPException(status_code=400, detail="Alert cannot be resolved in current state")
+    await resolved_by_a_person(db, result or alert, user)
     await db.commit()
     # The event and the resolve notification follow the committed resolution. One that
     # fails stays pending for the sweep and does not fail the resolve: the reply is

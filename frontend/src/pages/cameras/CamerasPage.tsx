@@ -20,6 +20,8 @@ import { useTranslation } from 'react-i18next';
 import { statusText } from '@/lib/statusText';
 import { clampOffset, clampPage } from '@/lib/paging';
 import { mergedGroupMembers } from './groupMembers';
+import { useAllCameras } from './useAllCameras';
+import { describeSchedule, leavesDaysAlone, NEW_TEMPLATE_SCHEDULE, templateToRecordingSchedule } from './recordingTemplates';
 import { useLocation, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -61,7 +63,9 @@ import {
   RefreshCw,
   AlertTriangle,
   Loader2,
+  Wrench,
 } from 'lucide-react';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -107,12 +111,14 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 import { CameraLiveViewModal, AddDeviceDialog } from '@/components/cameras';
+import { CAMERA_EVENT_FILTERS, cameraEventKind, cameraEventLabel } from '@/components/cameras/cameraEventTypes';
 import { CameraWall, type WallLayout } from '@/components/cameras/wall';
 import { camerasApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { EmptyState, ErrorState, SearchEmptyState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, SearchEmptyState, FailedRead } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { SectionBoundary } from '@/components/SectionBoundary';
@@ -120,7 +126,7 @@ import { useToast } from '@/hooks/use-toast';
 import { formatDateTime } from '@/lib/formatLocale';
 import { pressable, PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
 import { getApiErrorMessage } from '@/lib/api/errors';
-import { formatDecimal, formatMeasure } from '@/lib/number';
+import { formatMeasure } from '@/lib/number';
 import { vendorLabel } from '@/components/ui/type-badge';
 import { useRememberedState } from '@/hooks/useRememberedState';
 
@@ -131,6 +137,7 @@ import { pollUntilFinal } from '@/lib/api/liveRead';
 
 interface CameraDevice {
   id: string | number;
+  site_id?: string;
   name: string;
   ip_address?: string;
   location?: string;
@@ -197,72 +204,6 @@ const DEFAULT_FILTERS: Filters = {
 };
 
 // ---------------------------------------------------------------------------
-// Recording-template → RecordingScheduleUpdateRequest transform
-// ---------------------------------------------------------------------------
-// A saved template's `schedule` is a free-form JSON dict. The setRecordingSchedule
-// endpoint expects { enabled, days: [{ id (1=Mon…7=Sun), action_type, time_blocks:
-// [{ begin_time, end_time, record_type }] }] }. Normalize the known template shapes
-// (FE-created {type, days:[weekday names], start, end}; documented
-// [{day, blocks:[{start,end,type}]}]) into that request body.
-
-const WEEKDAY_TO_ID: Record<string, number> = {
-  mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, sun: 7,
-  monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6, sunday: 7,
-};
-
-function templateToRecordingSchedule(schedule: Record<string, unknown> | undefined | null) {
-  const s = (schedule ?? {}) as Record<string, unknown>;
-
-  const mkBlock = (start: unknown, end: unknown, type: unknown) => ({
-    begin_time: typeof start === 'string' && start ? start : '00:00',
-    end_time: typeof end === 'string' && end ? end : '23:59',
-    record_type: typeof type === 'string' && type ? type : 'continuous',
-  });
-
-  // Shape A: explicit per-day array, either [{day,blocks}] or {days:[{day,blocks}]}
-  const dayArray = Array.isArray(s.days)
-    ? (s.days as unknown[])
-    : Array.isArray((s as { schedule?: unknown }).schedule)
-      ? ((s as { schedule: unknown[] }).schedule)
-      : null;
-
-  const isStructuredDays =
-    dayArray != null &&
-    dayArray.length > 0 &&
-    typeof dayArray[0] === 'object' &&
-    dayArray[0] !== null;
-
-  if (isStructuredDays) {
-    const days = (dayArray as Record<string, unknown>[]).map((d) => {
-      const rawId = d.id ?? d.day;
-      let id = typeof rawId === 'number' ? rawId : typeof rawId === 'string' ? WEEKDAY_TO_ID[rawId.toLowerCase()] ?? 0 : 0;
-      // model docstring uses 0=Mon…6=Sun; backend NVR uses 1=Mon…7=Sun. Shift 0-based.
-      if (typeof rawId === 'number' && rawId >= 0 && rawId <= 6) id = rawId + 1;
-      const rawBlocks = Array.isArray(d.time_blocks)
-        ? (d.time_blocks as Record<string, unknown>[])
-        : Array.isArray(d.blocks)
-          ? (d.blocks as Record<string, unknown>[])
-          : [];
-      const time_blocks = rawBlocks.length
-        ? rawBlocks.map((b) => mkBlock(b.begin_time ?? b.start, b.end_time ?? b.end, b.record_type ?? b.type))
-        : [mkBlock('00:00', '23:59', 'continuous')];
-      return { id, action_type: typeof d.action_type === 'string' ? d.action_type : 'record', time_blocks };
-    });
-    return { enabled: true, days };
-  }
-
-  // Shape B: FE-created {type, days:[weekday names], start, end}
-  const weekdayNames = Array.isArray(s.days) ? (s.days as unknown[]) : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-  const block = mkBlock(s.start, s.end, s.type);
-  const days = weekdayNames
-    .map((w) => (typeof w === 'string' ? WEEKDAY_TO_ID[w.toLowerCase()] : typeof w === 'number' ? w : 0))
-    .filter((id): id is number => typeof id === 'number' && id >= 1 && id <= 7)
-    .map((id) => ({ id, action_type: 'record', time_blocks: [block] }));
-
-  return { enabled: true, days: days.length ? days : [{ id: 1, action_type: 'record', time_blocks: [block] }] };
-}
-
-// ---------------------------------------------------------------------------
 // Status Badge
 // ---------------------------------------------------------------------------
 
@@ -274,6 +215,7 @@ function StatusBadge({ status, onMedia = false }: { status: CameraDevice['status
     offline: { icon: XCircle, label: t('CamerasPage.status.offline'), className: 'bg-destructive/10 text-destructive border-destructive/20' },
     recording: { icon: Activity, label: t('CamerasPage.status.recording'), className: 'bg-info/10 text-info border-info/20 animate-pulse' },
     error: { icon: AlertCircle, label: t('CamerasPage.status.error'), className: 'bg-warning/10 text-warning border-warning/20' },
+    maintenance: { icon: Wrench, label: t('common:statusValues.maintenance'), className: 'bg-warning/10 text-warning border-warning/20' },
     unknown: { icon: AlertCircle, label: t('CamerasPage.status.unknown'), className: 'bg-muted text-muted-foreground border-muted' },
   };
   const { icon: Icon, label, className } = config[status] || config.unknown;
@@ -396,12 +338,10 @@ function CameraCard({
   const { t } = useTranslation('cameras');
   const isOnline = camera.status === 'online' || camera.status === 'recording';
 
-  // Health dot: green (healthy), amber (degraded fps < 10 or no data), red (offline/error)
+  // Health dot: green (online), amber (fewer than 10 frames a second), grey (offline). No reading is not a fault.
   const healthColor = !isOnline
     ? 'bg-muted-foreground'
-    : healthData
-      ? (healthData.frame_rate && healthData.frame_rate >= 10 ? 'bg-success' : 'bg-warning')
-      : 'bg-success'; // online but no health data yet = assume OK
+    : healthData?.frame_rate != null && healthData.frame_rate < 10 ? 'bg-warning' : 'bg-success';
 
   return (
     <Card
@@ -465,7 +405,7 @@ function CameraCard({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className={cn('h-2 w-2 rounded-full shrink-0', healthColor)} title={
-              !isOnline ? t('CamerasPage.status.offline') : healthData?.frame_rate ? t('CamerasPage.card.healthTitle', { fps: healthData.frame_rate, kbps: healthData.bitrate_kbps ?? '?' }) : t('CamerasPage.status.online')
+              !isOnline ? t('CamerasPage.status.offline') : healthData?.frame_rate != null ? t('CamerasPage.card.healthTitle', { fps: healthData.frame_rate, kbps: healthData.bitrate_kbps ?? '?' }) : t('CamerasPage.status.online')
             } />
             <span title={camera.location || camera.ip_address || '-'} className="text-xs text-muted-foreground truncate">
               {camera.location || camera.ip_address || '-'}
@@ -617,7 +557,7 @@ function GroupDialog({
           <DialogDescription>{t('CamerasPage.groupDialog.description')}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createMut.mutate(); }}>
-        <div className="space-y-4 py-2">
+        <div className="min-w-0 space-y-4 py-2">
           {/* Name */}
           <div className="space-y-2">
             <Label>{t('CamerasPage.groupDialog.nameLabel')}</Label>
@@ -649,17 +589,17 @@ function GroupDialog({
           </div>
 
           {/* Camera Selection */}
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <div className="flex items-center justify-between">
               <Label>{t('CamerasPage.groupDialog.selectCameras')}</Label>
               <Badge variant="secondary" className="text-xs">{t('CamerasPage.groupDialog.selectedCount', { count: selectedIds.size })}</Badge>
             </div>
 
             {/* Search + Filters */}
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <SearchBar
                 size="sm"
-                className="flex-1"
+                className="min-w-[180px] flex-1"
                 value={search}
                 onChange={setSearch}
                 placeholder={t('CamerasPage.searchPlaceholder')}
@@ -715,7 +655,8 @@ function GroupDialog({
             </div>
 
             {/* Camera List */}
-            <ScrollArea className="h-56 border rounded-md">
+            {/* Its content box is a table that grows with a long name: the status was pushed out of sight on a phone. */}
+            <ScrollArea className="h-56 border rounded-md [&_[data-radix-scroll-area-viewport]>div]:block!">
               {filteredCameras.length === 0 ? (
                 <EmptyState
                   icon={Camera}
@@ -902,6 +843,7 @@ function CreateTemplateDialog({
               placeholder={t('CamerasPage.templates.descriptionPlaceholder')}
             />
           </div>
+          <p className="text-xs text-muted-foreground">{t('CamerasPage.templates.newRecords', { schedule: describeSchedule(t, NEW_TEMPLATE_SCHEDULE) })}</p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('CamerasPage.actions.cancel')}</Button>
@@ -939,6 +881,8 @@ function CameraSidebar({
   groupsRead?: { error: unknown; retry: () => void };
 }) {
   const { t } = useTranslation('cameras');
+  // The server's own rule for a change here (modules/cameras/api.py).
+  const mayManage = useMayWrite('cameras.manage');
   const vendors = useMemo(
     () => [...new Set(cameras.map((c) => c.vendor).filter(Boolean))] as string[],
     [cameras],
@@ -1016,6 +960,7 @@ function CameraSidebar({
                 <div className="flex items-center gap-1">
                   <Badge variant="secondary" className="text-[10px] px-1.5">{g.camera_count}</Badge>
                   <Button
+                    disabled={!mayManage}
                     variant="ghost"
                     size="icon"
                     className="h-5 w-5 opacity-0 group-hover/g:opacity-100 focus-visible:opacity-100 pointer-coarse:h-6 pointer-coarse:w-6 pointer-coarse:opacity-100"
@@ -1028,7 +973,7 @@ function CameraSidebar({
               </div>
             ))}
 
-            <Button variant="ghost" size="sm" className="w-full justify-start gap-2 text-xs" onClick={onCreateGroup}>
+            <Button disabled={!mayManage} variant="ghost" size="sm" className="w-full justify-start gap-2 text-xs" onClick={onCreateGroup}>
               <FolderPlus className="h-3.5 w-3.5" /> {t('CamerasPage.sidebar.newGroup')}
             </Button>
           </div>
@@ -1160,16 +1105,30 @@ function CameraSidebar({
 // MAIN PAGE COMPONENT
 // ===========================================================================
 
+const EVENT_COLORS: Record<string, string> = {
+  motion: 'bg-info/10 text-info',
+  line_cross: 'bg-purple-500/10 text-purple-700 dark:text-purple-400',
+  intrusion: 'bg-destructive/10 text-destructive',
+  tamper: 'bg-warning/10 text-warning',
+  video_loss: 'bg-destructive/10 text-destructive',
+  face: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400',
+};
+
 const VALID_VIEW_MODES = new Set<ViewMode>(['grid', 'list', 'live', 'events', 'health']);
 const VALID_LAYOUTS = new Set(['1x1', '1+5', '2x2', '3x3', '4x4', '5x5', '6x6', '8x8']);
 
 export default function CamerasPage() {
   const { t } = useTranslation('cameras');
+  // The server's own rules (modules/cameras/api.py): cameras, groups, views, templates and events, and adding a device.
+  const mayManage = useMayWrite('cameras.manage');
+  const mayWriteAt = useMayWriteAt();
+  const mayAdd = useMayWrite('cameras.nvr');
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const confirm = useConfirm();
 
   // Top-level 2-tab split: Dashboard (visual modes) vs List (canonical table).
   // Pathname drives the active tab so it survives reload + bookmark.
@@ -1207,6 +1166,8 @@ export default function CamerasPage() {
     const c = searchParams.get('cameras');
     return c ? c.split(',').filter(Boolean) : [];
   });
+  // What the wall shows, also when it fills itself: "Save view" saved 0 cameras of a full wall.
+  const [shownWallIds, setShownWallIds] = useState<string[]>([]);
   const [selectedCamera, setSelectedCamera] = useState<CameraDevice | null>(null);
   const [liveViewOpen, setLiveViewOpen] = useState(false);
   const [streamingPaused, setStreamingPaused] = useState(false);
@@ -1390,6 +1351,10 @@ export default function CamerasPage() {
     refetchInterval: viewMode === 'events' ? 15_000 : false,
   });
 
+  // The events are those of all sites, whatever this page is filtered on.
+  const eventCameras = useAllCameras(viewMode === 'events');
+  const sites = useSiteStore((s) => s.sites);
+
   // Acknowledging the last events of the last page under "Unacknowledged" left an empty page past the end.
   useEffect(() => {
     if (!eventsData || eventFilters.offset === 0) return;
@@ -1470,10 +1435,11 @@ export default function CamerasPage() {
   });
 
   // ----------- Recording templates -----------
-  const { data: templatesData, refetch: refetchTemplates } = useQuery({
+  const templatesQuery = useQuery({
     queryKey: ['recording-templates'],
     queryFn: async () => (await camerasApi.listRecordingTemplates()).data,
   });
+  const { data: templatesData, refetch: refetchTemplates } = templatesQuery;
   const templates: { id: string; name: string; description?: string; is_builtin?: boolean; schedule: Record<string, unknown> }[] = templatesData || [];
 
   const deleteTemplateMut = useMutation({
@@ -1487,7 +1453,7 @@ export default function CamerasPage() {
       camerasApi.createRecordingTemplate({
         name,
         description,
-        schedule: { type: 'continuous', days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], start: '00:00', end: '23:59' },
+        schedule: NEW_TEMPLATE_SCHEDULE,
       }),
     onSuccess: (_res, vars) => {
       refetchTemplates();
@@ -1496,6 +1462,41 @@ export default function CamerasPage() {
     },
     onError: (err) => toast({ title: t('CamerasPage.toasts.createTemplateFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
+
+  const applyTemplateMut = useMutation({
+    mutationFn: async ({ ids, schedule }: { ids: string[]; schedule: Record<string, unknown> }) => {
+      const body = templateToRecordingSchedule(schedule);
+      const results = await Promise.allSettled(ids.map((id) => camerasApi.setRecordingSchedule(id, body)));
+      return { total: ids.length, failures: results.filter((r) => r.status === 'rejected').map((r) => r.reason as unknown) };
+    },
+    onSuccess: ({ total, failures }) => {
+      if (failures.length === 0) {
+        toast({ title: t('CamerasPage.toasts.scheduleApplied', { count: total }) });
+        return;
+      }
+      toast({
+        title: failures.length === total
+          ? t('CamerasPage.toasts.applyScheduleFailed')
+          : t('CamerasPage.toasts.scheduleAppliedPartial', { count: total, succeeded: total - failures.length, total, failed: failures.length }),
+        description: getApiErrorMessage(failures[0]),
+        variant: 'destructive' as any,
+      });
+    },
+  });
+
+  // Applying replaces what is on the recorder, on every selected camera at once: say what it becomes, and ask.
+  const applyTemplate = async (tpl: { name: string; schedule: Record<string, unknown> }) => {
+    const ids = selectedShownIds;
+    const agreed = await confirm({
+      title: t('CamerasPage.templates.applyTitle', { name: tpl.name }),
+      description: t(leavesDaysAlone(tpl.schedule) ? 'CamerasPage.templates.applyDescriptionDays' : 'CamerasPage.templates.applyDescription', { schedule: describeSchedule(t, tpl.schedule) }),
+      count: ids.length,
+      items: cameras.filter((c) => ids.includes(String(c.id))).map((c) => c.name),
+      confirmLabel: t('CamerasPage.templates.applyConfirm'),
+      destructive: true,
+    });
+    if (agreed) applyTemplateMut.mutate({ ids, schedule: tpl.schedule });
+  };
 
   // ----------- Bulk camera mutations -----------
   const bulkDeleteMut = useMutation({
@@ -1533,15 +1534,15 @@ export default function CamerasPage() {
     onError: (err) => toast({ title: t('CamerasPage.toasts.assignGroupFailed'), description: getApiErrorMessage(err), variant: 'destructive' as any }),
   });
 
-  // Stats · `total` uses the server count (whole fleet); the status breakdowns are
-  // computed over the loaded page (per-status fleet totals would need a dedicated
-  // stats endpoint, /cameras/stats exists but isn't wired into this card yet).
-  const stats = useMemo(() => ({
-    total: totalCameras,
-    online: cameras.filter((c) => c.status === 'online').length,
-    offline: cameras.filter((c) => c.status === 'offline').length,
-    error: cameras.filter((c) => c.status === 'error').length,
-  }), [cameras, totalCameras]);
+  // The cards and the header count every camera of the site. The list is one page of the filtered cameras: counted
+  // from it, a status filter made the whole fleet read "0% reachable".
+  const { data: statsData, isLoading: statsLoading, isError: statsError, refetch: refetchStats } = useQuery({
+    queryKey: ['cameras', 'stats', selectedSiteId],
+    queryFn: async () => (await camerasApi.getStats({ site_id: selectedSiteId || undefined })).data,
+    refetchInterval: pollUntilFinal(30_000),
+    staleTime: 10_000,
+  });
+  const stats = { total: statsData?.total ?? 0, online: statsData?.online ?? 0, offline: statsData?.offline ?? 0, error: statsData?.error ?? 0 };
 
   // Real-time camera event toasts (throttled per camera, max 1 per 10s)
   const toastThrottleRef = useRef<Map<string, number>>(new Map());
@@ -1555,8 +1556,7 @@ export default function CamerasPage() {
       intrusion: t('CamerasPage.eventToasts.intrusion'),
       tamper: t('CamerasPage.eventToasts.tamper'),
       video_loss: t('CamerasPage.eventToasts.videoLoss'),
-      face_detect: t('CamerasPage.eventToasts.faceDetect'),
-      audio_detect: t('CamerasPage.eventToasts.audioDetect'),
+      face: t('CamerasPage.eventToasts.faceDetect'),
     };
     const throttleMap = toastThrottleRef.current;
     const THROTTLE_MS = 10_000;
@@ -1571,8 +1571,8 @@ export default function CamerasPage() {
       throttleMap.set(detail.camera_id, now);
 
       const cam = camerasRef.current.find((c) => String(c.id) === detail.camera_id);
-      const cameraName = cam?.name || t('CamerasPage.unknownCamera');
-      const label = eventLabels[detail.event_type] || detail.event_type || t('CamerasPage.eventToasts.genericEvent');
+      const cameraName = cam?.name || detail.camera_name || t('CamerasPage.unknownCamera');
+      const label = eventLabels[cameraEventKind(detail.event_type)] || cameraEventLabel(t, detail.event_type) || t('CamerasPage.eventToasts.genericEvent');
       toast({
         title: `${label} · ${cameraName}`,
         description: detail.description || cam?.location || cam?.ip_address || undefined,
@@ -1724,25 +1724,39 @@ export default function CamerasPage() {
     });
   }, []);
 
-  const handlePlayAll = useCallback(() => {
-    setViewMode('live');
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- setState is stable
-  }, []);
+  // The live wall is a view of the Dashboard tab. From the List tab that is a navigation: setting the view alone was
+  // undone by the effect that keeps the list a list. The wall reads its layout and cameras once, so opening it with
+  // others needs a new key (a counter: the user's own changes on the wall must not remount it).
+  const [wallKey, setWallKey] = useState(0);
+  const openLiveWall = useCallback((wall?: { layout?: WallLayout; cameraIds: string[] }) => {
+    const layout = wall?.layout ?? wallLayout;
+    const ids = wall?.cameraIds ?? wallCameraIds;
+    if (wall) {
+      setWallLayoutState(layout);
+      setWallCameraIdsState(ids);
+      setWallKey((k) => k + 1);
+    }
+    dashboardViewRef.current = 'live';
+    setViewModeState('live');
+    setSelectedEventIds(new Set());
+    const next = new URLSearchParams(searchParams);
+    next.set('view', 'live');
+    if (layout === '4x4') next.delete('layout'); else next.set('layout', layout);
+    if (ids.length === 0) next.delete('cameras'); else next.set('cameras', ids.join(','));
+    navigate(`/cameras?${next}`, { replace: !isListTab });
+  }, [wallLayout, wallCameraIds, searchParams, navigate, isListTab]);
+
+  const handlePlayAll = useCallback(() => openLiveWall(), [openLiveWall]);
 
   const handleLoadView = useCallback((view: CameraView) => {
-    setWallCameraIds(view.camera_ids);
-    setWallLayout((view.layout || '4x4') as WallLayout);
-    setViewMode('live');
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- setState is stable
-  }, []);
+    openLiveWall({ layout: (view.layout || '4x4') as WallLayout, cameraIds: view.camera_ids });
+  }, [openLiveWall]);
 
   const handleAddToLive = useCallback(() => {
-    setWallCameraIds(selectedShownIds);
+    openLiveWall({ cameraIds: selectedShownIds });
     setSelectedIds(new Set());
     setSelectionMode(false);
-    setViewMode('live');
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- setState is stable
-  }, [selectedShownIds]);
+  }, [openLiveWall, selectedShownIds]);
 
   /** Open camera live view modal (from wall enlarge button) */
   const handleWallLiveView = useCallback((cameraId: string) => {
@@ -1865,8 +1879,8 @@ export default function CamerasPage() {
       <PageHeader
         icon={Camera}
         title={t('CamerasPage.title')}
-        description={t('CamerasPage.headerDescription', isLoading || (isError && !camerasData) ? { total: '-', online: '-' } : { count: stats.total, total: stats.total, online: stats.online })}
-        onRefresh={() => refetch()}
+        description={t('CamerasPage.headerDescription', !statsData ? { total: '-', online: '-' } : { count: stats.total, total: stats.total, online: stats.online })}
+        onRefresh={() => { void refetch(); void refetchStats(); }}
         refreshing={isLoading}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -1890,17 +1904,19 @@ export default function CamerasPage() {
                 <Grip className="h-4 w-4" /> {t('CamerasPage.actions.select')}
               </Button>
             )}
-            <Button size="sm" onClick={() => setShowAddDevice(true)} className="gap-1.5">
+            <Button disabled={!mayAdd} size="sm" onClick={() => setShowAddDevice(true)} className="gap-1.5">
               <Plus className="h-4 w-4" /> {t('CamerasPage.actions.addCamera')}
             </Button>
           </div>
         }
       />
 
+      <ViewOnlyNote show={!mayManage && !mayAdd} />
+
       <StatsGrid
         columns={4}
-        isLoading={isLoading}
-        unavailable={isError && !camerasData}
+        isLoading={statsLoading}
+        unavailable={statsError && !statsData}
         stats={[
           {
             title: t('CamerasPage.stats.totalCameras'),
@@ -2000,7 +2016,9 @@ export default function CamerasPage() {
                   <span title={v.name} className="truncate">{v.name}</span>
                   <div className="flex items-center gap-1">
                     <Badge variant="secondary" className="text-[10px] px-1">{v.layout}</Badge>
-                    <Button
+                    {/* The server lets only its owner delete a shared view. */}
+                    {v.is_owner && <Button
+                      disabled={!mayManage}
                       variant="ghost"
                       size="icon"
                       className="h-5 w-5"
@@ -2008,7 +2026,7 @@ export default function CamerasPage() {
                       onClick={(e) => { e.stopPropagation(); setDeleteViewTarget(v); }}
                     >
                       <X className="h-3 w-3" />
-                    </Button>
+                    </Button>}
                   </div>
                 </DropdownMenuItem>
               ))}
@@ -2018,7 +2036,7 @@ export default function CamerasPage() {
 
         {/* Save View (shown when live wall active) */}
         {viewMode === 'live' && (
-          <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setShowSaveView(true)}>
+          <Button disabled={!mayManage} variant="outline" size="sm" className="gap-1.5" onClick={() => setShowSaveView(true)}>
             <Bookmark className="h-4 w-4" /> {t('CamerasPage.actions.saveView')}
           </Button>
         )}
@@ -2227,6 +2245,7 @@ export default function CamerasPage() {
                 itemName={t('CamerasPage.itemNameCameras')}
                 emptyState={filtersHideAll && !filters.search.trim() ? filtersEmptyState : undefined}
                 getRowId={(row) => String(row.id)}
+                getRowLabel={(row) => row.name}
               />}
 
               {/* Server-page navigation, reachability across the full fleet */}
@@ -2258,6 +2277,7 @@ export default function CamerasPage() {
           {viewMode === 'live' && (
             <SectionBoundary resetKeys={[viewMode]}>
               <CameraWall
+                key={wallKey}
                 cameras={wallCameras}
                 initialLayout={wallLayout}
                 initialCameraIds={wallCameraIds}
@@ -2265,6 +2285,7 @@ export default function CamerasPage() {
                 onOpenLiveView={handleWallLiveView}
                 onLayoutChange={setWallLayout}
                 onCameraIdsChange={setWallCameraIds}
+                onShownIdsChange={setShownWallIds}
                 height="calc(100vh - 280px)"
               />
             </SectionBoundary>
@@ -2282,13 +2303,7 @@ export default function CamerasPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">{t('CamerasPage.events.allTypes')}</SelectItem>
-                    <SelectItem value="motion">{t('CamerasPage.events.types.motion')}</SelectItem>
-                    <SelectItem value="line_cross">{t('CamerasPage.events.types.lineCross')}</SelectItem>
-                    <SelectItem value="intrusion">{t('CamerasPage.events.types.intrusion')}</SelectItem>
-                    <SelectItem value="tamper">{t('CamerasPage.events.types.tamper')}</SelectItem>
-                    <SelectItem value="video_loss">{t('CamerasPage.events.types.videoLoss')}</SelectItem>
-                    <SelectItem value="face_detect">{t('CamerasPage.events.types.faceDetect')}</SelectItem>
-                    <SelectItem value="audio_detect">{t('CamerasPage.events.types.audioDetect')}</SelectItem>
+                    {CAMERA_EVENT_FILTERS.map((type) => <SelectItem key={type} value={type}>{cameraEventLabel(t, type)}</SelectItem>)}
                   </SelectContent>
                 </Select>
 
@@ -2309,7 +2324,7 @@ export default function CamerasPage() {
                   <Button
                     size="sm"
                     onClick={() => bulkAckMut.mutate(selectedShownEventIds)}
-                    disabled={bulkAckMut.isPending}
+                    disabled={!mayManage || bulkAckMut.isPending}
                     className="gap-1.5"
                   >
                     {bulkAckMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCheck className="h-4 w-4" />}
@@ -2321,6 +2336,8 @@ export default function CamerasPage() {
                   <RefreshCw className="h-3.5 w-3.5" /> {t('CamerasPage.actions.refresh')}
                 </Button>
               </div>
+
+              {selectedSiteId && <p className="text-xs text-muted-foreground">{t('CamerasPage.events.allSites')}</p>}
 
               {/* Event list */}
               <Card>
@@ -2355,23 +2372,18 @@ export default function CamerasPage() {
                     </div>
                   )}
                   {(eventsData?.items ?? []).map((event: any) => {
-                    const cam = cameras.find((c) => String(c.id) === String(event.camera_id));
-                    const eventTypeLabels: Record<string, { label: string; color: string }> = {
-                      motion: { label: t('CamerasPage.events.types.motion'), color: 'bg-info/10 text-info' },
-                      line_cross: { label: t('CamerasPage.events.types.lineCross'), color: 'bg-purple-500/10 text-purple-700 dark:text-purple-400' },
-                      intrusion: { label: t('CamerasPage.events.types.intrusion'), color: 'bg-destructive/10 text-destructive' },
-                      tamper: { label: t('CamerasPage.events.types.tamper'), color: 'bg-warning/10 text-warning' },
-                      video_loss: { label: t('CamerasPage.events.types.videoLoss'), color: 'bg-destructive/10 text-destructive' },
-                      face_detect: { label: t('CamerasPage.events.types.face'), color: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400' },
-                      audio_detect: { label: t('CamerasPage.features.audio'), color: 'bg-teal-500/10 text-teal-700 dark:text-teal-400' },
-                    };
-                    const typeInfo = eventTypeLabels[event.event_type] || { label: event.event_type, color: 'bg-muted-foreground/10 text-muted-foreground' };
+                    const cam = eventCameras.find(event.camera_id);
+                    const site = selectedSiteId && cam?.site_id && cam.site_id !== selectedSiteId ? sites.find((s) => s.id === cam.site_id)?.name : undefined;
+                    const cameraName = !cam ? (eventCameras.isLoading ? '…' : t('CamerasPage.unknownCamera'))
+                      : site ? t('CamerasPage.events.cameraAtSite', { camera: cam.name, site }) : cam.name;
+                    const typeLabel = cameraEventLabel(t, event.event_type);
+                    const typeColor = EVENT_COLORS[cameraEventKind(event.event_type)] ?? 'bg-muted-foreground/10 text-muted-foreground';
 
                     return (
-                      <div key={event.id} className="flex items-center gap-3 px-4 py-3 hover:bg-muted/30 transition-colors">
-                        <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: `${typeInfo.label}, ${cam?.name || t('CamerasPage.unknownCamera')}` })}
+                      <div key={event.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 hover:bg-muted/30 transition-colors">
+                        <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: `${typeLabel}, ${cameraName}` })}
                           checked={selectedEventIds.has(event.id)}
-                          disabled={event.is_acknowledged}
+                          disabled={!mayManage || event.is_acknowledged}
                           onCheckedChange={(v) => {
                             setSelectedEventIds((prev) => {
                               const next = new Set(prev);
@@ -2380,18 +2392,18 @@ export default function CamerasPage() {
                             });
                           }}
                         />
-                        <div className="flex-1 min-w-0">
+                        <div className="flex-1 basis-52 min-w-0">
                           <div className="flex items-center gap-2">
-                            <Badge variant="secondary" className={cn('text-[10px]', typeInfo.color)}>
-                              {typeInfo.label}
+                            <Badge variant="secondary" className={cn('shrink-0 text-[10px]', typeColor)}>
+                              {typeLabel}
                             </Badge>
-                            <span title={cam?.name || t('CamerasPage.unknownCamera')} className="text-sm font-medium truncate">{cam?.name || t('CamerasPage.unknownCamera')}</span>
+                            <span title={cameraName} className="text-sm font-medium truncate">{cameraName}</span>
                           </div>
                           {event.description && (
                             <p title={event.description} className="text-xs text-muted-foreground mt-0.5 truncate">{event.description}</p>
                           )}
                         </div>
-                        <div className="flex items-center gap-3 shrink-0">
+                        <div className="ml-auto flex items-center gap-3 shrink-0">
                           <span className="text-xs text-muted-foreground">
                             {event.timestamp ? formatDateTime(new Date(event.timestamp)) : '-'}
                           </span>
@@ -2405,7 +2417,7 @@ export default function CamerasPage() {
                               variant="outline"
                               className="h-7 text-xs"
                               onClick={() => ackEventMut.mutate(event.id)}
-                              disabled={ackEventMut.isPending}
+                              disabled={!mayManage || ackEventMut.isPending}
                             >
                               {ackEventMut.isPending && ackEventMut.variables === event.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}{t('CamerasPage.events.acknowledge')}
                             </Button>
@@ -2474,7 +2486,7 @@ export default function CamerasPage() {
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.health.total')}</p>
-                      <p className="text-xl font-bold">{fleetHealthData?.total_cameras ?? stats.total}</p>
+                      <p className="text-xl font-bold">{fleetHealthData?.total_cameras ?? '-'}</p>
                     </div>
                   </CardContent>
                 </Card>
@@ -2485,7 +2497,7 @@ export default function CamerasPage() {
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.status.online')}</p>
-                      <p className="text-xl font-bold">{fleetHealthData?.online_cameras ?? stats.online}</p>
+                      <p className="text-xl font-bold">{fleetHealthData?.online_cameras ?? '-'}</p>
                     </div>
                   </CardContent>
                 </Card>
@@ -2496,7 +2508,7 @@ export default function CamerasPage() {
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.status.offline')}</p>
-                      <p className="text-xl font-bold">{fleetHealthData?.offline_cameras ?? stats.offline}</p>
+                      <p className="text-xl font-bold">{fleetHealthData?.offline_cameras ?? '-'}</p>
                     </div>
                   </CardContent>
                 </Card>
@@ -2507,7 +2519,7 @@ export default function CamerasPage() {
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.health.avgBitrate')}</p>
-                      <p className="text-xl font-bold">{fleetHealthData?.avg_bitrate_kbps ? `${Math.round(fleetHealthData.avg_bitrate_kbps)}` : '-'}<span className="text-xs font-normal ml-0.5">kbps</span></p>
+                      <p className="text-xl font-bold">{formatMeasure(fleetHealthData?.avg_bitrate_kbps || null, 'kbps', 0)}</p>
                     </div>
                   </CardContent>
                 </Card>
@@ -2518,7 +2530,7 @@ export default function CamerasPage() {
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground">{t('CamerasPage.health.totalBandwidth')}</p>
-                      <p className="text-xl font-bold">{fleetHealthData?.total_bandwidth_mbps ? formatDecimal(fleetHealthData.total_bandwidth_mbps, 1) : '-'}<span className="text-xs font-normal ml-0.5">Mbps</span></p>
+                      <p className="text-xl font-bold">{formatMeasure(fleetHealthData?.total_bandwidth_mbps || null, 'Mbps')}</p>
                     </div>
                   </CardContent>
                 </Card>
@@ -2526,12 +2538,13 @@ export default function CamerasPage() {
 
               {/* Per-camera health table */}
               <Card>
-                <CardContent className="p-0">
-                  <div className="px-4 py-3 border-b flex items-center justify-between">
+                <CardContent className="p-0 sm:p-0">
+                  <div className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold">{t('CamerasPage.health.perCameraTitle')}</h3>
-                    <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                       <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-success" /> {t('CamerasPage.health.healthy')}</span>
                       <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-warning" /> {t('CamerasPage.health.degraded')}</span>
+                      <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full border border-muted-foreground" /> {t('CamerasPage.health.noReading')}</span>
                       <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-muted-foreground" /> {t('CamerasPage.status.offline')}</span>
                     </div>
                   </div>
@@ -2539,11 +2552,15 @@ export default function CamerasPage() {
                     {filteredCameras.map((cam) => {
                       const h = cameraHealthMap?.[String(cam.id)];
                       const isOn = cam.status === 'online' || cam.status === 'recording';
-                      const dotColor = !isOn ? 'bg-muted-foreground' : h?.frame_rate && h.frame_rate >= 10 ? 'bg-success' : 'bg-warning';
+                      // No frame rate means nothing was read (only the first 50 cameras are asked), not a fault.
+                      const [dotColor, dotLabel] = !isOn ? ['bg-muted-foreground', t('CamerasPage.status.offline')]
+                        : h?.frame_rate == null ? ['border border-muted-foreground', t('CamerasPage.health.noReading')]
+                        : h.frame_rate >= 10 ? ['bg-success', t('CamerasPage.health.healthy')]
+                        : ['bg-warning', t('CamerasPage.health.degraded')];
 
                       return (
                         <div key={cam.id} className="flex items-center gap-3 px-4 py-2.5 hover:bg-muted/30 text-sm">
-                          <span className={cn('h-2.5 w-2.5 rounded-full shrink-0', dotColor)} />
+                          <span role="img" aria-label={dotLabel} title={dotLabel} className={cn('h-2.5 w-2.5 rounded-full shrink-0', dotColor)} />
                           <span title={cam.name} className="font-medium truncate min-w-[180px]">{cam.name}</span>
                           <span className="text-xs text-muted-foreground w-24">{statusText(t, cam.status)}</span>
                           <span className="text-xs font-mono w-20 text-right">
@@ -2569,10 +2586,11 @@ export default function CamerasPage() {
 
               {/* Recording Templates */}
               <Card>
-                <CardContent className="p-0">
+                <CardContent className="p-0 sm:p-0">
                   <div className="px-4 py-3 border-b flex items-center justify-between">
                     <h3 className="text-sm font-semibold">{t('CamerasPage.templates.title')}</h3>
                     <Button
+                      disabled={!mayManage}
                       size="sm"
                       variant="outline"
                       className="gap-1.5 h-7 text-xs"
@@ -2582,16 +2600,18 @@ export default function CamerasPage() {
                     </Button>
                   </div>
                   <div className="divide-y">
-                    {templates.length === 0 && (
+                    <FailedRead read={templatesQuery} className="m-4" />
+                    {templatesData?.length === 0 && (
                       <div className="p-6 text-center text-sm text-muted-foreground">
                         {t('CamerasPage.templates.empty')}
                       </div>
                     )}
                     {templates.map((tpl) => (
-                      <div key={tpl.id} className="flex items-center justify-between px-4 py-3 hover:bg-muted/30">
-                        <div>
+                      <div key={tpl.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 hover:bg-muted/30">
+                        <div className="min-w-0">
                           <p className="text-sm font-medium">{tpl.name}</p>
                           {tpl.description && <p className="text-xs text-muted-foreground">{tpl.description}</p>}
+                          <p className="text-xs text-muted-foreground">{describeSchedule(t, tpl.schedule)}</p>
                         </div>
                         <div className="flex items-center gap-2">
                           {tpl.is_builtin && <Badge variant="secondary" className="text-[10px]">{t('CamerasPage.templates.builtIn')}</Badge>}
@@ -2600,26 +2620,16 @@ export default function CamerasPage() {
                               size="sm"
                               variant="outline"
                               className="h-7 text-xs gap-1"
-                              onClick={async () => {
-                                const ids = selectedShownIds;
-                                const body = templateToRecordingSchedule(tpl.schedule);
-                                const results = await Promise.allSettled(
-                                  ids.map((camId) => camerasApi.setRecordingSchedule(camId, body as any)),
-                                );
-                                const failed = results.filter((r) => r.status === 'rejected').length;
-                                if (failed === 0) {
-                                  toast({ title: t('CamerasPage.toasts.scheduleApplied', { count: ids.length }) });
-                                } else {
-                                  // Some or all failed, never report unconditional success.
-                                  toast({ title: t('CamerasPage.toasts.applyScheduleFailed'), variant: 'destructive' as any });
-                                }
-                              }}
+                              disabled={!mayManage || applyTemplateMut.isPending}
+                              onClick={() => void applyTemplate(tpl)}
                             >
+                              {applyTemplateMut.isPending && <Loader2 className="h-3 w-3 animate-spin" />}
                               {t('CamerasPage.templates.applyToSelected', { count: selectedShownIds.length })}
                             </Button>
                           )}
                           {!tpl.is_builtin && (
                             <Button
+                              disabled={!mayManage}
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7"
@@ -2657,6 +2667,8 @@ export default function CamerasPage() {
             icon: Trash2,
             variant: 'destructive',
             onClick: () => setBulkDeleteOpen(true),
+            // Deleting removes a record, which takes an "admin" level at its site.
+            disabled: !selectedListRows.every((c) => mayWriteAt('cameras.manage', c.site_id, 'admin')),
           },
         ]}
       >
@@ -2665,7 +2677,7 @@ export default function CamerasPage() {
           <DropdownMenuTrigger asChild>
             <button
               className="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-medium transition-colors hover:bg-background/10 disabled:opacity-50"
-              disabled={groups.length === 0}
+              disabled={!mayManage || groups.length === 0}
             >
               <Folder className="h-4 w-4" />
               {t('CamerasPage.bulk.assignGroup')}
@@ -2676,7 +2688,7 @@ export default function CamerasPage() {
               <DropdownMenuItem disabled>{t('CamerasPage.bulk.noGroups')}</DropdownMenuItem>
             )}
             {groups.map((g) => (
-              <DropdownMenuItem disabled={bulkGroupAssignMut.isPending}
+              <DropdownMenuItem disabled={!mayManage || bulkGroupAssignMut.isPending}
                 key={g.id}
                 onClick={() => bulkGroupAssignMut.mutate({ groupId: g.id, cameraIds: selectedShownIds })}
               >
@@ -2718,7 +2730,7 @@ export default function CamerasPage() {
       <SaveViewDialog
         open={showSaveView}
         onOpenChange={setShowSaveView}
-        liveCameraIds={wallCameraIds}
+        liveCameraIds={viewMode === 'live' ? shownWallIds : wallCameraIds}
         layout={wallLayout}
       />
 

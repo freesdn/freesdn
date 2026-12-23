@@ -8,7 +8,7 @@ Request/Response schemas for authentication and core entities.
 """
 
 from datetime import datetime
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
@@ -351,6 +351,14 @@ class UserResponse(UserBase, TimestampSchema):
     permissions: list[str] = Field(default_factory=list)
     is_superuser: bool = False
     is_org_admin: bool = False
+
+
+class OwnUserResponse(UserResponse):
+    """The signed-in user. ``site_access``: null for a user who is not limited to sites,
+    else each site it was given with what it may do there. The role's permissions apply
+    besides."""
+
+    site_access: dict[UUID, Literal["read", "write", "admin"]] | None = None
 
 
 class UserWithOrg(UserResponse):
@@ -717,6 +725,8 @@ class SiteWithStats(SiteResponse):
     controller_count: int = 0
     device_count: int = 0
     online_device_count: int = 0
+    #: Devices whose state nobody could tell: neither online nor offline.
+    unknown_device_count: int = 0
 
 
 # ===========================================
@@ -766,6 +776,11 @@ class UserSiteAccessResponse(TimestampSchema):
     user_id: UUID
     site_id: UUID
     access_level: str | None = None
+    site_deleted: bool = Field(
+        False,
+        description="The site was deleted: the entry opens nothing, and still limits the "
+        "user. Such entries are listed only with include_deleted=true.",
+    )
 
 
 class UserSiteAccessBulk(BaseSchema):
@@ -775,12 +790,23 @@ class UserSiteAccessBulk(BaseSchema):
     # A user reasonably manages dozens-not-thousands of sites; 500 is
     # safely above any realistic case and keeps the IN(...) build bounded.
     site_ids: list[UUID] = Field(..., max_length=500)
+    all_sites: bool = Field(
+        False,
+        description="Remove every limit, so that the user can use all sites. Only with an "
+        "empty site_ids; without it an empty list is refused for a user who is limited.",
+    )
     access_level: str | None = Field(None, max_length=16)
 
     @field_validator("access_level")
     @classmethod
     def _check_access_level(cls, v: str | None) -> str | None:
         return _validate_access_level(v)
+
+    @model_validator(mode="after")
+    def _all_sites_names_none(self) -> "UserSiteAccessBulk":
+        if self.all_sites and self.site_ids:
+            raise ValueError("all_sites cannot be combined with a list of sites")
+        return self
 
 
 # ===========================================
@@ -796,6 +822,8 @@ class OrganizationDashboard(OrganizationResponse):
     controller_count: int = 0
     device_count: int = 0
     online_device_count: int = 0
+    #: Devices whose state nobody could tell: neither online nor offline.
+    unknown_device_count: int = 0
     recent_sites: list[SiteWithStats] = Field(default_factory=list)
 
 
@@ -861,6 +889,23 @@ class ControllerBase(BaseSchema):
     verify_ssl: bool = True
 
 
+_SYNC_INTERVAL = (
+    "Seconds between two scheduled syncs of this controller. The server's floor "
+    "(CONTROLLER_SYNC_MIN_INTERVAL_SECONDS, 600 unless changed) applies: a lower value is "
+    "raised to it when it is saved, and shown as it applies."
+)
+
+
+def sync_interval_that_applies(seconds: int | None) -> int | None:
+    """``seconds``, raised to the floor the scheduled sync keeps (E560): 300 was accepted
+    and shown while the controller was synced every 600."""
+    from app.core.config import settings
+
+    if seconds is None:
+        return None
+    return max(seconds, settings.CONTROLLER_SYNC_MIN_INTERVAL_SECONDS)
+
+
 class ControllerCreate(ControllerBase):
     """Controller creation schema."""
 
@@ -872,13 +917,17 @@ class ControllerCreate(ControllerBase):
     password: str | None = Field(None, max_length=16384)
     config: dict[str, Any] = Field(default_factory=dict)
     sync_enabled: bool = True
-    sync_interval_seconds: int = Field(default=300, ge=60, le=86400)
+    sync_interval_seconds: int = Field(
+        default=300, ge=60, le=86400, validate_default=True, description=_SYNC_INTERVAL
+    )
 
     # Site mappings: {omada_site_id: freesdn_site_uuid}
     site_mappings: dict[str, str] = Field(
         default_factory=dict,
         description="Map controller-side site IDs to FreeSdn site UUIDs",
     )
+
+    _interval = field_validator("sync_interval_seconds")(sync_interval_that_applies)
 
     @field_validator("config")
     @classmethod
@@ -947,7 +996,7 @@ class ControllerUpdate(BaseSchema):
     use_ssl: bool | None = None
     verify_ssl: bool | None = None
     sync_enabled: bool | None = None
-    sync_interval_seconds: int | None = Field(None, ge=60, le=86400)
+    sync_interval_seconds: int | None = Field(None, ge=60, le=86400, description=_SYNC_INTERVAL)
     is_active: bool | None = None
     # Local-mode credentials — previously absent from the update
     # schema, which meant the only way to rotate a leaked controller
@@ -967,6 +1016,8 @@ class ControllerUpdate(BaseSchema):
         None,
         description="Map controller-side site IDs to FreeSdn site UUIDs",
     )
+
+    _interval = field_validator("sync_interval_seconds")(sync_interval_that_applies)
 
     @field_validator("site_mappings")
     @classmethod
@@ -1018,12 +1069,14 @@ class ControllerResponse(ControllerBase, TimestampSchema):
     last_error: str | None
     config: dict[str, Any]
     sync_enabled: bool
-    sync_interval_seconds: int
+    sync_interval_seconds: int = Field(description=_SYNC_INTERVAL)
     is_active: bool
     connection_mode: str = "local"
     site_mappings: dict[str, str] = Field(default_factory=dict)
     device_count: int = 0
     online_device_count: int = 0
+    #: Devices whose state nobody could tell: neither online nor offline.
+    unknown_device_count: int = 0
 
     _SENSITIVE_CONFIG_KEYS = frozenset(
         {
@@ -1037,6 +1090,8 @@ class ControllerResponse(ControllerBase, TimestampSchema):
             "auth_token",
         }
     )
+
+    _interval = field_validator("sync_interval_seconds")(sync_interval_that_applies)
 
     @model_validator(mode="after")
     def _redact_config_secrets(self) -> "ControllerResponse":

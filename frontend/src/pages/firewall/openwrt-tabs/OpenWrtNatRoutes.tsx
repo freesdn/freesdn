@@ -12,6 +12,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { CheckCircle, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -47,6 +48,8 @@ export function OpenWrtSourceNat({
   onDelete: (row: any, vid: string) => void;
 }) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const any = t('OpenWrtTab.sourceNat.any');
   const snat = rules.filter((r) => str(r.target).toUpperCase() === 'SNAT');
   const columns: DataTableColumn<any>[] = [
@@ -62,8 +65,8 @@ export function OpenWrtSourceNat({
       const vid = rowWriteId(r);
       return vid ? (
         <div className="flex items-center justify-end gap-1">
-          <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDelete(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDelete(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -76,7 +79,7 @@ export function OpenWrtSourceNat({
             <CardTitle>{t('OpenWrtTab.sourceNat.title')}</CardTitle>
             <CardDescription>{t('OpenWrtTab.sourceNat.description')}</CardDescription>
           </div>
-          <Button size="sm" onClick={onAdd}><Plus className="h-4 w-4 mr-1" /> {t('OpenWrtTab.sourceNat.add')}</Button>
+          <Button disabled={!mayWrite} size="sm" onClick={onAdd}><Plus className="h-4 w-4 mr-1" /> {t('OpenWrtTab.sourceNat.add')}</Button>
         </div>
       </CardHeader>
       <DataTable
@@ -104,6 +107,8 @@ export function OpenWrtStaticRoutes({
   onDelete: (row: any, vid: string) => void;
 }) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const columns: DataTableColumn<any>[] = [
     { id: 'network', header: t('OpenWrtTab.routes.col.network'), cell: (r: any) => <span className="font-mono text-xs">{openWrtRouteNetwork(r) || '-'}</span> },
     { id: 'gateway', header: t('OpenWrtTab.routes.col.gateway'), cell: (r: any) => <span className="font-mono text-xs">{str(r.gateway) || '-'}</span> },
@@ -115,8 +120,8 @@ export function OpenWrtStaticRoutes({
       const vid = rowWriteId(r);
       return vid ? (
         <div className="flex items-center justify-end gap-1">
-          <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDelete(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEdit(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDelete(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -129,7 +134,7 @@ export function OpenWrtStaticRoutes({
             <CardTitle>{t('OpenWrtTab.routes.title')}</CardTitle>
             <CardDescription>{t('OpenWrtTab.routes.description')}</CardDescription>
           </div>
-          <Button size="sm" onClick={onAdd}><Plus className="h-4 w-4 mr-1" /> {t('OpenWrtTab.routes.add')}</Button>
+          <Button disabled={!mayWrite} size="sm" onClick={onAdd}><Plus className="h-4 w-4 mr-1" /> {t('OpenWrtTab.routes.add')}</Button>
         </div>
       </CardHeader>
       <DataTable

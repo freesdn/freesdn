@@ -9,6 +9,11 @@ import { gatewayFirmwareApi } from '@/lib/api/gatewayFirmware';
 import { gatewayProfilesApi } from '@/lib/api/gatewayProfiles';
 import { gatewayFirewallApi } from '@/lib/api/gatewayFirewall';
 import { gatewayWifiApi } from '@/lib/api/gatewayWifi';
+import { gatewayBulkApi } from '@/lib/api/gatewayBulk';
+import { gatewayHotspotApi } from '@/lib/api/gatewayHotspot';
+import { gatewayRoutingApi } from '@/lib/api/gatewayRouting';
+import { gatewaySwitchAdvancedApi } from '@/lib/api/gatewaySwitchAdvanced';
+import { gatewaySystemApi } from '@/lib/api/gatewaySystem';
 import { renderWithProviders } from '@/test-utils';
 
 // Release gate 16: the page merged the sources that answered and dropped the rest
@@ -20,12 +25,18 @@ vi.mock('@/lib/api/controllers', () => ({
 vi.mock('@/lib/api/gatewayVpn', () => ({
   gatewayVpnApi: { listPendingChanges: vi.fn(), discardChange: vi.fn(), applyChange: vi.fn() },
 }));
+vi.mock('@/lib/api/gateway', () => ({ gatewayApi: { getAll: vi.fn().mockResolvedValue({ data: { items: [], total: 0 } }) } }));
 vi.mock('@/lib/api/gatewayFirmware', () => ({
   gatewayFirmwareApi: { listPendingChanges: vi.fn() },
 }));
 vi.mock('@/lib/api/gatewayProfiles', () => ({ gatewayProfilesApi: { listPending: vi.fn() } }));
 vi.mock('@/lib/api/gatewayFirewall', () => ({ gatewayFirewallApi: { listPending: vi.fn() } }));
 vi.mock('@/lib/api/gatewayWifi', () => ({ gatewayWifiApi: { listPending: vi.fn() } }));
+vi.mock('@/lib/api/gatewayBulk', () => ({ gatewayBulkApi: { listPending: vi.fn() } }));
+vi.mock('@/lib/api/gatewayHotspot', () => ({ gatewayHotspotApi: { listPending: vi.fn() } }));
+vi.mock('@/lib/api/gatewayRouting', () => ({ gatewayRoutingApi: { listPending: vi.fn() } }));
+vi.mock('@/lib/api/gatewaySwitchAdvanced', () => ({ gatewaySwitchAdvancedApi: { listPending: vi.fn() } }));
+vi.mock('@/lib/api/gatewaySystem', () => ({ gatewaySystemApi: { listPending: vi.fn() } }));
 
 const sources = [
   vi.mocked(gatewayVpnApi.listPendingChanges),
@@ -33,6 +44,12 @@ const sources = [
   vi.mocked(gatewayProfilesApi.listPending),
   vi.mocked(gatewayFirewallApi.listPending),
   vi.mocked(gatewayWifiApi.listPending),
+  vi.mocked(gatewayBulkApi.listPending),
+  vi.mocked(gatewayHotspotApi.listPending),
+  vi.mocked(gatewayRoutingApi.listPending),
+  vi.mocked(gatewaySwitchAdvancedApi.listPending),
+  // Asked twice: the controller's own settings (system.*) and the site's SNMP and syslog (monitoring.*).
+  vi.mocked(gatewaySystemApi.listPending),
 ];
 const serverError = () => Object.assign(new Error('boom'), { response: { status: 502 } });
 const forbidden = () => Object.assign(new Error('no'), { response: { status: 403 } });
@@ -76,7 +93,7 @@ describe('PendingChangesPage when its sources fail', () => {
     open();
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      '2 of 5 change sources could not be read',
+      '2 of 11 change sources could not be read',
     );
     expect(screen.getByText('No changes in the sources that could be read')).toBeInTheDocument();
     expect(screen.queryByText('Inbox zero')).not.toBeInTheDocument();
@@ -91,10 +108,8 @@ describe('PendingChangesPage when its sources fail', () => {
   });
 
   it('does not warn about a source the caller may not read, nor claim an empty inbox', async () => {
+    for (const source of sources) source.mockResolvedValue({ data: [] } as never);
     sources[3].mockRejectedValue(forbidden());
-    for (const source of [...sources.slice(0, 3), sources[4]]) {
-      source.mockResolvedValue({ data: [] } as never);
-    }
     open();
 
     expect(
@@ -105,15 +120,13 @@ describe('PendingChangesPage when its sources fail', () => {
   });
 
   it('counts a failure but not a 403 when both happen', async () => {
+    for (const source of sources) source.mockResolvedValue({ data: [] } as never);
     sources[1].mockRejectedValue(forbidden());
     sources[2].mockRejectedValue(serverError());
-    for (const source of [sources[0], sources[3], sources[4]]) {
-      source.mockResolvedValue({ data: [] } as never);
-    }
     open();
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      '1 of 5 change sources could not be read',
+      '1 of 11 change sources could not be read',
     );
     expect(screen.queryByText('Inbox zero')).not.toBeInTheDocument();
   });
@@ -125,7 +138,7 @@ describe('PendingChangesPage when its sources fail', () => {
     for (const source of sources.slice(2)) source.mockResolvedValue({ data: [] } as never);
     open();
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('1 of 5');
+    expect(await screen.findByRole('alert')).toHaveTextContent('1 of 11');
     expect(screen.getByText('1 change')).toBeInTheDocument();
     expect(screen.getAllByRole('row')).toHaveLength(2);
 
@@ -168,13 +181,13 @@ describe('PendingChangesPage with a source the caller may not read', () => {
 
   // The listed changes used to read as the whole queue while a 403 source was dropped without a word.
   it('says a source is not shown next to the changes that are', async () => {
+    for (const source of sources) source.mockResolvedValue({ data: [] } as never);
     sources[0].mockResolvedValue(change('c-1'));
     sources[3].mockRejectedValue(forbidden());
-    for (const source of [sources[1], sources[2], sources[4]]) source.mockResolvedValue({ data: [] } as never);
     open();
 
     expect(await screen.findByText('1 change')).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('1 of 5 change sources is not shown: your role may not read it.');
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 11 change sources is not shown: your role may not read it.');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 

@@ -178,6 +178,14 @@ async def test_the_scheduled_pass_waits_for_each_rules_interval(fleet):  # noqa:
 # ── pattern window ──────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _any_event_counts(monkeypatch):
+    """These tests store events under names of their own, which nothing in the product
+    records: a rule over them would be paused (E548, test_pattern_rule_recorded_events)."""
+    for where in ("app.services.alert_rules", "app.api.v1.endpoints.alert_rules"):
+        monkeypatch.setattr(f"{where}.never_counted", lambda _conditions: None)
+
+
 @pytest_asyncio.fixture
 async def events_table():
     async with get_logdb_celery_factory()() as logdb:

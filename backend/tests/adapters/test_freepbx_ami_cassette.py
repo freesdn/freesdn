@@ -17,6 +17,8 @@ queue member calls: the adapter's write without ``force``, read-only mode off) o
 lab's test queue ``fsdn-cassette``: a member added, refused when added again, paused and
 unpaused, removed, refused when removed again and when paused once gone; each step read
 back with QueueStatus.
+``ami_database``: an entry of its own in Asterisk's database, written, read back, emptied
+and removed (how a changed extension's settings are put back, E587).
 ``ami_hangup_transfer``: a call hung up and transferred as the PBX page does it, without a
 phone: the lab's two hold numbers (7990 and 7991 in ``from-internal-custom``, the PBX's
 ``extensions_custom.conf``: answered, then two minutes of Wait; nothing rings, nothing is
@@ -59,6 +61,8 @@ import pytest
 
 from app.adapters.freepbx import FreePBXAdapter
 from app.adapters.freepbx.adapter import AMI_REFUSED
+from app.adapters.freepbx.ami_client import AMIClient
+from app.adapters.freepbx.exceptions import AMIProtocolError
 from tests.adapters._cassette_adapter import require_lab_write_target
 from tests.fixtures_harness import recording_enabled
 from tests.fixtures_harness.ami_cassette import parse, render, use_ami_cassette
@@ -307,7 +311,21 @@ async def ami_phone_to_phone(pbx: Any) -> None:
     await _until(pbx, lambda ls: not ls)
 
 
+async def ami_database(pbx: Any) -> None:
+    """E587: what an extension change reads and puts back in Asterisk's database: an entry
+    written, read back, removed and read as none. 7913 is no extension on the lab PBX."""
+    entry = f"{EXTENSION}/fsdn-cassette"
+    assert await pbx._ami.database_get("AMPUSER", entry) is None
+    await pbx._ami.database_put("AMPUSER", entry, "HhTtr")
+    assert await pbx._ami.database_get("AMPUSER", entry) == "HhTtr"
+    await pbx._ami.database_put("AMPUSER", entry, "")
+    assert await pbx._ami.database_get("AMPUSER", entry) == ""
+    await pbx._ami.database_delete("AMPUSER", entry)
+    assert await pbx._ami.database_get("AMPUSER", entry) is None
+
+
 SCENARIOS: list[tuple[str, Scenario, bool]] = [
+    ("ami_database", ami_database, True),
     ("ami_reads", ami_reads, False),
     ("ami_queue_members", ami_queue_members, True),
     ("ami_originate", ami_originate, True),
@@ -478,6 +496,72 @@ class _FakeAsterisk:
             pass
         finally:
             writer.close()
+
+
+class _AsteriskDatabase(_FakeAsterisk):
+    """Asterisk's own database, as ``manager show command DBGet`` documents its answers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entries = {("AMPUSER", "7920/dialopts"): "", ("AMPUSER", "7920/screen"): "memory"}
+        self.asked: list[dict[str, str]] = []
+
+    def _answers(self, action: str, aid: str, msg: dict[str, str]) -> list[list[list[str]]]:
+        if not action.startswith("DB"):
+            return super()._answers(action, aid, msg)
+        self.asked.append(msg)
+        name = (msg["Family"], msg["Key"])
+
+        def _error(text: str) -> list[list[list[str]]]:
+            return [[["Response", "Error"], ["ActionID", aid], ["Message", text]]]
+
+        if name[1] == "7920/pinless" and action == "DBPut":
+            return _error("Permission denied")
+        if action != "DBPut" and name not in self.entries:
+            return _error("Database entry not found")
+        ok = [["Response", "Success"], ["ActionID", aid]]
+        if action == "DBPut":
+            self.entries[name] = msg.get("Val", "")
+            return [ok + [["Message", "Updated database successfully"]]]
+        if action == "DBDel":
+            del self.entries[name]
+            return [ok + [["Message", "Key deleted successfully"]]]
+        row = [["Family", name[0]], ["Key", name[1]], ["Val", self.entries[name]]]
+        return [
+            ok + [["EventList", "start"], ["Message", "Result will follow"]],
+            [["Event", "DBGetResponse"], *row, ["ActionID", aid]],
+            [["Event", "DBGetComplete"], ["ActionID", aid], ["ListItems", "1"]],
+        ]
+
+
+@pytest.mark.usefixtures("loopback_devices_allowed")
+async def test_asterisks_database_is_read_and_written() -> None:
+    """E587: an empty entry is not a missing one, a refusal is not a success, and a value
+    with a line break never becomes a second action."""
+    async with _AsteriskDatabase() as asterisk:
+        ami = AMIClient("127.0.0.1", "fake-user", "fake-ami-secret-1", port=asterisk.port)
+        await ami.connect()
+        try:
+            assert await ami.database_get("AMPUSER", "7920/dialopts") == ""
+            assert await ami.database_get("AMPUSER", "7920/screen") == "memory"
+            assert await ami.database_get("AMPUSER", "7920/pinless") is None
+            await ami.database_put("AMPUSER", "7920/rvolume", "9")
+            await ami.database_delete("AMPUSER", "7920/screen")
+            assert asterisk.entries == {
+                ("AMPUSER", "7920/dialopts"): "",
+                ("AMPUSER", "7920/rvolume"): "9",
+            }
+            with pytest.raises(AMIProtocolError, match="Permission denied"):
+                await ami.database_put("AMPUSER", "7920/pinless", "NOPASSWD")
+            with pytest.raises(AMIProtocolError, match="not found"):
+                await ami.database_delete("AMPUSER", "7920/screen")
+            asked = len(asterisk.asked)
+            for value in ("a\r\nAction: Reload", "a\nb"):
+                with pytest.raises(AMIProtocolError, match="line break"):
+                    await ami.database_put("AMPUSER", "7920/rvolume", value)
+            assert len(asterisk.asked) == asked
+        finally:
+            await ami.disconnect()
 
 
 async def _conversation(port: int, queue: str = "q1") -> tuple[str, bool, list[str]]:

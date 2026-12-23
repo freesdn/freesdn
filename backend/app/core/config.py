@@ -885,7 +885,6 @@ class Settings(BaseSettings):
 
     ENABLE_METRICS: bool = True
     ENABLE_DOCS: bool = True  # Swagger/ReDoc
-    ENABLE_PROFILING: bool = False
     # Structural soft-delete defence (Pattern 1). When True, a global
     # do_orm_execute listener injects ``deleted_at IS NULL`` into every ORM
     # SELECT / Session.get() / relationship load against a SoftDeleteMixin
@@ -934,16 +933,17 @@ class Settings(BaseSettings):
     # ===========================================
     # Rate Limiting
     # ===========================================
+    # False lifts the request limit below and the one of the public agent downloads.
+    # Under /auth/ both the request limit and the stricter sign-in limits stay on, and the
+    # request limit on /oauth2/, /agents/auth/ and /setup/, which take credentials too.
     RATE_LIMIT_ENABLED: bool = True
-    RATE_LIMIT_DEFAULT: str = "100/minute"
-    RATE_LIMIT_AUTH: str = "5/minute"
     # Global per-principal request limit enforced by RateLimitMiddleware.
     # Keyed by authenticated user (signature-verified JWT ``sub``) when a
     # valid access cookie is present, falling back to client IP otherwise.
     # Defaults are intentionally generous so a busy SPA (many parallel
     # XHRs) and several users behind one NAT don't hit 429s. Tune down in
     # production via env if a single principal should be throttled harder.
-    # The stricter auth-endpoint limits (RATE_LIMIT_AUTH) are unaffected.
+    # The stricter sign-in limits (api/v1/endpoints/auth.py) are fixed in the code.
     RATE_LIMIT_RPM: int = 600
     RATE_LIMIT_BURST: int = 120
 

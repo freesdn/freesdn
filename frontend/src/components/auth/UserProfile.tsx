@@ -2,7 +2,9 @@
 // Copyright (C) 2024-2026 FreeSDN
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '../../stores/authStore';
+import { useSignInAgain } from './useSignInAgain';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -22,6 +24,7 @@ import {
 } from 'lucide-react';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { CopyButton } from '@/components/ui/copy-button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { humanizeValue } from '@/lib/statusText';
 
 /**
@@ -38,6 +41,7 @@ export function UserProfile() {
   // loaded it, so they fell back to English.
   const { t } = useTranslation(['common', 'users']);
   const { user, logout, fetchCurrentUser } = useAuthStore();
+  const signInAgain = useSignInAgain();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -54,6 +58,14 @@ export function UserProfile() {
     setProfile(nameFields(useAuthStore.getState().user));
   }, [storedFullName]);
 
+  // /auth/me sends only the id of the organization.
+  const organizationId = user?.organization_id;
+  const organization = useQuery({
+    queryKey: ['organizations', organizationId, 'name'],
+    queryFn: async () => (await api.get<{ name: string }>(`/organizations/${organizationId}`)).data.name,
+    enabled: !!organizationId,
+  });
+
   // Password change form
   const [passwordForm, setPasswordForm] = useState({
     current_password: '',
@@ -65,7 +77,6 @@ export function UserProfile() {
   // MFA state
   const [mfaSetup, setMfaSetup] = useState<{
     secret: string;
-    qr_code: string;
     backup_codes: string[];
   } | null>(null);
   const [mfaCode, setMfaCode] = useState('');
@@ -121,12 +132,7 @@ export function UserProfile() {
         current_password: passwordForm.current_password,
         new_password: passwordForm.new_password,
       });
-      setSuccess(t('UserProfile.messages.passwordChanged'));
-      setPasswordForm({
-        current_password: '',
-        new_password: '',
-        confirm_password: '',
-      });
+      await signInAgain('passwordChanged');
     } catch (err: unknown) {
       const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
       setError(getApiErrorMessage(axiosErr, t('UserProfile.messages.passwordChangeFailed')));
@@ -157,10 +163,7 @@ export function UserProfile() {
     
     try {
       await api.post('/auth/mfa/enable', { code: mfaCode });
-      await fetchCurrentUser();
-      setSuccess(t('UserProfile.messages.mfaEnabled'));
-      setMfaSetup(null);
-      setMfaCode('');
+      await signInAgain('mfaEnabled');
     } catch (err: unknown) {
       const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
       setError(getApiErrorMessage(axiosErr, t('UserProfile.messages.mfaInvalidCode')));
@@ -177,10 +180,7 @@ export function UserProfile() {
 
     try {
       await api.post('/auth/mfa/disable', { password: disableMfaPassword });
-      await fetchCurrentUser();
-      setSuccess(t('UserProfile.messages.mfaDisabled'));
-      setShowDisableMfa(false);
-      setDisableMfaPassword('');
+      await signInAgain('mfaDisabled');
     } catch (err: unknown) {
       const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
       setError(getApiErrorMessage(axiosErr, t('UserProfile.messages.mfaDisableFailed')));
@@ -264,7 +264,15 @@ export function UserProfile() {
                 <Label>{t('UserProfile.profile.organization')}</Label>
                 <div className="flex items-center gap-2">
                   <Building2 className="h-4 w-4 text-muted-foreground" />
-                  <span className="text-sm">{user.organization_id || t('UserProfile.profile.none')}</span>
+                  {organizationId && organization.isPending ? (
+                    <Skeleton className="h-4 w-32" />
+                  ) : (
+                    <span className="text-sm">
+                      {!organizationId
+                        ? t('UserProfile.profile.none')
+                        : organization.data ?? t('UserProfile.profile.organizationNotLoaded')}
+                    </span>
+                  )}
                 </div>
               </div>
               
@@ -302,6 +310,7 @@ export function UserProfile() {
           </CardHeader>
           <CardContent>
             <form onSubmit={handlePasswordChange} className="space-y-4">
+              <p className="text-sm text-muted-foreground">{t('UserProfile.password.signsOut')}</p>
               <div className="space-y-2">
                 <Label htmlFor="current_password">{t('UserProfile.password.current')}</Label>
                 <div className="relative">
@@ -375,23 +384,20 @@ export function UserProfile() {
               {t('UserProfile.mfa.title')}
             </CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">{t('UserProfile.mfa.signsOut')}</p>
             {mfaSetup ? (
               <div className="space-y-4">
+                {/* /auth/mfa/setup sends the key, no QR picture. */}
                 <p className="text-sm text-muted-foreground">
-                  {t('UserProfile.mfa.scanInstructions')}
+                  {t('UserProfile.mfa.manualInstructions')}
                 </p>
                 
-                <div className="flex flex-col md:flex-row gap-6 items-start">
-                  <div className="p-4 bg-white rounded-lg">
-                    <img src={mfaSetup.qr_code} alt={t('UserProfile.mfa.qrCodeAlt')} className="w-48 h-48" />
-                  </div>
-                  
-                  <div className="flex-1 space-y-4">
+                  <div className="space-y-4">
                     <div>
                       <Label className="text-xs text-muted-foreground">{t('UserProfile.mfa.manualEntryKey')}</Label>
                       <div className="flex items-center gap-2 mt-1">
-                        <code className="px-2 py-1 bg-muted rounded text-sm font-mono">
+                        <code className="min-w-0 break-all px-2 py-1 bg-muted rounded text-sm font-mono">
                           {mfaSetup.secret}
                         </code>
                         <CopyButton
@@ -414,7 +420,7 @@ export function UserProfile() {
                     
                     <form onSubmit={handleConfirmMfa} className="space-y-2">
                       <Label htmlFor="mfa_code">{t('UserProfile.mfa.enterCode')}</Label>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <Input verbatim
                           id="mfa_code"
                           autoComplete="one-time-code"
@@ -436,7 +442,6 @@ export function UserProfile() {
                       </div>
                     </form>
                   </div>
-                </div>
               </div>
             ) : (
               <div className="space-y-4">

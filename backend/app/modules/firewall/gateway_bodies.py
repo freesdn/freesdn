@@ -24,7 +24,8 @@ pass through unchanged.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from ipaddress import ip_address
 from typing import Any
 
 Body = dict[str, Any]
@@ -78,11 +79,15 @@ def _pf_port_forward(body: Body) -> Body:
     }
 
 
-def _pf_host_override(body: Body) -> Body:
+def _pf_host_override(body: Body, partial: bool) -> Body:
+    server = body.get("server")
     return {
         "host": body.get("hostname"),
         "domain": body.get("domain"),
-        "ip": [body.get("server")],
+        # pfSense keeps a list of addresses and the page shows the first. On an edit
+        # the bare address says "this one instead of the first": the client keeps the
+        # others (E209: they were dropped, whatever the edit was for).
+        "ip": server if partial else [server],
         "descr": _text(body.get("description")),
     }
 
@@ -146,8 +151,8 @@ def _opn_port_forward(body: Body) -> Body:
     return out
 
 
-def _opn_alias(body: Body) -> Body:
-    return {
+def _opn_alias(body: Body, partial: bool) -> Body:
+    out: Body = {
         "enabled": _flag(body.get("enabled")),
         "name": body.get("name"),
         "type": body.get("alias_type") or "host",
@@ -155,6 +160,11 @@ def _opn_alias(body: Body) -> Body:
         "content": "\n".join(str(v) for v in body.get("content") or []),
         "description": _text(body.get("description")),
     }
+    if partial and body.get("proto") is None:
+        # The edit dialog does not show the address family of a GeoIP or ASN alias,
+        # and an edit cleared it (E210). OPNsense keeps a field it is not sent.
+        del out["proto"]
+    return out
 
 
 def _opn_host_override(body: Body) -> Body:
@@ -180,6 +190,134 @@ def _opn_domain_override(body: Body) -> Body:
         "port": port,
         "description": _text(body.get("description")),
     }
+
+
+# ── Port forward edits ───────────────────────────────────────────────────
+#
+# The edit dialog sends its whole form, and every edit was written like a new port
+# forward (E111): the destination became the interface's own address, so a forward on
+# a second public address moved off it, OPNsense's forward got a pass past the
+# interface's rules, and the address family was made up again. An edit now carries
+# only the fields the operator changed, and none the dialog does not show.
+
+# A row's names for each field, in the order the dialog reads them, and what it shows
+# for an empty one. pfSense's ``local_port`` the dialog leaves empty: typing the port
+# the forward has is no change.
+_FORWARD_SHOWN: dict[str, tuple[tuple[str, ...], str]] = {
+    "interface": (("interface",), "wan"),
+    "protocol": (("protocol",), "tcp"),
+    "source_net": (("source_net", "src_address", "source"), ""),
+    "source_port": (("source_port", "src_port"), ""),
+    "destination_port": (("destination_port", "dst_port", "port"), ""),
+    "target_ip": (("target_ip", "target"), ""),
+    "target_port": (("target_port", "local_port"), ""),
+    "description": (("description",), ""),
+}
+
+# Vendor field <- API field.
+_PF_FORWARD_FIELDS = {
+    "interface": "interface",
+    "protocol": "protocol",
+    "source": "source_net",
+    "source_port": "source_port",
+    "destination_port": "destination_port",
+    "target": "target_ip",
+    "local_port": "target_port",
+    "descr": "description",
+    "disabled": "enabled",
+}
+_OPN_FORWARD_FIELDS = {
+    "interface": "interface",
+    "protocol": "protocol",
+    "target": "target_ip",
+    "local-port": "target_port",
+    "descr": "description",
+    "disabled": "enabled",
+    "log": "log",
+}
+
+
+def _shown(row: Mapping[str, Any], field: str) -> str:
+    names, empty = _FORWARD_SHOWN[field]
+    return next((_text(row[n]).strip() for n in names if row.get(n)), "") or empty
+
+
+def _forward_changes(body: Body, opened: Mapping[str, Any] | None) -> Body:
+    """The fields of a port forward edit that differ from what the dialog showed of the
+    row it ``opened``. ``enabled`` and ``log`` go as sent: the row says them outright.
+    Without the row there is nothing to compare, and the edit is what the caller set."""
+    if opened is None:
+        return dict(body)
+    changes = {
+        key: value
+        for key, value in body.items()
+        if key not in _FORWARD_SHOWN or _text(value).strip() != _shown(opened, key)
+    }
+    # Never an empty body: the port the forward already has changes nothing.
+    return changes or {k: v for k, v in body.items() if k == "destination_port"}
+
+
+def _family(address: Any) -> str | None:
+    """pf's address family of a literal address; None for an alias or no address."""
+    try:
+        return "inet6" if ip_address(_text(address).strip()).version == 6 else "inet"
+    except ValueError:
+        return None
+
+
+def _forward_family(body: Body, opened: Mapping[str, Any] | None) -> str | None:
+    """The address family an edit sends: the new target's, when the row's is another.
+    A forward for both families, or one to an alias, keeps what it has."""
+    new = _family(body.get("target_ip"))
+    if new is None or opened is None:
+        return new
+    raw = opened.get("raw")
+    held = opened.get("ipprotocol") or (raw.get("ipprotocol") if isinstance(raw, dict) else None)
+    old = _family(_shown(opened, "target_ip")) or held
+    return new if old not in (new, "inet46") else None
+
+
+def _own_address(vendor: str, interface: str) -> str:
+    """How the vendor names an interface's own address as a destination."""
+    return f"{interface}:ip" if vendor == "pfsense" else f"{interface}ip"
+
+
+def port_forward_edit(vendor: str | None, body: Body, opened: Mapping[str, Any] | None) -> Body:
+    """The vendor's body for an edit of the port forward ``opened`` (the row as the page
+    read it; None: the caller sent none).
+
+    The destination follows only a forward that moves to another interface and met
+    traffic for the old interface's own address, which would never match there. Any
+    other destination (a second public address, ``any``, an alias) is the operator's
+    and stays; the dialog does not show it."""
+    name = str(vendor or "").lower()
+    changes = _forward_changes(body, opened)
+    if name not in ("pfsense", "opnsense"):
+        return changes
+    if name == "pfsense":
+        whole = _pf_port_forward(changes)
+        out = {k: whole[k] for k, api in _PF_FORWARD_FIELDS.items() if api in changes}
+    else:
+        whole = _opn_port_forward(changes)
+        out = {k: whole[k] for k, api in _OPN_FORWARD_FIELDS.items() if api in changes}
+        for side, fields in (
+            ("source", {"network": "source_net", "port": "source_port"}),
+            ("destination", {"port": "destination_port"}),
+        ):
+            part = {k: whole[side][k] for k, api in fields.items() if api in changes}
+            if part:
+                out[side] = part
+    if (family := _forward_family(changes, opened)) is not None:
+        out["ipprotocol"] = family
+    if opened is not None and "interface" in changes:
+        there = _text(opened.get("destination_net") or opened.get("destination")).lower()
+        if there == _own_address(name, _shown(opened, "interface")).lower():
+            own = _own_address(name, whole["interface"])
+            if name == "pfsense":
+                out["destination"] = own
+            else:
+                out["destination"] = {**out.get("destination", {}), "network": own}
+    return out
 
 
 # ── Bodies an edit may send in part ──────────────────────────────────────
@@ -458,7 +596,7 @@ _TRANSLATORS: dict[str, dict[str, Translator]] = {
     "pfsense": {
         "alias": _whole(_pf_alias),
         "port_forward": _whole(_pf_port_forward),
-        "dns_override": _whole(_pf_host_override),
+        "dns_override": _pf_host_override,
         "dns_domain_override": _whole(_pf_domain_override),
         "dhcp_static_mapping": _whole(_pf_static_mapping),
         "static_route": _spec(_PF_STATIC_ROUTE),
@@ -467,7 +605,7 @@ _TRANSLATORS: dict[str, dict[str, Translator]] = {
         "openvpn_instance": _spec(_PF_OPENVPN_INSTANCE),
     },
     "opnsense": {
-        "alias": _whole(_opn_alias),
+        "alias": _opn_alias,
         "port_forward": _whole(_opn_port_forward),
         "dns_override": _whole(_opn_host_override),
         "dns_domain_override": _whole(_opn_domain_override),

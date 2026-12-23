@@ -3,8 +3,8 @@
 /**
  * Agent releases for the demo. The latest version is the agent package's own
  * (`agent/pyproject.toml`, pinned by agentParity.test.ts): the demo must never
- * offer an agent version that does not exist. Artifact formats follow
- * `agent/packaging/installers` (MSI, .deb, .pkg). The downloads page payload is
+ * offer an agent version that does not exist. File names are those of a release
+ * (.github/workflows/agent-release.yml). The downloads page payload is
  * built the way `agent_downloads.py` builds it, including its install commands.
  */
 import type { ApiSchemas as S } from '@/lib/api/generated';
@@ -24,13 +24,13 @@ type Release = {
 };
 
 const ARTIFACT: Record<string, Record<string, string>> = {
-  windows: { daemon: 'freesdn-agent-{v}-x64.msi', desktop: 'freesdn-agent-desktop-{v}-x64.msi' },
+  windows: { daemon: 'win64-freesdn-agent.exe', desktop: 'win64-freesdn-agent-gui.exe' },
   linux: { daemon: 'freesdn-agent_{v}_amd64.deb' },
-  macos: { daemon: 'freesdn-agent-{v}.pkg' },
+  macos: { daemon: 'macos-freesdn-agent' },
 };
 
 const release = (version: string, platform: string, agentType: string, minutesAgo: number, size: number, downloads: number): Release => {
-  const file = ARTIFACT[platform][agentType].replace('{v}', version);
+  const file = `${version}/${ARTIFACT[platform][agentType].replace('{v}', version)}`;
   const id = demoCameraId(`agent-release-${platform}-${agentType}-${version}`);
   return {
     id,
@@ -70,10 +70,11 @@ const PLATFORM_META: Record<string, { display_name: string; icon: string; instal
     display_name: 'Windows',
     icon: 'windows',
     install_commands: [
-      '# Download and run the MSI installer, then:',
-      'freesdn-agent register --server https://your-freesdn.com --name "Office Agent"',
+      '# Download win64-freesdn-agent.exe, then in its folder:',
+      '# (<SITE-UUID>: open the site in FreeSDN and take it from the address bar)',
+      '.\\win64-freesdn-agent.exe register --server https://your-freesdn.com --site-id <SITE-UUID> --name "Office Agent"',
       '# Approve the agent in FreeSDN UI → Agents',
-      'freesdn-agent daemon',
+      '.\\win64-freesdn-agent.exe daemon',
     ],
   },
   linux: {
@@ -81,7 +82,9 @@ const PLATFORM_META: Record<string, { display_name: string; icon: string; instal
     icon: 'linux',
     install_commands: [
       'sudo dpkg -i freesdn-agent_*.deb',
-      'sudo freesdn-agent register --server https://your-freesdn.com --name "DC Agent"',
+      "# Register as the service's account; what root registers it cannot read",
+      '# (<SITE-UUID>: open the site in FreeSDN and take it from the address bar)',
+      'sudo -u freesdn-agent env XDG_CONFIG_HOME=/opt/freesdn-agent/config /opt/freesdn-agent/bin/freesdn-agent register --server https://your-freesdn.com --site-id <SITE-UUID> --name "DC Agent"',
       '# Approve in FreeSDN UI → Agents',
       'sudo systemctl enable --now freesdn-agent',
     ],
@@ -90,10 +93,11 @@ const PLATFORM_META: Record<string, { display_name: string; icon: string; instal
     display_name: 'macOS',
     icon: 'apple',
     install_commands: [
-      'sudo installer -pkg freesdn-agent-*.pkg -target /',
-      'sudo freesdn-agent register --server https://your-freesdn.com --name "Mac Agent"',
+      'chmod +x macos-freesdn-agent',
+      '# (<SITE-UUID>: open the site in FreeSDN and take it from the address bar)',
+      './macos-freesdn-agent register --server https://your-freesdn.com --site-id <SITE-UUID> --name "Mac Agent"',
       '# Approve in FreeSDN UI → Agents',
-      'sudo launchctl load -w /Library/LaunchDaemons/com.freesdn.agent.plist',
+      './macos-freesdn-agent daemon',
     ],
   },
 };

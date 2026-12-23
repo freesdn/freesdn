@@ -52,6 +52,7 @@ export function DemoModeBanner() {
       <div className="mx-auto flex min-h-10 max-w-7xl flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 py-2 text-xs sm:px-6 lg:px-8">
         <span className="font-medium">
           {t('DemoBanner.text')}
+          <span className="hidden sm:inline"> {t('DemoBanner.changesOff')}</span>
         </span>
 
         <div className="flex items-center gap-2">

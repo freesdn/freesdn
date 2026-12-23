@@ -116,3 +116,51 @@ async def test_each_metric_confirms_and_recovers_independently(db_session, conse
     third = await evaluate(db_session, policy, {'avg_health_score': 100, 'avg_latency_ms': 50},
                            now + timedelta(minutes=2))
     assert third == {'breaches_created': 1, 'breaches_resolved': 1}
+
+
+@pytest.mark.parametrize('required', [1, 2])
+async def test_a_first_value_after_evaluations_without_one_is_where_the_policy_starts(
+    db_session, consecutive_policy, required,
+):
+    """Review of the third round, point 4: the devices a controller reports got a health
+    score with the upgrade, and a site policy that never had a value was a breach, with a
+    notification, at the first evaluation. That value is the start; it is judged from the
+    next one on."""
+    policy = consecutive_policy
+    policy.breach_after_consecutive = required
+    now = datetime.now(UTC)
+    await evaluate(db_session, policy, {}, now)
+    assert policy.current_compliance_percent is None
+
+    made = []
+    for i in range(1, required + 3):
+        result = await evaluate(
+            db_session, policy, {'avg_health_score': 0}, now + timedelta(minutes=i))
+        made.append(result['breaches_created'])
+
+    assert made[:required + 1] == [0] * required + [1]
+    assert sum(made) == 1
+
+
+async def test_a_gap_in_the_values_is_no_new_start(db_session, consecutive_policy):
+    """Review of the third round, point 4: a policy that had a value before is judged at once."""
+    policy = consecutive_policy
+    policy.breach_after_consecutive = 1
+    now = datetime.now(UTC)
+    await evaluate(db_session, policy, {'avg_health_score': 100}, now)
+    await evaluate(db_session, policy, {}, now + timedelta(minutes=1))
+
+    result = await evaluate(
+        db_session, policy, {'avg_health_score': 0}, now + timedelta(minutes=2))
+
+    assert result['breaches_created'] == 1
+
+
+async def test_a_new_policy_is_judged_at_its_first_evaluation(db_session, consecutive_policy):
+    """Review of the third round, point 4: as before, for one that was never evaluated."""
+    policy = consecutive_policy
+    policy.breach_after_consecutive = 1
+
+    result = await evaluate(db_session, policy, {'avg_health_score': 0}, datetime.now(UTC))
+
+    assert result['breaches_created'] == 1

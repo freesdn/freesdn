@@ -46,6 +46,12 @@ Trade-offs (documented for ops + the audit trail):
   from ``CREDENTIAL_SECRET_FIELDS``, so a config-only restore cannot
   write the ``None`` placeholders over live ciphertext; without that
   guard, clicking "undo" would itself have wiped the vault.
+- **Addresses**: a login stays with the address it is for, so a
+  snapshot restored over a record that has a login leaves both. The
+  slot carries a keyed hash of each login (``for_undo``), and the undo
+  puts the address of one that is still the same back. Where the
+  restore brought another password, the record keeps the address the
+  restore gave it, and the report names it.
 - **What it cannot undo**: ``_restore_data`` only INSERTs and
   UPDATEs — it never deletes. Restoring the slot cannot remove rows
   the botched restore created; it can only put the rows that existed
@@ -88,6 +94,13 @@ logger = logging.getLogger(__name__)
 # Operators see them in a "Pre-restore snapshots" tab, NOT mixed in
 # with their named backups.
 ROLLBACK_BACKUP_TYPE = "rollback_slot"
+
+
+#: Part of the description of a snapshot taken before a restore.
+ADDRESS_NOT_UNDONE = (
+    "Where that restore brought another password, the device or service also keeps the address "
+    "the restore gave it, and the report of the undo names it."
+)
 
 
 class IncompleteRollbackSlot(RuntimeError):
@@ -170,7 +183,7 @@ async def capture_rollback_slot(
         f"that restore. Configuration only: credential secrets, user password "
         f"hashes and roles are NOT in this snapshot and are left exactly as "
         f"the restore left them, and rows the restore CREATED are not "
-        f"removed. Retention: {retention_days} days."
+        f"removed. {ADDRESS_NOT_UNDONE} Retention: {retention_days} days."
     )
 
     slot = await svc.create_backup(
@@ -191,6 +204,7 @@ async def capture_rollback_slot(
         # the docstring + description above say so rather than implying
         # otherwise. See the module docstring for what that costs an operator.
         include_secrets=False,
+        for_undo=True,
         # Encrypted under the instance SECRET_KEY (config snapshots always are).
         is_encrypted=True,
         retention_days=retention_days,

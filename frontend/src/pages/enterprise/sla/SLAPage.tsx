@@ -9,6 +9,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import { slaApi, type SLAPolicy, type SLABreach } from '@/lib/api';
+import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -48,7 +49,10 @@ import { formatDecimal, formatPercent } from '@/lib/number';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { cn } from '@/lib/utils';
 import { useRememberedState } from '@/hooks/useRememberedState';
-import { keyLabel } from '@/lib/statusText';
+import { keyLabel, statusText } from '@/lib/statusText';
+import { ListCapNote } from '@/components/ui/list-cap-note';
+import { ScopeTargetSelect } from '../components/ScopeTargetSelect';
+import { severityRank } from '../components/severityRank';
 
 const SEVERITY_VARIANT: Record<string, StatusVariant> = {
   critical: 'severity_critical',
@@ -77,12 +81,18 @@ const SLA_METRIC_KEYS = new Set([
   'error_rate_max',
 ]);
 
+const HEALTH = { field: 'health_min', key: 'health_score_min', label: 'SLAPage.form.healthScoreMin', hint: 'SLAPage.form.measuredHealth' } as const;
+const UPTIME = { field: 'uptime_min', key: 'uptime_percent_min', label: 'SLAPage.form.uptimePercentMin', hint: 'SLAPage.form.measuredUptime' } as const;
+/** The one threshold sla.py measures per scope (MEASURED_THRESHOLDS); it answers 422 to any other scope or threshold. */
+const MEASURED: Record<string, typeof HEALTH | typeof UPTIME> = { organization: HEALTH, site: HEALTH, camera: UPTIME, nvr: UPTIME };
+const POLICY_SCOPES = ['organization', 'site', 'camera', 'nvr'] as const;
+
 export default function SLAPage() {
   const { t } = useTranslation('enterprise');
   // A breach names the policy threshold it crossed (sla.py: the threshold key, e.g. latency_ms_max); unknown keys show
-  // as sent.
+  // as words.
   const metricLabel = useCallback(
-    (key: string) => (SLA_METRIC_KEYS.has(key) ? t(`SLAPage.metrics.${key}`) : key),
+    (key: string) => (SLA_METRIC_KEYS.has(key) ? t(`SLAPage.metrics.${key}`) : keyLabel(key)),
     [t],
   );
   const queryClient = useQueryClient();
@@ -105,6 +115,8 @@ export default function SLAPage() {
     site_group: t('SLAPage.form.scopeOptions.siteGroup'),
     device_group: t('SLAPage.form.scopeOptions.deviceGroup'),
     ssid: t('SLAPage.form.scopeOptions.ssid'),
+    camera: t('SLAPage.form.scopeOptions.camera'),
+    nvr: t('SLAPage.form.scopeOptions.nvr'),
   };
   const scopeLabel = (s: string) => SCOPE[s] ?? s;
   const confirm = useConfirm();
@@ -121,6 +133,18 @@ export default function SLAPage() {
   const [policySearch, setPolicySearch] = useState('');
   const [breachSearch, setBreachSearch] = useState('');
   const [breachStatus, setBreachStatus] = useRememberedState<string>('breachStatus', 'all');
+
+  // The server's own rule for policies, breaches and an evaluation (sla.py). A report asks only for config:read.
+  const mayWrite = useMayWrite('config:write');
+  // A policy for one site takes "write" at that site as well. One for the organization, a site group or an SSID is of no
+  // single site: an account limited to sites cannot make, change or delete it, nor acknowledge its breaches.
+  const mayWriteAt = useMayWriteAt();
+  const siteLimited = useSiteLimited();
+  const mayChange = (row: { scope: string; scope_id: string | null }) =>
+    ['organization', 'site_group', 'ssid'].includes(row.scope)
+      ? mayWrite && !siteLimited
+      : mayWriteAt('config:write', row.scope === 'site' ? row.scope_id : null);
+  const policyScopes = siteLimited ? POLICY_SCOPES.filter((value) => value !== 'organization') : POLICY_SCOPES;
 
   const summaryQuery = useQuery({
     queryKey: ['sla-summary', { siteId: selectedSiteId }],
@@ -251,7 +275,14 @@ export default function SLAPage() {
     window: z.coerce.number().int().positive(),
     health_min: z.string(),
     uptime_min: z.string(),
-    latency_max: z.string(),
+  }).superRefine((data, ctx) => {
+    if (data.scope !== 'organization' && !data.scope_id) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['scope_id'], message: t('SLAPage.form.targetRequired') });
+    }
+    const measured = MEASURED[data.scope];
+    if (measured && !data[measured.field]) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [measured.field], message: t('SLAPage.form.thresholdRequired') });
+    }
   });
   type SLAPolicyFormValues = z.infer<typeof slaPolicySchema>;
   const slaPolicyDefaults: SLAPolicyFormValues = {
@@ -262,16 +293,23 @@ export default function SLAPage() {
     window: 15,
     health_min: '80',
     uptime_min: '',
-    latency_max: '',
   };
 
-  // Edit-thresholds form: name + eval window + the three threshold metrics.
+  // Edit-thresholds form: name + eval window + the threshold the policy's scope measures. An older policy may carry
+  // thresholds nothing measures: it can be renamed as it is, and drops them once a measured one is saved.
+  const editMeasured = editPolicy ? MEASURED[editPolicy.scope] : undefined;
+  const editUnmeasured = Object.entries(editPolicy?.thresholds ?? {})
+    .filter(([key, value]) => value != null && key !== editMeasured?.key)
+    .map(([key]) => metricLabel(key));
   const slaThresholdsSchema = z.object({
     name: z.string().min(1, t('SLAPage.form.nameRequired')),
     window: z.coerce.number().int().positive(),
     health_min: z.string(),
     uptime_min: z.string(),
-    latency_max: z.string(),
+  }).superRefine((data, ctx) => {
+    if (editMeasured && editPolicy?.thresholds?.[editMeasured.key] != null && !data[editMeasured.field]) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [editMeasured.field], message: t('SLAPage.form.thresholdRequired') });
+    }
   });
   type SLAThresholdsFormValues = z.infer<typeof slaThresholdsSchema>;
   const editThresholdsDefaults: SLAThresholdsFormValues = editPolicy
@@ -280,9 +318,8 @@ export default function SLAPage() {
         window: editPolicy.evaluation_window_minutes,
         health_min: editPolicy.thresholds?.health_score_min != null ? String(editPolicy.thresholds.health_score_min) : '',
         uptime_min: editPolicy.thresholds?.uptime_percent_min != null ? String(editPolicy.thresholds.uptime_percent_min) : '',
-        latency_max: editPolicy.thresholds?.latency_ms_max != null ? String(editPolicy.thresholds.latency_ms_max) : '',
       }
-    : { name: '', window: 15, health_min: '', uptime_min: '', latency_max: '' };
+    : { name: '', window: 15, health_min: '', uptime_min: '' };
 
   const summary = summaryQuery.data?.data;
   const allPolicies = useMemo(() => policiesQuery.data?.data?.policies || [], [policiesQuery.data]);
@@ -354,15 +391,26 @@ export default function SLAPage() {
     },
   ];
 
+  // A breach carries only its policy's id. With a site chosen, that site's list leaves camera and recorder policies out.
+  const policyName = (id: string) =>
+    allPolicies.find((p) => p.id === id)?.name ?? (policiesQuery.data ? t('SLAPage.breaches.policyNotListed') : '-');
+
+  // Acknowledging follows the policy of the breach. One the list does not carry is left to the server.
+  const mayAcknowledge = (breach: SLABreach) => {
+    const policy = allPolicies.find((p) => p.id === breach.policy_id);
+    return policy ? mayChange(policy) : mayWrite;
+  };
+
   const breachColumns: DataTableColumn<SLABreach>[] = [
     {
       id: 'severity',
       header: t('SLAPage.columns.severity'),
-      accessorKey: 'severity',
+      accessorFn: (row) => severityRank(row.severity),
       cell: (row) => (
-        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'} />
+        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'}>{statusText(t, row.severity)}</StatusBadge>
       ),
     },
+    { id: 'policy', header: t('SLAPage.columns.policy'), accessorFn: (row) => policyName(row.policy_id), cell: (row) => policyName(row.policy_id) },
     {
       id: 'violated_metric', header: t('SLAPage.columns.metric'), accessorKey: 'violated_metric',
       cell: (b) => <span title={b.violated_metric}>{metricLabel(b.violated_metric)}</span>,
@@ -371,7 +419,7 @@ export default function SLAPage() {
       id: 'threshold',
       header: t('SLAPage.columns.threshold'),
       accessorKey: 'threshold_value',
-      cell: (row) => <span className="font-mono">{row.threshold_value}</span>,
+      cell: (row) => <span className="font-mono">{formatDecimal(row.threshold_value, 2)}</span>,
     },
     {
       id: 'actual',
@@ -411,7 +459,7 @@ export default function SLAPage() {
       sortable: false,
       cell: (row) =>
         row.status === 'active' ? (
-          <Button disabled={acknowledgeBreachMutation.isPending}
+          <Button disabled={!mayAcknowledge(row) || acknowledgeBreachMutation.isPending}
             variant="ghost"
             size="sm"
             onClick={() => acknowledgeBreachMutation.mutate(row.id)}
@@ -455,10 +503,13 @@ export default function SLAPage() {
             icon: RefreshCw,
             onClick: () => evaluateMutation.mutate(),
             loading: evaluateMutation.isPending,
+            disabled: !mayWrite,
           },
         ]}
-        primaryAction={{ label: t('SLAPage.actions.newPolicy'), icon: Plus, onClick: () => setShowCreateDialog(true) }}
+        primaryAction={{ label: t('SLAPage.actions.newPolicy'), icon: Plus, onClick: () => setShowCreateDialog(true), disabled: !mayWrite }}
       />
+
+      <ViewOnlyNote show={!mayWrite && activeTab !== 'reports'} />
 
       <p className="text-sm text-muted-foreground" role="status">
         {t('SLAPage.measurementScope')}
@@ -467,6 +518,7 @@ export default function SLAPage() {
       <StatsGrid
         columns={4}
         isLoading={summaryQuery.isLoading}
+        unavailable={summaryQuery.isError && !summary}
         stats={[
           { title: t('SLAPage.stats.activePolicies.title'), value: summary?.active_policies ?? 0, icon: Shield, variant: 'default', description: t('SLAPage.stats.activePolicies.description') },
           { title: t('SLAPage.stats.activeBreaches.title'), value: summary?.active_breaches ?? 0, icon: AlertTriangle, variant: 'destructive', description: t('SLAPage.stats.activeBreaches.description') },
@@ -478,8 +530,8 @@ export default function SLAPage() {
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="overview">{t('SLAPage.tabs.overview')}</TabsTrigger>
-          <TabsTrigger value="policies">{t('SLAPage.tabs.policiesLabel')}<TabCount>{allPolicies.length}</TabCount></TabsTrigger>
-          <TabsTrigger value="breaches">{t('SLAPage.tabs.breaches')}<TabCount>{allBreaches.length}</TabCount></TabsTrigger>
+          <TabsTrigger value="policies">{t('SLAPage.tabs.policiesLabel')}{policiesQuery.data && <TabCount>{allPolicies.length}</TabCount>}</TabsTrigger>
+          <TabsTrigger value="breaches">{t('SLAPage.tabs.breaches')}{breachesQuery.data && <TabCount>{allBreaches.length}</TabCount>}</TabsTrigger>
           <TabsTrigger value="reports">{t('SLAPage.tabs.reports')}</TabsTrigger>
         </TabsList>
 
@@ -495,7 +547,11 @@ export default function SLAPage() {
               </div>
             </div>
           )}
-          {summary?.worst_policy && (
+          {policiesQuery.isError && !policiesQuery.data && (
+            <ErrorState variant="card" message={t('SLAPage.policies.failed')} onRetry={() => void policiesQuery.refetch()} />
+          )}
+          {/* The server names the lowest one, also when every policy meets its targets (100%). */}
+          {summary?.worst_policy?.current_compliance_percent != null && summary.worst_policy.current_compliance_percent < 100 && (
             <Card className="border-destructive/30">
               <CardHeader>
                 <CardTitle className="text-sm text-destructive flex items-center gap-2">
@@ -546,16 +602,21 @@ export default function SLAPage() {
               </Button>
             )}
           </PageToolbar>
-          <DataTable
-            columns={policyColumns}
-            data={policies} searchQuery={policySearch}
-            isLoading={policiesQuery.isLoading}
-            selectable
-            onSelectionChange={setSelectedPolicies}
-            searchable={false}
-            getRowId={(r) => r.id}
-            itemName={t('SLAPage.itemNames.policies')}
-          />
+          <ListCapNote shown={allPolicies.length} total={policiesQuery.data?.data?.total} />
+          {policiesQuery.isError && !policiesQuery.data ? (
+            <ErrorState variant="card" message={t('SLAPage.policies.failed')} onRetry={() => void policiesQuery.refetch()} />
+          ) : (
+            <DataTable
+              columns={policyColumns}
+              data={policies} searchQuery={policySearch}
+              isLoading={policiesQuery.isLoading}
+              selectable={mayWrite}
+              onSelectionChange={setSelectedPolicies}
+              searchable={false}
+              getRowId={(r) => r.id}
+              itemName={t('SLAPage.itemNames.policies')}
+            />
+          )}
           <BulkActionsBar
             selectedCount={selectedPolicies.length}
             itemName={t('SLAPage.itemNames.policy')}
@@ -565,12 +626,13 @@ export default function SLAPage() {
                 label: t('SLAPage.actions.editThresholds'),
                 icon: Settings,
                 // Threshold edits are per-policy; only enabled for a single selection.
-                disabled: selectedPolicies.length !== 1,
+                disabled: selectedPolicies.length !== 1 || !mayChange(selectedPolicies[0]),
                 onClick: () => { if (selectedPolicies.length === 1) setEditPolicy(selectedPolicies[0]); },
               },
               {
                 label: t('SLAPage.actions.delete'),
                 icon: Trash2,
+                disabled: !selectedPolicies.every(mayChange),
                 variant: 'destructive',
                 onClick: handleBulkDeletePolicies,
               },
@@ -588,7 +650,7 @@ export default function SLAPage() {
               className="w-full sm:w-auto"
             />
             <Select value={breachStatus} onValueChange={setBreachStatus}>
-              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('SLAPage.breaches.allStatuses')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('SLAPage.breaches.allStatuses')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('SLAPage.breaches.allStatuses')}</SelectItem>
                 <SelectItem value="active">{t('SLAPage.breaches.statusActive')}</SelectItem>
@@ -602,16 +664,21 @@ export default function SLAPage() {
               </Button>
             )}
           </PageToolbar>
-          <DataTable
-            columns={breachColumns}
-            data={breaches} searchQuery={breachSearch}
-            isLoading={breachesQuery.isLoading}
-            selectable
-            onSelectionChange={setSelectedBreaches}
-            searchable={false}
-            getRowId={(r) => r.id}
-            itemName={t('SLAPage.itemNames.breaches')}
-          />
+          <ListCapNote shown={allBreaches.length} total={breachesQuery.data?.data?.total} />
+          {breachesQuery.isError && !breachesQuery.data ? (
+            <ErrorState variant="card" message={t('SLAPage.breaches.failed')} onRetry={() => void breachesQuery.refetch()} />
+          ) : (
+            <DataTable
+              columns={breachColumns}
+              data={breaches} searchQuery={breachSearch}
+              isLoading={breachesQuery.isLoading}
+              selectable={mayWrite}
+              onSelectionChange={setSelectedBreaches}
+              searchable={false}
+              getRowId={(r) => r.id}
+              itemName={t('SLAPage.itemNames.breaches')}
+            />
+          )}
           <BulkActionsBar
             selectedCount={selectedBreaches.length}
             itemName={t('SLAPage.itemNames.breach')}
@@ -620,6 +687,7 @@ export default function SLAPage() {
               {
                 label: t('SLAPage.actions.acknowledge'),
                 icon: Check,
+                disabled: !selectedBreaches.every(mayAcknowledge),
                 onClick: () => {
                   selectedBreaches.forEach((b) => acknowledgeBreachMutation.mutate(b.id));
                   setSelectedBreaches([]);
@@ -648,7 +716,7 @@ export default function SLAPage() {
                 <div className="bg-muted rounded-md p-3 space-y-1">
                   {Object.entries(selectedPolicy.thresholds || {}).map(([key, val]) => (
                     <div key={key} className="flex justify-between">
-                      <span className="text-muted-foreground">{keyLabel(key)}</span>
+                      <span className="text-muted-foreground">{metricLabel(key)}</span>
                       <span className="font-mono">{String(val)}</span>
                     </div>
                   ))}
@@ -666,12 +734,13 @@ export default function SLAPage() {
               <Button
                 variant="destructive"
                 onClick={() => handleDeletePolicy(selectedPolicy)}
-                disabled={deletePolicyMutation.isPending}
+                disabled={!mayChange(selectedPolicy) || deletePolicyMutation.isPending}
               >
                 <Trash2 className="h-4 w-4 mr-2" />
                 {t('SLAPage.actions.delete')}
               </Button>
               <Button
+                disabled={!mayChange(selectedPolicy)}
                 onClick={() => { setEditPolicy(selectedPolicy); setSelectedPolicy(null); }}
               >
                 <Settings className="h-4 w-4 mr-2" />
@@ -691,22 +760,21 @@ export default function SLAPage() {
         defaultValues={slaPolicyDefaults}
         submitLabel={t('SLAPage.dialog.createPolicy')}
         onSubmit={async (values) => {
-          const thresholds: Record<string, number> = {};
-          if (values.health_min) thresholds.health_score_min = Number(values.health_min);
-          if (values.uptime_min) thresholds.uptime_percent_min = Number(values.uptime_min);
-          if (values.latency_max) thresholds.latency_ms_max = Number(values.latency_max);
+          const measured = MEASURED[values.scope];
+          const whole = values.scope === 'organization';
           await createPolicyMutation.mutateAsync({
             name: values.name,
             scope: values.scope,
-            scope_id: values.scope_id || undefined,
-            scope_name: values.scope_name || undefined,
-            thresholds,
+            scope_id: whole ? undefined : values.scope_id,
+            scope_name: whole ? undefined : values.scope_name || undefined,
+            thresholds: { [measured.key]: Number(values[measured.field]) },
             evaluation_window_minutes: values.window,
           } as any);
         }}
       >
         {(form) => {
           const scope = form.watch('scope');
+          const measured = MEASURED[scope];
           return (
             <>
               <FormField
@@ -729,16 +797,23 @@ export default function SLAPage() {
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{t('SLAPage.form.scope')}</FormLabel>
-                      <Select value={field.value} onValueChange={field.onChange}>
+                      <Select
+                        value={field.value}
+                        onValueChange={(value) => {
+                          field.onChange(value);
+                          // A target belongs to its scope: a site's id is no camera.
+                          form.setValue('scope_id', '');
+                          form.setValue('scope_name', '');
+                          form.clearErrors('scope_id');
+                        }}
+                      >
                         <FormControl>
                           <SelectTrigger><SelectValue /></SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          <SelectItem value="organization">{t('SLAPage.form.scopeOptions.organization')}</SelectItem>
-                          <SelectItem value="site">{t('SLAPage.form.scopeOptions.site')}</SelectItem>
-                          <SelectItem value="site_group">{t('SLAPage.form.scopeOptions.siteGroup')}</SelectItem>
-                          <SelectItem value="device_group">{t('SLAPage.form.scopeOptions.deviceGroup')}</SelectItem>
-                          <SelectItem value="ssid">{t('SLAPage.form.scopeOptions.ssid')}</SelectItem>
+                          {policyScopes.map((value) => (
+                            <SelectItem key={value} value={value}>{scopeLabel(value)}</SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                       <FormMessage />
@@ -759,75 +834,49 @@ export default function SLAPage() {
                   )}
                 />
               </div>
-              {scope !== 'organization' && (
-                <div className="grid grid-cols-2 gap-4">
-                  <FormField
-                    control={form.control}
-                    name="scope_id"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('SLAPage.form.scopeId')}</FormLabel>
-                        <FormControl>
-                          <Input placeholder={t('SLAPage.form.scopeIdPlaceholder')} {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name="scope_name"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('SLAPage.form.scopeName')}</FormLabel>
-                        <FormControl>
-                          <Input placeholder={t('SLAPage.form.scopeNamePlaceholder')} {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </div>
+              {(scope === 'site' || scope === 'camera' || scope === 'nvr') && (
+                <FormField
+                  control={form.control}
+                  name="scope_id"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{scopeLabel(scope)}</FormLabel>
+                      <ScopeTargetSelect
+                        key={scope}
+                        kind={scope}
+                        value={field.value}
+                        onChange={(id, name) => {
+                          field.onChange(id);
+                          form.setValue('scope_name', name);
+                          form.clearErrors('scope_id');
+                        }}
+                        label={scopeLabel(scope)}
+                      />
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
               )}
               <div>
                 <Label className="mb-2 block">{t('SLAPage.detail.thresholds')}</Label>
                 <div className="space-y-2">
                   <FormField
+                    key={measured.field}
                     control={form.control}
-                    name="health_min"
+                    name={measured.field}
                     render={({ field }) => (
-                      <FormItem className="flex items-center gap-2 space-y-0">
-                        <FormLabel className="w-40 text-xs">{t('SLAPage.form.healthScoreMin')}</FormLabel>
-                        <FormControl>
-                          <Input type="number" min={0} max={100} className="flex-1" {...field} />
-                        </FormControl>
+                      <FormItem>
+                        <div className="flex items-center gap-2">
+                          <FormLabel className="w-40 text-xs">{t(measured.label)}</FormLabel>
+                          <FormControl>
+                            <Input type="number" min={0} max={100} step="any" className="flex-1" {...field} />
+                          </FormControl>
+                        </div>
+                        <FormMessage />
                       </FormItem>
                     )}
                   />
-                  <FormField
-                    control={form.control}
-                    name="uptime_min"
-                    render={({ field }) => (
-                      <FormItem className="flex items-center gap-2 space-y-0">
-                        <FormLabel className="w-40 text-xs">{t('SLAPage.form.uptimePercentMin')}</FormLabel>
-                        <FormControl>
-                          <Input type="number" min={0} max={100} className="flex-1" {...field} />
-                        </FormControl>
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name="latency_max"
-                    render={({ field }) => (
-                      <FormItem className="flex items-center gap-2 space-y-0">
-                        <FormLabel className="w-40 text-xs">{t('SLAPage.form.latencyMsMax')}</FormLabel>
-                        <FormControl>
-                          <Input type="number" min={0} placeholder={t('SLAPage.form.optional')} className="flex-1" {...field} />
-                        </FormControl>
-                      </FormItem>
-                    )}
-                  />
+                  <p className="text-xs text-muted-foreground">{t(measured.hint)}</p>
                 </div>
               </div>
             </>
@@ -844,15 +893,12 @@ export default function SLAPage() {
         defaultValues={editThresholdsDefaults}
         onSubmit={async (values) => {
           if (!editPolicy) return;
-          const thresholds: Record<string, number> = {};
-          if (values.health_min) thresholds.health_score_min = Number(values.health_min);
-          if (values.uptime_min) thresholds.uptime_percent_min = Number(values.uptime_min);
-          if (values.latency_max) thresholds.latency_ms_max = Number(values.latency_max);
+          const minimum = editMeasured ? values[editMeasured.field] : '';
           await updatePolicyMutation.mutateAsync({
             id: editPolicy.id,
             data: {
               name: values.name,
-              thresholds,
+              ...(editMeasured && minimum ? { thresholds: { [editMeasured.key]: Number(minimum) } } : {}),
               evaluation_window_minutes: values.window,
             } as Partial<SLAPolicy>,
           });
@@ -889,42 +935,31 @@ export default function SLAPage() {
             <div>
               <Label className="mb-2 block">{t('SLAPage.detail.thresholds')}</Label>
               <div className="space-y-2">
-                <FormField
-                  control={form.control}
-                  name="health_min"
-                  render={({ field }) => (
-                    <FormItem className="flex items-center gap-2 space-y-0">
-                      <FormLabel className="w-40 text-xs">{t('SLAPage.form.healthScoreMin')}</FormLabel>
-                      <FormControl>
-                        <Input type="number" min={0} max={100} className="flex-1" {...field} />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name="uptime_min"
-                  render={({ field }) => (
-                    <FormItem className="flex items-center gap-2 space-y-0">
-                      <FormLabel className="w-40 text-xs">{t('SLAPage.form.uptimePercentMin')}</FormLabel>
-                      <FormControl>
-                        <Input type="number" min={0} max={100} className="flex-1" {...field} />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name="latency_max"
-                  render={({ field }) => (
-                    <FormItem className="flex items-center gap-2 space-y-0">
-                      <FormLabel className="w-40 text-xs">{t('SLAPage.form.latencyMsMax')}</FormLabel>
-                      <FormControl>
-                        <Input type="number" min={0} placeholder={t('SLAPage.form.optional')} className="flex-1" {...field} />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
+                {editMeasured && (
+                  <FormField
+                    key={editMeasured.field}
+                    control={form.control}
+                    name={editMeasured.field}
+                    render={({ field }) => (
+                      <FormItem>
+                        <div className="flex items-center gap-2">
+                          <FormLabel className="w-40 text-xs">{t(editMeasured.label)}</FormLabel>
+                          <FormControl>
+                            <Input type="number" min={0} max={100} step="any" className="flex-1" {...field} />
+                          </FormControl>
+                        </div>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
+                {editPolicy && (!editMeasured || editUnmeasured.length > 0) && (
+                  <p className="text-xs text-muted-foreground">
+                    {editMeasured
+                      ? t('SLAPage.form.thresholdsNotMeasured', { metrics: editUnmeasured.join(', ') })
+                      : t('SLAPage.form.scopeNotMeasured', { scope: scopeLabel(editPolicy.scope).toLowerCase() })}
+                  </p>
+                )}
               </div>
             </div>
           </>

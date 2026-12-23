@@ -98,7 +98,17 @@ async def test_foreign_credential_cannot_be_linked_by_restore(db_session, resour
     result = await service._restore_data(
         {
             resource: [
-                {"id": str(record_id), "site_id": str(site.id), "credential_id": str(foreign.id)}
+                {
+                    "id": str(record_id),
+                    "site_id": str(site.id),
+                    "credential_id": str(foreign.id),
+                    "name": "Archived record",
+                    **(
+                        {"controller_type": "omada", "host": "192.0.2.60", "port": 443}
+                        if resource == "controllers"
+                        else {"device_type": "switch"}
+                    ),
+                }
             ],
             # A malicious archive cannot disguise a foreign existing credential as its own.
             "credentials": [{"id": str(foreign.id), "organization_id": str(org.id)}],
@@ -110,6 +120,13 @@ async def test_foreign_credential_cannot_be_linked_by_restore(db_session, resour
         include_secrets=True,
     )
     model = Controller if resource == "controllers" else Device
-    assert await db_session.get(model, record_id) is None
-    assert result[resource]["rejected_cross_org"] == 1
+    restored = await db_session.get(model, record_id)
+    if deleted:
+        # Its own, only deleted: the record comes back without it, and is counted (E330).
+        assert restored is not None and restored.credential_id is None
+        assert result[resource]["rejected_cross_org"] == 0
+        assert result[resource]["credentials_missing"] == 1
+    else:
+        assert restored is None
+        assert result[resource]["rejected_cross_org"] == 1
     assert foreign.organization_id == (org.id if deleted else other.id)

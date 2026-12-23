@@ -51,6 +51,7 @@ import { useSiteStore } from '@/stores/siteStore';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import type { TopologyNode as APITopologyNode, TopologyGraph } from '@/lib/api';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Badge } from '@/components/ui/badge';
@@ -81,6 +82,8 @@ import { useResolvedColorMode } from '@/hooks/useResolvedColorMode';
 import { useFlowAriaLabels, labelFlowEdges } from '@/lib/flowAriaLabels';
 import { formatPercent } from '@/lib/number';
 import { localDate } from '@/lib/localInput';
+import { ErrorState } from '@/components/ui/empty-state';
+import { linkSpeed } from './linkSpeed';
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -166,6 +169,9 @@ type TopologyEdgeData = {
 };
 
 type TopologyFlowEdge = Edge<TopologyEdgeData, 'topology'>;
+
+/** `layout_run` marks the answer of a layout the user chose, with the time it came: new for each choice. */
+type PlacedGraph = TopologyGraph & { layout_run?: number };
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -288,16 +294,14 @@ function TopologyLinkEdge({
 
   const status = data?.status || 'unknown';
   const color = status === 'up' ? STATUS_COLORS.online : status === 'down' ? STATUS_COLORS.offline : STATUS_COLORS.unknown;
-  const speedStr = data?.speed || '';
-  const speedNum = parseInt(speedStr, 10) || 0;
+  const { mbps: speedNum, label: speedLabel } = linkSpeed(data?.speed);
   const strokeWidth = speedNum >= 10000 ? 3 : speedNum >= 1000 ? 2 : 1.5;
 
-  const hasLabel = data?.source_port || data?.target_port || speedStr;
+  const hasLabel = data?.source_port || data?.target_port || speedLabel;
   const portLabel = data?.source_port && data?.target_port
     ? `${data.source_port} → ${data.target_port}`
     : data?.source_port || data?.target_port || '';
 
-  const speedLabel = speedNum >= 10000 ? '10G' : speedNum >= 1000 ? '1G' : speedNum >= 100 ? '100M' : speedStr || '';
 
   return (
     <>
@@ -535,9 +539,10 @@ function TopologyCanvas({
   onNodeSelect,
   onNodesRef,
   onViewportRef,
+  onMoved,
   colorMode,
 }: {
-  graph: TopologyGraph;
+  graph: PlacedGraph;
   savedPositions: Record<string, { x: number; y: number; pinned: boolean }> | null;
   savedViewport: { x: number; y: number; zoom: number } | null;
   showHealth: boolean;
@@ -546,6 +551,8 @@ function TopologyCanvas({
   onNodeSelect: (id: string | null) => void;
   onNodesRef: React.MutableRefObject<DeviceFlowNode[]>;
   onViewportRef: React.MutableRefObject<{ x: number; y: number; zoom: number }>;
+  /** The user moved a device, so the map is no longer the layout that was chosen. */
+  onMoved: () => void;
   colorMode: 'dark' | 'light';
 }) {
   const { t } = useTranslation('enterprise');
@@ -555,7 +562,7 @@ function TopologyCanvas({
   const [edges, setEdges, onEdgesChange] = useEdgesState<TopologyFlowEdge>([]);
   const nodesInitialized = useNodesInitialized();
   const initialFitDone = useRef(false);
-  const prevGraphRef = useRef<string | null>(null);
+  const appliedLayout = useRef<number | undefined>(undefined);
 
   // Keep parent ref in sync
   useEffect(() => {
@@ -564,15 +571,17 @@ function TopologyCanvas({
 
   // Map API data → React Flow nodes/edges
   useEffect(() => {
-    const graphKey = graph.generated_at;
-    const isNewGraph = graphKey !== prevGraphRef.current;
-    prevGraphRef.current = graphKey;
+    // Only a layout the user just chose moves devices that are already on the map. A refetch brings the saved or
+    // computed positions again every 30 s: following it threw away what the user had dragged.
+    const layoutChosen = graph.layout_run !== undefined && graph.layout_run !== appliedLayout.current;
+    if (layoutChosen) appliedLayout.current = graph.layout_run;
 
     const autoPos = computeAutoPositions(graph.nodes, graph.edges);
     const search = searchQuery.toLowerCase().trim();
 
     const flowNodes: DeviceFlowNode[] = graph.nodes.map((n) => {
-      const saved = savedPositions?.[n.id];
+      // A chosen layout comes with its own positions; the saved ones would hide it.
+      const saved = graph.layout_run === undefined ? savedPositions?.[n.id] : undefined;
       const pos = saved
         ? { x: saved.x, y: saved.y }
         : n.x != null && n.y != null
@@ -621,25 +630,19 @@ function TopologyCanvas({
       },
     }));
 
-    if (isNewGraph) {
-      // Full replacement on first load or when graph structure changes
-      setNodes(flowNodes);
-      setEdges(flowEdges);
-    } else {
-      // Partial update · only update data, preserve user-dragged positions
-      setNodes((prev) => {
-        const prevMap = new Map(prev.map((n) => [n.id, n]));
-        return flowNodes.map((fn) => {
-          const existing = prevMap.get(fn.id);
-          if (existing) {
-            return { ...fn, position: existing.position };
-          }
-          return fn;
-        });
+    // Update the data, keep every position on screen unless a layout was chosen; a new device gets its own. The rest of
+    // the node stays too: it holds the measured size and whether it is being dragged right now.
+    setNodes((prev) => {
+      const prevMap = new Map(prev.map((n) => [n.id, n]));
+      return flowNodes.map((fn) => {
+        const existing = prevMap.get(fn.id);
+        return existing ? { ...existing, ...fn, position: layoutChosen ? fn.position : existing.position } : fn;
       });
-      setEdges(flowEdges);
-    }
-  }, [graph, savedPositions, showHealth, searchQuery, selectedNodeId, setNodes, setEdges]);
+    });
+    setEdges(flowEdges);
+    // The new positions can lie outside of what the user looks at.
+    if (layoutChosen) setTimeout(() => { void reactFlow.fitView({ padding: 0.15, duration: 400 }); }, 50);
+  }, [graph, savedPositions, showHealth, searchQuery, selectedNodeId, setNodes, setEdges, reactFlow]);
 
   // Restore saved viewport
   useEffect(() => {
@@ -677,7 +680,11 @@ function TopologyCanvas({
       ariaLabelConfig={flowAriaLabels}
       nodes={nodes}
       edges={labelFlowEdges(edges, nodes)}
-      onNodesChange={onNodesChange as OnNodesChange<DeviceFlowNode>}
+      onNodesChange={((changes) => {
+        // With the mouse or with the arrow keys.
+        if (changes.some((c) => c.type === 'position' && c.position)) onMoved();
+        onNodesChange(changes);
+      }) as OnNodesChange<DeviceFlowNode>}
       onEdgesChange={onEdgesChange as OnEdgesChange<TopologyFlowEdge>}
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
@@ -717,9 +724,9 @@ function TopologyCanvas({
         zoomable
       />
 
-      {/* Legend overlay */}
-      <Panel position="bottom-left" className="!m-3">
-        <div className="bg-background/90 backdrop-blur-sm border border-border rounded-lg px-3 py-2 text-xs flex items-center gap-4 shadow-sm">
+      {/* Legend overlay · beside the zoom controls in the same corner, not over them */}
+      <Panel position="bottom-left" className="!m-3 !ml-14">
+        <div className="bg-background/90 backdrop-blur-sm border border-border rounded-lg px-3 py-2 text-xs flex flex-wrap items-center gap-x-4 gap-y-1 shadow-sm">
           {Object.entries(STATUS_COLORS).map(([status, color]) => (
             <span key={status} className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
@@ -762,6 +769,8 @@ export function DeviceDetailPanel({
   const meta = DEVICE_TYPE_META[node.device_type] || DEVICE_TYPE_META.other;
   const Icon = meta.icon;
   const statusColor = STATUS_COLORS[node.status] || STATUS_COLORS.unknown;
+  // The server's own rule for a reboot (devices.py).
+  const mayReboot = useMayWrite('device:reboot');
 
   // Reboot used to fire on a single click with no error surface, silent
   // failures + no recovery. Now: typed confirm + toast on success/error.
@@ -925,7 +934,7 @@ export function DeviceDetailPanel({
             <Button
               size="sm"
               variant="outline"
-              disabled={node.status !== 'online' || rebootMutation.isPending}
+              disabled={!mayReboot || node.status !== 'online' || rebootMutation.isPending}
               onClick={async () => {
                 // Confirm, one click was previously a live reboot with no undo.
                 const ok = await confirm({
@@ -967,6 +976,10 @@ export default function TopologyPage() {
 
   const resolvedColorMode = useResolvedColorMode();
 
+  // The server's own rules: a saved layout (topology.py) and, in the panel, a reboot (devices.py).
+  const maySaveLayout = useMayWrite('device:write');
+  const mayReboot = useMayWrite('device:reboot');
+
   // Site context · synced with global site selector
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const siteId = selectedSiteId ?? '';
@@ -975,7 +988,8 @@ export default function TopologyPage() {
   const [showHealth, setShowHealth] = useState(true);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [layoutAlgorithm, setLayoutAlgorithm] = useState<string>('auto');
+  // What the user did to the map of this site: the layout they chose, or '' once they moved a device.
+  const [placed, setPlaced] = useState<{ siteId: string; layout: string } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [detailPanelOpen, setDetailPanelOpen] = useState(false);
 
@@ -984,6 +998,8 @@ export default function TopologyPage() {
     queryKey: ['topology-graph', siteId, showHealth],
     queryFn: () => topologyApi.getGraph({ site_id: siteId || undefined, include_health: showHealth }),
     refetchInterval: 30000,
+    // The health switch asks for another answer of the same site: keep the map up, and the positions with it.
+    placeholderData: (previous, query) => (query?.queryKey[1] === siteId ? previous : undefined),
   });
 
   const layoutQuery = useQuery({
@@ -1013,11 +1029,10 @@ export default function TopologyPage() {
   });
 
   const autoLayoutMutation = useMutation({
-    mutationFn: (algorithm: string) => {
-      if (!siteId) throw new Error('No site selected, cannot run auto-layout');
-      return topologyApi.autoLayout(siteId, algorithm);
-    },
-    onSuccess: (resp) => {
+    // The site travels with the request: the user can be at another one when the answer comes.
+    mutationFn: ({ site, algorithm }: { site: string; algorithm: string }) => topologyApi.autoLayout(site, algorithm),
+    onSuccess: (resp, { site, algorithm }) => {
+      setPlaced({ siteId: site, layout: algorithm });
       // The server returns a full graph with freshly-computed x/y for the
       // chosen algorithm. Write it straight into the active graph cache so
       // the canvas re-renders with those positions. Invalidating instead
@@ -1025,7 +1040,10 @@ export default function TopologyPage() {
       // silently discard the algorithm-specific result, the selector would
       // be a visual no-op. Auto-layout doesn't persist to the saved-layout
       // table, so there's nothing else to invalidate.
-      queryClient.setQueryData(['topology-graph', siteId, showHealth], resp);
+      queryClient.setQueryData(['topology-graph', site, showHealth], {
+        ...resp,
+        data: { ...resp.data, layout_run: Date.now() },
+      });
     },
     onError: (err) => toast({
       variant: 'destructive',
@@ -1034,7 +1052,7 @@ export default function TopologyPage() {
     }),
   });
 
-  const graph: TopologyGraph | null = graphQuery.data?.data || null;
+  const graph: PlacedGraph | null = graphQuery.data?.data || null;
   // How many devices the search highlights (the rest are dimmed), for the screen-reader count.
   const searchMatchCount = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
@@ -1048,6 +1066,27 @@ export default function TopologyPage() {
     if (!savedLayout?.zoom) return null;
     return { x: savedLayout.center_x, y: savedLayout.center_y, zoom: savedLayout.zoom };
   }, [savedLayout]);
+
+  // The picker names what the map shows. It said "Auto layout" over a saved one, and there choosing "Auto layout" did
+  // nothing, because it was chosen already. The same after moving a device, and after a layout that failed.
+  const shownLayout = autoLayoutMutation.isPending
+    ? autoLayoutMutation.variables.algorithm
+    : placed?.siteId === siteId
+      ? placed.layout
+      : savedPositions && Object.keys(savedPositions).length > 0 ? '' : 'auto';
+  const handleMoved = useCallback(
+    () => setPlaced((was) => (was?.siteId === siteId && was.layout === '' ? was : { siteId, layout: '' })),
+    [siteId],
+  );
+
+  // A chosen layout that was not saved ends with the visit, like a moved device. Kept, it hid the saved layout.
+  useEffect(() => () => {
+    setPlaced(null);
+    queryClient.removeQueries({
+      queryKey: ['topology-graph', siteId],
+      predicate: (q) => (q.state.data as { data?: PlacedGraph } | undefined)?.data?.layout_run !== undefined,
+    });
+  }, [queryClient, siteId]);
 
   // Node select handler
   const handleNodeSelect = useCallback((id: string | null) => {
@@ -1118,14 +1157,10 @@ export default function TopologyPage() {
     }).catch(() => {});
   }, []);
 
-  // Layout algorithm change. Local picker state always updates so the UI
-  // reflects the selection; the server-side mutation only fires when a
-  // site is selected (auto-layout is per-site, no org-wide target).
-  const handleLayoutChange = useCallback((algo: string) => {
-    setLayoutAlgorithm(algo);
-    if (!siteId) return;
-    autoLayoutMutation.mutate(algo);
-  }, [autoLayoutMutation, siteId]);
+  // A layout is computed for one site; without one the picker is disabled.
+  const handleLayoutChange = (algorithm: string) => {
+    if (siteId) autoLayoutMutation.mutate({ site: siteId, algorithm });
+  };
 
   // Selected node info
   const selectedNode = useMemo(
@@ -1143,6 +1178,8 @@ export default function TopologyPage() {
         onRefresh={() => graphQuery.refetch()}
         refreshing={graphQuery.isFetching}
       />
+
+      {!maySaveLayout && !mayReboot && <div className="mt-4"><ViewOnlyNote show /></div>}
 
       {graphQuery.isError && (
         <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive mt-4">
@@ -1179,9 +1216,13 @@ export default function TopologyPage() {
             />
 
             {/* Layout algorithm */}
-            <Select value={layoutAlgorithm} onValueChange={handleLayoutChange}>
-              <SelectTrigger aria-label={t('common:filterLabels.layout')} className="w-[140px] h-8 text-xs">
-                <SelectValue />
+            <Select value={shownLayout} onValueChange={handleLayoutChange} disabled={!siteId || autoLayoutMutation.isPending}>
+              <SelectTrigger
+                aria-label={t('common:filterLabels.layout')}
+                title={siteId ? undefined : t('TopologyPage.toolbar.layoutDisabledHint')}
+                className="w-[140px] h-8 text-xs"
+              >
+                <SelectValue placeholder={t('TopologyPage.layoutAlgorithm.custom')} />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="auto">{t('TopologyPage.layoutAlgorithm.auto')}</SelectItem>
@@ -1230,7 +1271,7 @@ export default function TopologyPage() {
                 size="sm"
                 className="h-8 text-xs"
                 onClick={handleSaveLayout}
-                disabled={!siteId || saveLayoutMutation.isPending}
+                disabled={!maySaveLayout || !siteId || saveLayoutMutation.isPending}
                 title={siteId ? undefined : t('TopologyPage.toolbar.saveLayoutDisabledHint')}
               >
                 <Save className="h-3.5 w-3.5 mr-1.5" />
@@ -1250,6 +1291,10 @@ export default function TopologyPage() {
               <p className="text-sm text-muted-foreground">{t('TopologyPage.loading')}</p>
             </div>
           </div>
+        ) : !graph && graphQuery.isError ? (
+          <div className="flex items-center justify-center h-full">
+            <ErrorState error={graphQuery.error} onRetry={() => void graphQuery.refetch()} />
+          </div>
         ) : !graph || graph.nodes.length === 0 ? (
           <div className="flex items-center justify-center h-full">
             <div className="text-center">
@@ -1261,7 +1306,8 @@ export default function TopologyPage() {
             </div>
           </div>
         ) : (
-          <ReactFlowProvider>
+          // Each site has a map of its own: a device kept its place from "All sites" on the map of its site.
+          <ReactFlowProvider key={siteId || 'all'}>
             <TopologyCanvas
               graph={graph}
               savedPositions={savedPositions}
@@ -1272,6 +1318,7 @@ export default function TopologyPage() {
               onNodeSelect={handleNodeSelect}
               onNodesRef={nodesRef}
               onViewportRef={viewportRef}
+              onMoved={handleMoved}
               colorMode={resolvedColorMode}
             />
           </ReactFlowProvider>

@@ -58,6 +58,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.plugins.loader import PluginStartSuperseded
+from app.plugins.supervision import apply_shared_resets
 
 logger = logging.getLogger(__name__)
 
@@ -486,6 +487,10 @@ async def run_plugin_reconciler(app: Any) -> None:
     try:
         while True:
             await asyncio.sleep(RECONCILE_SECONDS)
+            try:
+                await apply_shared_resets()
+            except Exception:
+                logger.warning("Plugin supervision resets could not be read", exc_info=True)
             try:
                 async with async_session_factory() as db:
                     await reconcile_plugins(db, app, plugin_loader, async_session_factory)

@@ -66,6 +66,7 @@ import {
   Lock,
 } from 'lucide-react';
 
+import type { AuthState } from '@/stores/authStore';
 import type { SectionId } from '@/stores/sidebarStore';
 
 export interface NavItem {
@@ -81,6 +82,10 @@ export interface NavItem {
   badgeSettings?: boolean;
   /** Site-context visibility */
   siteVisibility?: 'global' | 'site';
+  /** Only organization admins and super admins may open it (`requireOrgAdmin` in App.tsx): others do not see it */
+  orgAdminOnly?: boolean;
+  /** The permission its route asks for (`requiredPermissions` in App.tsx) */
+  permission?: string;
   /** Module gate · item hidden if this module is disabled */
   moduleId?: string;
   /** Search keywords (synonyms, alternative names) for command palette fuzzy match */
@@ -209,13 +214,13 @@ export function buildSections(
         { name: L('items.Incidents'), href: '/incidents', icon: AlertTriangle, keywords: ['outage', 'issue'] },
         { name: L('items.Observability'), href: '/collector', icon: Activity, keywords: ['snmp', 'syslog', 'netflow'] },
         { name: L('items.Log Explorer'), href: '/collector/logs', icon: ScrollText, keywords: ['search logs'] },
-        { name: L('items.System Logs'), href: '/logs', icon: ScrollText, keywords: ['platform logs'] },
+        { name: L('items.System Logs'), href: '/logs', icon: ScrollText, orgAdminOnly: true, keywords: ['platform logs'] },
         { name: L('items.Analytics'), href: '/analytics', icon: BarChart3, keywords: ['metrics', 'charts', 'reports'] },
         { name: L('items.SLA'), href: '/sla', icon: Gauge, keywords: ['service level', 'uptime'] },
-        { name: L('items.Bulk Operations'), href: '/bulk-operations', icon: PlayCircle, keywords: ['mass action', 'fleet'] },
+        { name: L('items.Bulk Operations'), href: '/bulk-operations', icon: PlayCircle, permission: 'device:update', keywords: ['mass action', 'fleet'] },
         { name: L('items.Device Lifecycle'), href: '/lifecycle', icon: Workflow, keywords: ['adopting', 'provisioning'] },
         { name: L('items.Reconciliation'), href: '/reconciliation', icon: GitCompareArrows, keywords: ['drift', 'sync'] },
-        { name: L('items.Firmware'), href: '/firmware', icon: Download, keywords: ['updates', 'upgrade'] },
+        { name: L('items.Firmware'), href: '/firmware', icon: Download, permission: 'firmware:read', keywords: ['updates', 'upgrade'] },
         // ── Gateway / controller-side feature routes (staged writes) ──
         { name: L('items.Gateway VPN'), href: '/gateway/vpn', icon: Globe, moduleId: 'firewall', keywords: ['ipsec', 'openvpn', 'wireguard', 'controller vpn'] },
         { name: L('items.Gateway Firmware'), href: '/gateway/firmware', icon: HardDrive, moduleId: 'firewall', keywords: ['controller firmware', 'omada firmware'] },
@@ -239,11 +244,11 @@ export function buildSections(
       icon: Sparkles,
       items: [
         { name: L('items.Fabric'), href: '/fabric', icon: Workflow, keywords: ['interconnect', 'connections', 'wire apps', 'integration', 'bridge'] },
-        { name: L('items.Automation Rules'), href: '/automation', icon: Zap, keywords: ['workflows', 'triggers'] },
+        { name: L('items.Automation Rules'), href: '/automation', icon: Zap, orgAdminOnly: true, keywords: ['workflows', 'triggers'] },
         { name: L('items.Alert Rules'), href: '/alert-rules', icon: ShieldAlert, keywords: ['conditions'] },
-        { name: L('items.Notification Providers'), href: '/notification-providers', icon: Bell, siteVisibility: 'global', keywords: ['email', 'slack', 'sms', 'webhook channels'] },
-        { name: L('items.Webhooks'), href: '/webhooks', icon: Webhook, keywords: ['callbacks', 'http'] },
-        { name: L('items.Integrations'), href: '/integrations', icon: Plug, keywords: ['third-party', 'api'] },
+        { name: L('items.Notification Providers'), href: '/notification-providers', icon: Bell, orgAdminOnly: true, siteVisibility: 'global', keywords: ['email', 'slack', 'sms', 'webhook channels'] },
+        { name: L('items.Webhooks'), href: '/webhooks', icon: Webhook, orgAdminOnly: true, keywords: ['callbacks', 'http'] },
+        { name: L('items.Integrations'), href: '/integrations', icon: Plug, orgAdminOnly: true, keywords: ['third-party', 'api'] },
         { name: L('items.Config Templates'), href: '/templates', icon: FileCode2, keywords: ['provisioning'] },
         { name: L('items.Site Groups'), href: '/groups', icon: FolderTree, keywords: ['hierarchy', 'organization'] },
         { name: L('items.AI Assistant'), href: '/ai', icon: Brain, moduleId: 'ai', keywords: ['chat', 'llm', 'gpt'] },
@@ -257,16 +262,16 @@ export function buildSections(
       icon: Lock,
       items: [
         { name: L('items.Controllers'), href: '/controllers', icon: Server, keywords: ['omada', 'unifi', 'sdn', 'meraki'] },
-        { name: L('items.Credentials'), href: '/credentials', icon: Key, keywords: ['secrets', 'vault', 'passwords'] },
+        { name: L('items.Credentials'), href: '/credentials', icon: Key, permission: 'settings:read', keywords: ['secrets', 'vault', 'passwords'] },
         { name: L('items.Agents'), href: '/agents', icon: Bot, keywords: ['remote agent', 'site agent'] },
         { name: L('items.Agent Downloads'), href: '/agents/downloads', icon: Download, keywords: ['installer', 'binary'] },
-        { name: L('items.Agent Releases'), href: '/agents/releases', icon: Package, keywords: ['release', 'binary', 'upload', 'version'] },
-        { name: L('items.Users'), href: '/users', icon: Users, siteVisibility: 'global', keywords: ['accounts'] },
-        { name: L('items.Roles'), href: '/roles', icon: UserCog, siteVisibility: 'global', keywords: ['permissions', 'rbac'] },
-        { name: L('items.Organizations'), href: '/organizations', icon: Building2, siteVisibility: 'global', keywords: ['tenants', 'orgs'] },
-        { name: L('items.Security Audit'), href: '/security', icon: Shield, keywords: ['audit log', 'events', 'logins'] },
-        { name: L('items.Plugins'), href: '/plugins', icon: Package, keywords: ['extensions', 'addons'] },
-        { name: L('items.Marketplace'), href: '/marketplace', icon: Store, keywords: ['plugin store', 'extensions'] },
+        { name: L('items.Agent Releases'), href: '/agents/releases', icon: Package, permission: 'agent:admin', keywords: ['release', 'binary', 'upload', 'version'] },
+        { name: L('items.Users'), href: '/users', icon: Users, orgAdminOnly: true, siteVisibility: 'global', keywords: ['accounts'] },
+        { name: L('items.Roles'), href: '/roles', icon: UserCog, permission: 'role:read', siteVisibility: 'global', keywords: ['permissions', 'rbac'] },
+        { name: L('items.Organizations'), href: '/organizations', icon: Building2, orgAdminOnly: true, siteVisibility: 'global', keywords: ['tenants', 'orgs'] },
+        { name: L('items.Security Audit'), href: '/security', icon: Shield, orgAdminOnly: true, keywords: ['audit log', 'events', 'logins'] },
+        { name: L('items.Plugins'), href: '/plugins', icon: Package, permission: 'settings:admin', keywords: ['extensions', 'addons'] },
+        { name: L('items.Marketplace'), href: '/marketplace', icon: Store, permission: 'settings:admin', keywords: ['plugin store', 'extensions'] },
         { name: L('items.Drivers'), href: '/drivers', icon: HardDrive, siteVisibility: 'global', keywords: ['adapters', 'vendor'] },
       ],
     },
@@ -282,4 +287,22 @@ export function flattenItems(sections: NavSection[]): NavItem[] {
       sectionTitle: section.title,
     })),
   );
+}
+
+/** Whether the account may open the page: an entry that leads to "403" is not shown. */
+export function mayOpenNavItem(
+  item: Pick<NavItem, 'orgAdminOnly' | 'permission'>,
+  { user, hasPermission }: Pick<AuthState, 'user' | 'hasPermission'>,
+): boolean {
+  if (item.orgAdminOnly && !(user?.is_org_admin || user?.is_superuser)) return false;
+  return !item.permission || hasPermission(item.permission);
+}
+
+/** Recent pages under their name in the current language: the stored label is the one of the visit. */
+export function withCurrentNames<R extends { path: string; label: string }>(
+  routes: R[],
+  t: Parameters<typeof buildSections>[1],
+): R[] {
+  const names = new Map(flattenItems(buildSections(0, t)).map((item) => [item.href, item.name]));
+  return routes.map((r) => ({ ...r, label: names.get(r.path) ?? r.label }));
 }

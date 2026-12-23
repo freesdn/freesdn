@@ -5,6 +5,8 @@
  *
  * Enterprise camera permission management:
  *  - View/grant/revoke per-camera access to specific users
+ *  - A grant works within the user's role. The backend checks it for live view, playback, the PTZ pad and export;
+ *    `configure` only for a user's automations. Camera settings and patrols check the role alone.
  *  - Three access levels: viewer, operator, full
  *  - Granular capability flags (live, playback, PTZ, export, configure)
  *  - Time-limited access grants (contractor scenarios)
@@ -43,6 +45,11 @@ import {
 import { cn } from '@/lib/utils';
 import { formatDateTime } from '@/lib/formatLocale';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { readAllPages } from '@/lib/api/readAllPages';
+import { FailedRead } from '@/components/ui/empty-state';
+
+/** The most users the server sends in one page (users.py). */
+const USERS_PAGE = 200;
 
 interface CameraAccessPanelProps {
   cameraId: string;
@@ -50,9 +57,9 @@ interface CameraAccessPanelProps {
 }
 
 const ACCESS_LEVELS = {
-  viewer: { labelKey: 'levels.viewer.label', color: 'bg-info/10 text-info', descKey: 'levels.viewer.desc' },
-  operator: { labelKey: 'levels.operator.label', color: 'bg-warning/10 text-warning', descKey: 'levels.operator.desc' },
-  full: { labelKey: 'levels.full.label', color: 'bg-success/10 text-success', descKey: 'levels.full.desc' },
+  viewer: { labelKey: 'levels.viewer.label', color: 'bg-info/10 text-info' },
+  operator: { labelKey: 'levels.operator.label', color: 'bg-warning/10 text-warning' },
+  full: { labelKey: 'levels.full.label', color: 'bg-success/10 text-success' },
 } as const;
 
 export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelProps) {
@@ -182,7 +189,9 @@ export function CameraAccessPanel({ cameraId, cameraName }: CameraAccessPanelPro
         <ul className="list-disc list-inside space-y-0.5 ml-1">
           <li>{t('CameraAccessPanel.info.orgAdmins')}</li>
           <li>{t('CameraAccessPanel.info.siteAdmins')}</li>
+          <li>{t('CameraAccessPanel.info.otherRoles')}</li>
           <li>{t('CameraAccessPanel.info.explicitGrants')}</li>
+          <li>{t('CameraAccessPanel.info.notLimited')}</li>
           <li>{t('CameraAccessPanel.info.groupGrants')}</li>
           <li>{t('CameraAccessPanel.info.timeLimited')}</li>
         </ul>
@@ -298,13 +307,13 @@ function AddGrantForm({
   const queryClient = useQueryClient();
 
   // Fetch org users for the dropdown
-  const { data: usersData } = useQuery({
+  const usersQuery = useQuery({
     queryKey: ['org-users'],
-    queryFn: async () => (await usersApi.list()).data,
+    // Every user: the server answers with 20 when nothing is asked for.
+    queryFn: () => readAllPages(USERS_PAGE, (page) => usersApi.list({ page, per_page: USERS_PAGE })),
     staleTime: 60_000,
   });
-  const rawUsers = (usersData as any)?.items ?? usersData ?? [];
-  const users = Array.isArray(rawUsers) ? rawUsers : [];
+  const users = usersQuery.data ?? [];
 
   const createMut = useMutation({
     mutationFn: () => {
@@ -337,6 +346,8 @@ function AddGrantForm({
   return (
     <Card>
       <CardContent noOffset className="p-4 space-y-3">
+        {/* Only an administrator may list the users: the reason comes with the answer. */}
+        <FailedRead read={usersQuery} />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {/* User select */}
           <div>

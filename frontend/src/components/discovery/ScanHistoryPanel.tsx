@@ -4,7 +4,6 @@
  * ScanHistoryPanel - List of recent scans with status and statistics.
  */
 
-import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import {
@@ -14,18 +13,14 @@ import {
   Loader2,
   Clock,
   Radar,
-  ChevronRight,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
-import { discoveryApi, type ScanHistoryItem } from '@/lib/api';
-import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
+import { ErrorState } from '@/components/ui/empty-state';
+import type { ScanHistoryItem } from '@/lib/api';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
-
-interface ScanHistoryPanelProps {
-  onViewScan?: (scanId: string) => void;
-}
+import { useScanHistory } from './useScanHistory';
 
 const STATUS_CONFIG: Record<string, { icon: React.ElementType; color: string; labelKey: string }> = {
   completed: { icon: CheckCircle2, color: 'text-success', labelKey: 'status.completed' },
@@ -46,18 +41,11 @@ function formatRelativeTime(dateStr: string, t: TFunction): string {
   return t('ScanHistoryPanel.time.daysAgo', { count: days });
 }
 
-export default function ScanHistoryPanel({ onViewScan }: ScanHistoryPanelProps) {
+export default function ScanHistoryPanel() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('common');
-  const { data: history = [], isLoading } = useQuery({
-    queryKey: ['discovery', 'scan-history'],
-    queryFn: async () => {
-      const res = await discoveryApi.getScanHistory();
-      return res.data;
-    },
-    refetchInterval: 10000,
-  });
+  const { data: history = [], isLoading, error, refetch } = useScanHistory();
 
   return (
     <Card>
@@ -75,6 +63,8 @@ export default function ScanHistoryPanel({ onViewScan }: ScanHistoryPanelProps) 
           <div className="flex items-center justify-center py-8">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
+        ) : error ? (
+          <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />
         ) : history.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
             <Radar className="h-8 w-8 mb-2 opacity-50" />
@@ -90,8 +80,7 @@ export default function ScanHistoryPanel({ onViewScan }: ScanHistoryPanelProps) 
               return (
                 <div
                   key={scan.scan_id || scan.id}
-                  className={cn('flex items-center gap-3 p-3 rounded-lg border hover:bg-muted/30 transition-colors cursor-pointer', PRESSABLE_FOCUS)}
-                  onClick={() => onViewScan?.(scan.scan_id || scan.id || '')} {...pressable(() => onViewScan?.(scan.scan_id || scan.id || ''))}
+                  className="flex items-center gap-3 p-3 rounded-lg border"
                 >
                   <StatusIcon
                     className={cn(
@@ -134,7 +123,6 @@ export default function ScanHistoryPanel({ onViewScan }: ScanHistoryPanelProps) 
                       </div>
                     )}
                   </div>
-                  <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
                 </div>
               );
             })}

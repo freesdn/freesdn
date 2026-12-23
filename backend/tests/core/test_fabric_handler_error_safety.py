@@ -34,6 +34,11 @@ def _writes_unlocked(monkeypatch):
     # with no database behind these cases there is nothing to hold, as for a test
     # double's bind. The hold is pinned in test_live_action_switch_hold.py.
     monkeypatch.setattr(controller_reach, "hold_for_write", _nothing_to_hold)
+    # Nor is there anybody to ask whether the operation's module is switched off (E415);
+    # that question is pinned in test_fabric_module_disabled.py.
+    monkeypatch.setattr(
+        "app.modules.enablement.is_module_explicitly_disabled", AsyncMock(return_value=False)
+    )
 
 
 CANARY = "qualification-only-handler-private-detail"

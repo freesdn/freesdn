@@ -73,22 +73,36 @@ const DATE_FORMATS = [
   { value: 'DD.MM.YYYY', labelKey: 'dateFormats.de' },
 ];
 
+/** The offered language nearest to the browser's: `es-MX` gives `es-ES`. */
+function closestLocale(browser: string | undefined): string {
+  const language = (browser ?? '').split('-')[0];
+  return (
+    LOCALES.find((locale) => locale.value === browser) ??
+    LOCALES.find((locale) => locale.value.split('-')[0] === language)
+  )?.value ?? 'en-US';
+}
+
 export function OrganizationStep({ onNext, onPrevious }: OrganizationStepProps) {
   const { t } = useTranslation('setup');
   // v2.6+: adminId is no longer threaded through here, Admin step
   // creates user + org atomically (see SetupPage.tsx note).
-  const { setOrganizationInfo } = useSetupStore();
+  const { organizationName, organizationSlug, region, setOrganizationInfo, setRegion } = useSetupStore();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [formData, setFormData] = useState<OrganizationCreateRequest>({
-    name: '',
-    slug: '',
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-    locale: navigator.language || 'en-US',
-    time_format: '24h',
-    date_format: 'YYYY-MM-DD',
-  });
+  // Filled from the store after "Previous" or a reload.
+  const [formData, setFormData] = useState<OrganizationCreateRequest>(() => ({
+    name: organizationName,
+    slug: organizationSlug,
+    timezone: region?.timezone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'),
+    locale: region?.locale ?? closestLocale(navigator.language),
+    time_format: region?.timeFormat ?? '24h',
+    date_format: region?.dateFormat ?? 'YYYY-MM-DD',
+  }));
+  // The browser's own zone may not be in the short list; it is sent, so it has to show.
+  const timezones = TIMEZONES.includes(formData.timezone ?? '') || !formData.timezone
+    ? TIMEZONES
+    : [formData.timezone, ...TIMEZONES];
 
   const generateSlug = (name: string): string => {
     return name
@@ -148,6 +162,12 @@ export function OrganizationStep({ onNext, onPrevious }: OrganizationStepProps) 
         '', // organization_id assigned by backend in Admin step
         '', // site_id assigned by backend in Admin step
       );
+      setRegion({
+        timezone: formData.timezone || 'UTC',
+        locale: formData.locale || 'en-US',
+        timeFormat: formData.time_format || '24h',
+        dateFormat: formData.date_format || 'YYYY-MM-DD',
+      });
       onNext();
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, t('OrganizationStep.errors.capture')));
@@ -218,7 +238,7 @@ export function OrganizationStep({ onNext, onPrevious }: OrganizationStepProps) 
                     <SelectValue placeholder={t('OrganizationStep.fields.timezone.placeholder')} />
                   </SelectTrigger>
                   <SelectContent>
-                    {TIMEZONES.map((tz) => (
+                    {timezones.map((tz) => (
                       <SelectItem key={tz} value={tz}>
                         {tz}
                       </SelectItem>

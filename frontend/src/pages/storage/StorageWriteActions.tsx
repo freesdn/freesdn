@@ -59,6 +59,21 @@ const zfsName = (t: TFunction, label: string) =>
     .max(200)
     .regex(ZFS_NAME, t('validation.zfsName', { label }));
 
+/**
+ * A dataset path inside the pool ("backups", "media/photos"), as the server checks it: names joined by "/", none at
+ * either end, at most 8 with the pool. TrueNAS creates only the last one, so the ones before it must exist.
+ */
+const MAX_DATASET_DEPTH = 8;
+const datasetPath = (t: TFunction, poolName: string) =>
+  z
+    .string()
+    .min(1, t('validation.required', { label: t('datasetDialog.pathLabel') }))
+    .max(200)
+    .refine((path) => {
+      const names = (path.startsWith(`${poolName}/`) ? path : `${poolName}/${path}`).split('/');
+      return names.length <= MAX_DATASET_DEPTH && names.every((name) => ZFS_NAME.test(name));
+    }, t('validation.datasetPath', { max: MAX_DATASET_DEPTH - 1 }));
+
 /** Suggest a sortable, human snapshot name. Local time is fine for a label. */
 function suggestSnapshotName(): string {
   const d = new Date();
@@ -187,9 +202,9 @@ export function SnapshotDatasetDialog({
 
 // ── create a dataset ────────────────────────────────────────────────────
 
-const datasetSchema = (t: TFunction) =>
+const datasetSchema = (t: TFunction, poolName: string) =>
   z.object({
-    name: zfsName(t, t('datasetDialog.nameLabel')),
+    name: datasetPath(t, poolName),
     comments: z.string().max(1024),
   });
 type DatasetValues = z.infer<ReturnType<typeof datasetSchema>>;
@@ -208,7 +223,7 @@ export function CreateDatasetDialog({
   onStaged: () => void;
 }) {
   const { t } = useTranslation('storage');
-  const schema = useMemo(() => datasetSchema(t), [t]);
+  const schema = useMemo(() => datasetSchema(t, poolName), [t, poolName]);
   const stage = useStageStorage(controllerId, onStaged);
 
   return (

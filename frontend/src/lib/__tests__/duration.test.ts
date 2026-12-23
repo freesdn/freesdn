@@ -51,11 +51,14 @@ describe('formatClock', () => {
     expect(formatClock(0)).toBe('0:00');
   });
 
-  it('is what the active calls and voicemail lists use, not a hand-made m:ss', async () => {
-    const pages = [(await import('@/pages/voip/PBXDetailPage.tsx?raw')).default, (await import('@/pages/voip/VoIPPage.tsx?raw')).default];
-    for (const src of pages) {
-      expect(src).toContain('formatClock(');
-      expect(src).not.toMatch(/% 60\)?\.toString\(\)\.padStart\(2, '0'\)/);
-    }
+  it('is what the VoIP pages use, not a hand-made m:ss', async () => {
+    const [pbx, shared, voicemail] = [
+      (await import('@/pages/voip/PBXDetailPage.tsx?raw')).default,
+      (await import('@/pages/voip/components.tsx?raw')).default,
+      (await import('@/pages/voip/VoicemailPage.tsx?raw')).default,
+    ];
+    expect(pbx).toContain('formatClock(');
+    expect(shared).toContain('formatSpan(');
+    for (const src of [pbx, shared, voicemail]) expect(src).not.toMatch(/% 60\)?\.toString\(\)\.padStart\(2, '0'\)/);
   });
 });

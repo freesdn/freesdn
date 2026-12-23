@@ -28,7 +28,7 @@ interface Props {
 export default function SSOLoginButtons({ onError }: Props) {
   const { t } = useTranslation('auth');
   const navigate = useNavigate();
-  const { loginWithSSO } = useAuthStore();
+  const { loginWithSSO, setMfaPending } = useAuthStore();
   const [providers, setProviders] = useState<SSOProviderPublic[]>([]);
   const [loading, setLoading] = useState<string | null>(null);
   const [ldapProvider, setLdapProvider] = useState<SSOProviderPublic | null>(null);
@@ -46,7 +46,12 @@ export default function SSOLoginButtons({ onError }: Props) {
     });
   }, []);
 
-  if (isDemoMode || providers.length === 0) return null;
+  // SAML is intentionally excluded: its callback is not yet implemented (501), so
+  // we never render a SAML login button that can't complete. OIDC + LDAP work.
+  const oidcProviders = providers.filter((p) => p.protocol === 'oidc');
+  const ldapProviders = providers.filter((p) => p.protocol === 'ldap');
+
+  if (isDemoMode || (oidcProviders.length === 0 && ldapProviders.length === 0)) return null;
 
   // NOTE: the SSO callback page is
   // mounted at /auth/sso/callback (see App.tsx), this is the canonical
@@ -126,6 +131,12 @@ export default function SSOLoginButtons({ onError }: Props) {
         ldapCreds.username,
         ldapCreds.password,
       );
+      // The account has MFA: no session yet. The login page shows its code form
+      // as soon as this is set, the same way as after a password or an OIDC sign-in.
+      if (data.require_mfa && data.mfa_token) {
+        setMfaPending(data.mfa_token);
+        return;
+      }
       // Use the auth store to properly set tokens and user state
       await loginWithSSO(data.access_token, data.refresh_token);
       navigate('/dashboard');
@@ -149,11 +160,6 @@ export default function SSOLoginButtons({ onError }: Props) {
         break;
     }
   };
-
-  // SAML is intentionally excluded: its callback is not yet implemented (501), so
-  // we never render a SAML login button that can't complete. OIDC + LDAP work.
-  const oidcProviders = providers.filter((p) => p.protocol === 'oidc');
-  const ldapProviders = providers.filter((p) => p.protocol === 'ldap');
 
   return (
     <div className="mt-6">

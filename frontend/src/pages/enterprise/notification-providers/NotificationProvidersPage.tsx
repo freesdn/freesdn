@@ -47,6 +47,8 @@ import {
   getApiErrorMessage,
 } from '@/lib/api';
 import { PageHeader, PageToolbar } from '@/components/layout';
+import { ProviderSendRole } from '@/components/notifications/ProviderSendRole';
+import { bySendOrder, knowsSendOrder } from '@/components/notifications/sendOrder';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Badge } from '@/components/ui/badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
@@ -132,6 +134,7 @@ import { useRememberedState } from '@/hooks/useRememberedState';
 import { ObjectView } from '@/components/object-view/ObjectView';
 import { formatElapsedMs } from '@/lib/duration';
 import { summaryForDisplay } from './configSummary';
+import { providerTypeLabel } from '../components/providerType';
 
 // ═══════════════════════════════════════════════════════════════════
 // Constants & Types
@@ -209,16 +212,12 @@ function channelColor(channel: string) {
   };
 }
 
-// provider-type → human label for the type badge. The backend names types in English ("In-app notification"); the
-// generic ones translate through NotificationProvidersPage.typeNames, brand names (Slack, Teams) stay as sent.
-function providerTypeLabel(type: string, types: ProviderType[], t?: TFunction): string {
-  const name = types.find((pt) => pt.type === type)?.name || type;
-  return t ? t(`NotificationProvidersPage.typeNames.${type}`, { defaultValue: name }) : name;
-}
-
 // ═══════════════════════════════════════════════════════════════════
 // Shared Queries & Mutations
 // ═══════════════════════════════════════════════════════════════════
+
+/** The provider list and every change to it take only an organization administrator (notifications.py). */
+const useMayManage = () => useAuthStore((s) => !s.user || s.user.is_org_admin || s.user.is_superuser);
 
 function useProviders() {
   return useQuery({
@@ -299,8 +298,17 @@ function ChannelDashboard({ providers, types }: { providers: NotificationProvide
 
 // ── Provider Row (Table Row) ─────────────────────────────────────
 
+/** Next to a channel's name: how many of its providers are on, when that is more than the one that sends. */
+function OneSends({ channel, providers }: { channel: string; providers: NotificationProvider[] }) {
+  const { t } = useTranslation('enterprise');
+  const enabled = providers.filter((p) => p.channel === channel && p.is_enabled).length;
+  if (enabled < 2) return null;
+  return <span className="ml-2 font-normal text-muted-foreground">{t('providerSendRole.oneSends', { enabled })}</span>;
+}
+
 function ProviderRow({
   provider,
+  channelProviders,
   types,
   selected,
   onSelectChange,
@@ -313,6 +321,7 @@ function ProviderRow({
   isVerifying,
 }: {
   provider: NotificationProvider;
+  channelProviders: NotificationProvider[];
   types: ProviderType[];
   selected: boolean;
   onSelectChange: (checked: boolean) => void;
@@ -378,6 +387,7 @@ function ProviderRow({
         <Badge className={cn('text-[10px]', c.badge)} variant="outline">
           {channelLabel(provider.channel, t)}
         </Badge>
+        <ProviderSendRole provider={provider} channelProviders={channelProviders} className="mt-1 block min-w-[9rem]" />
       </td>
 
       {/* Status */}
@@ -587,6 +597,7 @@ function JsonConfigField({
 function ProviderFormDialog({
   open,
   onOpenChange,
+  providers,
   providerTypes,
   existingProvider,
   onSubmit,
@@ -594,6 +605,8 @@ function ProviderFormDialog({
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
+  /** Every provider: a second enabled one in a channel is a backup, and the dialog says so. */
+  providers: NotificationProvider[];
   providerTypes: ProviderType[];
   existingProvider?: NotificationProvider | null;
   onSubmit: (data: {
@@ -687,6 +700,10 @@ function ProviderFormDialog({
         const selectedType = form.watch('provider_type');
         const pt = providerTypes.find((t) => t.type === selectedType);
         const cs = (pt?.config_schema || {}) as Record<string, ConfigField>;
+        const channel = pt?.channel ?? existingProvider?.channel;
+        const alsoEnabled = knowsSendOrder(providers) && form.watch('is_enabled')
+          ? providers.filter((p) => p.id !== existingProvider?.id && p.channel === channel && p.is_enabled)
+          : [];
 
         const selectType = (t: ProviderType) => {
           form.setValue('provider_type', t.type, { shouldValidate: false });
@@ -728,16 +745,16 @@ function ProviderFormDialog({
                           {channelLabel(channel, t)}
                         </p>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        {types.map((t) => (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {types.map((type) => (
                           <button
-                            aria-pressed={selectedType === t.type}
-                            key={t.type}
+                            aria-pressed={selectedType === type.type}
+                            key={type.type}
                             type="button"
-                            onClick={() => selectType(t)}
+                            onClick={() => selectType(type)}
                             className={cn(
                               'flex items-center gap-3 rounded-lg border p-3 text-left text-sm transition-all hover:shadow-sm',
-                              selectedType === t.type
+                              selectedType === type.type
                                 ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
                                 : 'border-muted hover:border-muted-foreground/30',
                             )}
@@ -751,10 +768,7 @@ function ProviderFormDialog({
                             >
                               <ChannelIcon channel={channel} className={cn('h-4 w-4', c.text)} />
                             </div>
-                            <div className="min-w-0">
-                              <div title={t.name} className="font-medium truncate">{t.name}</div>
-                              <div className="text-[11px] text-muted-foreground">{t.type}</div>
-                            </div>
+                            <span className="min-w-0 break-words font-medium">{providerTypeLabel(type.type, providerTypes, t)}</span>
                           </button>
                         ))}
                       </div>
@@ -1010,6 +1024,15 @@ function ProviderFormDialog({
                       )}
                     />
                   </div>
+                  {alsoEnabled.length > 0 && (
+                    <p role="note" className="rounded-md border border-info/30 bg-info/5 p-3 text-xs">
+                      {t('providerSendRole.alsoEnabled', {
+                        channel: channelLabel(channel, t),
+                        names: alsoEnabled.map((p) => p.name).join(', '),
+                      })}{' '}
+                      {t('providerSendRole.rule')}
+                    </p>
+                  )}
                 </div>
 
                 {/* Surface a non-blocking spinner when parent mutation is in
@@ -1049,12 +1072,13 @@ function ProvidersTab() {
   };
   const { data: providers = [], isLoading, isError: providersFailed, refetch: refetchProviders } = useProviders();
   const { data: providerTypes = [] } = useProviderTypes();
+  const mayManage = useMayManage();
 
   // UI state
   const [search, setSearch] = useState('');
   const [channelFilter, setChannelFilter] = useRememberedState<string>('channelFilter', 'all');
   const [statusFilter, setStatusFilter] = useRememberedState<'all' | 'enabled' | 'disabled' | 'error'>('statusFilter', 'all');
-  const [sortField, setSortField] = useRememberedState<'name' | 'channel' | 'created_at'>('sortField', 'name');
+  const [sortField, setSortField] = useRememberedState<'name' | 'channel' | 'created_at'>('sortField', 'channel');
   const [sortDir, setSortDir] = useRememberedState<'asc' | 'desc'>('sortDir', 'asc');
   const [formOpen, setFormOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<NotificationProvider | null>(null);
@@ -1144,6 +1168,18 @@ function ProvidersTab() {
     return list;
   }, [providers, search, channelFilter, statusFilter, sortField, sortDir]);
 
+  // Only one provider of a channel sends, so they are listed channel by channel.
+  const ordered = knowsSendOrder(providers);
+  const groups = useMemo(() => {
+    if (!ordered) return [{ channel: null, rows: filteredProviders }];
+    const byChannel = new Map<string, NotificationProvider[]>();
+    for (const p of filteredProviders) byChannel.set(p.channel, [...(byChannel.get(p.channel) ?? []), p]);
+    const sign = sortField === 'channel' && sortDir === 'desc' ? -1 : 1;
+    return [...byChannel.entries()]
+      .sort(([a], [b]) => sign * channelLabel(a, t).localeCompare(channelLabel(b, t)))
+      .map(([channel, rows]) => ({ channel, rows: sortField === 'channel' ? [...rows].sort(bySendOrder) : rows }));
+  }, [ordered, filteredProviders, sortField, sortDir, t]);
+
   const allChannels = useMemo(() => Array.from(new Set(providerTypes.map((t) => t.channel))), [providerTypes]);
 
   // Fast membership lookup for the row + header checkboxes.
@@ -1209,7 +1245,7 @@ function ProvidersTab() {
   return (
     <div className="space-y-6">
       {/* Channel Dashboard */}
-      <ChannelDashboard providers={providers} types={providerTypes} />
+      {!(providersFailed && providers.length === 0) && <ChannelDashboard providers={providers} types={providerTypes} />}
 
       {ownerCheckProviders.length > 0 && (
         <section
@@ -1274,7 +1310,7 @@ function ProvidersTab() {
           className="w-full sm:w-auto"
         />
         <Select value={channelFilter} onValueChange={setChannelFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.channel')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.channel')} className="w-full sm:w-[200px]">
             <Filter className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
             <SelectValue placeholder={t('NotificationProvidersPage.toolbar.channel')} />
           </SelectTrigger>
@@ -1286,7 +1322,7 @@ function ProvidersTab() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={(v: typeof statusFilter) => setStatusFilter(v)}>
-          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]">
             <SelectValue placeholder={t('NotificationProvidersPage.toolbar.status')} />
           </SelectTrigger>
           <SelectContent>
@@ -1307,10 +1343,16 @@ function ProvidersTab() {
         <Button variant="outline" size="sm" onClick={() => queryClient.invalidateQueries({ queryKey: ['notification-providers'] })}>
           <RefreshCw className="mr-2 h-3.5 w-3.5" /> {t('NotificationProvidersPage.toolbar.refresh')}
         </Button>
-        <Button size="sm" onClick={openCreate}>
+        <Button size="sm" disabled={!mayManage} onClick={openCreate}>
           <Plus className="mr-2 h-4 w-4" /> {t('NotificationProvidersPage.toolbar.addProvider')}
         </Button>
       </PageToolbar>
+
+      {ordered && (
+        <p className="text-sm text-muted-foreground">
+          {t('providerSendRole.rule')} {t('providerSendRole.sharedChannels')}
+        </p>
+      )}
 
       {/* Provider table */}
       {providers.length === 0 && providersFailed ? (
@@ -1371,12 +1413,22 @@ function ProvidersTab() {
                   <th className="px-4 py-3 w-12" />
                 </tr>
               </thead>
-              <tbody>
+              {groups.map(({ channel, rows }, index) => (
+              <tbody key={channel ?? 'all'}>
+                {channel !== null && (
+                  <tr className={cn('border-b bg-muted/20', index > 0 && 'border-t')}>
+                    <th colSpan={9} scope="rowgroup" className="px-4 py-2 text-left text-xs font-medium">
+                      {channelLabel(channel, t)}
+                      <OneSends channel={channel} providers={providers} />
+                    </th>
+                  </tr>
+                )}
                 <AnimatePresence mode="popLayout">
-                  {filteredProviders.map((p) => (
+                  {rows.map((p) => (
                     <ProviderRow
                       key={p.id}
                       provider={p}
+                      channelProviders={providers.filter((other) => other.channel === p.channel)}
                       types={providerTypes}
                       selected={selectedIds.has(p.id)}
                       onSelectChange={(checked) => toggleRowSelection(p, checked)}
@@ -1391,6 +1443,7 @@ function ProvidersTab() {
                   ))}
                 </AnimatePresence>
               </tbody>
+              ))}
             </table>
           </TableScroller>
         </Card>
@@ -1452,6 +1505,7 @@ function ProvidersTab() {
       <ProviderFormDialog
         open={formOpen}
         onOpenChange={(v) => { setFormOpen(v); if (!v) setEditingProvider(null); }}
+        providers={providers}
         providerTypes={providerTypes}
         existingProvider={editingProvider}
         onSubmit={handleFormSubmit}
@@ -1828,7 +1882,7 @@ function HealthTab() {
   useMinuteTick();
   const { t } = useTranslation('enterprise');
   const queryClient = useQueryClient();
-  const { data: providers = [], isLoading, isError: providersFailed } = useProviders();
+  const { data: providers = [], isLoading, isError: providersFailed, refetch: refetchProviders } = useProviders();
   const { data: providerTypes = [] } = useProviderTypes();
   const [verifyingAll, setVerifyingAll] = useState(false);
   const [verifyResults, setVerifyResults] = useState<Record<string, { success: boolean; message: string }>>({});
@@ -1867,10 +1921,12 @@ function HealthTab() {
       const hasDefault = enabled.some((p) => p.is_default);
       const hasError = enabled.some((p) => p.last_error);
 
-      let status: 'ready' | 'warning' | 'error' | 'unconfigured';
+      let status: 'ready' | 'warning' | 'unverified' | 'error' | 'unconfigured';
       if (enabled.length === 0) status = 'unconfigured';
       else if (verified.length > 0 && hasDefault && !hasError) status = 'ready';
       else if (verified.length > 0) status = 'warning';
+      // Nobody has checked it yet: that is not a failure.
+      else if (!hasError) status = 'unverified';
       else status = 'error';
 
       return { channel: ch, status, total: chProviders.length, enabled: enabled.length, verified: verified.length, hasDefault, hasError };
@@ -1881,6 +1937,10 @@ function HealthTab() {
 
   if (isLoading) {
     return <Skeleton className="h-96 w-full" />;
+  }
+  // A failed read is not "Not configured" for every channel.
+  if (providersFailed && providers.length === 0) {
+    return <ErrorState onRetry={() => void refetchProviders()} variant="card" />;
   }
 
   return (
@@ -1914,18 +1974,18 @@ function HealthTab() {
               const c = channelColor(channel);
               const statusIcon = status === 'ready'
                 ? <CheckCircle className="h-4 w-4 text-success" />
-                : status === 'warning'
+                : status === 'warning' || status === 'unverified'
                 ? <AlertTriangle className="h-4 w-4 text-warning" />
                 : status === 'error'
                 ? <XCircle className="h-4 w-4 text-destructive" />
                 : <Power className="h-4 w-4 text-muted-foreground" />;
-              const statusLabel = status === 'ready' ? t('NotificationProvidersPage.health.statusReady') : status === 'warning' ? t('NotificationProvidersPage.health.statusPartial') : status === 'error' ? t('NotificationProvidersPage.health.statusFailing') : t('NotificationProvidersPage.health.statusNotConfigured');
+              const statusLabel = status === 'ready' ? t('NotificationProvidersPage.health.statusReady') : status === 'warning' ? t('NotificationProvidersPage.health.statusPartial') : status === 'unverified' ? t('NotificationProvidersPage.status.unverified') : status === 'error' ? t('NotificationProvidersPage.health.statusFailing') : t('NotificationProvidersPage.health.statusNotConfigured');
 
               return (
                 <div key={channel} className={cn(
                   'flex flex-col items-center gap-2 rounded-lg border p-4 text-center',
                   status === 'ready' && 'border-success/20 bg-success/5',
-                  status === 'warning' && 'border-warning/20 bg-warning/5',
+                  (status === 'warning' || status === 'unverified') && 'border-warning/20 bg-warning/5',
                   status === 'error' && 'border-destructive/20 bg-destructive/5',
                   status === 'unconfigured' && 'border-muted',
                 )}>
@@ -1955,9 +2015,8 @@ function HealthTab() {
 
         {providers.length === 0 ? (
           <Card>
-            <CardContent noOffset className="py-12 text-center text-muted-foreground" role={providersFailed ? 'alert' : undefined}>
-              {/* A failed read is not "No providers configured." */}
-              {providersFailed ? t('common:StatsGrid.unavailable') : t('NotificationProvidersPage.health.noProviders')}
+            <CardContent noOffset className="py-12 text-center text-muted-foreground">
+              {t('NotificationProvidersPage.health.noProviders')}
             </CardContent>
           </Card>
         ) : (
@@ -2076,7 +2135,8 @@ export function NotificationProvidersPage() {
   const { t } = useTranslation('enterprise');
   const { tab } = useParams<{ tab?: string }>();
   const navigate = useNavigate();
-  const { data: providers = [], isError: providersError } = useProviders();
+  const mayManage = useMayManage();
+  const { data: providers = [], isLoading: providersLoading, isError: providersError } = useProviders();
 
   const activeTab: PageTab = PAGE_TABS.includes(tab as PageTab) ? (tab as PageTab) : 'providers';
 
@@ -2103,11 +2163,16 @@ export function NotificationProvidersPage() {
         icon={Zap}
         title={t('NotificationProvidersPage.header.title')}
         subtitle={t('NotificationProvidersPage.header.subtitle')}
-        actions={
+        // The providers tab has its own button, which opens the form.
+        actions={activeTab !== 'providers' && (mayManage ? (
           <Button asChild size="sm"><Link to="/notification-providers/providers">
             <Plus className="mr-2 h-4 w-4" /> {t('NotificationProvidersPage.toolbar.addProvider')}
           </Link></Button>
-        }
+        ) : (
+          <Button size="sm" disabled>
+            <Plus className="mr-2 h-4 w-4" /> {t('NotificationProvidersPage.toolbar.addProvider')}
+          </Button>
+        ))}
       />
 
       {providersError && (
@@ -2116,7 +2181,7 @@ export function NotificationProvidersPage() {
         </div>
       )}
 
-      <StatsGrid stats={stats} columns={4} />
+      <StatsGrid stats={stats} columns={4} isLoading={providersLoading} unavailable={providersError && providers.length === 0} />
 
       <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>

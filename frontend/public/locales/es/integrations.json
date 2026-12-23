@@ -104,7 +104,10 @@
         "label": "Eliminar",
         "title": "Eliminación masiva",
         "description": "Por seguridad, elimina las integraciones de forma individual."
-      }
+      },
+      "noneEnabled": "Ninguna de las integraciones seleccionadas está habilitada.",
+      "allDone": "{{total}} de {{total}} completadas",
+      "someFailed": "{{failed}} de {{total}} fallaron"
     },
     "validation": {
       "typeRequired": "Elige un tipo de integración",
@@ -136,8 +139,7 @@
         "secret": {
           "label": "Secreto HMAC (opcional)",
           "placeholder": "Secreto compartido para verificar la firma de la solicitud",
-          "descPrefix": "FreeSDN firma cada entrega con HMAC-SHA256. Verifica el encabezado",
-          "descSuffix": "en tu endpoint."
+          "signed": "Con un secreto, FreeSDN firma cada entrega con HMAC-SHA256. Verifica el encabezado <code>X-Webhook-Signature</code> en tu endpoint; también cubre la hora de <code>X-Webhook-Timestamp</code>."
         },
         "description": {
           "label": "Descripción (opcional)",
@@ -151,7 +153,9 @@
         "choosePrefix": "Elige qué eventos enviar a",
         "defaultsPreselected": "Los valores predeterminados para este tipo de integración están preseleccionados.",
         "selectedCount": "{{count}} tipo de evento seleccionado",
-        "selectedCountPlural": "{{count}} tipos de eventos seleccionados"
+        "selectedCountPlural": "{{count}} tipos de eventos seleccionados",
+        "noneMeansAll": "Si no marcas ninguno, se envían todos los eventos excepto las actualizaciones de progreso.",
+        "noneMeansDefaults": "Si no marcas ninguno, se usan los predeterminados: {{events}}."
       },
       "success": {
         "heading": "¡{{name}} creada!",
@@ -179,6 +183,60 @@
       "replayed": "Reintentado: {{time}}"
     },
     "needsPlugin": "Requiere un complemento",
-    "useNotifications": "Usa Notificaciones"
+    "useNotifications": "Usa Notificaciones",
+    "sendsAll": "Envía todos los eventos excepto las actualizaciones de progreso.",
+    "types": {
+      "n8n": {
+        "label": "n8n",
+        "description": "Envía eventos de FreeSDN a un flujo de n8n mediante su activador de webhook."
+      },
+      "slack": {
+        "label": "Slack",
+        "description": "Una integración envía la carga útil del evento sin formato, que Slack rechaza. Usa Configuración, Notificaciones para Slack, que da el formato correcto al mensaje."
+      },
+      "teams": {
+        "label": "Microsoft Teams",
+        "description": "Una integración envía la carga útil del evento sin formato, que Teams rechaza. Usa Configuración, Notificaciones para Teams, que da el formato correcto al mensaje."
+      },
+      "pagerduty": {
+        "label": "PagerDuty",
+        "description": "Crear y resolver incidentes requiere una clave de enrutamiento de PagerDuty y el formato de su Events API; un webhook no puede llevar ninguna de las dos cosas. Instala el complemento de PagerDuty."
+      },
+      "jira": {
+        "label": "Jira",
+        "description": "Abrir incidencias requiere credenciales de Jira y su propio formato de incidencia; un webhook no puede llevar ninguna de las dos cosas. Instala el complemento de Jira."
+      },
+      "servicenow": {
+        "label": "ServiceNow",
+        "description": "Crear incidentes requiere credenciales de ServiceNow y el formato de su Table API; un webhook no puede llevar ninguna de las dos cosas. Instala el complemento de ServiceNow."
+      },
+      "webhook": {
+        "label": "Webhook genérico",
+        "description": "Envía eventos de FreeSDN a cualquier endpoint HTTPS."
+      }
+    },
+    "eventGroups": {
+      "device": "Eventos de dispositivos",
+      "service": "Eventos de servicio",
+      "alert": "Eventos de alertas",
+      "observability": "Eventos de observabilidad",
+      "controller": "Eventos de controladores",
+      "gateway": "Eventos de puertas de enlace",
+      "discovery": "Eventos de descubrimiento",
+      "adoption": "Eventos de adopción",
+      "network": "Eventos de red",
+      "vpn": "Eventos de VPN",
+      "security": "Eventos de seguridad"
+    },
+    "templates": {
+      "n8n-device-monitor": {
+        "name": "Monitor de dispositivos para n8n",
+        "description": "Envía los cambios de estado de los dispositivos a un flujo de n8n."
+      },
+      "security-event-stream": {
+        "name": "Todos los eventos",
+        "description": "Para un SIEM, un agregador de registros o cualquier otro endpoint HTTPS."
+      }
+    }
   }
 }

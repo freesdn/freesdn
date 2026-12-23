@@ -53,6 +53,7 @@
       "controlServerInvalid": "Enter an http:// or https:// address with a host, and no login, query or fragment, such as https://headscale.example.com"
     },
     "authKeyForm": {
+      "offKeepsNote": "\"Advertise as exit node\" and \"Shields Up\": off keeps what this node has now. You can turn them off under Configuration after the login.",
       "authKeyLabel": "Auth key",
       "authKeyHelpPrefix": "Generate an auth key from",
       "authKeyHelpSuffix": ". Use a reusable or single-use key.",
@@ -96,10 +97,23 @@
       "autoUpdateNote": "After authorizing, the status will update automatically."
     },
     "configure": {
+      "onlyChangesNote": "FreeSDN can read only the hostname and whether this node is an exit node. Only what you change here is sent.",
+      "exitNodeOn": "This node is an exit node now.",
+      "exitNodeOff": "This node is not an exit node now.",
+      "exitNodeUnknown": "FreeSDN could not read whether this node is an exit node.",
       "title": "Configuration",
       "description": "Modify Tailscale agent settings without re-authenticating.",
       "applying": "Applying…",
-      "apply": "Apply configuration"
+      "apply": "Apply configuration",
+      "noChange": "No change",
+      "turnOn": "Turn on",
+      "turnOff": "Turn off",
+      "setRoutes": "Set routes",
+      "stopRoutes": "Stop advertising routes",
+      "routesToAdvertise": "Routes to advertise",
+      "setRoutesHelp": "These replace the routes this node advertises now.",
+      "unknownNote": "FreeSDN cannot read this node's current settings. Only what you change here is sent.",
+      "exitNodeOffNote": "It cannot be turned off here: run \"tailscale set --advertise-exit-node=false\" where Tailscale runs."
     },
     "authenticate": {
       "title": "Authenticate Tailscale",
@@ -147,6 +161,8 @@
       "logout": "Logout"
     },
     "confirm": {
+      "exitNodeOff": "Stop being an exit node?",
+      "exitNodeOffBody": "Other devices may send their internet traffic through this node. They lose that path right away.",
       "disconnect": "Disconnect from Tailscale network?",
       "logout": "Logout will de-authorize this node from your tailnet. Continue?",
       "disconnectBody": "This node leaves the tailnet until you reconnect it. It stays authorized, so reconnecting needs no new login. If you reach FreeSDN through Tailscale, that connection drops.",
@@ -188,6 +204,10 @@
       "reconnectFailed": "Reconnect failed",
       "loggedOut": "Logged out",
       "logoutFailed": "Logout failed"
+    },
+    "forbidden": {
+      "title": "No access to the Tailscale setup",
+      "description": "Setting up Tailscale needs permission to change VPN settings. Ask an administrator."
     }
   },
   "VPNPage": {
@@ -222,7 +242,8 @@
       "noData": "No health check data for this time range",
       "healthy": "Healthy",
       "unhealthy": "Unhealthy",
-      "latency": "Latency:"
+      "latency": "Latency:",
+      "cut": "Only the newest {{shown}} checks are shown, back to {{date}}. The uptime above covers those."
     },
     "connectionCard": {
       "endpoint": "Endpoint:",
@@ -238,7 +259,8 @@
       "deleteAria": "Delete connection",
       "hideHealth": "Hide health history",
       "showHealth": "Show health history",
-      "disconnectBody": "This takes the tunnel down on the FreeSDN server right away. Sites and devices reached through it stop responding until you connect it again. If you reach FreeSDN itself through this tunnel, you will lose access to it."
+      "disconnectBody": "This takes the tunnel down on the FreeSDN server right away. Sites and devices reached through it stop responding until you connect it again. If you reach FreeSDN itself through this tunnel, you will lose access to it.",
+      "recordOnly": "FreeSDN cannot connect this type. The entry is a record only."
     },
     "connectionForm": {
       "updatedToast": "Connection updated",
@@ -273,7 +295,11 @@
       "setupKeyPlaceholder": "Setup key from NetBird dashboard",
       "managementUrl": "Management URL",
       "updateConnection": "Update connection",
-      "createConnection": "Create connection"
+      "createConnection": "Create connection",
+      "recordOnly": "FreeSDN cannot connect this type. The entry is kept as a record only.",
+      "providerFixed": "The provider of an existing connection cannot be changed.",
+      "configKeepHelp": "A stored config is never shown. Leave this empty to keep it, or paste a full one to replace it.",
+      "setupKeyKeepHelp": "A stored key is never shown. Leave this empty to keep it."
     },
     "deleteDialog": {
       "deletedToast": "Connection deleted",
@@ -290,7 +316,8 @@
       "os": "OS",
       "relay": "Relay",
       "advertisedRoutes": "Advertised routes:",
-      "tags": "Tags:"
+      "tags": "Tags:",
+      "tailscaleIpv6": "Tailscale IPv6"
     },
     "netbirdPeer": {
       "ipAddress": "IP address",
@@ -320,7 +347,11 @@
       "remoteSubnetsHelp": "Comma-separated list of subnets accessible through this VPN connection.",
       "healthCheckIp": "Health check IP",
       "healthCheckIpHelp": "IP address to ping for VPN health monitoring.",
-      "saveConfiguration": "Save configuration"
+      "saveConfiguration": "Save configuration",
+      "wireguardInterfacePlaceholder": "e.g. wg0",
+      "networkGroupPlaceholder": "e.g. office-network",
+      "remoteSubnetsPlaceholder": "e.g. 192.168.1.0/24, 10.0.0.0/8",
+      "healthCheckIpPlaceholder": "e.g. 192.168.1.1"
     },
     "templateDialog": {
       "createdToast": "Template created",
@@ -346,7 +377,6 @@
       "unreachable": "Unreachable",
       "operationFailed": "Operation failed",
       "success": "Success",
-      "notice": "Notice",
       "actionFailed": "Action failed",
       "tunnelAction": "Tunnel action",
       "tunnelRemoved": "Tunnel removed",
@@ -500,13 +530,14 @@
     },
     "eventsTab": {
       "heading": "VPN events",
-      "subtitle": "Real-time event log for all VPN connections and tunnels.",
+      "subtitle": "VPN connection and tunnel events of the last 24 hours, newest first, up to 100.",
       "severityLabel": "Severity:",
       "loadError": "Failed to load VPN events.",
       "searchPlaceholder": "Search events…",
       "emptyTitle": "No VPN events",
-      "emptyDescription": "No events recorded. Events will appear as VPN connections change state.",
-      "emptyDescriptionFiltered": "No events recorded with severity \"{{severity}}\". Events will appear as VPN connections change state."
+      "emptyDescription": "No events in the last 24 hours. Events will appear as VPN connections change state.",
+      "emptyDescriptionFiltered": "No events with severity \"{{severity}}\" in the last 24 hours. Events will appear as VPN connections change state.",
+      "siteOnly": "Events that belong to no site are not shown while a site is selected."
     },
     "severity": {
       "all": "all",
@@ -526,7 +557,7 @@
       "avgLatency": "Avg latency",
       "avgLatencyDesc": "Across all connections",
       "connections": "Connections",
-      "connectionsDesc": "Active connections tracked",
+      "connectionsDesc": "All configured connections",
       "connectionsByProvider": "Connections by provider",
       "connectionCount": "{{count}} connections",
       "connectionCount_one": "{{count}} connection",
@@ -545,7 +576,6 @@
       "subnetCount": "{{count}} subnets",
       "subnetCount_one": "{{count}} subnet",
       "noTemplates": "No tunnel templates yet. Create a template to get started.",
-      "activeTunnels": "Active tunnels",
       "enable": "Enable",
       "disable": "Disable",
       "disableConfirm": "Mark this tunnel disabled? FreeSDN stops health-checking it. The gateways keep its configuration, so traffic keeps flowing until you tear the tunnel down.",
@@ -556,13 +586,14 @@
       "provisioned": "Provisioned {{date}}",
       "lastCheck": "Last check {{date}}",
       "emptyTitle": "No site-to-site tunnels",
-      "emptyDescription": "Create a tunnel template first, then provision tunnels between your sites.",
+      "emptyDescription": "This page creates templates. Tunnels between two sites are created through the API and are then managed here.",
       "disableTitle": "Disable the tunnel between {{siteA}} and {{siteB}}?",
       "disableBody": "FreeSDN stops health-checking it. The gateways keep its configuration, so traffic keeps flowing until you tear the tunnel down.",
       "disableAction": "Disable tunnel",
-      "teardownBody": "FreeSDN asks both gateways to remove this tunnel's configuration right away, then deletes the tunnel. If a gateway cannot remove it, the tunnel is still deleted here and its configuration stays on that gateway, so check both gateways afterwards.",
+      "teardownBody": "FreeSDN asks both gateways to remove this tunnel's configuration, then deletes the tunnel. If a gateway does not remove it, FreeSDN keeps the tunnel and says why.",
       "teardownAction": "Tear down tunnel",
-      "healthNotChecked": "Health not checked: FreeSDN cannot tell whether this tunnel carries traffic."
+      "healthNotChecked": "Health not checked: FreeSDN cannot tell whether this tunnel carries traffic.",
+      "tunnels": "Tunnels"
     },
     "conflictsTab": {
       "loadError": "Failed to load route conflict data.",
@@ -576,15 +607,20 @@
       "colSourceB": "Source B",
       "colSeverity": "Severity",
       "colOverlapType": "Overlap type",
-      "itemName": "route conflicts"
+      "itemName": "route conflicts",
+      "overlap": {
+        "exact": "Same subnet",
+        "subset": "A is inside B",
+        "superset": "A contains B"
+      }
     },
     "certsTab": {
       "loadError": "Failed to load certificate data.",
       "heading": "Certificate expiry tracking",
       "scanning": "Scanning…",
       "scanCertificates": "Scan certificates",
-      "emptyTitle": "No certificates found",
-      "emptyDescription": "Run a certificate scan to discover and track VPN certificate expiry dates.",
+      "emptyTitle": "No known certificate expires in the next 90 days",
+      "emptyDescription": "Run a certificate scan to look for VPN certificates FreeSDN does not know yet.",
       "colSite": "Site",
       "colVpnType": "VPN type",
       "colSubject": "Subject",
@@ -604,6 +640,14 @@
       "idle": "Idle",
       "pending": "Pending",
       "provisioning": "Provisioning",
+      "disabled": "Disabled",
+      "not_configured": "Not connected"
+    },
+    "tunnelStatus": {
+      "pending": "Pending",
+      "provisioning": "Provisioning",
+      "active": "Active",
+      "error": "Error",
       "disabled": "Disabled"
     }
   },
@@ -618,7 +662,7 @@
     },
     "empty": {
       "title": "No S2S tunnels configured",
-      "description": "Create a tunnel template and provision site-to-site tunnels to see the network topology here."
+      "description": "Tunnels between sites are drawn here once they exist. They are created through the API."
     },
     "summary": {
       "siteCount": {

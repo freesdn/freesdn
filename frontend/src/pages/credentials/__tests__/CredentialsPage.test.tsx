@@ -24,6 +24,7 @@ import userEvent from '@testing-library/user-event';
 
 import CredentialsPage from '../CredentialsPage';
 import { credentialsApi } from '@/lib/api';
+import { useAuthStore } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 
 vi.mock('@/lib/api', async () => {
@@ -53,7 +54,13 @@ const CRED = {
   updated_at: '2026-08-01T00:00:00Z',
 };
 
+const signIn = (...permissions: string[]) =>
+  useAuthStore.setState({
+    user: { id: 'u1', role: 'org_admin', is_superuser: false, is_org_admin: true, permissions } as never,
+  });
+
 beforeEach(() => {
+  signIn('settings:read', 'settings:write');
   mockList.mockReset();
   mockDelete.mockReset();
   mockList.mockResolvedValue({ data: [CRED] });
@@ -75,7 +82,8 @@ describe('CredentialsPage surfaces mutation outcomes to the operator', () => {
   // for the original reason: the operator sees no error.
   it('renders an error toast when a delete is rejected', async () => {
     const user = userEvent.setup();
-    mockDelete.mockRejectedValue(new Error('boom'));
+    // An answer without a reason: the page's own text shows.
+    mockDelete.mockRejectedValue({ response: { data: {}, status: 500 } });
 
     renderWithProviders(<CredentialsPage />);
     await openDeleteConfirm(user);
@@ -119,7 +127,7 @@ async function submitHttpCheck(user: ReturnType<typeof userEvent.setup>) {
   const dialog = await openHttpCheck(user);
   await user.type(within(dialog).getByRole('textbox', { name: /target host/i }), '10.251.9.1');
   await user.click(within(dialog).getByRole('button', { name: /test connection/i }));
-  await waitFor(() => expect(mockTest).toHaveBeenCalledWith('cred-1', '10.251.9.1'));
+  await waitFor(() => expect(mockTest).toHaveBeenCalledWith('cred-1', { target_ip: '10.251.9.1', verify_ssl: true }));
 }
 
 describe('CredentialsPage distinguishes HTTP connectivity from authentication', () => {
@@ -174,5 +182,67 @@ describe('CredentialsPage distinguishes HTTP connectivity from authentication', 
     await submitHttpCheck(userEvent.setup());
     expect(await screen.findByText('Write permission required for this site')).toBeInTheDocument();
     expect(screen.queryByText('HTTP target reachable')).not.toBeInTheDocument();
+  });
+});
+
+// The check always verified the certificate and used port 443, so a device with its own certificate always failed.
+describe('CredentialsPage check options', () => {
+  beforeEach(() => { mockTest.mockReset(); mockTest.mockResolvedValue({ data: { success: true, message: 'ok' } }); });
+
+  it('verifies the certificate unless told not to, and says what turning it off means', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<CredentialsPage />);
+    const dialog = await openHttpCheck(user);
+    const verify = within(dialog).getByRole('checkbox', { name: 'Verify certificate' });
+    expect(verify).toBeChecked();
+    await user.click(verify);
+    expect(within(dialog).getByText(/stored login is sent to a host whose identity is not checked/)).toBeInTheDocument();
+    await user.type(within(dialog).getByRole('textbox', { name: /target host/i }), '10.251.9.1');
+    await user.type(within(dialog).getByRole('textbox', { name: 'Port' }), '8443');
+    await user.click(within(dialog).getByRole('button', { name: /test connection/i }));
+    await waitFor(() =>
+      expect(mockTest).toHaveBeenCalledWith('cred-1', { target_ip: '10.251.9.1', port: 8443, verify_ssl: false }));
+  });
+
+  it('refuses a port that does not exist', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<CredentialsPage />);
+    const dialog = await openHttpCheck(user);
+    await user.type(within(dialog).getByRole('textbox', { name: /target host/i }), '10.251.9.1');
+    await user.type(within(dialog).getByRole('textbox', { name: 'Port' }), '70000');
+    await user.click(within(dialog).getByRole('button', { name: /test connection/i }));
+    expect(await within(dialog).findByText('Port must be between 1 and 65535')).toBeInTheDocument();
+    expect(mockTest).not.toHaveBeenCalled();
+  });
+
+  it('calls the stored result what was checked, not a failed login', async () => {
+    mockList.mockResolvedValue({ data: [{ ...CRED, last_test_result: 'failed' }] });
+    renderWithProviders(<CredentialsPage />);
+    expect(await screen.findByText('HTTP check failed')).toBeInTheDocument();
+  });
+});
+
+// Every write needs `settings:write`, which an organization admin does not hold; the page offered all of them.
+describe('CredentialsPage without the right to change credentials', () => {
+  it('shows the credentials, disables the actions and says who can', async () => {
+    signIn('settings:read');
+    const user = userEvent.setup();
+    renderWithProviders(<CredentialsPage />);
+    expect(await screen.findByText('core-switch-admin')).toBeInTheDocument();
+    expect(screen.getByText(/Only a super admin can add, change, test or delete credentials/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add credential' })).toBeDisabled();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /actions for core-switch-admin/i }));
+    for (const name of [/^edit$/i, /^test$/i, /^delete$/i]) {
+      expect(await screen.findByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true');
+    }
+  });
+
+  it("shows the server's reason for a refused delete", async () => {
+    const user = userEvent.setup();
+    mockDelete.mockRejectedValue({ response: { data: { detail: 'Write permission required for this site' }, status: 403 } });
+    renderWithProviders(<CredentialsPage />);
+    await openDeleteConfirm(user);
+    expect(await screen.findByText('Write permission required for this site')).toBeInTheDocument();
   });
 });

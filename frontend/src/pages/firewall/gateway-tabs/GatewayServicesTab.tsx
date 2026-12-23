@@ -13,6 +13,7 @@ import { GatewayLiveReadNotice } from './GatewayLiveReadNotice';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Play, RefreshCw, RotateCcw, Server, Square, Wifi } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -30,6 +31,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { useGatewayNotSupported, useGatewayReadNotice, useGatewayTableEmpty } from './useGatewayNotSupported';
 import { serviceIsLocked } from './serviceIsLocked';
+import { isVpnService } from './vendorWords';
 import { flagOn } from '@/lib/vendorFlag';
 import { formatBytes } from '@/lib/bytes';
 import { formatDateTime } from '@/lib/formatLocale';
@@ -83,6 +85,8 @@ export function GatewayServicesTab({
   proxyBlacklistsLoading,
 }: GatewayServicesTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const notSupported = useGatewayNotSupported();
   const readNotice = useGatewayReadNotice();
   const tableEmpty = useGatewayTableEmpty();
@@ -284,14 +288,17 @@ export function GatewayServicesTab({
           <CardContent>
             <div className="space-y-2">
               {(Array.isArray(services) ? services : []).map((svc: any, i: number) => {
-                const running = svc.running || svc.status === 'running';
-                const svcName = svc.id || svc.name || `service-${i}`;
+                // OPNsense sends a word and a flag, pfSense a boolean `status`; with neither, the state is not known.
+                const running = flagOn(svc.running) || svc.status === true || svc.status === 'running';
+                const known = svc.running != null || (svc.status != null && svc.status !== 'unknown');
+                // Services are addressed by name: pfSense's `id` is the row's place in the list.
+                const svcName = String(svc.name || svc.id || `service-${i}`);
                 const locked = serviceIsLocked(svc);
                 return (
                   <div key={i} className="flex items-center justify-between py-2 px-3 rounded-lg border">
                     <div className="flex items-center gap-3">
-                      <Badge variant={running ? 'default' : 'secondary'} className="text-xs w-16 justify-center">
-                        {running ? t('GatewayServicesTab.services.running') : t('GatewayServicesTab.services.stopped')}
+                      <Badge variant={running ? 'default' : 'secondary'} className="text-xs min-w-16 shrink-0 justify-center whitespace-nowrap">
+                        {!known ? t('GatewayServicesTab.services.unknown') : running ? t('GatewayServicesTab.services.running') : t('GatewayServicesTab.services.stopped')}
                       </Badge>
                       <div>
                         <span className="font-medium text-sm">{svc.name || svc.id || '-'}</span>
@@ -300,16 +307,16 @@ export function GatewayServicesTab({
                     </div>
                     <div className="flex items-center gap-1">
                       {!running && (
-                        <Button variant="ghost" size="sm" onClick={() => onServiceAction(svcName, 'start')} disabled={serviceActionPending}>
+                        <Button variant="ghost" size="sm" onClick={() => onServiceAction(svcName, 'start')} disabled={!mayWrite || serviceActionPending}>
                           <Play className="h-3.5 w-3.5 mr-1" /> {t('GatewayServicesTab.actions.start')}
                         </Button>
                       )}
                       {running && !locked && (
-                        <Button variant="ghost" size="sm" onClick={() => setPendingAction({ name: svcName, action: 'stop' })} disabled={serviceActionPending}>
+                        <Button variant="ghost" size="sm" onClick={() => setPendingAction({ name: svcName, action: 'stop' })} disabled={!mayWrite || serviceActionPending}>
                           <Square className="h-3.5 w-3.5 mr-1" /> {t('GatewayServicesTab.actions.stop')}
                         </Button>
                       )}
-                      <Button variant="ghost" size="sm" onClick={() => setPendingAction({ name: svcName, action: 'restart' })} disabled={serviceActionPending}>
+                      <Button variant="ghost" size="sm" onClick={() => setPendingAction({ name: svcName, action: 'restart' })} disabled={!mayWrite || serviceActionPending}>
                         <RotateCcw className="h-3.5 w-3.5 mr-1" /> {t('GatewayServicesTab.actions.restart')}
                       </Button>
                     </div>
@@ -416,11 +423,17 @@ export function GatewayServicesTab({
                 action: pendingAction?.action === 'stop' ? t('GatewayServicesTab.actions.stop') : t('GatewayServicesTab.actions.restart'),
                 name: pendingAction?.name,
               })}
+              {pendingAction && isVpnService(pendingAction.name) && (
+                <span className="mt-2 block text-foreground">
+                  {pendingAction.action === 'stop' ? t('GatewayServicesTab.confirm.vpnStop') : t('GatewayServicesTab.confirm.vpnRestart')}
+                </span>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('GatewayServicesTab.actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction
+              disabled={!mayWrite}
               onClick={() => {
                 if (pendingAction) onServiceAction(pendingAction.name, pendingAction.action);
                 setPendingAction(null);

@@ -41,6 +41,7 @@
       "scanning": "Scanning…"
     },
     "results": {
+      "adoptsTo": "Adopted devices are added to {{site}}",
       "discovered": "Discovered",
       "manageable": "Manageable",
       "status": "Status",
@@ -92,7 +93,7 @@
     },
     "agentScan": {
       "title": "Agent-based deep scan",
-      "description": "Dispatch scan tasks to remote agents for L2/L3 OS-level probes including ARP, NDP, LLDP, CDP, and passive listening. Provides the most complete device discovery.",
+      "description": "An agent in that network scans it from the inside: ping, open ports, and device protocols such as ONVIF, mDNS, SSDP and SIP. It can find devices that this server cannot reach.",
       "targetPlaceholder": "e.g. 192.168.1.0/24",
       "agentLabel": "Agent",
       "agentPlaceholder": "Select an online agent…",
@@ -136,7 +137,7 @@
       },
       "agentScanStarted": {
         "title": "Agent scan started",
-        "description": "Deep scan dispatched to agent"
+        "description": "The agent has the scan now"
       },
       "agentScanFailed": {
         "title": "Agent scan failed",

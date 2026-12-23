@@ -277,11 +277,55 @@ class TestCamerasReferenceDeclarations:
         # The old declarations advertised events that NEVER fired — they must be gone.
         assert "cameras.event.motion" not in types
         assert "cameras.event.person" not in types
-        # Every advertised alert trigger can carry a snapshot for the
-        # alert→snapshot→store/notify vertical.
+        # An alert carries no picture (E563): the snapshot op after it takes one.
         for e in events:
             if e.event_type.startswith("camera.alert."):
-                assert "image/jpeg" in e.produces
+                assert e.produces == ()
+
+    def test_a_file_is_not_stored_right_after_a_camera_alert(self, monkeypatch) -> None:
+        """E563. Fails on the old declaration: the builder offered "store file" as the first
+        step after an alert, and that step always failed for want of a file."""
+        from app.core.fabric.registry import FabricRegistry
+        from app.modules.cameras.module import CamerasModule
+        from app.modules.storage.module import StorageModule
+
+        reg = FabricRegistry()
+        cameras = CamerasModule()
+        events = {e.event_type: e for e in cameras.get_emitted_events()}
+        monkeypatch.setattr(reg, "get_event", events.get)
+        monkeypatch.setattr(
+            reg,
+            "list_operations",
+            lambda: [*cameras.get_operations(), *StorageModule().get_operations()],
+        )
+
+        offered = {o.id for o in reg.compatible_targets("camera.alert.line_cross")}
+
+        assert "cameras.snapshot" in offered
+        assert "storage.store_blob" not in offered
+
+    def test_the_catalog_says_that_a_snapshot_can_be_stored(self, monkeypatch) -> None:
+        """E563: after the snapshot step a file is there. The builder learns it from the
+        catalog, which names what a step produces and what one takes."""
+        from app.core.fabric.operations import media_compatible
+        from app.core.fabric.registry import FabricRegistry
+        from app.modules.cameras.module import CamerasModule
+        from app.modules.storage.module import StorageModule
+
+        reg = FabricRegistry()
+        monkeypatch.setattr(
+            reg,
+            "list_operations",
+            lambda: [*CamerasModule().get_operations(), *StorageModule().get_operations()],
+        )
+        steps = {op["id"]: op for op in reg.catalog()["operations"]}
+
+        assert steps["cameras.snapshot"]["produces"] == ["image/jpeg"]
+        assert steps["storage.store_blob"]["accepts"]
+        assert media_compatible(
+            tuple(steps["cameras.snapshot"]["produces"]),
+            tuple(steps["storage.store_blob"]["accepts"]),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +353,29 @@ class TestPlatformEventSources:
         # the device stream carries device_id + status transition data
         assert "device_id" in evs["device.status.changed"].payload_schema.get("properties", {})
 
+    def test_the_catalog_names_the_vendors_an_event_can_have(self) -> None:
+        """E564: the catalog offered "omada" and "truenas"; an event says "wifi" and
+        "storage" (the first part of its feature), so such a condition never matched."""
+        import importlib
+        import pkgutil
+        import re
+
+        import app.services
+        from app.core.fabric.builtin_ops import builtin_events
+
+        staged = set()
+        for module in pkgutil.iter_modules(app.services.__path__):
+            if module.name.startswith("adapter_"):
+                loaded = importlib.import_module(f"app.services.{module.name}")
+                staged |= {feature for feature, _ in getattr(loaded, "_APPLY", {})}
+        vendors = {feature.split(".", 1)[0] for feature in staged} | {"overlay", "direct"}
+        assert {"wifi", "storage", "pbx"} <= vendors
+
+        [applied] = [e for e in builtin_events() if e.event_type == "controller.change.applied"]
+        said = applied.payload_schema["properties"]["vendor"]["description"]
+
+        assert vendors - set(re.findall(r"[a-z]+", said)) == set()
+
     def test_registry_catalog_includes_change_stream(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.core.fabric.registry import fabric_registry
 
@@ -329,14 +396,15 @@ class TestHypervisorWriteTargets:
             "hypervisor.vm.stop",
             "hypervisor.vm.shutdown",
             "hypervisor.vm.reboot",
-            # expanded surface: full VM lifecycle + node maintenance as ops
+            # expanded surface: full VM lifecycle
             "hypervisor.vm.suspend",
             "hypervisor.vm.resume",
             "hypervisor.vm.migrate",
             "hypervisor.vm.clone",
-            "hypervisor.node.reboot",
-            "hypervisor.node.shutdown",
         } <= set(ops)
+        # E141: a node's reboot and shutdown need the reviewed route; staging refuses them
+        # from here, so they are not offered.
+        assert not [op_id for op_id in ops if op_id.startswith("hypervisor.node.")]
         for o in ops.values():
             # device writes: must route through staging (feature) + be permissioned
             assert o.write is True and o.feature and o.permission
@@ -350,10 +418,6 @@ class TestHypervisorWriteTargets:
         assert ops["hypervisor.vm.migrate"].feature == "proxmox.vm.migrate"
         assert ops["hypervisor.vm.clone"].feature == "proxmox.vm.clone"
         assert ops["hypervisor.vm.suspend"].feature == "proxmox.vm.suspend"
-        assert ops["hypervisor.node.reboot"].feature == "proxmox.node.reboot"
-        # node maintenance is gated by the dedicated manage_nodes permission
-        assert ops["hypervisor.node.reboot"].permission == "hypervisor.manage_nodes"
-        assert ops["hypervisor.node.shutdown"].permission == "hypervisor.manage_nodes"
         # migrate needs an explicit target node in its input schema
         assert "target_node" in ops["hypervisor.vm.migrate"].input_schema["properties"]
 

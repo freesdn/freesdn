@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2024-2026 FreeSDN
+/**
+ * Removing a tunnel a gateway does not let go: the server keeps the tunnel and answers 200 with success: false. The
+ * page said "Tunnel removed" all the same. And a MikroTik that FreeSDN reaches through the tunnel is asked about.
+ */
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { demoAxiosAdapter } from '@/demo/mockApi';
+import { api } from '@/lib/api/client';
+import { useSiteStore } from '@/stores/siteStore';
+import { renderWithProviders } from '@/test-utils';
+import VPNPage from '../VPNPage';
+
+const KEPT = 'The tunnel was not removed from every gateway, so FreeSDN kept it: edge-b did not answer. To remove only '
+  + "FreeSDN's record, delete again with local_only=true.";
+const ASKS = 'This could cut FreeSDN off from the router edge-a: it comes in by wg-hq. Nothing was changed; send it '
+  + 'again with confirmed=true to proceed';
+
+const oldAdapter = api.defaults.adapter;
+let sent: Array<{ method: string; params: unknown }>;
+let answer: (params: Record<string, unknown>) => { status: number; data: unknown };
+
+beforeEach(() => {
+  sent = [];
+  useSiteStore.setState({ selectedSiteId: null });
+  api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
+    const url = String(config.url);
+    const method = String(config.method).toLowerCase();
+    const write = (method === 'delete' && /^\/vpn\/tunnels\/[^/]+$/.test(url)) || (method === 'post' && /\/action$/.test(url));
+    if (!write) return demoAxiosAdapter(config);
+    sent.push({ method, params: config.params });
+    const { status, data } = answer((config.params ?? {}) as Record<string, unknown>);
+    const response = { config, data, status, statusText: '', headers: {} } as AxiosResponse;
+    if (status >= 400) throw Object.assign(new Error('refused'), { isAxiosError: true, config, response });
+    return response;
+  };
+});
+afterEach(() => { api.defaults.adapter = oldAdapter; });
+
+const page = () => renderWithProviders(<VPNPage />, { initialPath: '/vpn/tunnels', routePath: '/vpn/:tab' });
+
+async function remove(user: ReturnType<typeof userEvent.setup>) {
+  await user.click((await screen.findAllByRole('button', { name: /tear ?down|remove tunnel|delete tunnel/i }, { timeout: 10_000 }))[0]);
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog).toHaveTextContent('If a gateway does not remove it, FreeSDN keeps the tunnel and says why.');
+  await user.click(within(dialog).getByRole('button', { name: 'Tear down tunnel' }));
+}
+
+it('says why a tunnel was kept, and can remove the record alone', async () => {
+  answer = (params) => (params.local_only ? { status: 204, data: '' } : { status: 200, data: { success: false, record_kept: true, reason: KEPT } });
+  const user = userEvent.setup();
+  page();
+  await remove(user);
+  const dialog = await screen.findByRole('alertdialog', { name: /Not deleted/ });
+  expect(dialog).toHaveTextContent('FreeSDN kept it: edge-b did not answer. You can remove only');
+  expect(dialog).not.toHaveTextContent('local_only');
+  expect(screen.queryByText('Tunnel removed')).toBeNull();
+  await user.click(within(dialog).getByRole('button', { name: 'Remove only the record' }));
+  await waitFor(() => expect(sent).toEqual([{ method: 'delete', params: undefined }, { method: 'delete', params: { local_only: true } }]));
+  expect(await screen.findByText("Only FreeSDN's record was removed")).toBeInTheDocument();
+}, 30_000);
+
+it('asks before a removal that may cut FreeSDN off, and says removed only then', async () => {
+  answer = (params) => (params.confirmed ? { status: 204, data: '' } : { status: 409, data: { detail: { type: 'confirmation_required', message: ASKS } } });
+  const user = userEvent.setup();
+  page();
+  await remove(user);
+  const dialog = await screen.findByRole('alertdialog', { name: /Continue anyway/ });
+  expect(dialog).toHaveTextContent('This could cut FreeSDN off from the router edge-a: it comes in by wg-hq.');
+  expect(screen.queryByText('Tunnel removed')).toBeNull();
+  await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+  expect(await screen.findByText('Tunnel removed')).toBeInTheDocument();
+  expect(sent.map((s) => s.params)).toEqual([undefined, { confirmed: true }]);
+}, 30_000);

@@ -203,7 +203,13 @@
         "downloadLimit": "Límite de descarga (Mbps)",
         "uploadLimit": "Límite de subida (Mbps)"
       },
-      "controllerFieldsReadOnly": "Este SSID está en un controlador. FreeSDN aún no puede configurar allí el aislamiento de clientes, la dirección de banda, el roaming rápido ni los límites de velocidad; cámbielos en el propio controlador."
+      "controllerFieldsReadOnly": "Este SSID está en un controlador. FreeSDN aún no puede configurar allí el aislamiento de clientes, la dirección de banda, el roaming rápido ni los límites de velocidad; cámbialos en el propio controlador.",
+      "enabledOnController": "Este SSID está en un controlador, que activa o desactiva cada SSID por punto de acceso. Actívalo o desactívalo allí.",
+      "problems": {
+        "ssid": "Escribe un nombre de red.",
+        "vlan": "Escribe un ID de VLAN de 1 a 4094 o déjalo vacío.",
+        "password": "Escribe una contraseña de 8 a 63 caracteres."
+      }
     },
     "deleteDialog": {
       "title": "¿Eliminar la red WiFi?",
@@ -213,12 +219,12 @@
       "bulkDeleteTitle": "Eliminación masiva",
       "bulkDeleteDescription": "Por seguridad, elimina las redes de forma individual.",
       "controllerUnconfirmed": "El controlador no confirmó la eliminación",
-      "deleteUnconfirmed": "{{name}} se quitó de FreeSDN, pero su controlador no confirmó la eliminación, así que el SSID puede seguir emitiéndose. Revise el controlador. Motivo: {{warning}}",
+      "deleteUnconfirmed": "{{name}} se quitó de FreeSDN, pero su controlador no confirmó la eliminación, así que el SSID puede seguir emitiéndose. Revisa el controlador. Motivo: {{warning}}",
       "deleteKept": "FreeSDN conservó {{name}} porque su controlador no confirmó la eliminación. Motivo: {{warning}}",
       "noReason": "sin motivo indicado",
       "savedUnconfirmedTitle": "Guardado solo en FreeSDN",
-      "savedUnconfirmed": "{{name}} se guardó en FreeSDN, pero su controlador no confirmó el cambio, así que puede que el controlador no coincida. Compruebe el controlador. Motivo: {{warning}}",
-      "savedOutcomeUnknown": "{{name}} se guardó en FreeSDN, pero se perdió la respuesta del controlador, así que puede que el controlador tenga el cambio o no. Revise el controlador antes de volver a intentarlo: guardarlo de nuevo crea una segunda entrada. Motivo: {{warning}}",
+      "savedUnconfirmed": "{{name}} se guardó en FreeSDN, pero su controlador no confirmó el cambio, así que puede que el controlador no coincida. Comprueba el controlador. Motivo: {{warning}}",
+      "savedOutcomeUnknown": "{{name}} se guardó en FreeSDN, pero se perdió la respuesta del controlador, así que puede que el controlador tenga el cambio o no. Revisa el controlador antes de volver a intentarlo. Motivo: {{warning}}",
       "toggleOutcomeUnknownTitle": "Se perdió la respuesta del controlador",
       "toggleOnOutcomeUnknown": "Puede que el controlador haya activado {{name}} o no: su respuesta se perdió, así que FreeSDN dejó su registro como estaba. Comprueba el controlador antes de cambiarla de nuevo. Motivo: {{warning}}",
       "toggleOffOutcomeUnknown": "Puede que el controlador haya desactivado {{name}} o no: su respuesta se perdió, así que FreeSDN dejó su registro como estaba. Comprueba el controlador antes de cambiarla de nuevo. Motivo: {{warning}}"
@@ -227,13 +233,14 @@
       "bulkDelete": {
         "title_one": "¿Eliminar {{count}} red WiFi?",
         "title_other": "¿Eliminar {{count}} redes WiFi?",
-        "body": "Cada red se elimina de su controlador de inmediato, sin pasar por cambios pendientes, y todos sus clientes se desconectan. FreeSDN elimina su registro aunque un controlador lo rechace; en ese caso, la red permanece en ese controlador.",
+        "body": "Cada red se elimina de su controlador de inmediato, sin pasar por cambios pendientes, y todos sus clientes se desconectan. Si un controlador lo rechaza, FreeSDN conserva la red y te dice por qué.",
         "action_one": "Eliminar red",
         "action_other": "Eliminar redes"
       }
     },
     "ppskEditOnController": "Las redes PPSK se cambian en el controlador; FreeSDN aún no puede editarlas.",
-    "ppskEditShort": "Se cambia en el controlador"
+    "ppskEditShort": "Se cambia en el controlador",
+    "securityEditOnController": "Las redes solo WPA3 y empresariales de un controlador se cambian en el controlador; FreeSDN aún no puede enviar estos modos de seguridad."
   },
   "NetworkClientsPage": {
     "header": {
@@ -330,7 +337,7 @@
       "actionFailed": "La acción falló",
       "bulkDelete": {
         "title": "Eliminación masiva",
-        "description": "Por seguridad, elimine los clientes de forma individual."
+        "description": "Por seguridad, elimina los clientes de forma individual."
       }
     },
     "dialog": {
@@ -345,12 +352,13 @@
       "blockTitle_other": "¿Bloquear {{count}} clientes?",
       "blockDescription": "Su controlador desconecta cada cliente de inmediato y no puede volver a conectarse hasta que se desbloquee.",
       "blockConfirm": "Bloquear clientes"
-    }
+    },
+    "partial": "La lista tiene los primeros {{shown}} clientes de {{total}}. En línea, inalámbricos y cableados cuentan solo esos."
   },
   "NetworkDashboardPage": {
     "header": {
       "title": "Resumen de red",
-      "subtitle": "Supervise y administre su infraestructura de red"
+      "subtitle": "Supervisa y administra tu infraestructura de red"
     },
     "errors": {
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
@@ -373,11 +381,11 @@
       },
       "wifi": {
         "title": "Redes WiFi",
-        "description": "Configure los SSID inalámbricos"
+        "description": "Configura los SSID inalámbricos"
       },
       "clients": {
         "title": "Clientes",
-        "description": "Vea los dispositivos conectados"
+        "description": "Consulta los dispositivos conectados"
       },
       "ports": {
         "title": "Puertos de switch",
@@ -417,7 +425,7 @@
     },
     "topology": {
       "title": "Topología de red",
-      "description": "Mapa visual de su infraestructura de red",
+      "description": "Mapa visual de tu infraestructura de red",
       "viewFullMap": "Ver mapa completo",
       "devicesCount": "{{count}} dispositivos",
       "devicesCount_one": "{{count}} dispositivo",
@@ -491,7 +499,7 @@
       "subnetMask": "Máscara de subred",
       "subnetMaskPlaceholder": "p. ej., 255.255.255.0",
       "dhcpServer": "Servidor DHCP",
-      "dhcpServerHelp": "Habilita DHCP para la asignación automática de IP",
+      "dhcpServerHelp": "Registra que esta VLAN tiene un servidor DHCP y su rango",
       "dhcpStart": "Inicio DHCP",
       "dhcpStartPlaceholder": "p. ej., 192.168.1.100",
       "dhcpEnd": "Fin DHCP",
@@ -500,7 +508,8 @@
       "saving": "Guardando…",
       "creating": "Creando…",
       "saveChanges": "Guardar cambios",
-      "createSubmit": "Crear VLAN"
+      "createSubmit": "Crear VLAN",
+      "recordOnlyNote": "La puerta de enlace, la máscara de subred y los ajustes de DHCP se guardan solo en FreeSDN. El controlador no los recibe; configúralos allí."
     },
     "alignment": {
       "scoreTitle": "Puntuación de alineación de VLAN",
@@ -516,7 +525,10 @@
       "different": "Diferente",
       "noSubnet": "sin subred",
       "missing": "Faltante",
-      "copy": "Copiar"
+      "copy": "Copiar",
+      "noSiteTitle": "Elige un sitio",
+      "noSiteDescription": "La alineación compara las VLAN de los controladores de un sitio. Selecciona un sitio en la barra superior.",
+      "nothingToCopy": "No hay nada que copiar. «Sincronizar todo» solo agrega las VLAN que le faltan a un controlador; las VLAN con ajustes distintos se dejan como están."
     },
     "deleteDialog": {
       "title": "¿Eliminar VLAN?",
@@ -537,18 +549,18 @@
       "bulkDeleteTitle": "Eliminación masiva",
       "bulkDeleteMessage": "Elimina las VLAN individualmente por seguridad.",
       "controllerUnconfirmed": "El controlador no confirmó la eliminación",
-      "deleteUnconfirmed": "La VLAN {{name}} se quitó de FreeSDN, pero su controlador no confirmó la eliminación, así que puede seguir existiendo allí. Revise el controlador. Motivo: {{warning}}",
+      "deleteUnconfirmed": "La VLAN {{name}} se quitó de FreeSDN, pero su controlador no confirmó la eliminación, así que puede seguir existiendo allí. Revisa el controlador. Motivo: {{warning}}",
       "deleteKept": "FreeSDN conservó la VLAN {{name}} porque su controlador no confirmó la eliminación. Motivo: {{warning}}",
       "noReason": "sin motivo indicado",
       "savedUnconfirmedTitle": "Guardado solo en FreeSDN",
-      "savedUnconfirmed": "La VLAN {{name}} se guardó en FreeSDN, pero su controlador no confirmó el cambio, así que puede que el controlador no coincida. Compruebe el controlador. Motivo: {{warning}}",
-      "savedOutcomeUnknown": "{{name}} se guardó en FreeSDN, pero se perdió la respuesta del controlador, así que puede que el controlador tenga el cambio o no. Revise el controlador antes de volver a intentarlo: guardarlo de nuevo crea una segunda entrada. Motivo: {{warning}}"
+      "savedUnconfirmed": "La VLAN {{name}} se guardó en FreeSDN, pero su controlador no confirmó el cambio, así que puede que el controlador no coincida. Comprueba el controlador. Motivo: {{warning}}",
+      "savedOutcomeUnknown": "{{name}} se guardó en FreeSDN, pero se perdió la respuesta del controlador, así que puede que el controlador tenga el cambio o no. Revisa el controlador antes de volver a intentarlo. Motivo: {{warning}}"
     },
     "confirm": {
       "bulkDelete": {
         "title_one": "¿Eliminar {{count}} VLAN?",
         "title_other": "¿Eliminar {{count}} VLAN?",
-        "body": "Cada VLAN se elimina de su controlador de inmediato, sin pasar por cambios pendientes, y los puertos y dispositivos que la usan la pierden. FreeSDN elimina su registro aunque un controlador lo rechace; en ese caso, la VLAN permanece en ese controlador.",
+        "body": "Cada VLAN se elimina de su controlador de inmediato, sin pasar por cambios pendientes, y los puertos y dispositivos que la usan la pierden. Si un controlador lo rechaza, FreeSDN conserva la VLAN y te dice por qué. Una VLAN que FreeSDN no puede vincular con una del controlador se quita solo de FreeSDN.",
         "action_one": "Eliminar VLAN",
         "action_other": "Eliminar VLAN"
       },
@@ -561,8 +573,8 @@
     "manage": {
       "action": "Gestionar en el controlador",
       "title": "Gestionar la VLAN {{vlanId}} en el controlador",
-      "description": "Elija la VLAN del controlador que representa este registro. Ahora no se envía nada al controlador; se envía la próxima edición del registro.",
-      "notCreated": "FreeSDN no tiene constancia de haber creado esta VLAN en el controlador, así que el cambio se guardó solo en FreeSDN. Para enviar las ediciones allí, elija la VLAN del controlador que representa.",
+      "description": "Elige la VLAN del controlador que representa este registro. Ahora no se envía nada al controlador; se envía la próxima edición del registro.",
+      "notCreated": "FreeSDN no tiene constancia de haber creado esta VLAN en el controlador, así que el cambio se guardó solo en FreeSDN. Para enviar las ediciones allí, elige la VLAN del controlador que representa.",
       "loading": "Leyendo el controlador…",
       "managed": "Las ediciones de esta VLAN ya se envían a {{controller}}.",
       "chooseLegend": "VLAN de {{controller}} con la etiqueta {{vlanId}}",
@@ -572,10 +584,9 @@
       "confirming": "Guardando…",
       "close": "Cerrar",
       "retry": "Leer de nuevo",
-      "busy": "El controlador está ocupado. Inténtelo de nuevo en un momento.",
+      "busy": "El controlador está ocupado. Inténtalo de nuevo en un momento.",
       "successTitle": "VLAN gestionada",
       "success": "Las ediciones de la VLAN {{vlanId}} ahora se envían a {{controller}}.",
-      "thisController": "el controlador",
       "reasons": {
         "no_controller": "Ningún controlador de este sitio lista VLAN para FreeSDN.",
         "controller_unreachable": "FreeSDN no pudo conectarse al controlador.",
@@ -584,7 +595,15 @@
         "list_unreadable": "No se pudo leer la lista de VLAN del controlador.",
         "controller_listed_none": "El controlador no listó ninguna VLAN. Si tiene alguna, no se pudo leer su lista.",
         "no_matching_vlan": "El controlador no tiene ninguna VLAN con la etiqueta {{vlanId}}."
-      }
+      },
+      "managedUnnamed": "Las ediciones de esta VLAN ya se envían al controlador.",
+      "successUnnamed": "Las ediciones de la VLAN {{vlanId}} ahora se envían al controlador.",
+      "chooseLegendUnnamed": "VLAN del controlador con la etiqueta {{vlanId}}"
     }
+  },
+  "SiteField": {
+    "label": "Sitio",
+    "placeholder": "Elige un sitio",
+    "help": "La red se crea en este sitio y se envía a su controlador, si tiene uno."
   }
 }

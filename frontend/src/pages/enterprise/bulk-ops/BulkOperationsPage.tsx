@@ -19,6 +19,7 @@ import {
   Loader2,
   ListChecks,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -55,7 +56,10 @@ import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
-import { humanizeValue } from '@/lib/statusText';
+import { humanizeValue, statusText } from '@/lib/statusText';
+import { DevicePicker } from '../components/DevicePicker';
+import { RecordsOnlyNote } from '../components/RecordsOnlyNote';
+import { ScopeTargetSelect } from '../components/ScopeTargetSelect';
 
 // Map bulk-op status → canonical StatusBadge variant
 const STATUS_VARIANT: Record<string, StatusVariant> = {
@@ -82,16 +86,49 @@ const buildStatusLabel = (t: (key: string) => string): Record<string, string> =>
   rolled_back: t('BulkOperationsPage.status.rolledBack'),
 });
 
+/** The states a job reaches (tasks/bulk_operations.py): nothing pauses a job or rolls one back. */
+const JOB_STATUSES = ['pending', 'running', 'completed', 'failed', 'cancelled'];
+
+/** The most jobs one read returns. */
+const JOB_LIMIT = 200;
+
+/** The most devices one job takes. */
+const DEVICE_LIMIT = 500;
+
+/**
+ * The stage of a job, from 1; null before it starts. A server before 27.01 counts from 0 (and says 0 for a job without
+ * stages), a later one from 1. No answer says which, but a job that has started in stage 0 is only possible on the older
+ * one. TODO after 27.01: read `current_stage` as it is.
+ */
+function jobStage(job: BulkOperation, jobs: BulkOperation[]): number | null {
+  const fromZero = [job, ...jobs].some((j) => j.started_at && j.current_stage === 0);
+  if (job.current_stage === 0) return null;
+  return fromZero ? job.current_stage + 1 : job.current_stage;
+}
+
 export default function BulkOperationsPage() {
   const { t } = useTranslation('enterprise');
+  const operationLabel = (operation: string) =>
+    t(`BulkOperationsPage.operations.${operation.replace(/_(\w)/g, (_m: string, c: string) => c.toUpperCase())}`, {
+      defaultValue: humanizeValue(operation),
+    });
   const { toast } = useToast();
   const STATUS_LABEL = useMemo(() => buildStatusLabel(t), [t]);
   const [showCreate, setShowCreate] = useState(false);
-  const [filterStatus, setFilterStatus] = useRememberedState<string>('filterStatus', 'all');
+  const [storedStatus, setFilterStatus] = useRememberedState<string>('filterStatus', 'all');
+  const filterStatus = JOB_STATUSES.includes(storedStatus) ? storedStatus : 'all';
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOps, setSelectedOps] = useState<BulkOperation[]>([]);
   const [selectedJob, setSelectedJob] = useState<BulkOperation | null>(null);
   const queryClient = useQueryClient();
+  // One permission per operation, to start and to cancel it (enterprise.py BULK_OPERATION_PERMISSIONS).
+  const mayRun: Record<string, boolean> = {
+    push_config: useMayWrite('config:push'),
+    reboot: useMayWrite('device:reboot'),
+    firmware_update: useMayWrite('firmware:upgrade'),
+  };
+  const mayRunAny = Object.values(mayRun).some(Boolean);
+  const mayCancel = (op: BulkOperation) => mayRun[op.operation] ?? mayRunAny;
   // Bulk-ops live at the org level; per-site filtering happens via the
   // create form's ``target.scope_id`` instead. Keeping the import as a
   // default-import for ``useSiteStore`` would trigger an unused-symbol
@@ -104,7 +141,7 @@ export default function BulkOperationsPage() {
     scope_id: '',
     device_type: '',
     tag: '',
-    device_ids: '',
+    device_ids: [] as string[],
     config: '{}',
     strategy: 'immediate',
     stages: '[\n  { "percent": 10, "wait_minutes": 15 },\n  { "percent": 50, "wait_minutes": 30 },\n  { "percent": 100, "wait_minutes": 0 }\n]',
@@ -120,9 +157,17 @@ export default function BulkOperationsPage() {
   // holds.
   const { data: operations, isLoading, isError, refetch } = useQuery({
     queryKey: ['enterprise', 'bulk-operations', filterStatus],
-    queryFn: () => enterpriseApi.listBulkOperations(
-      filterStatus !== 'all' ? { status: filterStatus } : undefined,
-    ).then(r => r.data),
+    queryFn: () => enterpriseApi.listBulkOperations({
+      limit: JOB_LIMIT,
+      ...(filterStatus !== 'all' ? { status: filterStatus } : {}),
+    }).then(r => r.data),
+    refetchInterval: 5000,
+  });
+
+  // The cards count every job, whatever the table shows (one read while nothing is filtered: same key).
+  const everyJob = useQuery({
+    queryKey: ['enterprise', 'bulk-operations', 'all'],
+    queryFn: () => enterpriseApi.listBulkOperations({ limit: JOB_LIMIT }).then(r => r.data),
     refetchInterval: 5000,
   });
 
@@ -144,8 +189,7 @@ export default function BulkOperationsPage() {
       toast({
         title: t('BulkOperationsPage.toasts.queued.title'),
         description: t('BulkOperationsPage.toasts.queued.description', {
-          operation: humanizeValue(res.data.operation),
-          count: res.data.devices_total,
+          operation: operationLabel(res.data.operation),
         }),
       });
     },
@@ -164,12 +208,30 @@ export default function BulkOperationsPage() {
   // Fetch full job detail (including error_message + timestamps) when
   // the row dialog is open. List rows used to *be* the detail source,
   // which left the existing GET endpoint orphaned and hid error_message.
-  const { data: jobDetail } = useQuery({
+  const { data: jobDetail, isError: detailFailed, refetch: refetchDetail } = useQuery({
     queryKey: ['enterprise', 'bulk-operations', 'detail', selectedJob?.job_id],
     queryFn: () => enterpriseApi.getBulkOperation(selectedJob!.job_id).then(r => r.data),
     enabled: !!selectedJob?.job_id,
     refetchInterval: selectedJob && (selectedJob.status === 'pending' || selectedJob.status === 'running') ? 3000 : false,
   });
+
+  const hasTarget =
+    form.scope === 'tag'
+      ? form.tag.trim() !== ''
+      : form.scope === 'device_list'
+        ? form.device_ids.length > 0
+        : form.scope_id !== '';
+
+  // The server takes only switches and access points when a reboot or a firmware update names a site, a group or a tag:
+  // a firewall or a server is taken only when it is picked itself.
+  const takenTogether = form.operation !== 'push_config' && form.scope !== 'device_list';
+  const deviceType = takenTogether && form.device_type === 'router' ? '' : form.device_type;
+
+  function openCreate() {
+    // Open on an operation this account may run.
+    setForm((p) => (mayRun[p.operation] ? p : { ...p, operation: Object.keys(mayRun).find((o) => mayRun[o]) ?? p.operation }));
+    setShowCreate(true);
+  }
 
   function handleCreate() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -180,14 +242,6 @@ export default function BulkOperationsPage() {
       if (form.strategy === 'staged') stages = JSON.parse(form.stages);
     } catch { toast({ title: t('BulkOperationsPage.toasts.error'), description: t('BulkOperationsPage.toasts.invalidJson'), variant: 'destructive' }); return; }
 
-    // Split the device-list textarea on newlines and/or commas, trimming
-    // whitespace and dropping empties. Only attached to the target when
-    // scope === 'device_list' (the only scope the backend reads it for).
-    const deviceIds = form.device_ids
-      .split(/[\n,]+/)
-      .map(id => id.trim())
-      .filter(Boolean);
-
     createMutation.mutate({
       operation: form.operation,
       // the backend requires explicit confirmation for an
@@ -195,10 +249,11 @@ export default function BulkOperationsPage() {
       confirm: form.operation === 'firmware_update' ? form.confirm_firmware : undefined,
       target: {
         scope: form.scope,
-        scope_id: form.scope_id || undefined,
-        device_type: form.device_type || undefined,
-        tag: form.tag || undefined,
-        device_ids: form.scope === 'device_list' && deviceIds.length > 0 ? deviceIds : undefined,
+        // Only what the scope reads: a choice left from another scope stays out.
+        scope_id: form.scope === 'site' || form.scope === 'device_group' ? form.scope_id : undefined,
+        device_type: deviceType || undefined,
+        tag: form.scope === 'tag' ? form.tag.trim() : undefined,
+        device_ids: form.scope === 'device_list' ? form.device_ids : undefined,
       },
       config,
       rollout: {
@@ -222,7 +277,8 @@ export default function BulkOperationsPage() {
     );
   }, [allOps, searchQuery]);
 
-  const statusCounts = allOps.reduce((acc, op) => {
+  const countedOps = everyJob.data ?? [];
+  const statusCounts = countedOps.reduce((acc, op) => {
     acc[op.status] = (acc[op.status] || 0) + 1;
     return acc;
   }, {} as Record<string, number>);
@@ -237,11 +293,7 @@ export default function BulkOperationsPage() {
     {
       id: 'operation', header: t('BulkOperationsPage.columns.operation'), accessorKey: 'operation', sortable: true,
       cell: (r) => (
-        <TypeBadge type={r.operation}>
-          {t(`BulkOperationsPage.operations.${r.operation.replace(/_(\w)/g, (_m: string, c: string) => c.toUpperCase())}`, {
-            defaultValue: humanizeValue(r.operation),
-          })}
-        </TypeBadge>
+        <TypeBadge type={r.operation}>{operationLabel(r.operation)}</TypeBadge>
       ),
     },
     {
@@ -269,7 +321,10 @@ export default function BulkOperationsPage() {
     },
     {
       id: 'stage', header: t('BulkOperationsPage.columns.stage'), accessorKey: 'current_stage',
-      cell: (r) => r.current_stage > 0 ? <span className="text-sm">{t('BulkOperationsPage.table.stage', { stage: r.current_stage })}</span> : <span className="text-muted-foreground">-</span>,
+      cell: (r) => {
+        const stage = jobStage(r, countedOps);
+        return stage ? <span className="text-sm">{t('BulkOperationsPage.table.stage', { stage })}</span> : <span className="text-muted-foreground">-</span>;
+      },
     },
     {
       id: 'created', header: t('BulkOperationsPage.columns.created'), accessorKey: 'created_at', sortable: true,
@@ -281,7 +336,7 @@ export default function BulkOperationsPage() {
         <div className="flex items-center gap-1 justify-end">
           <Button variant="ghost" size="sm" onClick={() => setSelectedJob(r)}>{t('BulkOperationsPage.actions.details')}</Button>
           {(r.status === 'pending' || r.status === 'running') && (
-            <Button disabled={cancelMutation.isPending} variant="ghost" size="sm" className="text-destructive" onClick={() => cancelMutation.mutate(r.job_id)}>
+            <Button disabled={!mayCancel(r) || cancelMutation.isPending} variant="ghost" size="sm" className="text-destructive" onClick={() => cancelMutation.mutate(r.job_id)}>
               <StopCircle className="h-4 w-4 mr-1" /> {t('BulkOperationsPage.actions.cancel')}
             </Button>
           )}
@@ -307,14 +362,17 @@ export default function BulkOperationsPage() {
         description={t('BulkOperationsPage.description')}
         onRefresh={() => refetch()}
         refreshing={isLoading}
-        primaryAction={{ label: t('BulkOperationsPage.actions.newOperation'), icon: Plus, onClick: () => setShowCreate(true) }}
+        primaryAction={{ label: t('BulkOperationsPage.actions.newOperation'), icon: Plus, onClick: openCreate, disabled: !mayRunAny }}
       />
+
+      <ViewOnlyNote show={!mayRunAny} />
 
       <StatsGrid
         columns={4}
-        isLoading={isLoading}
+        isLoading={everyJob.isLoading}
+        unavailable={everyJob.isError && !everyJob.data}
         stats={[
-          { title: t('BulkOperationsPage.stats.totalJobs.title'), value: allOps.length, icon: ListChecks, variant: 'default', description: t('BulkOperationsPage.stats.totalJobs.description') },
+          { title: t('BulkOperationsPage.stats.totalJobs.title'), value: countedOps.length, icon: ListChecks, variant: 'default', description: countedOps.length >= JOB_LIMIT ? t('BulkOperationsPage.stats.totalJobs.newest', { count: JOB_LIMIT }) : t('BulkOperationsPage.stats.totalJobs.description') },
           { title: t('BulkOperationsPage.stats.running.title'), value: statusCounts.running || 0, icon: Loader2, variant: 'default', description: t('BulkOperationsPage.stats.running.description') },
           { title: t('BulkOperationsPage.stats.completed.title'), value: statusCounts.completed || 0, icon: CheckCircle2, variant: 'success', description: t('BulkOperationsPage.stats.completed.description') },
           { title: t('BulkOperationsPage.stats.failed.title'), value: (statusCounts.failed || 0) + (statusCounts.rolled_back || 0), icon: AlertOctagon, variant: 'destructive', description: t('BulkOperationsPage.stats.failed.description') },
@@ -333,7 +391,7 @@ export default function BulkOperationsPage() {
           <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[180px]"><SelectValue placeholder={t('BulkOperationsPage.filters.allStatuses')} /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('BulkOperationsPage.filters.allStatuses')}</SelectItem>
-            {Object.entries(STATUS_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+            {JOB_STATUSES.map((k) => <SelectItem key={k} value={k}>{STATUS_LABEL[k]}</SelectItem>)}
           </SelectContent>
         </Select>
         {hasActiveFilters && (
@@ -347,7 +405,7 @@ export default function BulkOperationsPage() {
         data={filteredOps} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
-        selectable
+        selectable={mayRunAny}
         onSelectionChange={setSelectedOps}
         searchable={false}
         getRowId={(r) => r.job_id}
@@ -363,6 +421,7 @@ export default function BulkOperationsPage() {
             label: t('BulkOperationsPage.bulkActions.cancelRunning'),
             icon: StopCircle,
             variant: 'destructive',
+            disabled: selectedOps.some((op) => (op.status === 'pending' || op.status === 'running') && !mayCancel(op)),
             onClick: async () => {
               const cancelable = selectedOps.filter(
                 (op) => op.status === 'pending' || op.status === 'running',
@@ -402,21 +461,22 @@ export default function BulkOperationsPage() {
             <DialogDescription>{t('BulkOperationsPage.createDialog.description')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
+            {form.operation === 'push_config' && <RecordsOnlyNote page="pushConfig" />}
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.operationType')}</Label>
                 <Select value={form.operation} onValueChange={v => setForm(p => ({ ...p, operation: v, confirm_firmware: false }))}>
                   <SelectTrigger aria-label={t('BulkOperationsPage.createDialog.operationType')}><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="push_config">{t('BulkOperationsPage.operations.pushConfig')}</SelectItem>
-                    <SelectItem value="reboot">{t('BulkOperationsPage.operations.reboot')}</SelectItem>
-                    <SelectItem value="firmware_update">{t('BulkOperationsPage.operations.firmwareUpdate')}</SelectItem>
+                    <SelectItem value="push_config" disabled={!mayRun.push_config}>{t('BulkOperationsPage.operations.pushConfig')}</SelectItem>
+                    <SelectItem value="reboot" disabled={!mayRun.reboot}>{t('BulkOperationsPage.operations.reboot')}</SelectItem>
+                    <SelectItem value="firmware_update" disabled={!mayRun.firmware_update}>{t('BulkOperationsPage.operations.firmwareUpdate')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.targetScope')}</Label>
-                <Select value={form.scope} onValueChange={v => setForm(p => ({ ...p, scope: v }))}>
+                <Select value={form.scope} onValueChange={v => setForm(p => ({ ...p, scope: v, scope_id: '' }))}>
                   <SelectTrigger aria-label={t('BulkOperationsPage.createDialog.targetScope')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="site">{t('BulkOperationsPage.scopes.site')}</SelectItem>
@@ -429,42 +489,47 @@ export default function BulkOperationsPage() {
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-2">
-                <Label>{t('BulkOperationsPage.createDialog.scopeId')}</Label>
-                <Input aria-label={t('BulkOperationsPage.createDialog.scopeId')} value={form.scope_id} onChange={e => setForm(p => ({ ...p, scope_id: e.target.value }))} placeholder={t('BulkOperationsPage.createDialog.scopeIdPlaceholder')} />
-              </div>
+              {form.scope === 'tag' ? (
+                <div className="space-y-2">
+                  <Label>{t('BulkOperationsPage.createDialog.tag')}</Label>
+                  <Input aria-label={t('BulkOperationsPage.createDialog.tag')} value={form.tag} onChange={e => setForm(p => ({ ...p, tag: e.target.value }))} placeholder={t('BulkOperationsPage.createDialog.tagPlaceholder')} />
+                </div>
+              ) : form.scope === 'site' || form.scope === 'device_group' ? (
+                <div className="space-y-2">
+                  <Label>{t(form.scope === 'site' ? 'BulkOperationsPage.scopes.site' : 'BulkOperationsPage.scopes.deviceGroup')}</Label>
+                  <ScopeTargetSelect
+                    key={form.scope}
+                    kind={form.scope}
+                    value={form.scope_id}
+                    onChange={(id) => setForm(p => ({ ...p, scope_id: id }))}
+                    label={t(form.scope === 'site' ? 'BulkOperationsPage.scopes.site' : 'BulkOperationsPage.scopes.deviceGroup')}
+                  />
+                </div>
+              ) : null}
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.deviceType')}</Label>
-                <Select value={form.device_type || '_all'} onValueChange={v => setForm(p => ({ ...p, device_type: v === '_all' ? '' : v }))}>
+                <Select value={deviceType || '_all'} onValueChange={v => setForm(p => ({ ...p, device_type: v === '_all' ? '' : v }))}>
                   <SelectTrigger aria-label={t('BulkOperationsPage.createDialog.deviceType')}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="_all">{t('BulkOperationsPage.deviceTypes.all')}</SelectItem>
                     <SelectItem value="access_point">{t('BulkOperationsPage.deviceTypes.accessPoint')}</SelectItem>
                     <SelectItem value="switch">{t('BulkOperationsPage.deviceTypes.switch')}</SelectItem>
-                    <SelectItem value="router">{t('BulkOperationsPage.deviceTypes.router')}</SelectItem>
+                    {!takenTogether && <SelectItem value="router">{t('BulkOperationsPage.deviceTypes.router')}</SelectItem>}
                   </SelectContent>
                 </Select>
+                {takenTogether && <p className="text-xs text-muted-foreground">{t('BulkOperationsPage.createDialog.takenTogether')}</p>}
               </div>
             </div>
-
-            {form.scope === 'tag' && (
-              <div className="space-y-2">
-                <Label>{t('BulkOperationsPage.createDialog.tag')}</Label>
-                <Input aria-label={t('BulkOperationsPage.createDialog.tag')} value={form.tag} onChange={e => setForm(p => ({ ...p, tag: e.target.value }))} placeholder={t('BulkOperationsPage.createDialog.tagPlaceholder')} />
-              </div>
-            )}
 
             {form.scope === 'device_list' && (
               <div className="space-y-2">
                 <Label>{t('BulkOperationsPage.createDialog.deviceIds')}</Label>
-                <textarea aria-label={t('BulkOperationsPage.createDialog.deviceIds')}
-                  className="w-full h-24 font-mono text-sm bg-muted border border-border rounded-lg p-3 resize-y focus:outline-none focus:ring-2 focus:ring-primary"
+                <DevicePicker
                   value={form.device_ids}
-                  onChange={e => setForm(p => ({ ...p, device_ids: e.target.value }))}
-                  placeholder={t('BulkOperationsPage.createDialog.deviceIdsPlaceholder')}
-                  spellCheck={false}
+                  onChange={(ids) => setForm(p => ({ ...p, device_ids: ids }))}
+                  label={t('BulkOperationsPage.createDialog.deviceIds')}
+                  max={DEVICE_LIMIT}
                 />
-                <p className="text-xs text-muted-foreground">{t('BulkOperationsPage.createDialog.deviceIdsHint')}</p>
               </div>
             )}
 
@@ -508,8 +573,13 @@ export default function BulkOperationsPage() {
                     </SelectContent>
                   </Select>
                   <div className="flex items-center gap-2">
+                    <Switch aria-label={t('BulkOperationsPage.rollout.stopOnFailure')} checked={form.rollback_on_failure} onCheckedChange={v => setForm(p => ({ ...p, rollback_on_failure: v }))} />
+                    <Label className="text-sm">{t('BulkOperationsPage.rollout.stopOnFailure')}</Label>
+                  </div>
+                  <div className="flex items-center gap-2">
                     <Label className="text-sm">{t('BulkOperationsPage.rollout.failureThreshold')}</Label>
                     <IntegerInput aria-label={t('BulkOperationsPage.rollout.failureThreshold')}
+                      disabled={!form.rollback_on_failure}
                       min={1}
                       max={100}
                       value={form.failure_threshold}
@@ -517,11 +587,9 @@ export default function BulkOperationsPage() {
                       className="w-20"
                     />
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Switch aria-label={t('BulkOperationsPage.rollout.autoRollback')} checked={form.rollback_on_failure} onCheckedChange={v => setForm(p => ({ ...p, rollback_on_failure: v }))} />
-                    <Label className="text-sm">{t('BulkOperationsPage.rollout.autoRollback')}</Label>
-                  </div>
                 </div>
+                {/* rollback_on_failure stops the job (services/enterprise.py should_rollback); it restores no device. */}
+                <p className="text-xs text-muted-foreground">{t('BulkOperationsPage.rollout.stopOnFailureHint')}</p>
 
                 {form.strategy === 'staged' && (
                   <div className="space-y-2">
@@ -540,7 +608,7 @@ export default function BulkOperationsPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowCreate(false)}>{t('BulkOperationsPage.actions.cancel')}</Button>
-            <Button onClick={handleCreate} disabled={createMutation.isPending}>
+            <Button onClick={handleCreate} disabled={!mayRun[form.operation] || createMutation.isPending || !hasTarget}>
               {createMutation.isPending ? t('BulkOperationsPage.actions.creating') : t('BulkOperationsPage.actions.createAndRun')}
             </Button>
           </DialogFooter>
@@ -551,12 +619,13 @@ export default function BulkOperationsPage() {
           list response omits (error_message, started_at, completed_at,
           devices_skipped). Falls back to the list row while loading. */}
       <Dialog open={!!selectedJob} onOpenChange={open => { if (!open) setSelectedJob(null); }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{t('BulkOperationsPage.detailsDialog.title')}</DialogTitle>
           </DialogHeader>
           {selectedJob && (() => {
             const job = jobDetail ?? selectedJob;
+            const notDone = (job.device_results ?? []).filter((r) => r.status !== 'success');
             return (
               <div className="space-y-4 py-4">
                 <div className="grid grid-cols-2 gap-4">
@@ -574,11 +643,11 @@ export default function BulkOperationsPage() {
                   </div>
                   <div>
                     <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.operation')}</Label>
-                    <p className="text-sm">{humanizeValue(job.operation)}</p>
+                    <p className="text-sm">{operationLabel(job.operation)}</p>
                   </div>
                   <div>
                     <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.stage')}</Label>
-                    <p className="text-sm">{job.current_stage || '-'}</p>
+                    <p className="text-sm">{jobStage(job, countedOps) ?? '-'}</p>
                   </div>
                 </div>
                 <div>
@@ -621,6 +690,31 @@ export default function BulkOperationsPage() {
                   <div>
                     <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.error')}</Label>
                     <p className="text-sm text-destructive whitespace-pre-wrap break-words">{job.error_message}</p>
+                  </div>
+                )}
+                {detailFailed && !jobDetail && (
+                  <ErrorState variant="compact" message={t('BulkOperationsPage.detailsDialog.loadFailed')} onRetry={() => void refetchDetail()} />
+                )}
+                {notDone.length > 0 && (
+                  <div>
+                    <Label className="text-xs text-muted-foreground">{t('BulkOperationsPage.detailsDialog.notDone')}</Label>
+                    <ul className="mt-1 max-h-60 divide-y divide-border overflow-y-auto rounded-md border border-border">
+                      {notDone.map((r) => (
+                        <li key={r.device_id} className="space-y-1 p-2 text-sm">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="min-w-0 break-words font-medium">
+                              {r.device_name || t('BulkOperationsPage.detailsDialog.deletedDevice', { id: r.device_id.slice(0, 8) })}
+                            </span>
+                            <StatusBadge variant={r.status === 'failed' ? 'error' : 'neutral'}>{statusText(t, r.status)}</StatusBadge>
+                          </div>
+                          {r.error && (
+                            <p className="break-words text-xs text-muted-foreground">
+                              {r.error === 'permission_revoked' ? t('BulkOperationsPage.detailsDialog.permissionRevoked') : r.error}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 )}
               </div>

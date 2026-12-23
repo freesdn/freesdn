@@ -45,24 +45,22 @@
     "loadFailed": "Failed to load settings",
     "saveFailed": "Failed to save settings",
     "saveFailedWithStatus": "Failed to save settings ({{status}})",
-    "noOrganization": "No organization is associated with current user"
+    "noOrganization": "No organization is associated with current user",
+    "orgAdminOnly": "Only an organization administrator can change this.",
+    "superAdminOnly": "Only a super administrator can change this, because it applies to the whole installation."
   },
   "generalPage": {
-    "description": "Configure basic site settings and regional preferences.",
-    "siteInformation": {
-      "title": "Site information",
-      "description": "Basic information about your FreeSDN instance",
-      "nameLabel": "Site name",
-      "namePlaceholder": "My network dashboard",
+    "description": "The name of your organization and the language of the interface.",
+    "organization": {
+      "title": "Organization",
+      "description": "Everyone in the organization sees this name.",
+      "nameLabel": "Organization name",
       "descriptionLabel": "Description",
-      "descriptionPlaceholder": "A brief description of this installation"
+      "descriptionPlaceholder": "A brief description of the organization"
     },
-    "regional": {
-      "title": "Regional settings",
-      "description": "Configure timezone and date formats",
-      "timezone": "Timezone",
-      "dateFormat": "Date format",
-      "language": "Language"
+    "language": {
+      "title": "Language",
+      "description": "Changes at once, for this browser only. Time zone, time format and date format are set per site, on the site page."
     }
   },
   "SettingsPage": {
@@ -87,22 +85,6 @@
         "system": "System info",
         "about": "About"
       }
-    },
-    "timezones": {
-      "utc": "UTC",
-      "easternUs": "Eastern time (US)",
-      "centralUs": "Central time (US)",
-      "mountainUs": "Mountain time (US)",
-      "pacificUs": "Pacific time (US)",
-      "london": "London (GMT)",
-      "paris": "Paris (CET)",
-      "tokyo": "Tokyo (JST)",
-      "shanghai": "Shanghai (CST)"
-    },
-    "regional": {
-      "selectTimezonePlaceholder": "Select timezone",
-      "selectFormatPlaceholder": "Select format",
-      "selectLanguagePlaceholder": "Select language"
     },
     "security": {
       "saveChanges": "Save changes",
@@ -237,7 +219,7 @@
       "autoSaveNote": "Changes are applied and saved automatically"
     },
     "system": {
-      "fetchError": "Could not fetch infrastructure health. Some values are static defaults.",
+      "fetchError": "The state of the server could not be read, so the fields below show a dash or \"Unknown\". FreeSDN tries again every 30 seconds.",
       "status": {
         "connected": "Connected",
         "unknown": "Unknown"
@@ -302,12 +284,12 @@
       },
       "notifications": {
         "title": "Notification settings",
-        "description": "Manage notification preferences, severity thresholds, quiet hours, category subscriptions, digest batching, and delivery providers."
+        "description": "Your emailed SLA reports and the providers FreeSDN sends messages through."
       },
       "modules": {
         "title": "Module management",
         "description": "Enable, disable, and configure FreeSDN modules. Modules add new functionality like cameras, VoIP, firewall management, and more.",
-        "enablementBoundary": "Module selection controls navigation and lifecycle hooks. It does not block API access or cancel every background job. Use permissions, site grants and explicit scheduler controls for those purposes."
+        "enablementBoundary": "Disabling a module hides its pages, closes its API and stops its polling for your organization. Its data is kept. Some other background work may still run."
       }
     }
   },
@@ -338,7 +320,8 @@
       "apiKeyHint": "Leave blank to keep existing key",
       "baseUrl": "Base URL",
       "defaultModel": "Default model",
-      "defaultModelPlaceholder": "Select default model…"
+      "defaultModelPlaceholder": "Select default model…",
+      "baseUrlHint": "The address at which the FreeSDN server reaches Ollama. localhost means the FreeSDN container itself. A private address is refused unless the server setting AI_OLLAMA_ALLOW_PRIVATE_HOSTS is true."
     },
     "test": {
       "success": "Connection successful",
@@ -408,10 +391,14 @@
     "models": {
       "live": "{{count}} models listed by your API key",
       "live_one": "{{count}} model listed by your API key",
-      "fallbackHint": "Built-in list - add an API key, or check connectivity, to load the models your key allows",
+      "fallbackHint": "Built-in list. Add an API key, or check connectivity, to load the models your key allows.",
       "refresh": "Refresh",
-      "loading": "Loading models…"
-    }
+      "loading": "Loading models…",
+      "liveLocal": "{{count}} models on this Ollama server",
+      "liveLocal_one": "{{count}} model on this Ollama server",
+      "fallbackHintLocal": "Built-in list. The models of your server appear here once FreeSDN reaches it."
+    },
+    "serverSwitch": "AI also needs a server setting: LLM_GLOBALLY_ENABLED must be true in the environment FreeSDN runs with. It is off by default, and this page cannot see it. While it is off, every AI request is refused, even if a provider is enabled here and its connection test succeeds."
   },
   "APIKeysTab": {
     "header": {
@@ -457,7 +444,7 @@
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "What is this key used for?",
       "scopesLabel": "Scopes",
-      "scopesDescription": "Leave empty to inherit your full permissions. Select specific scopes to limit access.",
+      "scopesDescription": "Leave empty to inherit your full permissions. Select specific scopes to limit access. Backups and automation need a key without scopes.",
       "expiresLabel": "Expires in (days)",
       "expiresPlaceholder": "Leave empty for no expiration"
     },
@@ -467,11 +454,7 @@
       "networkRead": "Network · read",
       "networkWrite": "Network · write",
       "camerasRead": "Cameras · read",
-      "camerasWrite": "Cameras · write",
-      "backupRead": "Backup · read",
-      "backupWrite": "Backup · write",
-      "automationRead": "Automation · read",
-      "automationWrite": "Automation · write"
+      "camerasManage": "Cameras · manage"
     },
     "validation": {
       "nameRequired": "Name is required",
@@ -563,7 +546,7 @@
       "supportedDeviceTypes": "Supported device types",
       "navigationItems": "Navigation items",
       "requiredDependencies": "Required dependencies",
-      "usedBy": "Used By"
+      "usedBy": "Used by"
     },
     "fields": {
       "moduleId": "Module ID",
@@ -577,8 +560,8 @@
       "coreModule": "Core module",
       "beta": "Beta",
       "premium": "Premium",
-      "enabledAt": "Enabled At",
-      "disabledAt": "Disabled At"
+      "enabledAt": "Enabled at",
+      "disabledAt": "Disabled at"
     },
     "yes": "Yes",
     "no": "No",
@@ -606,7 +589,7 @@
     "dialog": {
       "disableTitle": "Disable {{name}}?",
       "enableTitle": "Enable {{name}}?",
-      "disableDescription": "This will deactivate the module for your organization. Module data and configuration will be preserved.",
+      "disableDescription": "For your organization, the pages of this module are hidden, its API is closed and its polling stops. Its data and settings are kept.",
       "enableDescription": "This will activate the module and register its routes, navigation items, and permissions.",
       "dependentsWarningPrefix": "The following enabled modules depend on",
       "dependentsWarningSuffix": ":",
@@ -680,120 +663,26 @@
     "dialog": {
       "titleDisable": "Disable {{module}}",
       "titleEnable": "Enable {{module}}",
-      "descriptionDisable": "This will disable the module and hide its pages from navigation. Module data will be preserved.",
+      "descriptionDisable": "For your organization, the pages of this module are hidden, its API is closed and its polling stops. Its data and settings are kept.",
       "descriptionEnable": "This will enable the module and register its routes and navigation items."
     }
   },
   "NotificationsSettingsTab": {
-    "categories": {
-      "system": {
-        "label": "System",
-        "desc": "Platform updates, maintenance"
-      },
-      "security": {
-        "label": "Security",
-        "desc": "Login alerts, access changes"
-      },
-      "device": {
-        "label": "Devices",
-        "desc": "Online / offline status changes"
-      },
-      "network": {
-        "label": "Network",
-        "desc": "Connectivity, performance"
-      },
-      "alert": {
-        "label": "Alerts",
-        "desc": "Alert rule triggers"
-      },
-      "user": {
-        "label": "Users",
-        "desc": "Account changes, invitations"
-      }
-    },
     "channels": {
       "email": "Email",
       "slack": "Slack",
-      "in_app": "In-App",
       "webhook": "Webhook",
       "sms": "SMS",
       "teams": "Teams"
     },
-    "general": {
-      "title": "General preferences",
-      "description": "Master notification controls and per-channel settings",
-      "enable": {
-        "label": "Enable notifications",
-        "description": "Master switch · when off, no notifications are sent through any channel"
-      },
-      "channelToggles": "Channel toggles",
-      "email": {
-        "label": "Email notifications",
-        "description": "Receive notifications via email"
-      },
-      "slack": {
-        "label": "Slack notifications",
-        "description": "Send notifications to Slack channels"
-      },
-      "inApp": {
-        "label": "In-app notifications",
-        "description": "Show notifications in the FreeSDN notification center"
-      },
-      "emailOverride": {
-        "label": "Notification email override",
-        "description": "Send email notifications to a different address than your account email",
-        "placeholder": "Leave empty to use account email"
-      }
-    },
-    "severity": {
-      "title": "Severity thresholds",
-      "description": "Only receive notifications at or above these severity levels",
-      "minForChannel": "Minimum severity for {{channel}} notifications",
-      "example": {
-        "before": "For example, setting Email to \"error\" means only ",
-        "error": "error",
-        "middle": " and ",
-        "critical": "critical",
-        "after": " notifications will be emailed."
-      }
-    },
     "quietHours": {
-      "title": "Quiet hours",
-      "description": "Pause notifications during specific hours · critical alerts still come through",
-      "active": "Active",
       "enable": {
         "label": "Enable quiet hours",
-        "description": "Silence non-critical notifications during a time window"
+        "description": "A report due in these hours is sent after they end. The hours are in UTC."
       },
-      "startTime": "Start time",
-      "endTime": "End time",
-      "timezone": "Timezone",
-      "bypass": {
-        "label": "Bypass categories",
-        "description": "These categories will always send notifications, even during quiet hours"
-      }
-    },
-    "subscriptions": {
-      "title": "Category subscriptions",
-      "description": "Choose which channels receive notifications for each category",
-      "categoryHeader": "Category"
-    },
-    "digest": {
-      "title": "Digest & batching",
-      "description": "Batch non-critical notifications into periodic digest emails",
-      "enable": {
-        "label": "Enable digest",
-        "description": "Group non-critical notifications into periodic summary emails"
-      },
-      "frequency": "Frequency",
-      "frequencies": {
-        "realtime": "Real-time (no digest)",
-        "hourly": "Hourly",
-        "daily": "Daily",
-        "weekly": "Weekly"
-      },
-      "deliveryTime": "Delivery time",
-      "deliveryTimeHint": "Based on your quiet hours timezone"
+      "startTime": "Start (UTC)",
+      "endTime": "End (UTC)",
+      "sameHour": "Start and end are the same hour, so there are no quiet hours."
     },
     "providers": {
       "title": "Delivery providers",
@@ -819,12 +708,20 @@
         "link": "Check providers"
       }
     },
-    "loadError": "Some data failed to load. Results may be incomplete.",
+    "loadError": "Failed to load the preferences",
     "save": {
       "success": "Preferences saved",
       "error": "Failed to save preferences",
-      "idle": "Unsaved changes are local until you save",
+      "idle": "You have unsaved changes",
       "button": "Save preferences"
+    },
+    "reportMail": {
+      "title": "SLA reports by email",
+      "description": "For your account only. Alerts, in-app notifications and chat messages do not follow these settings.",
+      "enable": {
+        "label": "Send me SLA reports by email",
+        "description": "Applies to reports that list you as a recipient."
+      }
     }
   },
   "OAuth2AppsTab": {
@@ -1024,7 +921,11 @@
     },
     "supervision": {
       "title": "Supervision",
-      "reset": "Lift quarantine"
+      "reset": "Lift quarantine",
+      "calls_one": "{{count}} call",
+      "calls_other": "{{count}} calls",
+      "errors_one": "{{count}} error",
+      "errors_other": "{{count}} errors"
     },
     "settings": {
       "title": "Settings",
@@ -1059,7 +960,7 @@
   "SSOSettingsPage": {
     "header": {
       "title": "SSO / Identity Providers",
-      "subtitle": "Manage OIDC, SAML, and LDAP identity providers for single sign-on."
+      "subtitle": "Manage OIDC and LDAP identity providers for single sign-on."
     },
     "backToSecurity": "Back to security settings",
     "backToProviders": "Back to providers",
@@ -1087,7 +988,7 @@
     },
     "empty": {
       "title": "No SSO providers configured yet",
-      "description": "Add an OIDC, SAML, or LDAP identity provider to enable single sign-on for your users.",
+      "description": "Add an OIDC or LDAP identity provider to enable single sign-on for your users.",
       "action": "Add your first provider"
     },
     "form": {
@@ -1095,42 +996,48 @@
       "editTitle": "Edit provider"
     },
     "fields": {
-      "providerName": "Provider name *",
+      "providerName": "Provider name",
       "providerNamePlaceholder": "e.g. Company Azure AD",
-      "slug": "Slug *",
-      "protocol": "Protocol *",
+      "slug": "Slug",
+      "protocol": "Protocol",
       "enabled": "Enabled"
     },
     "placeholders": {
-      "unchanged": "(unchanged)",
-      "autoDiscoveredFromIssuer": "(auto-discovered from issuer)",
-      "autoDiscovered": "(auto-discovered)"
+      "unchanged": "(unchanged)"
     },
     "oidc": {
       "legend": "OIDC configuration",
-      "clientId": "Client ID *",
+      "clientId": "Client ID",
       "clientSecret": "Client secret",
-      "issuerUrl": "Issuer URL *",
+      "issuerUrl": "Issuer URL",
       "scopes": "Scopes",
-      "authorizationEndpoint": "Authorization endpoint",
-      "tokenEndpoint": "Token endpoint",
-      "userinfoEndpoint": "Userinfo endpoint"
+      "discoveryUrl": "Discovery URL (optional)",
+      "discoveryUrlHint": "Only needed when the provider does not publish its settings under the issuer URL."
     },
     "saml": {
       "legend": "SAML configuration",
-      "entityId": "IdP entity ID *",
-      "ssoUrl": "SSO URL *",
+      "entityId": "IdP entity ID",
+      "ssoUrl": "SSO URL",
       "sloUrl": "SLO URL",
-      "certificate": "IdP certificate (PEM) *"
+      "certificate": "IdP certificate (PEM)",
+      "comingSoon": "SAML 2.0 (coming soon)"
     },
     "ldap": {
+      "useSslHint": "An ldaps:// address is encrypted from the start, an ldap:// address with StartTLS. In both cases FreeSDN signs in only if the certificate is valid for the server.",
+      "certificateNotChecked": "The certificate of the directory server is not checked: a machine in between can read every password.",
+      "notEncrypted": "The connection to the directory server is not encrypted: anyone who can listen on the network can read every password.",
+      "caCert": "CA certificate of the directory server",
+      "caCertHint": "Only needed when the certificate comes from your own certificate authority. PEM format.",
+      "caCertKept": "A stored one is not shown; leave the field empty to keep it.",
       "legend": "LDAP configuration",
-      "url": "LDAP URL *",
-      "baseDn": "Base DN *",
-      "bindDn": "Bind DN *",
+      "url": "LDAP URL",
+      "baseDn": "Base DN",
+      "bindDn": "Bind DN",
       "bindPassword": "Bind password",
       "userFilter": "User filter",
-      "useSsl": "Use SSL/TLS (ldaps)"
+      "useSsl": "Use SSL/TLS and check the certificate",
+      "userFilterHint": "Active Directory: (&(objectClass=user)(sAMAccountName={username})). OpenLDAP: (uid={username}). FreeSDN puts the sign-in name in place of {username}. Leave it empty for the Active Directory form.",
+      "userFilterInvalid": "The filter needs {username}, with single braces, where the sign-in name goes."
     },
     "provisioning": {
       "legend": "User provisioning",

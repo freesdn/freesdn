@@ -22,10 +22,14 @@ function scoreColor(score: number | null): string {
 }
 
 function MiniScoreBar({ label, score }: { label: string; score: number | null }) {
+  const { t } = useTranslation('common');
   if (score === null || score === undefined) {
     return (
       <div className="space-y-0.5">
-        <span className="text-[10px] text-muted-foreground">{label}</span>
+        <div className="flex justify-between">
+          <span className="text-[10px] text-muted-foreground">{label}</span>
+          <span className="text-[10px] text-muted-foreground">{t('Value.notAvailable')}</span>
+        </div>
         <div className="h-1.5 rounded-full bg-muted" />
       </div>
     );

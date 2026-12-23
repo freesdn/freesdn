@@ -11,6 +11,7 @@
 import { hostPort } from '@/lib/hostUrl';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle, Pencil, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -18,6 +19,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { isAutomaticGatewayRow, isReadOnlyGatewayRow } from './gatewayRuleId';
 import { useGatewayTableEmpty } from './useGatewayNotSupported';
 import { flagOn } from '@/lib/vendorFlag';
+import { vendorWord } from './vendorWords';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
 import { rowWriteId } from './gatewayRowForms';
 
@@ -53,21 +55,23 @@ export function GatewayNatTab({
   onDeletePortForward,
 }: GatewayNatTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const tableEmpty = useGatewayTableEmpty();
 
   const natColumns: DataTableColumn<any>[] = [
     { id: 'type', header: t('GatewayNatTab.columns.type'), accessorFn: (r: any) => r.type || r.chain || 'nat' },
-    { id: 'protocol', header: t('GatewayNatTab.columns.protocol'), accessorFn: (r: any) => r.protocol || 'any' },
-    { id: 'source', header: t('GatewayNatTab.columns.source'), accessorFn: (r: any) => r.source || r.src_address || 'any' },
-    { id: 'destination', header: t('GatewayNatTab.columns.destination'), accessorFn: (r: any) => r.destination || r.dst_address || 'any' },
+    { id: 'protocol', header: t('GatewayNatTab.columns.protocol'), accessorFn: (r: any) => vendorWord(t, 'match', r.protocol || 'any') },
+    { id: 'source', header: t('GatewayNatTab.columns.source'), accessorFn: (r: any) => vendorWord(t, 'match', r.source || r.src_address || 'any') },
+    { id: 'destination', header: t('GatewayNatTab.columns.destination'), accessorFn: (r: any) => vendorWord(t, 'match', r.destination || r.dst_address || 'any') },
     { id: 'target', header: t('GatewayNatTab.columns.target'), accessorFn: (r: any) => r.target || r.to_addresses || r.to_ports || '-' },
     { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayNatTab.columns.description'), accessorFn: (r: any) => r.description || r.comment || '-' },
     { id: 'actions', header: '', cell: (r: any) => {
       const vid = isReadOnlyGatewayRow(r) ? null : rowWriteId(r);
       return vid ? (
         <div className="flex justify-end">
-          {onEditNatRule && <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditNatRule(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          {onDeleteNatRule && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteNatRule(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          {onEditNatRule && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditNatRule(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          {onDeleteNatRule && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteNatRule(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       ) : null;
     }},
@@ -75,8 +79,8 @@ export function GatewayNatTab({
 
   const portFwdColumns: DataTableColumn<any>[] = [
     { id: 'interface', header: t('GatewayNatTab.columns.interface'), accessorFn: (r: any) => r.interface || '-' },
-    { id: 'protocol', header: t('GatewayNatTab.columns.protocol'), accessorFn: (r: any) => r.protocol || 'any' },
-    { id: 'src', header: t('GatewayNatTab.columns.source'), accessorFn: (r: any) => r.source || r.src_address || 'any' },
+    { id: 'protocol', header: t('GatewayNatTab.columns.protocol'), accessorFn: (r: any) => vendorWord(t, 'match', r.protocol || 'any') },
+    { id: 'src', header: t('GatewayNatTab.columns.source'), accessorFn: (r: any) => vendorWord(t, 'match', r.source || r.src_address || 'any') },
     { id: 'dst_port', header: t('GatewayNatTab.columns.destPort'), accessorFn: (r: any) => r.dst_port || r.destination_port || '-' },
     // pfSense sends the target port as `local_port`.
     { id: 'target', header: t('GatewayNatTab.columns.target'), accessorFn: (r: any) => {
@@ -101,8 +105,8 @@ export function GatewayNatTab({
       const vid = r.uuid || r.id;
       return (
         <div className="flex items-center gap-1">
-          <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditPortForward(r)}><Pencil className="h-3.5 w-3.5" /></Button>
-          {vid && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeletePortForward(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditPortForward(r)}><Pencil className="h-3.5 w-3.5" /></Button>
+          {vid && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeletePortForward(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -118,7 +122,7 @@ export function GatewayNatTab({
               <CardDescription>{t('GatewayNatTab.natRules.description')}</CardDescription>
             </div>
             {onAddSourceNat && (
-              <Button size="sm" variant="outline" onClick={onAddSourceNat}>
+              <Button disabled={!mayWrite} size="sm" variant="outline" onClick={onAddSourceNat}>
                 <Plus className="h-4 w-4 mr-1" /> {t('GatewayNatTab.actions.sourceNat')}
               </Button>
             )}
@@ -133,7 +137,7 @@ export function GatewayNatTab({
               <CardTitle>{t('GatewayNatTab.portForwards.title')}</CardTitle>
               <CardDescription>{t('GatewayNatTab.portForwards.description')}</CardDescription>
             </div>
-            <Button size="sm" onClick={onAddPortForward}>
+            <Button disabled={!mayWrite} size="sm" onClick={onAddPortForward}>
               <Plus className="h-4 w-4 mr-1" /> {t('GatewayNatTab.actions.addForward')}
             </Button>
           </div>

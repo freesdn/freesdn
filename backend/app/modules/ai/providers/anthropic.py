@@ -31,19 +31,60 @@ ANTHROPIC_VERSION = "2023-06-01"
 # actually call, which is the only correct answer per operator. Current Claude
 # 5 family first, with the 4.x ids retained because keys still address them.
 SUPPORTED_MODELS = [
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-    "claude-fable-5-1",
     "claude-opus-4-5",
-    "claude-sonnet-4-20250514",
     "claude-haiku-4-5-20251001",
 ]
+
+
+def _split_messages(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """The system prompt, and the conversation in the Messages API's own shape.
+
+    The chat service keeps a conversation in the OpenAI shape: ``tool_calls`` beside the
+    text, and one ``tool`` message per result. The Messages API refuses both. A call is a
+    ``tool_use`` block of the assistant's turn, and the results of one turn go back as
+    ``tool_result`` blocks in one user message (E408).
+    """
+    system = ""
+    turns: list[dict[str, Any]] = []
+    for m in messages:
+        role = m["role"]
+        text = m.get("content") or ""
+        if role == "system":
+            system = text
+        elif role == "tool":
+            result = {"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": text}
+            if turns and turns[-1]["role"] == "user" and isinstance(turns[-1]["content"], list):
+                turns[-1]["content"].append(result)
+            else:
+                turns.append({"role": "user", "content": [result]})
+        elif role == "assistant" and m.get("tool_calls"):
+            # An empty text block is refused, so the text is there only when there is one.
+            blocks: list[dict[str, Any]] = [{"type": "text", "text": text}] if text else []
+            blocks += [
+                {
+                    "type": "tool_use",
+                    "id": call["id"],
+                    "name": call["function"]["name"],
+                    "input": json.loads(call["function"].get("arguments") or "{}"),
+                }
+                for call in m["tool_calls"]
+            ]
+            turns.append({"role": "assistant", "content": blocks})
+        elif text:
+            turns.append({"role": role, "content": text})
+    return system, turns
 
 
 class AnthropicProvider(BaseLLMProvider):
     PROVIDER_ID = "anthropic"
     PROVIDER_NAME = "Anthropic"
+    DEFAULT_MODEL = "claude-sonnet-5-6"
 
     def __init__(self, api_key: str, base_url: str = ANTHROPIC_API_BASE):
         self.api_key = api_key
@@ -119,15 +160,18 @@ class AnthropicProvider(BaseLLMProvider):
             return False
 
     def _convert_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Convert OpenAI-style tool defs to Anthropic format."""
+        """Tool definitions in Anthropic format, from either format. The chat service
+        already sends this one, whose ``input_schema`` was read as ``parameters``: every
+        tool went out without its parameters (E408)."""
         result = []
         for t in tools:
             fn = t.get("function", t)
+            schema = fn.get("input_schema") or fn.get("parameters")
             result.append(
                 {
                     "name": fn["name"],
                     "description": fn.get("description", ""),
-                    "input_schema": fn.get("parameters", {"type": "object", "properties": {}}),
+                    "input_schema": schema or {"type": "object", "properties": {}},
                 }
             )
         return result
@@ -140,20 +184,14 @@ class AnthropicProvider(BaseLLMProvider):
         temperature: float = 0.7,
         max_tokens: int = 4096,
     ) -> LLMResponse:
-        # Separate system message from rest
-        system = ""
-        user_messages = []
-        for m in messages:
-            if m["role"] == "system":
-                system = m["content"]
-            else:
-                user_messages.append(m)
+        system, turns = _split_messages(messages)
 
+        # ``temperature`` is not sent: the current models refuse any value but their own
+        # default with a 400 (E408).
         payload: dict[str, Any] = {
-            "model": model or "claude-sonnet-4-20250514",
+            "model": self._model(model),
             "max_tokens": max_tokens,
-            "temperature": temperature,
-            "messages": user_messages,
+            "messages": turns,
         }
         if system:
             payload["system"] = system
@@ -202,19 +240,12 @@ class AnthropicProvider(BaseLLMProvider):
         temperature: float = 0.7,
         max_tokens: int = 4096,
     ) -> AsyncIterator[LLMStreamChunk]:
-        system = ""
-        user_messages = []
-        for m in messages:
-            if m["role"] == "system":
-                system = m["content"]
-            else:
-                user_messages.append(m)
+        system, turns = _split_messages(messages)
 
         payload: dict[str, Any] = {
-            "model": model or "claude-sonnet-4-20250514",
+            "model": self._model(model),
             "max_tokens": max_tokens,
-            "temperature": temperature,
-            "messages": user_messages,
+            "messages": turns,
             "stream": True,
         }
         if system:

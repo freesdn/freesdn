@@ -10,6 +10,7 @@ and compliance summary.
 """
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -44,8 +45,24 @@ def _org_id(user: Any) -> UUID:
     return oid
 
 
-async def _assert_policy_site_access(db: AsyncSession, user: Any, policy: Any) -> None:
-    """404 if a site-limited caller may not access a site-derived policy.
+#: Why a site-limited caller may not write a policy that covers more than their sites, nor
+#: acknowledge its breaches.
+NOT_OF_ONE_SITE = (
+    "Site-limited operators cannot change policies of the organization, a site group or an "
+    "SSID, or their breaches"
+)
+
+
+async def _assert_policy_site_access(
+    db: AsyncSession,
+    user: Any,
+    policy: Any,
+    *,
+    need: str = "read",
+    detail: str = "SLA policy not found",
+) -> None:
+    """404 if a site-limited caller may not access a site-derived policy, 403 if
+    their grant there does not reach ``need`` (``read``, or ``write`` to change it).
 
     Call AFTER the org-ownership check. No-op for org_admin / super_admin /
     grant-less callers. ``site`` / ``device_group`` / ``camera`` /
@@ -53,8 +70,9 @@ async def _assert_policy_site_access(db: AsyncSession, user: Any, policy: Any) -
     of a device_group / camera / nvr is resolved here via its ``site_id`` rather
     than treated as org-level (the previous behavior, which let a site-limited
     caller read/mutate a sibling-site policy). ``organization`` / ``ssid`` have
-    no single owning site and stay org-visible; ``site_group`` spans multiple
-    sites (may include siblings) so it fails closed for a site-limited caller.
+    no single owning site and stay org-visible, but only a caller without a site
+    limit changes them; ``site_group`` spans multiple sites (may include siblings)
+    so it fails closed for a site-limited caller.
     """
     if not getattr(user, "is_site_limited", False):
         return
@@ -66,7 +84,9 @@ async def _assert_policy_site_access(db: AsyncSession, user: Any, policy: Any) -
     scope = getattr(policy, "scope", None)
     scope_id = getattr(policy, "scope_id", None)
     if scope in (SLAPolicyScope.ORGANIZATION.value, "ssid"):
-        return  # org-wide, no single owning site
+        if need == "read":
+            return  # org-wide, no single owning site
+        raise HTTPException(status_code=403, detail=NOT_OF_ONE_SITE)
 
     owning: UUID | None = None
     if scope == SLAPolicyScope.SITE.value:
@@ -85,13 +105,28 @@ async def _assert_policy_site_access(db: AsyncSession, user: Any, policy: Any) -
         owning = await db.scalar(_select(_NVR.site_id).where(_NVR.id == scope_id))
     else:
         # site_group (multi-site) / unknown -> fail closed for a site-limited caller.
-        raise HTTPException(status_code=404, detail="SLA policy not found")
+        raise HTTPException(status_code=404, detail=detail)
 
     if owning is None:
-        raise HTTPException(status_code=404, detail="SLA policy not found")
+        raise HTTPException(status_code=404, detail=detail)
     # 404 for a site the caller does not see; 403 where its grant does not reach the
-    # request's need (S3).
-    assert_can_access_site(user, owning, detail="SLA policy not found")
+    # need (S3).
+    assert_can_access_site(user, owning, detail=detail, need=need)
+
+
+async def _assert_new_anchor(
+    db: AsyncSession, user: Any, scope: str, scope_id: UUID | None, organization_id: UUID
+) -> None:
+    """What a policy is to watch, when it is made or moved: something of the caller's
+    organization (:func:`_verify_sla_scope`), and for a site-limited caller something
+    of a site they may change, by the check of the policies there are."""
+    await _verify_sla_scope(db, scope, scope_id, organization_id)
+    if scope == SLAPolicyScope.SITE_GROUP.value and getattr(user, "is_site_limited", False):
+        raise HTTPException(status_code=403, detail=NOT_OF_ONE_SITE)
+    # In the words for one that does not exist: it does not tell that another site has it.
+    name = "NVR" if scope == "nvr" else scope.replace("_", " ").capitalize()
+    anchor = SimpleNamespace(scope=scope, scope_id=scope_id)
+    await _assert_policy_site_access(db, user, anchor, need="write", detail=f"{name} not found")
 
 
 async def _verify_sla_scope(
@@ -367,8 +402,8 @@ async def create_sla_policy(
     # through to the DB — a foreign or non-existent UUID either
     # created an orphan or anchored an SLA policy against another
     # tenant's site_group / site / device_group. Per the templates &
-    # SG patterns, validate ownership before insert.
-    await _verify_sla_scope(db, body.scope, body.scope_id, org_id)
+    # SG patterns, validate ownership before insert, and the caller's site grant.
+    await _assert_new_anchor(db, user, body.scope, body.scope_id, org_id)
     unmeasured = unmeasured_threshold_error(body.scope, body.thresholds)
     if unmeasured:
         raise HTTPException(status_code=422, detail=unmeasured)
@@ -423,7 +458,7 @@ async def update_sla_policy(
         raise HTTPException(status_code=404, detail="SLA policy not found")
     # Per-user site grant: a site-limited caller may not touch a sibling-site
     # policy even within their own org. Guard the EXISTING anchor first…
-    await _assert_policy_site_access(db, user, existing)
+    await _assert_policy_site_access(db, user, existing, need="write")
 
     # SECURITY: if scope/scope_id is being changed, re-verify ownership.
     update_data = body.model_dump(exclude_unset=True)
@@ -434,14 +469,13 @@ async def update_sla_policy(
             await stored_channels_held(db, SLAPolicy, existing.id) or {},
             context=str(existing.id),
         )
-    if "scope" in update_data or "scope_id" in update_data:
-        new_scope = update_data.get("scope", existing.scope)
-        new_scope_id = update_data.get("scope_id", existing.scope_id)
-        await _verify_sla_scope(db, new_scope, new_scope_id, org_id)
+    if update_data.get("scope") is not None or "scope_id" in update_data:
         # …and the NEW anchor, so a policy can't be re-pointed at a site the
-        # caller has no grant for.
-        if new_scope == SLAPolicyScope.SITE.value:
-            assert_can_access_site(user, new_scope_id, detail="SLA policy not found")
+        # caller has no grant for. A null scope leaves the stored one, whose new
+        # ``scope_id`` was then checked by nothing.
+        new_scope = update_data.get("scope") or existing.scope
+        new_scope_id = update_data.get("scope_id", existing.scope_id)
+        await _assert_new_anchor(db, user, new_scope, new_scope_id, org_id)
     # Only when what is measured changes: an older policy can still be renamed.
     if "scope" in update_data or update_data.get("thresholds") is not None:
         unmeasured = unmeasured_threshold_error(
@@ -479,7 +513,7 @@ async def delete_sla_policy(
     if not existing or existing.organization_id != org_id:
         raise HTTPException(status_code=404, detail="SLA policy not found")
     # Per-user site grant: a site-limited caller may not delete a sibling-site policy.
-    await _assert_policy_site_access(db, user, existing)
+    await _assert_policy_site_access(db, user, existing, need="write")
 
     # Stash for event emission after delete
     policy_for_event = type(
@@ -548,8 +582,8 @@ async def acknowledge_breach(
     org_id = _org_id(user)
     # Verify the breach belongs to the user's organization BEFORE modifying.
     # Join the owning policy so we can also enforce the per-user site grant:
-    # a site-limited caller may not acknowledge a breach on a sibling-site
-    # policy even within their own org.
+    # a site-limited caller acknowledges a breach where they may change its
+    # policy, whatever that watches (a camera's was let through unchecked).
     from app.models.sla import SLAPolicy
 
     check = await db.execute(
@@ -564,8 +598,7 @@ async def acknowledge_breach(
     row = check.one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="SLA breach not found")
-    if row.scope == SLAPolicyScope.SITE.value:
-        assert_can_access_site(user, row.scope_id, detail="SLA breach not found")
+    await _assert_policy_site_access(db, user, row, need="write", detail="SLA breach not found")
     service = SLAMonitoringService(db)
     breach = await service.acknowledge_breach(
         breach_id,

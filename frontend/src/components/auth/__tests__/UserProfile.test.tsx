@@ -29,13 +29,25 @@ import { UserProfile } from '@/components/auth/UserProfile';
 import { useAuthStore } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 
+// Whole forms: typing takes longer than 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 const post = vi.fn();
 const patch = vi.fn();
+const get = vi.fn();
+const logout = vi.fn();
+const navigate = vi.fn();
+
+vi.mock('react-router-dom', async (original) => ({
+  ...(await original<typeof import('react-router-dom')>()),
+  useNavigate: () => navigate,
+}));
 
 vi.mock('@/lib/api', () => ({
   api: {
     post: (...args: unknown[]) => post(...args),
     patch: (...args: unknown[]) => patch(...args),
+    get: (...args: unknown[]) => get(...args),
   },
 }));
 
@@ -60,7 +72,7 @@ function setUser(mfaEnabled: boolean, fullName = 'Op Erator') {
       mfa_enabled: mfaEnabled,
     },
     isAuthenticated: true,
-    logout: vi.fn(),
+    logout,
     fetchCurrentUser,
   } as unknown as Parameters<typeof useAuthStore.setState>[0]);
 }
@@ -70,6 +82,11 @@ beforeEach(() => {
   post.mockResolvedValue({ data: { message: 'ok' } });
   patch.mockReset();
   patch.mockResolvedValue({ data: { id: 'user-1' } });
+  get.mockReset();
+  get.mockResolvedValue({ data: { id: 'org-1', name: 'Acme networks' } });
+  logout.mockReset();
+  logout.mockResolvedValue(undefined);
+  navigate.mockReset();
   fetchCurrentUser.mockReset();
   fetchCurrentUser.mockResolvedValue(undefined);
   setUser(true);
@@ -204,5 +221,83 @@ describe('UserProfile MFA disable', () => {
 
     expect(screen.getByRole('button', { name: /enable mfa/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /disable mfa/i })).toBeNull();
+  });
+});
+
+describe('UserProfile organization', () => {
+  it('shows the name of the organization, not its id', async () => {
+    renderWithProviders(<UserProfile />);
+    expect(await screen.findByText('Acme networks')).toBeInTheDocument();
+    expect(get).toHaveBeenCalledWith('/organizations/org-1');
+    expect(screen.queryByText('org-1')).not.toBeInTheDocument();
+  });
+
+  it('says so when the name cannot be read', async () => {
+    get.mockRejectedValue(new Error('offline'));
+    renderWithProviders(<UserProfile />);
+    expect(await screen.findByText(/name could not be loaded/i)).toBeInTheDocument();
+  });
+});
+
+/**
+ * The server ends every session of the account on these three changes, this
+ * one included; a password change also revokes the API keys. Without a word,
+ * the next click just lands on the sign-in page.
+ */
+describe('UserProfile changes that sign you out', () => {
+  const toLogin = (notice: string) =>
+    waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', { replace: true, state: { notice } }));
+
+  it('says what a password change does, and goes to sign-in after it', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    expect(screen.getByText(/signs you out on every device, this one included, and revokes all your API keys/i)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/current password/i), 'old-made-up');
+    await user.type(screen.getByLabelText(/^new password/i), 'new-made-up');
+    await user.type(screen.getByLabelText(/confirm new password/i), 'new-made-up');
+    await user.click(screen.getByRole('button', { name: /change password/i }));
+
+    await toLogin('passwordChanged');
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays when the password was not changed', async () => {
+    post.mockRejectedValueOnce({ response: { data: { detail: 'Current password is incorrect' } } });
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await user.type(screen.getByLabelText(/current password/i), 'wrong');
+    await user.type(screen.getByLabelText(/^new password/i), 'new-made-up');
+    await user.type(screen.getByLabelText(/confirm new password/i), 'new-made-up');
+    await user.click(screen.getByRole('button', { name: /change password/i }));
+    expect(await screen.findByText('Current password is incorrect')).toBeInTheDocument();
+    expect(logout).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('goes to sign-in after MFA is turned off', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    expect(screen.getByText(/turning two-factor authentication on or off signs you out on every device/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /disable mfa/i }));
+    await user.type(await screen.findByLabelText(/current password/i, { selector: '#disable_mfa_password' }), 'made-up{Enter}');
+    await toLogin('mfaDisabled');
+  });
+
+  it('asks to enter the key by hand, and goes to sign-in after MFA is turned on', async () => {
+    setUser(false);
+    post.mockResolvedValueOnce({ data: { secret: 'MADEUPKEY', uri: 'otpauth://totp/x', backup_codes: ['A1B2C3D4E5'] } });
+    const user = userEvent.setup();
+    renderWithProviders(<UserProfile />);
+    await user.click(screen.getByRole('button', { name: /enable mfa/i }));
+
+    // The server sends no QR picture, so none is promised or drawn.
+    expect(await screen.findByText('MADEUPKEY')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /copy/i })).toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.queryByText(/scan/i)).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/enter code/i), '123456{Enter}');
+    await toLogin('mfaEnabled');
   });
 });

@@ -16,6 +16,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Network, Power, RefreshCw, Zap } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -139,6 +140,8 @@ export function UniFiSwitchTab({
   isActive,
 }: UniFiSwitchTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_switch.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [confirm, setConfirm] = useState<SwitchOp | null>(null);
@@ -313,7 +316,7 @@ export function UniFiSwitchTab({
                   poe_mode: poeMode,
                 })
               }
-              disabled={!macReady}
+              disabled={!mayWrite || !macReady}
             >
               <Zap className="h-4 w-4 mr-1" />{' '}
               {t('UniFiSwitchTab.actions.stagePoe')}
@@ -346,15 +349,15 @@ export function UniFiSwitchTab({
                   profile_id: profileId.trim(),
                 })
               }
-              disabled={!macReady || !profileId.trim()}
+              disabled={!mayWrite || !macReady || !profileId.trim()}
             >
               {t('UniFiSwitchTab.actions.stageProfile')}
             </Button>
           </div>
 
           {/* Port name (generic update_port) + power-cycle */}
-          <div className="flex items-end gap-2 pt-2 border-t border-border">
-            <div className="flex-1 space-y-1">
+          <div className="flex flex-wrap items-end gap-2 pt-2 border-t border-border">
+            <div className="flex-1 min-w-[180px] space-y-1">
               <Label htmlFor="sw-name" className="text-xs">
                 {t('UniFiSwitchTab.fields.portName')}
               </Label>
@@ -378,7 +381,7 @@ export function UniFiSwitchTab({
                   name: portName,
                 })
               }
-              disabled={!macReady || !portName.trim()}
+              disabled={!mayWrite || !macReady || !portName.trim()}
             >
               {t('UniFiSwitchTab.actions.stageUpdate')}
             </Button>
@@ -393,7 +396,7 @@ export function UniFiSwitchTab({
                   port_idx: portIdx,
                 })
               }
-              disabled={!macReady}
+              disabled={!mayWrite || !macReady}
             >
               <Power className="h-4 w-4 mr-1" />{' '}
               {t('UniFiSwitchTab.actions.stagePowerCycle')}

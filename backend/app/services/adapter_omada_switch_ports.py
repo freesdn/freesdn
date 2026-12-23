@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 from uuid import UUID
@@ -34,8 +33,8 @@ class PortStatePayload(BaseModel):
 # (feature, operation) -> the Omada client method the applier calls: a verified port
 # state, staged as an update by ``stage_state``.
 _APPLY: dict[tuple[str, str], str] = {
-    ("switch.port.enabled", "update"): "update_switch_port",
-    ("switch.port.poe", "update"): "update_switch_port",
+    ("switch.port.enabled", "update"): "change_switch_port",
+    ("switch.port.poe", "update"): "change_switch_port",
 }
 
 
@@ -151,46 +150,21 @@ class GatewaySwitchPortsService(GatewayServiceBase):
             if port is None:
                 raise HTTPException(404, detail="Staged port no longer exists")
             client = await self._get_client(ctrl)
-            config = (
-                {"enable": payload.enabled}
-                if c.feature == "switch.port.enabled"
-                else {"poe": {"enable": payload.enabled}}
-            )
-            response = await client.update_switch_port(
+            by_state = c.feature == "switch.port.enabled"
+            # The port as the controller shows it after the write (E571: it was sent and
+            # read as ``enable`` and ``poe.enable``, which no controller has).
+            after = await client.change_switch_port(
                 native_site,
                 c.target_id,
                 payload.port_index,
-                config,
+                {"enabled" if by_state else "poe_enabled": payload.enabled},
             )
-            raise_for_adapter_result(response)
+            raise_for_adapter_result(after)
+            value = after.get("disable" if by_state else "poe")
+            # Missing/vendor-unknown values must not default to enabled.
             observed = None
-            for attempt in range(3):
-                if attempt:
-                    await asyncio.sleep(0.5)
-                try:
-                    raw = await client.get_switch_port_overrides(
-                        native_site,
-                        c.target_id,
-                        payload.port_index,
-                        fresh=True,
-                    )
-                except Exception as exc:
-                    raise AdapterOutcomeUnknownError("Port readback failed after write") from exc
-                if isinstance(raw, dict):
-                    value = (
-                        raw.get("enable")
-                        if c.feature == "switch.port.enabled"
-                        else (
-                            raw.get("poe", {}).get("enable")
-                            if isinstance(raw.get("poe"), dict)
-                            else None
-                        )
-                    )
-                    # Missing/vendor-unknown values must not default to enabled.
-                    if isinstance(value, bool) or type(value) is int and value in (0, 1):
-                        observed = bool(value)
-                    if observed is payload.enabled:
-                        break
+            if isinstance(value, bool) or type(value) is int and value in (0, 1):
+                observed = bool(value) is not by_state
             if observed is not payload.enabled:
                 raise AdapterOutcomeUnknownError("Port readback did not confirm requested state")
             if c.feature == "switch.port.enabled":

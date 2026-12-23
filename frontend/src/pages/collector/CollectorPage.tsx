@@ -29,6 +29,7 @@ import { PageHeader } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { SeverityBadge } from './severity';
 import { useToast } from '@/hooks/use-toast';
+import { useAuthStore } from '@/stores/authStore';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
@@ -64,6 +65,8 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 interface ServiceStatus {
   running: boolean;
   port: number | null;
+  /** Packets from an address that is not on the allowed list, since the receiver started. */
+  rejected?: number;
 }
 
 interface CollectorStatus {
@@ -77,7 +80,9 @@ interface CollectorStatus {
 interface CollectorConfig {
   snmp_enabled: boolean;
   snmp_port: number;
+  /** "***" when one is stored, "" when none is; older servers send the community itself. */
   snmp_community: string;
+  snmp_community_set?: boolean;
   syslog_enabled: boolean;
   syslog_port: number;
   netflow_enabled: boolean;
@@ -135,6 +140,7 @@ function ServiceCard({
 }) {
   const { t } = useTranslation('collector');
   const isRunning = status?.running ?? false;
+  const rejected = status?.rejected ?? 0;
   const isEnabled = config ? Boolean(config[enabledField]) : false;
   const port = status?.port ?? (config ? Number(config[portField]) : null);
 
@@ -146,11 +152,13 @@ function ServiceCard({
             <Icon className="h-4 w-4 text-primary" />
             {title}
           </CardTitle>
-          <Switch aria-label={title}
-            checked={isEnabled}
-            onCheckedChange={(v) => onToggle(enabledField, v)}
-            disabled={saving}
-          />
+          {config && (
+            <Switch aria-label={title}
+              checked={isEnabled}
+              onCheckedChange={(v) => onToggle(enabledField, v)}
+              disabled={saving}
+            />
+          )}
         </div>
       </CardHeader>
       <CardContent className="space-y-2">
@@ -161,7 +169,13 @@ function ServiceCard({
             <WifiOff className="h-4 w-4 text-muted-foreground" />
           )}
           <span className={`text-sm font-medium ${isRunning ? 'text-foreground' : 'text-muted-foreground'}`}>
-            {isRunning ? t('CollectorPage.status.running') : t('CollectorPage.status.stopped')}
+            {!status
+              ? t('CollectorPage.status.unknown')
+              : isRunning
+                ? t('CollectorPage.status.running')
+                : isEnabled
+                  ? t('CollectorPage.status.notListening')
+                  : t('CollectorPage.status.stopped')}
           </span>
           {port && (
             <Badge variant="outline" className="ml-auto text-xs">
@@ -169,6 +183,11 @@ function ServiceCard({
             </Badge>
           )}
         </div>
+        {rejected > 0 && (
+          <p className="text-xs text-warning">
+            {t('CollectorPage.status.refused', { count: rejected, n: rejected.toLocaleString(formatLocale()) })}
+          </p>
+        )}
       </CardContent>
     </Card>
   );
@@ -181,25 +200,27 @@ function ServiceCard({
 
 export default function CollectorPage() {
   const { t } = useTranslation('collector');
-  const { t: tCommon } = useTranslation('common');
-  // Reuse the existing IP-allowlist strings from the settings namespace,
-  // semantically identical to the collector's allowed_source_ips control.
-  const { t: tSettings } = useTranslation('settings');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [showConfig, setShowConfig] = useState(false);
   const [configDraft, setConfigDraft] = useState<Partial<CollectorConfig>>({});
+  // The allowed sources as typed; parsed on save. A list parsed on every key would drop the line break just typed.
+  const [allowedText, setAllowedText] = useState<string | null>(null);
+  // Status and settings both need this right. Asked without it, the refusal read as "stopped" and "switched off".
+  const canConfigure = useAuthStore((s) => s.hasPermission('collector.config'));
 
   const { data: statusData, isLoading: statusLoading, isError: statusError } = useQuery<CollectorStatus>({
     // Collector is org-scoped (no per-site dimension), site selector must not refetch.
     queryKey: ['collector-status'],
     queryFn: () => api.get('/collector/status').then((r) => r.data),
     refetchInterval: 10_000,
+    enabled: canConfigure,
   });
 
   const { data: config, isLoading: configLoading, isError: configError } = useQuery<CollectorConfig>({
     queryKey: ['collector-config'],
     queryFn: () => api.get('/collector/config').then((r) => r.data),
+    enabled: canConfigure,
   });
 
   const { data: recentLogs, refetch: refetchLogs, isLoading: logsInitialLoading, isFetching: logsLoading, isError: logsError } = useQuery<{
@@ -227,7 +248,7 @@ export default function CollectorPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['collector-config'] });
       queryClient.invalidateQueries({ queryKey: ['collector-status'] });
-      toast({ title: tCommon('success') });
+      toast({ title: t('CollectorPage.toast.saved') });
     },
     onError: (err: Error) => {
       toast({ title: t('CollectorPage.toast.operationFailed'), description: getApiErrorMessage(err), variant: 'destructive' });
@@ -238,29 +259,31 @@ export default function CollectorPage() {
     updateConfig.mutate({ [field]: value });
   };
 
-  const handleSaveConfig = () => {
-    if (Object.keys(configDraft).length > 0) {
-      updateConfig.mutate(configDraft, {
-        onSuccess: () => {
-          setConfigDraft({});
-          setShowConfig(false);
-        },
-      });
-    }
+  // Closing drops what was typed: it used to stay, unseen, and went out with the next save.
+  const closeConfig = () => {
+    setConfigDraft({});
+    setAllowedText(null);
+    setShowConfig(false);
   };
 
-  // Parse a textarea of one-CIDR-per-line (or comma-separated) into a clean list.
-  const handleAllowedIpsChange = (raw: string) => {
-    const list = raw
-      .split(/[\n,]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    setConfigDraft((d) => ({ ...d, allowed_source_ips: list }));
+  const hasChanges = Object.keys(configDraft).length > 0 || allowedText !== null;
+  const handleSaveConfig = () => {
+    if (!hasChanges) return;
+    const changes: Partial<CollectorConfig> = { ...configDraft };
+    if (allowedText !== null) {
+      // One address or range per line, or separated by commas.
+      changes.allowed_source_ips = allowedText.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+    }
+    updateConfig.mutate(changes, { onSuccess: closeConfig });
   };
 
   const hasQueryError = statusError || configError || logsError || statsError;
   const services = statusData?.services;
   const servicesLoading = statusLoading || configLoading;
+  const communitySet = config?.snmp_community_set ?? Boolean(config?.snmp_community);
+  // An empty list refuses every device, so a receiver that is on collects nothing.
+  const nothingAllowed = !!config && (config.allowed_source_ips ?? []).length === 0
+    && (config.snmp_enabled || config.syslog_enabled || config.netflow_enabled);
 
   return (
     <div className="space-y-6">
@@ -281,14 +304,17 @@ export default function CollectorPage() {
               <RefreshCw className={`mr-2 h-4 w-4 ${logsLoading ? 'animate-spin' : ''}`} />
               {t('CollectorPage.actions.refresh')}
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowConfig(!showConfig)}
-            >
-              <Settings className="mr-2 h-4 w-4" />
-              {t('CollectorPage.actions.configure')}
-            </Button>
+            {canConfigure && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => (showConfig ? closeConfig() : setShowConfig(true))}
+                disabled={!config}
+              >
+                <Settings className="mr-2 h-4 w-4" />
+                {t('CollectorPage.actions.configure')}
+              </Button>
+            )}
           </>
         }
       />
@@ -302,8 +328,19 @@ export default function CollectorPage() {
         </Card>
       )}
 
+      {nothingAllowed && (
+        <Card className="border-warning/50 bg-warning/5">
+          <CardContent noOffset className="p-4 flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
+            <span className="text-sm">{t('CollectorPage.errors.nothingAllowed')}</span>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Service status cards */}
-      {servicesLoading ? (
+      {!canConfigure ? (
+        <p className="text-sm text-muted-foreground">{t('CollectorPage.errors.noPermission')}</p>
+      ) : servicesLoading ? (
         <div className="grid gap-4 md:grid-cols-3">
           {Array.from({ length: 3 }).map((_, i) => (
             <Card key={i}>
@@ -354,6 +391,7 @@ export default function CollectorPage() {
             onToggle={handleToggle}
             saving={updateConfig.isPending}
           />
+          <p className="text-xs text-muted-foreground md:col-span-3">{t('CollectorPage.services.hint')}</p>
         </div>
       )}
 
@@ -382,11 +420,16 @@ export default function CollectorPage() {
                   <Input aria-label={t('CollectorPage.config.community')}
                     type="password"
                     autoComplete="new-password"
-                    defaultValue={config.snmp_community}
-                    onChange={(e) =>
-                      setConfigDraft((d) => ({ ...d, snmp_community: e.target.value }))
-                    }
+                    placeholder={t(`CollectorPage.config.${communitySet ? 'communityStored' : 'communityNone'}`)}
+                    value={configDraft.snmp_community ?? ''}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setConfigDraft(({ snmp_community: _old, ...d }) => (value ? { ...d, snmp_community: value } : d));
+                    }}
                   />
+                  <p className="text-xs text-muted-foreground">
+                    {t(`CollectorPage.config.${communitySet ? 'communityHelp' : 'communityNoneHelp'}`)}
+                  </p>
                 </div>
               </div>
               <div className="space-y-3">
@@ -414,6 +457,7 @@ export default function CollectorPage() {
                 </div>
               </div>
             </div>
+            <p className="mt-2 text-xs text-muted-foreground">{t('CollectorPage.config.portHelp')}</p>
             <div className="mt-4 grid gap-4 md:grid-cols-2">
               <div className="space-y-1">
                 <Label className="text-xs">{t('CollectorPage.config.logRetention')}</Label>
@@ -436,24 +480,24 @@ export default function CollectorPage() {
             </div>
             <div className="mt-4 space-y-1">
               <Label className="text-xs">
-                {tSettings('SettingsPage.security.access.ipWhitelistLabel')}
+                {t('CollectorPage.config.allowedSources')}
               </Label>
-              <Textarea spellCheck={false} aria-label={tSettings('SettingsPage.security.access.ipWhitelistLabel')}
+              <Textarea spellCheck={false} aria-label={t('CollectorPage.config.allowedSources')}
                 rows={4}
                 className="font-mono text-xs"
-                placeholder={tSettings('SettingsPage.security.access.ipWhitelistPlaceholder')}
-                defaultValue={(config.allowed_source_ips ?? []).join('\n')}
-                onChange={(e) => handleAllowedIpsChange(e.target.value)}
+                placeholder={'10.0.0.0/8\n192.168.1.10'}
+                value={allowedText ?? (config.allowed_source_ips ?? []).join('\n')}
+                onChange={(e) => setAllowedText(e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                {tSettings('SettingsPage.security.access.ipWhitelistHelp')}
+                {t('CollectorPage.config.allowedSourcesHelp')}
               </p>
             </div>
             <div className="mt-4 flex gap-2">
-              <Button size="sm" onClick={handleSaveConfig} disabled={updateConfig.isPending}>
+              <Button size="sm" onClick={handleSaveConfig} disabled={updateConfig.isPending || !hasChanges}>
                 {t('CollectorPage.actions.saveConfiguration')}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => setShowConfig(false)}>
+              <Button size="sm" variant="ghost" onClick={closeConfig}>
                 {t('CollectorPage.actions.close')}
               </Button>
             </div>

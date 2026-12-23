@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2024-2026 FreeSDN
+/**
+ * Demo answers of the network module. Every demo switch said "port management is not supported" (the capabilities
+ * answer had another shape), and three access point tabs were blank or listed the controller record.
+ */
+import type { InternalAxiosRequestConfig } from 'axios';
+import { describe, expect, it } from 'vitest';
+import { demoAxiosAdapter } from '../mockApi';
+
+const get = async (url: string, params: Record<string, unknown> = {}) =>
+  (await demoAxiosAdapter({ url, method: 'get', params, headers: {} } as unknown as InternalAxiosRequestConfig)).data;
+
+describe('device capabilities', () => {
+  it('a switch has ports to configure, an access point has not', async () => {
+    const { items: switches } = await get('/switches');
+    expect(await get(`/devices/${switches[0].id}/capabilities`)).toMatchObject({
+      can_port_config: true, can_poe_control: true, can_vlan_config: true, can_ssid_control: false,
+      effective_caps: { port_config: { supported: true, can_write: true }, ssid_control: { supported: false, can_write: false } },
+    });
+    expect(await get('/devices/dev-ap-lobby/capabilities')).toMatchObject({ can_port_config: false, can_ssid_control: true });
+  });
+});
+
+describe('radio answers of an Omada controller', () => {
+  it('has the channel use of its own access points', async () => {
+    const lobby = await get('/access-points/dev-ap-lobby');
+    const rows = await get(`/controllers/${lobby.controller_id}/wifi/channel-utilization`);
+    const own = rows.filter((r: { ap_mac: string }) => r.ap_mac === lobby.mac_address);
+    expect(own.map((r: { band: string; channel: number; client_count: number }) => [r.band, r.channel, r.client_count]))
+      .toEqual(lobby.radios.map((r: { band: string; channel: number; clients: number }) => [r.band, r.channel, r.clients]));
+    for (const r of rows) {
+      expect([20, 40, 80, 160, 320]).toContain(r.channel_width);
+      expect(r.utilization_percent).toBeGreaterThan(0);
+      expect(r.utilization_percent + r.interference_percent).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it('lists the access points nearby, and the site radio settings instead of the controller', async () => {
+    const { controller_id: id } = await get('/access-points/dev-ap-lobby');
+    const rogues = await get(`/controllers/${id}/wifi/rogue-aps`);
+    expect(new Set(rogues.map((r: { classification: string }) => r.classification))).toEqual(new Set(['rogue', 'neighbor', 'known']));
+    const settings = await get(`/controllers/${id}/wifi/radio-settings`);
+    expect(Object.keys(settings)).toEqual(['2g', '5g', '6g']);
+  });
+});

@@ -82,6 +82,8 @@ interface WallToolbarProps {
   onToggleLabels: () => void;
   onToggleStatus: () => void;
   onFillWall: () => void;
+  /** Set while the wall shows a chosen list: back to filling itself with every online camera */
+  onShowAll?: () => void;
   onStreamModeChange: (mode: 'snapshot' | 'live') => void;
   onToggleSidebar: () => void;
   onToggleAlertSound: () => void;
@@ -105,6 +107,7 @@ export const WallToolbar = memo(function WallToolbar({
   onToggleLabels,
   onToggleStatus,
   onFillWall,
+  onShowAll,
   onStreamModeChange,
   onToggleSidebar,
   onToggleAlertSound,
@@ -156,6 +159,11 @@ export const WallToolbar = memo(function WallToolbar({
         <MonitorPlay className="h-3.5 w-3.5" />
         {t('WallToolbar.actions.fill', { count: cellCount })}
       </Button>
+      {onShowAll && (
+        <Button variant="outline" size="sm" className="h-8 text-xs" onClick={onShowAll}>
+          {t('WallToolbar.actions.showAll')}
+        </Button>
+      )}
 
       {/* Stream mode toggle: Snapshots / Live */}
       <div className="flex items-center rounded-md border border-input">

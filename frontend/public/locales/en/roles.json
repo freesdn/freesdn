@@ -2,7 +2,7 @@
   "RolesPage": {
     "header": {
       "title": "Roles & Permissions",
-      "description": "Manage roles and fine-grained permission grants for your organisation."
+      "description": "Manage roles and fine-grained permission grants for your organization."
     },
     "errors": {
       "loadFailed": "Failed to load roles"
@@ -64,10 +64,6 @@
       "saving": "Saving…"
     },
     "toasts": {
-      "export": {
-        "title": "Export",
-        "description": "Bulk export: not yet implemented."
-      },
       "bulkDelete": {
         "title": "Bulk delete",
         "summary": "{{ok}} deleted, {{failed}} failed, {{skipped}} system roles skipped",
@@ -84,7 +80,8 @@
     "matrix": {
       "permissionHeader": "Permission",
       "granted": "Granted",
-      "notGranted": "Not granted"
+      "notGranted": "Not granted",
+      "roleRightsNote": "Some rights come with the role itself and are not in this list: organization admins also delete users and create, change and delete roles. The user list and the audit log open only for organization admins and super admins."
     },
     "levels": {
       "superAdmin": "Super admin",
@@ -122,7 +119,8 @@
       "defaultRoleLabel": "Default role for new users",
       "defaultRoleNote": "Not applied to new users yet.",
       "permissionsLabel": "Permissions",
-      "permissionsCount": "{{selected}} of {{total}}"
+      "permissionsCount": "{{selected}} of {{total}}",
+      "nameRequired": "Name is required"
     },
     "viewDialog": {
       "noDescription": "No description provided",
@@ -175,10 +173,6 @@
           "label": "View devices",
           "description": "View device list and details"
         },
-        "create": {
-          "label": "Create devices",
-          "description": "Add new devices"
-        },
         "update": {
           "label": "Update devices",
           "description": "Modify device settings"
@@ -186,10 +180,6 @@
         "delete": {
           "label": "Delete devices",
           "description": "Remove devices"
-        },
-        "actions": {
-          "label": "Device actions",
-          "description": "Perform actions like reboot, PoE cycle"
         }
       },
       "controller": {
@@ -208,28 +198,12 @@
         "delete": {
           "label": "Delete controllers",
           "description": "Remove controllers"
-        },
-        "sync": {
-          "label": "Sync controllers",
-          "description": "Trigger controller sync"
         }
       },
       "site": {
         "read": {
           "label": "View sites",
           "description": "View site list and details"
-        },
-        "create": {
-          "label": "Create sites",
-          "description": "Create new sites"
-        },
-        "update": {
-          "label": "Update sites",
-          "description": "Modify site settings"
-        },
-        "delete": {
-          "label": "Delete sites",
-          "description": "Remove sites"
         }
       },
       "alert": {
@@ -248,51 +222,56 @@
         "delete": {
           "label": "Delete alerts",
           "description": "Remove alert rules"
-        },
-        "acknowledge": {
-          "label": "Acknowledge alerts",
-          "description": "Acknowledge/dismiss alerts"
         }
       },
       "audit": {
         "read": {
-          "label": "View audit logs",
-          "description": "Access audit trail"
-        },
-        "export": {
-          "label": "Export audit logs",
-          "description": "Export audit data"
-        },
-        "security": {
           "label": "View security events",
-          "description": "Access security events"
-        }
-      },
-      "security": {
-        "manage": {
-          "label": "Manage security",
-          "description": "Manage security settings"
+          "description": "Read security events and anomalies"
         }
       },
       "setting": {
         "read": {
           "label": "View settings",
           "description": "View system settings"
-        },
-        "update": {
-          "label": "Update settings",
-          "description": "Modify system settings"
         }
+      }
+    },
+    "bulkDeleteDialog": {
+      "title_one": "Delete {{count}} custom role?",
+      "title_other": "Delete {{count}} custom roles?",
+      "description": "This action cannot be undone.",
+      "descriptionSkipped_one": "This action cannot be undone. {{count}} selected system role is kept.",
+      "descriptionSkipped_other": "This action cannot be undone. {{count}} selected system roles are kept."
+    },
+    "systemRoles": {
+      "super_admin": {
+        "name": "Super admin",
+        "description": "Full platform access across all organizations and system settings."
       },
-      "integration": {
-        "read": {
-          "label": "View integrations",
-          "description": "View integration configs"
-        },
-        "manage": {
-          "label": "Manage integrations",
-          "description": "Configure integrations"
-        }
+      "admin": {
+        "name": "Admin",
+        "description": "Organization-wide administration including user and role management."
+      },
+      "org_admin": {
+        "name": "Organization admin",
+        "description": "Manage sites, controllers, devices and users within the organization."
+      },
+      "site_admin": {
+        "name": "Site admin",
+        "description": "Manage controllers and devices of the sites granted to them, or of every site if none is granted."
+      },
+      "operator": {
+        "name": "Operator",
+        "description": "Day-to-day device monitoring, limited device actions and read access to security events."
+      },
+      "viewer": {
+        "name": "Viewer",
+        "description": "Read-only access to sites, controllers, devices and security events."
+      },
+      "guest": {
+        "name": "Guest",
+        "description": "Minimal read-only access to sites, devices, events and cameras."
       }
     }
   }

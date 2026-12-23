@@ -82,8 +82,15 @@ class Connection:
     steps: list[ConnectionStep]
     enabled: bool = True
     conditions: dict[str, Any] | None = None  # ConditionGroup.from_dict shape
-    actor_id: UUID | None = None  # authoring operator (permission + staging identity)
+    # Whoever saved it last (permission + staging identity).
+    actor_id: UUID | None = None
     cooldown_seconds: int = 0  # min seconds between fires (loop/flood guard; 0 = none)
+
+
+def _is_open_sink(op: Any) -> bool:
+    """A native step that writes to no device and declares no permission: notify, log and
+    webhook. Any author may wire one."""
+    return op.permission is None and op.tier is OperationTier.NATIVE and not op.write
 
 
 def _event_matches(event_type: str, pattern: str) -> bool:
@@ -130,6 +137,8 @@ class Negotiator:
         # the run outcome.
         self._run_recorder = run_recorder
         self._connections: dict[str, Connection] = {}
+        # The connections whose unreadable conditions this worker has reported.
+        self._unreadable_reported: set[str] = set()
         # Cache only a successfully constructed shared client. A construction
         # failure is retried on a later event, never replaced by worker memory.
         self._redis: Any = _REDIS_UNSET
@@ -138,6 +147,7 @@ class Negotiator:
 
     def add_connection(self, connection: Connection) -> None:
         self._connections[connection.id] = connection
+        self._unreadable_reported.discard(connection.id)
 
     def remove_connection(self, connection_id: str) -> None:
         self._connections.pop(connection_id, None)
@@ -190,10 +200,13 @@ class Negotiator:
         ``None`` permission is acceptable ONLY for a native, non-write sink
         (e.g. ``fabric.notify``). Everything else requires a checker that
         affirmatively grants the permission; a missing or raising checker denies.
+        A sink asks the checker too, with no permission: whether the author may still
+        act at all. It went on sending for an author who had been deactivated.
         """
-        if op.permission is None:
-            if op.tier is OperationTier.NATIVE and not op.write:
+        if _is_open_sink(op):
+            if self._permission_checker is None or actor_id is None:
                 return True
+        elif op.permission is None:
             logger.warning(
                 "Fabric: denying %s operation %s with no declared permission (fail-closed)",
                 op.tier,
@@ -352,10 +365,15 @@ class Negotiator:
                 continue
             if not _event_matches(event_type, conn.source_event):
                 continue
-            if conn.conditions:
-                try:
-                    from app.services.automation import ConditionGroup
+            from app.services.automation import ConditionGroup
 
+            if conn.conditions and not ConditionGroup.asks_nothing(conn.conditions):
+                problem = ConditionGroup.problem(conn.conditions)
+                if problem is not None:
+                    # Read as "no conditions", these ran the steps on every event (E481).
+                    await self._report_unreadable(conn, event, problem)
+                    continue
+                try:
                     if not ConditionGroup.from_dict(conn.conditions).evaluate(payload):
                         continue
                 except Exception:
@@ -393,6 +411,29 @@ class Negotiator:
                 except Exception:
                     logger.exception("Fabric: run_recorder failed for connection %s", conn.id)
         return runs
+
+    async def _report_unreadable(self, conn: Connection, event: Any, problem: str) -> None:
+        """Say once that a connection's stored conditions cannot be read: in the log, and
+        as a failed run, which is where its page shows an error. A connection has no field
+        of its own for one. The claim leaves the run to one worker."""
+        if conn.id in self._unreadable_reported:
+            return
+        self._unreadable_reported.add(conn.id)
+        logger.warning("Fabric: connection %s runs on no event: %s", conn.id, problem)
+        if self._run_recorder is None or not await self._claim_event(conn, event):
+            return
+        run = {
+            "connection_id": conn.id,
+            "success": False,
+            "steps": [],
+            "error": f"Not run, and it will not run on any event. {problem}",
+        }
+        try:
+            await self._run_recorder(
+                conn, run, getattr(event, "event_type", ""), getattr(event, "payload", {}) or {}
+            )
+        except Exception:
+            logger.exception("Fabric: run_recorder failed for connection %s", conn.id)
 
     async def run_once(self, conn: Connection, trigger_payload: dict[str, Any]) -> dict[str, Any]:
         """Run a single Connection's chain once with an explicit payload.
@@ -514,7 +555,12 @@ class Negotiator:
             return {
                 "operation_id": op.id,
                 "success": False,
-                "error": f"permission denied: {op.permission}",
+                "error": (
+                    "the connection's author is no longer active in this organization; "
+                    "an active administrator can take it over by saving it"
+                    if _is_open_sink(op)
+                    else f"permission denied: {op.permission}"
+                ),
                 "error_code": "PERMISSION_DENIED",
             }
 

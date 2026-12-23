@@ -17,8 +17,9 @@ import { Building2, ChevronRight, MapPin } from 'lucide-react';
 import { useSiteStore } from '@/stores/siteStore';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { sitesApiV2 } from '@/lib/api/sites';
+import { everySite } from '@/lib/api/everyRow';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { ErrorState } from '@/components/ui/empty-state';
 
 export function SiteRequiredGate() {
   const { t } = useTranslation('common');
@@ -27,9 +28,9 @@ export function SiteRequiredGate() {
   const selectSite = useSiteStore((s) => s.selectSite);
   // Same query as the TopBar SiteSelector (shared cache): the store's list is
   // empty until it lands, which must read as loading, not as "no sites".
-  const { isPending } = useQuery({
+  const { isPending, isError, error, refetch } = useQuery({
     queryKey: ['sites-selector'],
-    queryFn: async () => (await sitesApiV2.list({ page_size: 100 })).data,
+    queryFn: everySite,
     staleTime: 30_000,
   });
 
@@ -52,6 +53,8 @@ export function SiteRequiredGate() {
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
+          ) : sites.length === 0 && isError ? (
+            <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />
           ) : sites.length === 0 ? (
             <div className="p-4 text-center text-sm text-muted-foreground">
               {t('SiteRequiredGate.noSites')}{' '}

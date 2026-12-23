@@ -141,6 +141,31 @@ def test_request_id_middleware_sets_context_var() -> None:
     assert not resp.headers["x-request-id"].startswith("ext-")
 
 
+def test_a_request_knows_how_long_it_may_still_take() -> None:
+    """E587: nginx ends it after 60 seconds, and a change that goes on longer is answered by
+    nobody. A task has no such end."""
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from app.core.controller_reach import begin_operation, operation_var, request_time_left
+    from app.core.middleware import RequestIDMiddleware
+
+    async def handler(request: object) -> JSONResponse:
+        left = request_time_left()
+        token = begin_operation()  # as the task hook does
+        try:
+            return JSONResponse({"request": left, "task": request_time_left()})
+        finally:
+            operation_var.reset(token)
+
+    app = Starlette(routes=[Route("/ping", handler)])
+    app.add_middleware(RequestIDMiddleware)
+    left = TestClient(app).get("/ping").json()
+    assert 45 < left["request"] <= 55 and left["task"] is None
+
+
 def test_the_json_timestamp_is_the_record_time_in_rfc_3339() -> None:
     """The timestamp read "2026-12-17T02:25:09.269176+00:00Z" (an offset and a Z: neither
     RFC 3339 nor ISO 8601, so a log shipper parsing it fell back to its own clock) and

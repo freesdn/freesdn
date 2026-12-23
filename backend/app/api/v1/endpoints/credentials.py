@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, or_, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +26,8 @@ from app.core.dependencies import (
 )
 from app.core.http_client import build_async_client
 from app.core.site_access import assert_can_access_site, site_scope_filter
-from app.core.url_secrets import reply_text
+from app.core.tls_errors import tls_verify_failure
+from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.models import Credential, Device
 from app.models.core import Site
@@ -38,6 +39,7 @@ from app.schemas.credentials import (
     CredentialTestResponse,
     CredentialUpdate,
 )
+from app.services.audit import log_request_change
 
 # Fields that may be set on PATCH/PUT. Anything not in this set is
 # silently ignored to prevent mass-assignment of internal columns
@@ -69,6 +71,28 @@ _SECRET_FIELD_MAP = {
     "ssh_private_key": "ssh_private_key",
     "certificate": "certificate",
 }
+
+
+async def _record_credential_change(
+    session: AsyncSession,
+    request: Request | None,
+    current_user: CurrentUser,
+    credential: Credential,
+    action: str,
+    changes: dict[str, Any] | None = None,
+) -> None:
+    """The audit row of a credential's change or test: its name and id, never what it holds."""
+    await log_request_change(
+        session,
+        request,
+        actor=current_user,
+        action=f"credential.{action}",
+        resource_type="credential",
+        resource=credential,
+        organization_id=credential.organization_id,
+        site_id=credential.site_id,
+        changes=changes,
+    )
 
 
 async def _verify_site_in_org(
@@ -252,6 +276,7 @@ async def create_credential(
     data: CredentialCreate,
     current_user: Annotated[CurrentUser, Depends(require_permissions("settings:write"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Create a new credential."""
     organization_id = current_user.organization_id
@@ -291,6 +316,7 @@ async def create_credential(
     )
 
     session.add(credential)
+    await _record_credential_change(session, request, current_user, credential, "create")
     await session.commit()
     await session.refresh(credential)
 
@@ -330,6 +356,7 @@ async def update_credential(
     data: CredentialUpdate,
     current_user: Annotated[CurrentUser, Depends(require_permissions("settings:write"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Update a credential."""
     query = select(Credential).where(
@@ -361,6 +388,8 @@ async def update_credential(
         raise HTTPException(status_code=403, detail="Write permission required for this site")
 
     update_data = data.model_dump(exclude_unset=True)
+    # As the caller named them, before a secret is mapped to its column.
+    sent_fields = sorted(update_data)
 
     # Validate ``site_id`` belongs to the credential's org AND that the caller
     # holds a grant for it (same gate as create) BEFORE any field
@@ -407,6 +436,9 @@ async def update_credential(
         if key in allowed:
             setattr(credential, key, value)
 
+    await _record_credential_change(
+        session, request, current_user, credential, "update", {"changed": sent_fields}
+    )
     await session.commit()
     await session.refresh(credential)
 
@@ -418,6 +450,7 @@ async def delete_credential(
     credential_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("settings:write"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Soft-delete a credential."""
     query = select(Credential).where(
@@ -449,6 +482,7 @@ async def delete_credential(
         raise HTTPException(status_code=403, detail="Write permission required for this site")
 
     credential.deleted_at = datetime.now(UTC)
+    await _record_credential_change(session, request, current_user, credential, "delete")
     await session.commit()
 
     return MessageResponse(message="Credential deleted")
@@ -460,6 +494,7 @@ async def test_credential(
     data: CredentialTestRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("settings:write"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """Check HTTP connectivity without claiming credential authentication."""
     query = select(Credential).where(
@@ -529,7 +564,7 @@ async def test_credential(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=reply_text(f"Invalid target: {e}"),
+            detail=reply_text(f"Invalid target: {exception_text(e)}"),
         )
 
     # TOCTOU / DNS-rebind pin — resolve and validate ONCE, then build
@@ -542,7 +577,7 @@ async def test_credential(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=reply_text(f"Invalid target: {e}"),
+            detail=reply_text(f"Invalid target: {exception_text(e)}"),
         )
 
     # this endpoint always sends a STORED credential's plaintext, so the
@@ -581,6 +616,7 @@ async def test_credential(
     # indefinitely. DNS validation and database commits are separate work.
     deadline = asyncio.get_running_loop().time() + 10
     last_err_kind: str | None = None
+    certificate: str | None = None
     for scheme in schemes:
         verify_ssl = data.verify_ssl if scheme == "https" else True
         try:
@@ -621,6 +657,14 @@ async def test_credential(
             # after a completed HTTPS response, even when fallback is enabled.
             reachable = 200 <= status_code < 300
             credential.last_test_result = "reachable" if reachable else "failed"
+            await _record_credential_change(
+                session,
+                request,
+                current_user,
+                credential,
+                "test",
+                {"target": target_ip, "result": credential.last_test_result},
+            )
             await session.commit()
             return CredentialTestResponse(
                 success=reachable,
@@ -639,8 +683,9 @@ async def test_credential(
         except TimeoutError:
             last_err_kind = "deadline"
             break
-        except (httpx.ConnectError, httpx.ReadTimeout):
+        except (httpx.ConnectError, httpx.ReadTimeout) as e:
             last_err_kind = "connect"
+            certificate = tls_verify_failure(e) or certificate
             continue
         except Exception as e:
             # Generic error type only — do NOT echo ``str(e)``. httpx
@@ -651,12 +696,22 @@ async def test_credential(
             break
 
     credential.last_test_result = "failed"
+    await _record_credential_change(
+        session,
+        request,
+        current_user,
+        credential,
+        "test",
+        {"target": target_ip, "result": "failed"},
+    )
     await session.commit()
     return CredentialTestResponse(
         success=False,
         message=(
             "Test failed (transport time budget exceeded)"
             if last_err_kind == "deadline"
+            else f"Test failed. {certificate}"
+            if certificate
             else "Test failed (no response from target)"
             if last_err_kind == "connect"
             else "Test failed"

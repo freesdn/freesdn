@@ -616,7 +616,10 @@ async def list_auth_events(
         ).where(site_scope_filter(user, Controller.site_id))
 
     if client_mac:
-        base_query = base_query.where(Dot1xAuthEvent.client_mac == client_mac)
+        # As the controller writes it: Omada's is in capitals, with dashes (E390).
+        base_query = base_query.where(
+            func.upper(func.replace(Dot1xAuthEvent.client_mac, "-", ":")) == client_mac.upper()
+        )
     if auth_result:
         base_query = base_query.where(Dot1xAuthEvent.auth_result == auth_result)
     if controller_id:

@@ -32,6 +32,9 @@ class _Result:
     def scalars(self) -> Any:
         return SimpleNamespace(all=lambda: list(self.rows))
 
+    def tuples(self) -> Any:
+        return self.scalars()
+
 
 class _Db:
     """The sync's session: the NVR for an NVR read, the cameras for a camera read.
@@ -55,7 +58,12 @@ class _Db:
         if entity is NVR:
             return _Result(self.nvr)
         assert entity is Camera
+        if len(statement.column_descriptions) > 1:
+            return _Result()  # no camera was deleted on a new channel
         return _Result(rows=self.cameras)
+
+    async def flush(self) -> None:
+        pass
 
     def add(self, obj: Any) -> None:
         self.added.append(obj)

@@ -226,6 +226,26 @@ DURATION_THRESHOLD_ONLY = (
     "or anomaly rule fires when it is checked"
 )
 
+#: The rule types that watch a metric. A threshold rule without one raised alerts on any
+#: event, an anomaly rule without one was skipped at every check and never said so.
+METRIC_RULE_TYPES = ("threshold", "anomaly")
+METRIC_REQUIRED = (
+    "A threshold or anomaly rule needs the metric it watches (conditions.metric), "
+    "for example device.cpu_usage"
+)
+
+
+def named_metric(conditions: Any) -> str | None:
+    """The metric a threshold or anomaly rule names, or None when it names none. For a
+    threshold rule the events are searched for the name without ``%`` and ``_``: with
+    nothing left, every event of the organization matched, and any with a value past the
+    limit raised an alert. No metric has such a name for an anomaly rule to read either."""
+    metric = conditions.get("metric") if isinstance(conditions, dict) else None
+    if not isinstance(metric, str) or not metric.replace("%", "").replace("_", "").strip():
+        return None
+    return metric
+
+
 # A site, device or device-group rule names what it watches: one naming nothing was
 # saved and then never fired (a device rule) or fired organization-wide (a site rule).
 TARGETED_SCOPES = ("site", "device", "device_group")
@@ -303,9 +323,23 @@ class AlertRuleCreate(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _metric_named(self) -> AlertRuleCreate:
+        if self.rule_type in METRIC_RULE_TYPES and named_metric(self.conditions) is None:
+            raise ValueError(METRIC_REQUIRED)
+        return self
+
+    @model_validator(mode="after")
     def _targets_named(self) -> AlertRuleCreate:
         if self.scope in TARGETED_SCOPES and not self.scope_ids:
             raise ValueError(TARGETS_REQUIRED)
+        return self
+
+    @model_validator(mode="after")
+    def _pattern_counts_recorded_events(self) -> AlertRuleCreate:
+        from app.services.alert_rules import never_counted
+
+        if self.rule_type == "pattern" and (why := never_counted(self.conditions)):
+            raise ValueError(f"This rule would do nothing: {why}")
         return self
 
     @field_validator("notification_channels")
@@ -480,7 +514,8 @@ class AlertRuleResponse(BaseModel):
     #: Why the worker leaves this rule alone (its author can no longer act on it,
     #: G05-4); null when it runs. An administrator's save runs it again. The code is
     #: for the UI to translate, the text its English fallback; the site name is set
-    #: for ``author_lacks_site`` only.
+    #: for ``author_lacks_site`` only. A pattern rule on events that are never recorded
+    #: has the text alone (E548).
     paused_reason: str | None = None
     paused_reason_code: (
         Literal["author_cannot_edit", "author_lacks_all_sites", "author_lacks_site"] | None

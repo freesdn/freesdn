@@ -46,6 +46,8 @@ SCENARIOS = [
     "readonly-exception",
     "confirmation-exception",
     "unsupported-result",
+    # A second reboot within a minute, of which nothing is sent (E397).
+    "too-soon-result",
     "untrusted-error-code",
     "mixed-per-device",
     "all-denied",
@@ -143,6 +145,8 @@ def batch_adapter_patch(f):
                     return AdapterResult(success=1, message=MARKER)
                 if scenario == "unsupported-result":
                     return AdapterResult.fail(MARKER, error_code="NOT_SUPPORTED", message=MARKER)
+                if scenario == "too-soon-result":
+                    return AdapterResult.fail(MARKER, error_code="RATE_LIMITED", message=MARKER)
                 if scenario == "untrusted-error-code":
                     return AdapterResult.fail(MARKER, error_code=[MARKER], message=MARKER)
                 if scenario == "clean-rejection":
@@ -215,6 +219,7 @@ def inspect_batch_response(f, result):
         "readonly-exception",
         "confirmation-exception",
         "unsupported-result",
+        "too-soon-result",
     }:
         assert set(outcomes.values()) == {"rejected"} and not any(r["success"] for r in rows)
     elif scenario in {"constructor-error", "enter-error", "enter-cleanup-error"}:

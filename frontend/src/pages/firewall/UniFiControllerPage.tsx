@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, Server } from 'lucide-react';
+import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/layout';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -53,6 +54,8 @@ interface ControllerSummary {
 
 export function UniFiControllerPage() {
   const { t } = useTranslation('firewall');
+  // The server's own rule for every change in these tabs (adapter_unifi_*.py).
+  const mayWrite = useMayWrite('network:write');
   const { id } = useParams<{ id: string }>();
   const [activeTab, setActiveTab] = useState('clients');
   const [pendingDrawerOpen, setPendingDrawerOpen] = useState(false);
@@ -63,6 +66,7 @@ export function UniFiControllerPage() {
       api.get<ControllerSummary>(`/controllers/${encodeURIComponent(id!)}`),
     enabled: !!id,
   });
+  usePageSite(controllerQuery.data?.data.site_id);
 
   if (!id) {
     return (
@@ -137,6 +141,8 @@ export function UniFiControllerPage() {
           </div>
         }
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       <PendingChangesDrawer
         open={pendingDrawerOpen}

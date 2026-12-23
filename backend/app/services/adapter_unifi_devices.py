@@ -29,7 +29,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.adapters.base import BaseAdapter
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_redaction import redact_secrets
 from app.services.adapter_unifi_common import enforce_unifi_site_grant
@@ -129,7 +129,9 @@ class GatewayUniFiDevicesService(GatewayServiceBase):
         except Exception as exc:
             raise HTTPException(
                 502,
-                detail=(reply_text(f"could not list UniFi sites to verify site={site!r}: {exc}")),
+                detail=reply_text(
+                    f"could not list UniFi sites to verify site={site!r}: {exception_text(exc)}"
+                ),
             ) from exc
         site_names = {s.get("name") for s in rows if isinstance(s, dict)}
         if site not in site_names:

@@ -99,8 +99,8 @@ export default function OverlayDiscoveryTab({ active }: OverlayDiscoveryTabProps
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="flex items-center gap-2 text-lg font-semibold">
             <Radar className="h-5 w-5 text-primary" />
             {t('VPNPage.overlayDiscovery.heading')}
@@ -110,7 +110,7 @@ export default function OverlayDiscoveryTab({ active }: OverlayDiscoveryTabProps
             {t('VPNPage.overlayDiscovery.subtitle')}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
+        <Button variant="outline" size="sm" className="shrink-0" onClick={() => refetch()} disabled={isFetching}>
           <RefreshCw className={`mr-1 h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />
           {t('VPNPage.overlayDiscovery.refresh')}
         </Button>

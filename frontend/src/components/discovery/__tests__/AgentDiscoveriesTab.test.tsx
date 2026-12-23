@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '@/test-utils/render';
+import { makeUser } from '@/test-utils/factories';
+import { useAuthStore } from '@/stores/authStore';
 import { AgentDiscoveriesTab } from '../AgentDiscoveriesTab';
 
 vi.mock('@/lib/api/discovery', () => ({
   discoveryApi: {
     listDiscoveredHosts: vi.fn(),
     bulkAdoptDevices: vi.fn(),
+    adoptDevice: vi.fn(),
   },
 }));
 
@@ -153,5 +156,79 @@ describe('AgentDiscoveriesTab', () => {
       expect(screen.queryByText('10.0.0.1')).not.toBeInTheDocument();
     });
     expect(screen.getByText('192.168.1.150')).toBeInTheDocument();
+
+    // Nothing matches: the list is not empty, so it must not invite a first scan.
+    await user.type(screen.getByPlaceholderText(/Filter by IP, MAC/i), '.99');
+    expect(await screen.findByText('No results found')).toBeInTheDocument();
+    expect(screen.queryByText(/No discovered hosts yet/)).not.toBeInTheDocument();
+  }, 15_000);
+});
+
+it('does not offer adopting to an account that may only scan', async () => {
+  const before = useAuthStore.getState().user;
+  useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['discovery:run', 'agent:read'] }) });
+  (discoveryApi.listDiscoveredHosts as any).mockResolvedValue({
+    data: [{ id: 'h1', site_id: SITE_ID, ip_address: '192.168.1.150', discovered_via: [], is_adopted: false, discovered_by_agent_id: 'a1' }],
+  });
+  try {
+    renderWithProviders(<AgentDiscoveriesTab siteId={SITE_ID} />);
+    expect(await screen.findByText('192.168.1.150')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /192\.168\.1\.150/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Adopt selected' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Deep probe this host' })).toBeDisabled();
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+});
+
+describe('a found host that is a device already', () => {
+  const host = {
+    id: 'h1', site_id: SITE_ID, ip_address: '192.0.2.10', mac_address: '02:00:00:00:00:10', hostname: null, vendor: null,
+    is_adopted: false, discovered_by_agent_id: null,
+    known_as: { kind: 'device', name: 'Front desk printer', detail: 'printer', ref_type: 'device', ref_id: 'd-1' },
+  };
+  const open = (permissions: string[], known: object = {}) => {
+    useAuthStore.setState({ user: makeUser({ is_org_admin: false, role: 'custom', permissions }) });
+    (discoveryApi.listDiscoveredHosts as any).mockResolvedValue({ data: [{ ...host, known_as: { ...host.known_as, ...known } }] });
+    renderWithProviders(<AgentDiscoveriesTab siteId={SITE_ID} />);
+  };
+
+  it('links it after a question', async () => {
+    const user = userEvent.setup();
+    (discoveryApi.adoptDevice as any).mockResolvedValue({ data: {} });
+    open(['discovery:write', 'device:update']);
+    await user.click(await screen.findByRole('button', { name: 'This host is Front desk printer…' }));
+    await user.click(await screen.findByRole('button', { name: 'Yes, same device' }));
+    await waitFor(() => expect(discoveryApi.adoptDevice).toHaveBeenCalledWith(
+      expect.objectContaining({ device_id: 'd-1', mac_address: '02:00:00:00:00:10', ip_address: '192.0.2.10' }),
+    ));
+  });
+
+  it('asks whether the device moved when its own MAC address is seen at another address', async () => {
+    const user = userEvent.setup();
+    (discoveryApi.adoptDevice as any).mockClear();
+    (discoveryApi.adoptDevice as any).mockResolvedValue({ data: {} });
+    open(['discovery:write', 'device:update'], { ip_address: '192.0.2.99' });
+    expect(await screen.findByText('Same MAC address as Front desk printer, which has the address 192.0.2.99')).toBeInTheDocument();
+    expect(screen.queryByText('Known · printer')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'This host is Front desk printer…' }));
+    expect(await screen.findByText(/changes from 192\.0\.2\.99 to 192\.0\.2\.10/)).toBeInTheDocument();
+    expect(discoveryApi.adoptDevice).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Yes, same device' }));
+    await waitFor(() => expect(discoveryApi.adoptDevice).toHaveBeenCalledWith(
+      expect.objectContaining({ device_id: 'd-1', site_id: SITE_ID, ip_address: '192.0.2.10', mac_address: '02:00:00:00:00:10' }),
+    ));
+  });
+
+  it('is a plain known host at the address the device has', async () => {
+    open(['discovery:write', 'device:update'], { ip_address: '192.0.2.10' });
+    expect(await screen.findByText('Known · printer')).toBeInTheDocument();
+    expect(screen.queryByText(/Same MAC address as/)).not.toBeInTheDocument();
+  });
+
+  it('offers nothing without device:update', async () => {
+    open(['discovery:write']);
+    expect(await screen.findByText('Known · printer')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /This host is/ })).not.toBeInTheDocument();
   });
 });

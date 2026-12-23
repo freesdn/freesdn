@@ -110,6 +110,15 @@ def network_of(row: dict[str, Any], address: str) -> ipaddress.IPv4Network | Non
     return None
 
 
+def covers(subnet: Any, wanted: list[ipaddress.IPv4Network]) -> bool:
+    """Whether ``subnet`` (CIDR text) shares addresses with one of ``wanted``."""
+    try:
+        network = ipaddress.IPv4Network(str(subnet).strip(), strict=False)
+    except ValueError:
+        return False
+    return any(network.overlaps(n) for n in wanted)
+
+
 def _prefix(subnet: str) -> str:
     try:
         return f"/{ipaddress.IPv4Network(subnet.strip(), strict=False).prefixlen}"

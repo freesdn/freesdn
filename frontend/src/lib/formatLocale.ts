@@ -42,6 +42,8 @@ const DATE_PRESETS = {
   dateTimeShort: { dateStyle: 'medium', timeStyle: 'short' },
   /** "Dec 5, 2026" (was MMM d, yyyy) */
   date: { dateStyle: 'medium' },
+  /** "Dec 5" (labels under the bars of a day chart) */
+  dayMonth: { month: 'short', day: 'numeric' },
   /** "December 2026" (was MMMM yyyy) */
   monthYear: { month: 'long', year: 'numeric' },
   /** "Dec 5, 10:45" (was MMM d, HH:mm) */

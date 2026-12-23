@@ -48,6 +48,8 @@ async def test_a_sync_of_the_nvr_sets_when_it_was_seen(monkeypatch) -> None:
         port=80,
         username="admin",
         password_encrypted=encrypt_credential("pw"),
+        vendor="Hikvision",
+        device_type="hikvision",
         status="online",
         last_seen=day_ago,
         last_synced_at=day_ago,

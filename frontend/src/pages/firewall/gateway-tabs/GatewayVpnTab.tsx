@@ -28,6 +28,7 @@ import {
   XCircle,
   Pencil,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CopyButton } from '@/components/ui/copy-button';
@@ -180,6 +181,8 @@ export function GatewayVpnTab({
   configWrites = true,
 }: GatewayVpnTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const show = (section: GatewayVpnSection) => !sections || sections.includes(section);
   // The IPsec live status rows keep the device's keys (OPNsense's setkey columns, pfSense's SA fields); the ones
   // known here read as names, the device's key stays as the tooltip.
@@ -217,8 +220,8 @@ export function GatewayVpnTab({
       const vid = rowWriteId(r);
       return vid && configWrites ? (
         <div className="flex justify-end">
-          {onEditWgServer && <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditWgServer(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteWgServer(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          {onEditWgServer && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditWgServer(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteWgServer(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -243,8 +246,8 @@ export function GatewayVpnTab({
       const vid = rowWriteId(r);
       return vid && configWrites ? (
         <div className="flex justify-end">
-          {onEditWgPeer && <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditWgPeer(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteWgPeer(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          {onEditWgPeer && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditWgPeer(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteWgPeer(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -264,11 +267,11 @@ export function GatewayVpnTab({
       if (!vid || !onConnectIpsec || !onDisconnectIpsec) return null;
       const connected = r.connected || r.status === 'connected' || r.status === 'established';
       return connected ? (
-        <Button variant="ghost" size="sm" onClick={() => onDisconnectIpsec(vid)}>
+        <Button disabled={!mayWrite} variant="ghost" size="sm" onClick={() => onDisconnectIpsec(vid)}>
           <Square className="h-3.5 w-3.5 mr-1" /> {t('GatewayVpnTab.actions.disconnect')}
         </Button>
       ) : (
-        <Button variant="ghost" size="sm" onClick={() => onConnectIpsec(vid)}>
+        <Button disabled={!mayWrite} variant="ghost" size="sm" onClick={() => onConnectIpsec(vid)}>
           <Play className="h-3.5 w-3.5 mr-1" /> {t('GatewayVpnTab.actions.connect')}
         </Button>
       );
@@ -306,8 +309,8 @@ export function GatewayVpnTab({
             </div>
             {configWrites && (
               <div className="flex gap-1">
-                <Button size="sm" variant="outline" onClick={onAddWgServer}><Plus className="h-4 w-4 mr-1" /> {t('GatewayVpnTab.actions.server')}</Button>
-                <Button size="sm" variant="outline" onClick={onAddWgPeer}><Plus className="h-4 w-4 mr-1" /> {t('GatewayVpnTab.actions.peer')}</Button>
+                <Button disabled={!mayWrite} size="sm" variant="outline" onClick={onAddWgServer}><Plus className="h-4 w-4 mr-1" /> {t('GatewayVpnTab.actions.server')}</Button>
+                <Button disabled={!mayWrite} size="sm" variant="outline" onClick={onAddWgPeer}><Plus className="h-4 w-4 mr-1" /> {t('GatewayVpnTab.actions.peer')}</Button>
               </div>
             )}
           </div>
@@ -376,13 +379,13 @@ export function GatewayVpnTab({
           <div className="flex items-center justify-between">
             <div>
               <CardTitle className="flex items-center gap-2"><Globe className="h-4 w-4" /> {t('GatewayVpnTab.openvpn.title')}</CardTitle>
-              {/* No count before the answer: "0 instances, 0 active sessions" while loading read as none. */}
-              {!ovpnLoading && <CardDescription>{t('GatewayVpnTab.openvpn.summary', {
+              {/* No count without an answer: "0 instances, 0 active sessions" read as none. */}
+              {!ovpnLoading && (ovpnInstances.length > 0 || !readNotice('openvpn')) && <CardDescription>{t('GatewayVpnTab.openvpn.summary', {
                 instances: t('GatewayVpnTab.openvpn.instanceCount', { count: ovpnInstances.length }),
                 sessions: t('GatewayVpnTab.openvpn.sessionCount', { count: ovpnSessions.length }),
               })}</CardDescription>}
             </div>
-            {configWrites && <Button size="sm" variant="outline" onClick={onAddOvpn}><Plus className="h-4 w-4 mr-1" /> {t('GatewayVpnTab.actions.instance')}</Button>}
+            {configWrites && <Button disabled={!mayWrite} size="sm" variant="outline" onClick={onAddOvpn}><Plus className="h-4 w-4 mr-1" /> {t('GatewayVpnTab.actions.instance')}</Button>}
           </div>
         </CardHeader>
         {ovpnLoading ? (
@@ -400,12 +403,12 @@ export function GatewayVpnTab({
                         {t(`GatewayVpnTab.openvpn.roles.${inst.role === 'client' ? 'client' : 'server'}`)} · {flagOn(inst.enabled, true) ? t('GatewayVpnTab.status.active') : t('GatewayVpnTab.status.disabled')}
                       </Badge>
                       {configWrites && onEditOvpnInstance && rowWriteId(inst) && (
-                        <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" className="ml-1" onClick={() => onEditOvpnInstance(inst)}>
+                        <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" className="ml-1" onClick={() => onEditOvpnInstance(inst)}>
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
                       )}
                       {configWrites && (inst.uuid || inst.id) && (
-                        <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" className="ml-1" onClick={() => onDeleteOvpnInstance(inst)}>
+                        <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" className="ml-1" onClick={() => onDeleteOvpnInstance(inst)}>
                           <Trash2 className="h-3.5 w-3.5 text-destructive" />
                         </Button>
                       )}
@@ -438,7 +441,7 @@ export function GatewayVpnTab({
                             </p>
                           )}
                         </div>
-                        <Button variant="ghost" size="sm" onClick={() => onKillOvpnSession(s)}>
+                        <Button disabled={!mayWrite} variant="ghost" size="sm" onClick={() => onKillOvpnSession(s)}>
                           <XCircle className="h-3.5 w-3.5 mr-1" /> {t('GatewayVpnTab.actions.kill')}
                         </Button>
                       </div>
@@ -476,7 +479,7 @@ export function GatewayVpnTab({
                 </Badge>
               ) : null}
               {onApplyIpsec && (
-                <Button size="sm" variant="outline" onClick={onApplyIpsec}>
+                <Button disabled={!mayWrite} size="sm" variant="outline" onClick={onApplyIpsec}>
                   <RefreshCw className="h-3.5 w-3.5 mr-1" /> {t('GatewayVpnTab.actions.applyChanges')}
                 </Button>
               )}

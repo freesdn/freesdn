@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
+import gc
 import time
 from collections.abc import AsyncGenerator, Callable
 
@@ -13,6 +14,14 @@ from app.db.session import create_test_engine, get_session
 from app.main import app
 
 
+@pytest.hookimpl(trylast=True)
+def pytest_collection_finish():
+    # What is loaded by now, the application, the test modules and the collected tests, stays
+    # until the end of the run: no full collection has to go through it again (E788).
+    gc.collect()
+    gc.freeze()
+
+
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_protocol():
     yield
@@ -24,6 +33,12 @@ def pytest_runtest_protocol():
     dependency_models._is_gen_callable_cached.cache_clear()
     dependency_models._is_async_gen_callable_cached.cache_clear()
     dependency_models._is_coroutine_callable_cached.cache_clear()
+    # The full collection that is nearly due is done here, between two tests. Late in a run it
+    # takes seconds, up to 3.3 s in a CI part, and a sign-in that falls into one that long is
+    # answered 503: the limiter gives Valkey 2 s (E788). It is due after ten of the younger
+    # generation, which this counts.
+    if gc.get_count()[2] >= 5:
+        gc.collect()
 
 
 @pytest_asyncio.fixture

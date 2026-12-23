@@ -33,6 +33,7 @@ from app.adapters.unifi import UniFiAdapter
 from app.api.v1.deps import CurrentUser, get_current_user, get_session
 from app.core.crypto import decrypt_credential, is_encrypted
 from app.core.dependencies import is_unscoped_superuser
+from app.core.device_address import reached_address
 from app.models import Controller
 
 logger = logging.getLogger(__name__)
@@ -114,8 +115,9 @@ def _build_adapter(controller: Controller) -> UniFiAdapter:
     pool fails (e.g. import-time, tests).
     """
     cfg: dict[str, Any] = controller.config or {}
+    address = reached_address("unifi", controller.host, controller.port or 8443, None)
     kwargs: dict[str, Any] = {
-        "port": controller.port or 8443,
+        "port": address.port,
         "use_ssl": bool(controller.use_ssl),
         "verify_ssl": bool(controller.verify_ssl),
         "site": cfg.get("site", "default"),
@@ -123,7 +125,7 @@ def _build_adapter(controller: Controller) -> UniFiAdapter:
     if "is_unifi_os" in cfg:
         kwargs["is_unifi_os"] = bool(cfg["is_unifi_os"])
     return UniFiAdapter(
-        host=controller.host,
+        host=address.host,
         username=(controller.username or ""),
         password=_decrypt_if_needed(controller.password),
         **kwargs,

@@ -78,7 +78,7 @@ export default function CameraWallPage() {
   const cameras = useMemo(() => mapToWallCameras(camerasData), [camerasData]);
 
   return (
-    <div className="space-y-3 p-4">
+    <div className="space-y-4">
       <PageHeader
         icon={LayoutGrid}
         title={t('CameraWallPage.title')}
@@ -105,14 +105,15 @@ export default function CameraWallPage() {
         </div>
       )}
 
-      {isError && (
+      {isError && !camerasData && (
         <div className="rounded-md bg-destructive/10 border border-destructive/20 px-4 py-3 flex items-center gap-2">
           <AlertCircle className="h-4 w-4 text-destructive" />
           <span className="text-sm text-destructive">{t('CameraWallPage.errors.loadFailed')}</span>
         </div>
       )}
 
-      {!isLoading && !isError && (
+      {/* A failed refresh keeps the wall and its hand-placed tiles, pages and live mode */}
+      {camerasData && (
         <CameraWall
           cameras={cameras}
           initialLayout={layout}

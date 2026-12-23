@@ -18,14 +18,22 @@ from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
 from app.core.url_secrets import reply_text
 from app.db import get_session
+from app.modules.gateway.api.distribution_api import (
+    Confirmed,
+    ask_to_confirm,
+    refuse_distribution,
+)
 from app.modules.gateway.schemas import (
+    DriftCheckResponse,
     DriftEventListResponse,
     DriftEventResponse,
+    DriftNotChecked,
     DriftResolveRequest,
     SuppressionRuleCreate,
     SuppressionRuleResponse,
 )
-from app.modules.gateway.services.drift_service import DriftService
+from app.modules.gateway.services.distribution_service import DistributionUnconfirmedError
+from app.modules.gateway.services.drift_service import DriftEventNotFoundError, DriftService
 from app.modules.gateway.services.suppression_service import SuppressionService
 
 router = APIRouter(prefix="/drift", tags=["Gateway Drift Detection"])
@@ -115,21 +123,23 @@ async def drift_summary(
 # ── POST  /gateway/drift/check/{site_id} ────────────────────────────────
 
 
-@router.post("/check/{site_id}")
+@router.post("/check/{site_id}", response_model=DriftCheckResponse)
 async def check_site_drift(
     site_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_permissions("gateway.drift"))],
     svc: Annotated[DriftService, Depends(_drift)],
 ):
-    """Trigger an on-demand drift check for a site."""
+    """Run a drift check for a site now. ``not_checked`` names what could not be
+    compared (a gateway that is busy, paused or did not answer), and why."""
     org_id = _org_id(current_user)
     assert_can_access_site(current_user, site_id)
     events = await svc.check_site(site_id, org_id=org_id)
-    return {
-        "site_id": str(site_id),
-        "new_events": len(events),
-        "events": [DriftEventResponse.model_validate(e) for e in events],
-    }
+    return DriftCheckResponse(
+        site_id=site_id,
+        new_events=len(events),
+        events=[DriftEventResponse.model_validate(e) for e in events],
+        not_checked=[DriftNotChecked(**entry) for entry in svc.not_checked],
+    )
 
 
 # ── POST  /gateway/drift/events/{event_id}/resolve ─────────────────────
@@ -141,20 +151,29 @@ async def resolve_drift_event(
     body: DriftResolveRequest,
     current_user: Annotated[CurrentUser, Depends(require_permissions("gateway.drift"))],
     svc: Annotated[DriftService, Depends(_drift)],
+    confirmed: Confirmed = False,
 ):
     """Resolve a drift event (reapply / accept / ignore)."""
     org_id = _org_id(current_user)
+    if body.resolution == "reapply":
+        await refuse_distribution(current_user, svc.db, "the event stays open")
     try:
         event = await svc.resolve_event(
             event_id=event_id,
             action=body.resolution,
             user_id=current_user.id,
             org_id=org_id,
+            confirmed=confirmed,
         )
         assert_can_access_site(current_user, event.site_id, detail="Drift event not found")
         return DriftEventResponse.model_validate(event)
+    except DriftEventNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, reply_text(exc))
+    except DistributionUnconfirmedError as exc:
+        raise ask_to_confirm(exc) from None
     except ValueError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, reply_text(str(exc)))
+        # The event is there and stays open: this answer to it cannot be given.
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
 
 
 # =====================================================================

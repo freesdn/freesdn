@@ -632,3 +632,109 @@ async def test_firewall_propagation_change_does_not_revoke_exact_path_grant(syst
     c.state.privileges = dict.fromkeys(c.state.privileges, 0)
     assert (await submit(c, body)).status == "applied"
     assert len(c.state.writes) == 1
+
+
+async def test_rules_next_to_a_forward_rule_can_be_changed(system):
+    """E157: Proxmox VE lists rules of the type forward too; one of them made every review
+    of its list fail as malformed."""
+    c = system
+    forward = {"action": "DROP", "type": "forward", "enable": 1, "proto": "udp"}
+    c.state.rules.append(forward)
+    assert (await submit(c, await reviewed(c, intent("delete")))).status == "applied"
+    assert c.state.rules == [{"action": "DROP", "type": "in", "enable": 0}, forward]
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("kind", ["in", "out", "forward", "group"])
+async def test_an_update_without_a_type_keeps_the_rules_own(system, kind):
+    """E157: the default "in" was written over an outgoing, a forward and a group rule."""
+    c = system
+    action = "webservers" if kind == "group" else "DROP"
+    c.state.rules[0] = {"action": action, "type": kind, "enable": 1}
+    request = FirewallReviewRequest(
+        target=TARGETS[0],
+        action="update",
+        pos=0,
+        rule={"action": action, "enable": True, "comment": "reviewed"},
+    )
+    receipt = await submit(c, await reviewed(c, request))
+    assert receipt.status == "applied"
+    assert parse_qs(c.state.writes[0].content.decode())["type"] == [kind]
+    assert c.state.rules[0] == {
+        "action": action,
+        "type": kind,
+        "enable": 1,
+        "comment": "reviewed",
+    }
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("kind", ["out", "forward", "group"])
+async def test_an_update_does_not_change_the_type(system, kind):
+    """E157: a changed type is another rule; it is not made by an edit."""
+    c = system
+    c.state.rules[0] = {"action": "DROP", "type": kind, "enable": 1}
+    with pytest.raises(HTTPException) as refused:
+        await reviewed(c, intent("update"))  # sends "in"
+    assert refused.value.status_code == 409 and repr(kind) in refused.value.detail
+    assert not c.state.writes
+
+
+async def test_settings_are_checked_against_the_rules_own_type(system):
+    """E157: without a type in the request the check waits for the device's."""
+    c = system
+    request = FirewallReviewRequest(
+        target=TARGETS[0], action="update", pos=0, rule={"action": "webservers"}
+    )
+    with pytest.raises(HTTPException) as refused:
+        await reviewed(c, request)
+    assert refused.value.status_code == 400 and not c.state.writes
+    with pytest.raises(ValidationError):
+        FirewallReviewRequest(target=TARGETS[0], action="create", rule={"action": "webservers"})
+
+
+@pytest.mark.parametrize("enable", [1, 0])
+async def test_an_update_without_enable_keeps_the_rules_own(system, enable):
+    """E572: a new comment alone switched an enabled rule off."""
+    c = system
+    c.state.rules[0] = {"action": "DROP", "type": "in", "enable": enable}
+    request = FirewallReviewRequest(
+        target=TARGETS[0], action="update", pos=0, rule={"action": "DROP", "comment": "reviewed"}
+    )
+    receipt = await submit(c, await reviewed(c, request))
+    assert receipt.status == "applied"
+    assert parse_qs(c.state.writes[0].content.decode())["enable"] == [str(enable)]
+    assert c.state.rules[0] == {
+        "action": "DROP",
+        "type": "in",
+        "enable": enable,
+        "comment": "reviewed",
+    }
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "succeeded"
+
+
+async def test_an_update_that_says_so_switches_the_rule_off(system):
+    c = system
+    request = FirewallReviewRequest(
+        target=TARGETS[0], action="update", pos=0, rule={"action": "ACCEPT", "enable": False}
+    )
+    assert (await submit(c, await reviewed(c, request))).status == "applied"
+    assert parse_qs(c.state.writes[0].content.decode())["enable"] == ["0"]
+    assert c.state.rules[0]["enable"] == 0
+
+
+async def test_a_new_rule_without_a_type_is_an_incoming_one(system):
+    c = system
+    request = FirewallReviewRequest(target=TARGETS[0], action="create", rule={"action": "DROP"})
+    assert (await submit(c, await reviewed(c, request))).status == "applied"
+    assert c.state.rules[0] == {"action": "DROP", "type": "in", "enable": 0}
+
+
+async def test_a_rule_type_proxmox_does_not_have_stays_refused(system):
+    system.state.rules.append({"action": "DROP", "type": "sideways", "enable": 1})
+    with pytest.raises(HTTPException) as refused:
+        await reviewed(system)
+    assert refused.value.status_code == 502

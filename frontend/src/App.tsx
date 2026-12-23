@@ -341,7 +341,7 @@ function App() {
         <Route
           path="/organizations"
           element={
-            <ProtectedRoute requiredPermissions={['organization:read']}>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <OrganizationsPage />
               </MainLayout>
@@ -351,7 +351,7 @@ function App() {
         <Route
           path="/organizations/:orgId"
           element={
-            <ProtectedRoute requiredPermissions={['organization:read']}>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <OrganizationDetailPage />
               </MainLayout>
@@ -361,7 +361,7 @@ function App() {
         <Route
           path="/organizations/:orgId/:tab"
           element={
-            <ProtectedRoute requiredPermissions={['organization:read']}>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <OrganizationDetailPage />
               </MainLayout>
@@ -391,7 +391,7 @@ function App() {
         <Route
           path="/users"
           element={
-            <ProtectedRoute requiredPermissions={['user:read']}>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <UsersPage />
               </MainLayout>
@@ -402,6 +402,17 @@ function App() {
           path="/settings"
           element={
             <ProtectedRoute requiredPermissions={['settings:read']}>
+              <MainLayout>
+                <SettingsPage />
+              </MainLayout>
+            </ProtectedRoute>
+          }
+        />
+        {/* The user's own password and MFA: for every signed-in user, unlike the other tabs. */}
+        <Route
+          path="/settings/security"
+          element={
+            <ProtectedRoute>
               <MainLayout>
                 <SettingsPage />
               </MainLayout>
@@ -486,7 +497,7 @@ function App() {
         <Route
           path="/logs"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <LogsPage />
               </MainLayout>
@@ -496,7 +507,7 @@ function App() {
         <Route
           path="/logs/:tab"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <LogsPage />
               </MainLayout>
@@ -528,7 +539,7 @@ function App() {
         <Route
           path="/automation"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <AutomationPage />
               </MainLayout>
@@ -538,7 +549,7 @@ function App() {
         <Route
           path="/automation/:tab"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <AutomationPage />
               </MainLayout>
@@ -548,7 +559,7 @@ function App() {
         <Route
           path="/webhooks"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <WebhooksPage />
               </MainLayout>
@@ -558,7 +569,7 @@ function App() {
         <Route
           path="/integrations"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <IntegrationsPage />
               </MainLayout>
@@ -752,7 +763,7 @@ function App() {
         <Route
           path="/notification-providers"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <NotificationProvidersPage />
               </MainLayout>
@@ -762,7 +773,7 @@ function App() {
         <Route
           path="/notification-providers/:tab"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <NotificationProvidersPage />
               </MainLayout>
@@ -774,7 +785,7 @@ function App() {
         <Route
           path="/security"
           element={
-            <ProtectedRoute requiredPermissions={['audit:read']}>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <SecurityPage />
               </MainLayout>
@@ -784,7 +795,7 @@ function App() {
         <Route
           path="/security/:tab"
           element={
-            <ProtectedRoute requiredPermissions={['audit:read']}>
+            <ProtectedRoute requireOrgAdmin>
               <MainLayout>
                 <SecurityPage />
               </MainLayout>

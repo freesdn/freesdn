@@ -25,6 +25,7 @@ import type { FrontendModuleManifest } from '../types';
 // separate `lazy()` per route gave sibling routes (/voip/phones/:id and
 // /voip/phones/:id/:tab, /voip/extensions and /voip/extensions/:tab) different
 // component types, so React remounted the whole page on a tab click.
+const FleetDashboardPage = lazy(() => import('@/pages/voip/FleetDashboardPage'));
 const PhoneDetailPage = lazy(() => import('@/pages/voip/PhoneDetailPage'));
 const PBXDetailPage = lazy(() => import('@/pages/voip/PBXDetailPage'));
 const ExtensionsPage = lazy(() => import('@/pages/voip/ExtensionsPage'));
@@ -39,7 +40,7 @@ export const voipModule: FrontendModuleManifest = {
     // Fleet dashboard (default landing page)
     {
       path: '/voip',
-      component: lazy(() => import('@/pages/voip/FleetDashboardPage')),
+      component: FleetDashboardPage,
       title: 'VoIP · Fleet Dashboard',
     },
     // Phone fleet management
@@ -115,11 +116,11 @@ export const voipModule: FrontendModuleManifest = {
       component: lazy(() => import('@/pages/voip/VoicemailPage')),
       title: 'VoIP · Voicemail',
     },
-    // Legacy monolith fallback (catches /voip/*)
+    // Any other address below /voip: the landing page, as in the other modules
     {
       path: '/voip/*',
-      component: lazy(() => import('@/pages/voip/VoIPPage')),
-      title: 'VoIP',
+      component: FleetDashboardPage,
+      title: 'VoIP · Fleet Dashboard',
     },
   ],
   navItems: [

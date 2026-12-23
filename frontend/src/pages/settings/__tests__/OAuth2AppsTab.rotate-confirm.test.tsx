@@ -44,3 +44,13 @@ it('rotates only after the confirm button', async () => {
   await user.click(await screen.findByRole('button', { name: 'Rotate secret' }));
   await waitFor(() => expect(post).toHaveBeenCalledWith(expect.stringMatching(/\/oauth2\/apps\/.+\/rotate-secret$/)));
 });
+
+it('reads the list again after a rotation, so it shows the start of the new secret', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<OAuth2AppsTab />);
+  const [rotate] = await screen.findAllByRole('button', { name: /^Rotate$/ });
+  const get = vi.spyOn(api, 'get');
+  await user.click(rotate);
+  await user.click(await screen.findByRole('button', { name: 'Rotate secret' }));
+  await waitFor(() => expect(get).toHaveBeenCalledWith(expect.stringMatching(/\/oauth2\/apps\/?$/)));
+});

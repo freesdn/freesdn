@@ -80,3 +80,20 @@ describe('describeApplyError', () => {
     expect(info.message).toBe('payload.vlan_id: Input should be less than or equal to 4094');
   });
 });
+
+describe('a refusal that asks for the confirmation', () => {
+  it('gives the question, typed or told only by its text, without the part for API callers', () => {
+    // app/core/middleware.py answers with the type; a vendor pre-flight of an older server only with the text.
+    const typed = describeApplyError(httpError(409, { error: { code: 409, type: 'confirmation_required', message: 'This ends the tunnel.' } }));
+    expect(typed.asks).toBe('This ends the tunnel.');
+    const told = describeApplyError(httpError(409, {
+      error: { code: 409, message: 'opnsense.system.reboot (create) is catastrophic (reboots the firewall); re-stage with confirmed=true to proceed' },
+    }));
+    expect(told.asks).toBe('opnsense.system.reboot (create) is catastrophic (reboots the firewall)');
+  });
+
+  it('is no question for any other refusal', () => {
+    expect(describeApplyError(httpError(409, { error: { code: 409, message: 'An older change to the same object waits.' } })).asks).toBeUndefined();
+    expect(describeApplyError(httpError(403, { error: { code: 403, message: 'confirmed=true is not enough' } })).asks).toBeUndefined();
+  });
+});

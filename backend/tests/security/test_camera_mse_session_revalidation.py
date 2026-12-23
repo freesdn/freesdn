@@ -66,6 +66,7 @@ def _camera_session(camera_id: Any) -> Any:
     result.scalar_one_or_none.return_value = cam
     session = MagicMock()
     session.execute = AsyncMock(return_value=result)
+    session.close = AsyncMock()
     return session
 
 

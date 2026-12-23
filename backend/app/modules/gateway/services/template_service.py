@@ -26,6 +26,8 @@ from app.modules.gateway.models import (
     VLANPurpose,
     VLANTemplate,
 )
+from app.modules.gateway.schemas import TEMPLATE_DHCP_OPTIONS, template_dhcp
+from app.modules.gateway.services.canonical_service import RANGE_ENDS, in_subnet
 
 logger = logging.getLogger(__name__)
 
@@ -80,11 +82,45 @@ def _addresses(tmpl: VLANTemplate) -> tuple[str, str]:
     return tmpl.subnet_template, gateway
 
 
+def _dhcp(tmpl: VLANTemplate, subnet: str) -> tuple[dict[str, Any], list[str]]:
+    """The applied VLAN's DHCP fields, from the template's options, and what was left out of
+    them. They were saved and never handed over, so a template's VLAN had no range (E636).
+
+    Older versions saved any value, and no page edits a template: what a save refuses now is
+    left out here, as a distribution leaves out a VLAN's stored domain. With the template's
+    DHCP off nothing is looked at."""
+    fields: dict[str, Any] = {}
+    left_out: list[str] = []
+    if not tmpl.dhcp_enabled:
+        return fields, left_out
+    for key, value in (tmpl.dhcp_options or {}).items():
+        if key not in TEMPLATE_DHCP_OPTIONS:
+            left_out.append(f"{key}: a VLAN has no such DHCP option")
+            continue
+        # A list (the DNS servers) one by one: the good ones stay.
+        for one in [[item] for item in value] if isinstance(value, list) else [value]:
+            try:
+                given = template_dhcp({key: one})
+            except ValueError as exc:
+                left_out.append(str(exc))
+                continue
+            for field, part in given.items():
+                fields[field] = fields.get(field, []) + part if isinstance(part, list) else part
+    ends = [end for name in RANGE_ENDS if (end := fields.pop(name, None))]
+    if len(ends) == 2 and in_subnet(subnet, ends):
+        fields |= zip(RANGE_ENDS, ends, strict=True)
+    elif ends:
+        left_out.append(f"DHCP range ({' to '.join(ends)}): not two addresses in {subnet}")
+    return fields, left_out
+
+
 class TemplateService:
     """CRUD operations for VLAN templates."""
 
     def __init__(self, db: AsyncSession):
         self.db = db
+        #: What ``apply_template`` left out of the template's DHCP options, for its reply.
+        self.left_out: list[str] = []
 
     # ── List ─────────────────────────────────────────────────────────────
 
@@ -246,6 +282,9 @@ class TemplateService:
         """
         tmpl = await self.get_template(template_id, org_id=org_id)
         subnet, gateway = _addresses(tmpl)
+        dhcp, self.left_out = _dhcp(tmpl, subnet)
+        if self.left_out:
+            logger.warning("Template %s: DHCP options left out: %s", tmpl.id, self.left_out)
 
         # Check for existing canonical VLAN at this site with same tag
         existing = await self.db.execute(
@@ -273,6 +312,7 @@ class TemplateService:
             management_state=ManagementState.MANAGED,
             template_id=tmpl.id,
             dhcp_enabled=tmpl.dhcp_enabled,
+            **dhcp,
             created_by=created_by,
         )
         self.db.add(vlan)

@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMayOperate } from '../useMayOperate';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -15,6 +16,7 @@ import {
 } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ErrorState } from '@/components/ui/empty-state';
+import { NodesWithoutAnswer, nodeAnswers } from './NodesWithoutAnswer';
 import { RefreshCw, Download, Package } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
@@ -38,6 +40,7 @@ interface AptUpdate {
 
 export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
   const { t } = useTranslation('hypervisor');
+  const mayOperate = useMayOperate();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [refreshingNode, setRefreshingNode] = useState<string | null>(null);
@@ -52,8 +55,7 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
   });
 
   const isLoading = nodeQueryResults.some((q) => q.isLoading);
-  const failedRead = nodeQueryResults.find((q) => q.isError);
-  const hasError = !!failedRead;
+  const { failed, answered, noneAnswered, retry } = nodeAnswers(nodes, nodeQueryResults);
 
   // Flatten all updates with node info
   const allUpdates: (AptUpdate & { _node: string })[] = [];
@@ -71,7 +73,8 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
     onMutate: (node) => setRefreshingNode(node),
     onSuccess: (_data, node) => {
       toast({ title: t('UpdatesTab.toast.refreshed.title'), description: t('UpdatesTab.toast.refreshed.description', { node }) });
-      queryClient.invalidateQueries({ queryKey: ['hypervisor', 'apt', 'updates', controllerId, node] });
+      // The reply is the task's ID, not its end: reading now gives the old list, so read when the tab opens again.
+      queryClient.invalidateQueries({ queryKey: ['hypervisor', 'apt', 'updates', controllerId, node], refetchType: 'none' });
     },
     onError: (err, node) => {
       toast({ title: t('UpdatesTab.toast.refreshFailed.title'), description: getApiErrorMessage(err, t('UpdatesTab.toast.refreshFailed.description', { node })), variant: 'destructive' });
@@ -88,12 +91,13 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
     );
   }
 
-  if (hasError) {
-    return <ErrorState message={getApiErrorMessage(failedRead?.error, t('UpdatesTab.error.fetch'))} onRetry={() => nodeQueryResults.forEach((q) => { if (q.isError) void q.refetch(); })} />;
+  if (noneAnswered) {
+    return <ErrorState message={getApiErrorMessage(failed[0].error, t('UpdatesTab.error.fetch'))} onRetry={retry} />;
   }
 
   return (
     <div className="space-y-4">
+      <NodesWithoutAnswer failed={failed} onRetry={retry} />
       {/* Summary */}
       <Card>
         <CardHeader className="pb-2">
@@ -112,7 +116,7 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
             </div>
             <div className="text-center">
               <p className="text-2xl font-bold">{nodesWithUpdates.size}</p>
-              <p className="text-xs text-muted-foreground">{t('UpdatesTab.summary.ofNodes', { count: nodes.length, total: nodes.length })}</p>
+              <p className="text-xs text-muted-foreground">{t('UpdatesTab.summary.ofNodes', { count: answered, total: answered })}</p>
             </div>
           </div>
         </CardContent>
@@ -125,7 +129,7 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
             key={n.node}
             variant="outline"
             size="sm"
-            disabled={refreshingNode === n.node || refreshMutation.isPending}
+            disabled={!mayOperate || refreshingNode === n.node || refreshMutation.isPending}
             onClick={() => refreshMutation.mutate(n.node)}
           >
             <RefreshCw className={`h-3 w-3 mr-1 ${refreshingNode === n.node ? 'animate-spin' : ''}`} />
@@ -139,7 +143,7 @@ export function UpdatesTab({ controllerId, nodes }: UpdatesTabProps) {
         <Card>
           <CardContent noOffset className="py-8 text-center text-sm text-muted-foreground">
             <Download className="h-8 w-8 mx-auto mb-2 opacity-50" />
-            {t('UpdatesTab.empty.upToDate')}
+            {t(failed.length ? 'UpdatesTab.empty.answeredUpToDate' : 'UpdatesTab.empty.upToDate')}
           </CardContent>
         </Card>
       ) : (

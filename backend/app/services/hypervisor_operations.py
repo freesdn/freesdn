@@ -406,6 +406,9 @@ class HypervisorOperationService:
                     payload=payload,
                     actor_id=actor_id,
                     notes=notes or "Hypervisor operation; request_id=" + str(request_id),
+                    # The mark of a reviewed plan (``build_plan``), which a caller's
+                    # payload may not carry.
+                    _own={k: v for k, v in payload.items() if k == "guest_change_version"},
                 )
             except IntegrityError:
                 # PostgreSQL's unique primary key arbitrates concurrent first

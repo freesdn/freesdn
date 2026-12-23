@@ -33,6 +33,7 @@ import httpcore
 import httpx
 
 from app.core.config import settings
+from app.core.url_secrets import exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -416,13 +417,14 @@ class _CheckedHostTransport(httpx.AsyncHTTPTransport):
         except _HOP_NOT_SENT as exc:
             if address is None:
                 raise
-            reason = str(exc)
+            reason = exception_text(exc)
         else:
             response.extensions[_ANSWERED_FROM] = _answering_address(response) or (
                 host if _is_ip_literal(host) else _UNPINNED
             )
             return response
         # Raised apart from the connect error: it is no request that was never sent.
+        # Nothing links the two, so the reason itself names a certificate failure.
         raise _not_reached(request, reason)
 
     async def aclose(self) -> None:
@@ -522,7 +524,7 @@ class _CheckedProxyTransport(httpx.AsyncBaseTransport):
         except _HOP_NOT_SENT as exc:
             if followed is None:
                 raise
-            reason = str(exc)
+            reason = exception_text(exc)
         else:
             response.extensions[_ANSWERED_FROM] = (
                 addresses[0] if pinned else host if _is_ip_literal(host) else _UNPINNED

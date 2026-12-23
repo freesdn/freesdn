@@ -21,6 +21,7 @@ from app.services.sla_report_delivery import (
 )
 from app.services.sla_report_mail import MailOutcome
 from app.services.sla_reports import SLAReportGenerator
+from tests.services.test_notification_providers import _Redis
 
 
 @pytest.fixture
@@ -321,6 +322,26 @@ async def test_rate_limit_outage_defers_mail(db_session, delivery_fixture, monke
     assert delivery.state == "retry" and delivery.attempts == 0
     assert delivery.error_code == "provider_rate_limit_or_unavailable"
     send.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("state", "counted"), [("accepted", 1), ("unknown", 1), ("retry", 0), ("failed", 0)]
+)
+async def test_only_what_the_relay_may_have_taken_counts(
+    db_session, delivery_fixture, monkeypatch, state, counted
+):
+    """A relay that was down used up the provider's limit with mail nobody got."""
+    factory, *_rest, provider, _principal, send = delivery_fixture
+    provider.rate_limit_per_hour = 2
+    await db_session.commit()
+    valkey = _Redis()
+    monkeypatch.setattr("app.core.redis_client.get_async_redis", lambda **_kw: valkey)
+    send.return_value = MailOutcome(state, None if state == "accepted" else "smtp_test")
+
+    await process_one(factory)
+
+    send.assert_awaited_once()
+    assert list(valkey.counts.values()) == [counted]
 
 
 async def test_existing_recipient_metadata_does_not_opt_in(db_session, delivery_fixture):

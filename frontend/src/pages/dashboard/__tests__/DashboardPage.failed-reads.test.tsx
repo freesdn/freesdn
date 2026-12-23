@@ -36,8 +36,8 @@ afterEach(() => { state.fail = true; });
 
 it('says the traffic and camera reads failed, not that there is nothing', async () => {
   renderWithProviders(<DashboardPage />);
-  expect(await screen.findByText('Could not load traffic data.')).toBeInTheDocument();
-  expect(await screen.findByText('Could not load the cameras.')).toBeInTheDocument();
+  expect(await screen.findByText('Could not load traffic data.', undefined, { timeout: 5000 })).toBeInTheDocument();
+  expect(await screen.findByText('Could not load the cameras.', undefined, { timeout: 5000 })).toBeInTheDocument();
   expect(screen.queryByText('No traffic data available')).toBeNull();
   expect(screen.queryByText('No cameras configured')).toBeNull();
 });
@@ -45,6 +45,6 @@ it('says the traffic and camera reads failed, not that there is nothing', async 
 it('keeps the empty texts when the server answered with nothing', async () => {
   state.fail = false;
   renderWithProviders(<DashboardPage />);
-  expect(await screen.findByText('No traffic data available')).toBeInTheDocument();
-  expect(await screen.findByText('No cameras configured')).toBeInTheDocument();
+  expect(await screen.findByText('No traffic data available', undefined, { timeout: 5000 })).toBeInTheDocument();
+  expect(await screen.findByText('No cameras configured', undefined, { timeout: 5000 })).toBeInTheDocument();
 });

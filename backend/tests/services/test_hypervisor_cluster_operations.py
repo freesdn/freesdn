@@ -970,3 +970,37 @@ async def test_a_missing_privilege_is_named(system, action):
     assert (await submit(c, body, action)).status == "failed"
     reason = (await rows(c))[0].failure_reason
     assert "Sys.Console on /" in reason and len(c.state.writes) == 1
+
+
+@pytest.mark.parametrize("action", ["node.reboot", "ha.resource.delete"])
+async def test_a_cluster_with_an_offline_node_can_be_reviewed(system, action):
+    """E148: the guests of an offline node have the status "unknown", which the review took
+    for a malformed inventory: no cluster operation worked while one node was down."""
+    c = system
+    c.state.status[2]["online"] = 0
+    c.state.guests[1] = {"id": "lxc/102", "vmid": 102, "type": "lxc", "node": "pve2"} | {
+        "status": "unknown"
+    }
+    receipt = await submit(c, await reviewed(c, action), action)
+    assert receipt.status == "applied" and len(c.state.writes) == 1
+
+
+@pytest.mark.parametrize("action", ["node.shutdown", "ha.resource.delete"])
+async def test_a_guest_of_unknown_status_on_an_online_node_is_refused(system, action):
+    """E148: only the guests of an offline node are "unknown" by nature. On the node that is
+    being powered off, a guest that may be running was passed on as nothing to interrupt."""
+    c = system
+    c.state.guests[0]["status"] = "unknown"
+    with pytest.raises(HTTPException) as refused:
+        await reviewed(c, action)
+    assert refused.value.status_code == 502 and not c.state.writes
+    guest = c.state.guests[0]
+    assert f"guest {guest['vmid']} on node {guest['node']}" in refused.value.detail
+
+
+async def test_a_guest_status_proxmox_does_not_use_stays_refused(system):
+    c = system
+    c.state.guests[1]["status"] = "fine"
+    with pytest.raises(HTTPException) as refused:
+        await reviewed(c)
+    assert refused.value.status_code == 502 and not c.state.writes

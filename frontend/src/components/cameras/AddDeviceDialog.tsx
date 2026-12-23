@@ -12,6 +12,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { useWritableSites } from '@/components/auth/writeAccess';
 import { isBareIpv6 } from '@/lib/hostUrl';
 import { useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -20,6 +21,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Camera,
   CheckCircle,
   ChevronRight,
@@ -73,6 +75,7 @@ import { useSiteStore } from '@/stores/siteStore';
 import { cameraDiscoveryApi, camerasApi, nvrApi, sitePickerQuery, sitesApi, type DiscoveredChannel, type NVRConnectionTestRequest, type NVRConnectionTestResponse, type NVRDiscoveryResponse, type NVRImportResponse, type StandaloneCameraImportResponse } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDecimal } from '@/lib/number';
+import { FailedRead } from '@/components/ui/empty-state';
 
 // ─── Host / IP validation ────────────────────────────────────────────────────
 // Accept an IPv4 address, a DNS hostname (RFC-1123 labels) or a bare IPv6 address
@@ -107,10 +110,13 @@ function SiteSelectWithCreate({
   // tab subtrees are keyed by `dialogKey` (incremented in handleClose), so
   // this remounts per open and sitePickerQuery's refetchOnMount: 'always'
   // already revalidates.
-  const { data: sitesData, isLoading: sitesLoading } = useQuery({
+  const sitesQuery = useQuery({
     ...sitePickerQuery,
   });
-  const sites: { id: string; name: string }[] = sitesData?.items || [];
+  const { data: sitesData, isLoading: sitesLoading } = sitesQuery;
+  // A list that did not load is not "no sites": that text sent people to create one they have.
+  const sitesFailed = sitesQuery.isError && !sitesData;
+  const sites = useWritableSites<{ id: string; name: string }>(sitesData?.items || []);
 
   const createMutation = useMutation({
     mutationFn: (data: Record<string, unknown>) => sitesApi.create(data),
@@ -123,6 +129,8 @@ function SiteSelectWithCreate({
     },
   });
 
+  // The server lets an organization admin add a site (sites.py).
+  const mayCreateSite = !user || !!user.is_superuser || !!user.is_org_admin;
   const handleQuickCreate = () => {
     if (!newSiteName.trim()) return;
     const slug = newSiteName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -135,7 +143,12 @@ function SiteSelectWithCreate({
 
   if (creating) {
     return (
-      <div className="space-y-2">
+      // Escape leaves this field only: the dialog hears the key first and asks for this mark (onEscapeKeyDown below).
+      <div
+        data-own-escape
+        className="space-y-2"
+        onKeyDown={(e) => { if (e.key === 'Escape') { setCreating(false); setNewSiteName(''); } }}
+      >
         <div className="flex gap-2">
           <Input aria-label={t('AddDeviceDialog.site.namePlaceholder')}
             value={newSiteName}
@@ -145,7 +158,6 @@ function SiteSelectWithCreate({
             className="flex-1"
             onKeyDown={(e) => {
               if (e.key === 'Enter') { e.preventDefault(); handleQuickCreate(); }
-              if (e.key === 'Escape') { setCreating(false); setNewSiteName(''); }
             }}
           />
           <Button
@@ -170,10 +182,11 @@ function SiteSelectWithCreate({
   }
 
   return (
+    <div className="space-y-2">
     <div className="flex gap-2">
-      <Select value={value} onValueChange={onValueChange}>
+      <Select value={value} onValueChange={onValueChange} disabled={sitesFailed}>
         <SelectTrigger aria-label={t('common:filterLabels.site')} aria-required="true" className="flex-1">
-          <SelectValue placeholder={sitesLoading ? t('AddDeviceDialog.site.loading') : sites.length === 0 ? t('AddDeviceDialog.site.noSitesCreate') : t('AddDeviceDialog.site.selectPlaceholder')} />
+          <SelectValue placeholder={sitesLoading ? t('AddDeviceDialog.site.loading') : sites.length === 0 && !sitesFailed ? t('AddDeviceDialog.site.noSitesCreate') : t('AddDeviceDialog.site.selectPlaceholder')} />
         </SelectTrigger>
         <SelectContent>
           {Array.isArray(sites) && sites.map((s: { id: string; name: string }) => (
@@ -183,7 +196,7 @@ function SiteSelectWithCreate({
             <div className="px-2 py-3 text-center">
               <MapPin className="h-5 w-5 text-muted-foreground mx-auto mb-1" />
               <p className="text-xs text-muted-foreground">{t('AddDeviceDialog.site.noSitesYet')}</p>
-              <p className="text-[10px] text-muted-foreground">{t('AddDeviceDialog.site.usePlusButton')}</p>
+              {mayCreateSite && <p className="text-[10px] text-muted-foreground">{t('AddDeviceDialog.site.usePlusButton')}</p>}
             </div>
           )}
         </SelectContent>
@@ -193,11 +206,14 @@ function SiteSelectWithCreate({
         size="icon"
         variant="outline"
         onClick={() => setCreating(true)}
+        disabled={!mayCreateSite}
         className="shrink-0 h-9 w-9"
         aria-label={t('AddDeviceDialog.site.quickCreateTitle')} title={t('AddDeviceDialog.site.quickCreateTitle')}
       >
         <Plus className="h-4 w-4" />
       </Button>
+    </div>
+    <FailedRead read={sitesQuery} />
     </div>
   );
 }
@@ -253,7 +269,10 @@ export function AddDeviceDialog({ open, onOpenChange, onSuccess }: AddDeviceDial
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) handleClose(); else onOpenChange(v); }}>
-      <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
+      <DialogContent
+        className="max-w-3xl max-h-[90vh] overflow-hidden flex flex-col"
+        onEscapeKeyDown={(e) => { if ((e.target as Element | null)?.closest?.('[data-own-escape]')) e.preventDefault(); }}
+      >
         <DialogHeader className="pb-4 border-b">
           <DialogTitle className="flex items-center gap-3 text-xl">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -267,7 +286,7 @@ export function AddDeviceDialog({ open, onOpenChange, onSuccess }: AddDeviceDial
         </DialogHeader>
 
         <Tabs value={tab} onValueChange={(v) => setTab(v as any)} className="flex-1 overflow-hidden flex flex-col">
-          <TabsList className="w-full grid grid-cols-2 mb-8 mt-2">
+          <TabsList className="w-full grid grid-cols-2">
             <TabsTrigger value="discover" className="gap-2">
               <Search className="h-4 w-4" />
               {t('AddDeviceDialog.tabs.discover')}
@@ -278,11 +297,11 @@ export function AddDeviceDialog({ open, onOpenChange, onSuccess }: AddDeviceDial
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="discover" className="flex-1 overflow-auto mt-0">
+          <TabsContent value="discover" className="flex-1 overflow-auto mt-6">
             <DiscoverTab key={`discover-${dialogKey}`} onSuccess={handleSuccess} onClose={handleClose} />
           </TabsContent>
 
-          <TabsContent value="manual" className="flex-1 overflow-auto mt-0">
+          <TabsContent value="manual" className="flex-1 overflow-auto mt-6">
             <ManualTab key={`manual-${dialogKey}`} onSuccess={handleSuccess} onClose={handleClose} />
           </TabsContent>
         </Tabs>
@@ -1333,6 +1352,13 @@ function DiscoverTab({ onSuccess, onClose }: { onSuccess: () => void; onClose: (
               }
             </p>
           </div>
+
+          {(importResult?.warnings ?? []).map((warning) => (
+            <p key={warning} role="alert" className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+              <span className="min-w-0 break-words">{warning}</span>
+            </p>
+          ))}
 
           <div className="border rounded-lg divide-y max-h-[200px] overflow-auto">
             {importResult ? importResult.cameras.map((cam) => (

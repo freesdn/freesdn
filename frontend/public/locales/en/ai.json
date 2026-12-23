@@ -31,17 +31,21 @@
     "suggestions": {
       "offlineDevices": "List all offline devices",
       "activeAlerts": "Show active alerts",
-      "vlansOnSite": "What VLANs are configured on site-1?",
-      "switchHealth": "Check health of switch-core-01"
+      "vlansOnSite": "What VLANs are configured on each site?",
+      "switchHealth": "Which switches need attention?"
     },
     "status": {
       "thinking": "Thinking…",
-      "sendFailed": "Failed to send message"
+      "sendFailed": "Failed to send message",
+      "providerHint": "This provider may not be set up. Choose another one or ask an administrator."
     },
     "input": {
       "placeholder": "Ask about your network…",
       "hint": "Press Enter to send",
-      "send": "Send"
+      "send": "Send",
+      "needsPermission": "Needs the ai.chat permission.",
+      "noProvider": "No AI provider is enabled.",
+      "setUpProvider": "Set one up"
     },
     "deleteDialog": {
       "title": "Delete conversation?",

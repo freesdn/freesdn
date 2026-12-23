@@ -19,6 +19,7 @@ from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session
 
 from app.core.channel_secrets import is_sealed, open_value
+from app.models.alert_rules import Alert
 from app.models.core import Organization
 from app.models.notification import NotificationDelivery, NotificationProviderRecord
 from app.services.notification import DeliveryResult, DeliveryStatus, NotificationChannel
@@ -32,9 +33,11 @@ def owned_retry(monkeypatch):
     engine = create_engine("sqlite://")
     connection = engine.connect()
     connection.exec_driver_sql("ATTACH DATABASE ':memory:' AS core")
-    for model in [Organization, NotificationDelivery, NotificationProviderRecord]:
+    connection.exec_driver_sql("ATTACH DATABASE ':memory:' AS events")
+    for model in [Organization, NotificationDelivery, NotificationProviderRecord, Alert]:
+        schema = model.__table__.schema
         columns = ", ".join('"' + c.name + '"' for c in model.__table__.columns)
-        connection.exec_driver_sql(f"CREATE TABLE core.{model.__tablename__} ({columns})")
+        connection.exec_driver_sql(f"CREATE TABLE {schema}.{model.__tablename__} ({columns})")
     org, foreign, delivery, provider = [uuid4() for _ in range(4)]
     for oid in [org, foreign]:
         connection.execute(

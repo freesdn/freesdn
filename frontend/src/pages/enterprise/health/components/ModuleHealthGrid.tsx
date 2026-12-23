@@ -101,7 +101,7 @@ export function ModuleHealthGrid({ siteId }: ModuleHealthGridProps) {
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
                       <Icon className="h-4 w-4 text-muted-foreground" />
-                      <span className="text-sm font-medium">{humanizeValue(mod.module)}</span>
+                      <span className="text-sm font-medium">{t(`ModuleHealthGrid.modules.${mod.module.toLowerCase()}`, { defaultValue: humanizeValue(mod.module) })}</span>
                     </div>
                     <HealthGauge score={mod.avg_health_score} size="sm" />
                   </div>

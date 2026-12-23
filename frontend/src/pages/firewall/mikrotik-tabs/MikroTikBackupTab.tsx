@@ -38,6 +38,8 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
+import { useAuthStore } from '@/stores/authStore';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -116,6 +118,11 @@ export function MikroTikBackupTab({
   isActive,
 }: MikroTikBackupTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_system.py).
+  const mayWrite = useMayWrite('network:write');
+  // A restore asks for more, and the file itself is for super admins: it holds the router's secrets.
+  const mayWriteDevice = useMayWrite('controller:write');
+  const mayDownload = useAuthStore((s) => !s.user || (s.user.role === 'super_admin' && s.hasPermission('controller:write')));
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -261,7 +268,7 @@ export function MikroTikBackupTab({
           <Button
             size="sm"
             onClick={() => setCreateDialogOpen(true)}
-            disabled={createMut.isPending}
+            disabled={!mayWrite || createMut.isPending}
           >
             <Archive className="h-4 w-4 mr-1" /> {t('MikroTikBackupTab.actions.createBinary')}
           </Button>
@@ -269,7 +276,7 @@ export function MikroTikBackupTab({
             size="sm"
             variant="outline"
             onClick={() => setExportDialogOpen(true)}
-            disabled={exportMut.isPending}
+            disabled={!mayWrite || exportMut.isPending}
           >
             <FileCode className="h-4 w-4 mr-1" /> {t('MikroTikBackupTab.actions.exportConfig')}
           </Button>
@@ -351,7 +358,7 @@ export function MikroTikBackupTab({
                               size="sm"
                               variant="outline"
                               onClick={() => handleDownload(name)}
-                              disabled={name === '-'}
+                              disabled={!mayDownload || name === '-'}
                             >
                               <Download className="h-3 w-3 mr-1" aria-hidden="true" />
                               {t('MikroTikBackupTab.rowActions.download')}
@@ -361,7 +368,7 @@ export function MikroTikBackupTab({
                                 size="sm"
                                 variant="outline"
                                 onClick={() => setRestoreTarget(b)}
-                                disabled={name === '-'}
+                                disabled={!mayWriteDevice || name === '-'}
                               >
                                 <RotateCcw className="h-3 w-3 mr-1" aria-hidden="true" />
                                 {t('MikroTikBackupTab.rowActions.restore')}
@@ -371,7 +378,7 @@ export function MikroTikBackupTab({
                               size="sm"
                               variant="destructive"
                               onClick={() => setDeleteTarget(b)}
-                              disabled={name === '-'}
+                              disabled={!mayWrite || name === '-'}
                             >
                               <Trash2 className="h-3 w-3 mr-1" aria-hidden="true" />
                               {t('MikroTikBackupTab.rowActions.delete')}

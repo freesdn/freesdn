@@ -32,7 +32,8 @@
       "failedCount": "{{n}} failed",
       "allSucceeded": "All succeeded",
       "discoveries": "Discoveries",
-      "adoptedCount": "{{n}} adopted"
+      "adoptedCount": "{{n}} adopted",
+      "noRuns": "No runs in 24 h"
     },
     "tabs": {
       "overview": "Overview",
@@ -234,12 +235,12 @@
       "menuAria": "Actions for {{name}}",
       "approveAgent": "Approve agent",
       "runScan": "Run scan",
-      "disconnect": "Disconnect",
-      "disconnectConfirm": "Are you sure you want to remove this agent?",
       "menuLabel": "Actions for {{name}}",
       "disconnectTitle": "Remove agent \"{{name}}\"?",
       "disconnectBody": "Its key stops working, so it can no longer connect, and its heartbeat history is deleted. FreeSDN also revokes any WireGuard VPN configuration for its site. Discoveries and runs are kept.",
-      "disconnectAction": "Remove agent"
+      "disconnectAction": "Remove agent",
+      "enableAgent": "Enable agent",
+      "disableAgent": "Disable agent"
     },
     "stats": {
       "total": {
@@ -271,7 +272,8 @@
       "runs24h": {
         "title": "Runs (24h)",
         "failed": "{{count}} failed",
-        "allSucceeded": "All succeeded"
+        "allSucceeded": "All succeeded",
+        "none": "No runs in 24 h"
       },
       "discoveredHosts": {
         "title": "Discovered hosts",
@@ -291,55 +293,56 @@
         "description": "Failed to approve agent."
       },
       "disconnectFailed": {
-        "title": "Disconnect failed",
-        "description": "Failed to disconnect agent."
+        "title": "Agent not removed",
+        "description": "The agent could not be removed."
       }
     },
     "bulk": {
       "approve": {
         "label": "Approve",
-        "title": "Bulk approve done",
         "result": "{{ok}} approved",
         "resultWithFailures": "{{ok}} approved, {{fail}} failed",
-        "toastTitle": "Bulk approve done"
+        "toastTitle": "Agents approved",
+        "failedTitle": "Not every agent was approved"
       },
       "disable": {
         "label": "Disable",
-        "title": "Bulk disable done",
-        "result": "{{ok}}/{{total}} disabled",
-        "toastTitle": "Bulk disable done"
+        "result": "{{ok}} disabled",
+        "toastTitle": "Agents disabled",
+        "failedTitle": "Not every agent was disabled",
+        "resultWithFailures": "{{ok}} disabled, {{fail}} failed",
+        "confirmTitle_one": "Disable {{count}} agent?",
+        "confirmTitle_other": "Disable {{count}} agents?",
+        "confirmBody": "A disabled agent is disconnected and cannot reconnect until you enable it again. Its scans and tasks stop.",
+        "confirmAction_one": "Disable agent",
+        "confirmAction_other": "Disable agents"
       },
       "delete": {
-        "label": "Delete",
-        "title": "Bulk delete done",
-        "confirm_one": "Delete {{count}} agent? This soft-deletes the registration; existing discoveries and runs are preserved.",
-        "confirm_other": "Delete {{count}} agents? This soft-deletes the registration; existing discoveries and runs are preserved.",
-        "result": "{{ok}} deleted",
-        "resultWithFailures": "{{ok}} deleted, {{fail}} failed",
-        "toastTitle": "Bulk delete done",
-        "confirmTitle_one": "Delete {{count}} agent?",
-        "confirmTitle_other": "Delete {{count}} agents?",
+        "label": "Remove",
+        "result": "{{ok}} removed",
+        "resultWithFailures": "{{ok}} removed, {{fail}} failed",
+        "toastTitle": "Agents removed",
+        "confirmTitle_one": "Remove {{count}} agent?",
+        "confirmTitle_other": "Remove {{count}} agents?",
         "confirmBody": "Each agent's key stops working and its heartbeat history is deleted. FreeSDN also revokes any WireGuard VPN configuration for their sites. Discoveries and runs are kept.",
-        "confirmAction_one": "Delete agent",
-        "confirmAction_other": "Delete agents"
+        "confirmAction_one": "Remove agent",
+        "confirmAction_other": "Remove agents",
+        "failedTitle": "Not every agent was removed"
+      },
+      "enable": {
+        "label": "Enable",
+        "toastTitle": "Agents enabled",
+        "failedTitle": "Not every agent was enabled",
+        "result": "{{ok}} enabled",
+        "resultWithFailures": "{{ok}} enabled, {{fail}} failed"
       }
     },
     "register": {
       "title": "Register new agent",
-      "description": "Generate credentials for a remote site agent to connect to this FreeSDN instance.",
-      "submit": "Register agent",
-      "submitting": "Registering…",
-      "copyAll": "Copy all",
+      "description": "An agent registers itself with one command on its own machine. Fill this in to get that command.",
+      "submit": "Show the command",
       "done": "Done",
-      "success": {
-        "title": "Agent registered successfully",
-        "description": "Save these credentials securely. The agent key will not be shown again."
-      },
       "fields": {
-        "agentId": "Agent ID",
-        "agentKey": "Agent key",
-        "websocketUrl": "WebSocket URL",
-        "envVars": "Environment variables",
         "site": "Site",
         "sitePlaceholder": "Select a site for this agent",
         "name": "Agent name",
@@ -356,7 +359,7 @@
         "siteRequired": "Select a site",
         "nameRequired": "Agent name is required"
       },
-      "copyField": "Copy {{label}}"
+      "commandDescription": "Nothing has been created yet: the agent appears in the list after this command has run on its machine."
     },
     "pageHeader": {
       "title": "Remote Agents",
@@ -373,7 +376,8 @@
       "connecting": "Connecting",
       "error": "Error",
       "maintenance": "Maintenance",
-      "pendingApproval": "Pending approval"
+      "pendingApproval": "Pending approval",
+      "disabled": "Disabled"
     },
     "toolbar": {
       "searchPlaceholder": "Search agents by name, site, or IP…",
@@ -432,7 +436,7 @@
         },
         "register": {
           "title": "Register",
-          "desc": "Run freesdn-agent register --server <URL>"
+          "desc": "Run the register command from the install instructions above; it asks for a FreeSDN login"
         },
         "approve": {
           "title": "Approve",
@@ -440,7 +444,7 @@
         },
         "connect": {
           "title": "Connect",
-          "desc": "Run freesdn-agent daemon · agent connects automatically"
+          "desc": "Start the agent as the install instructions show · it connects automatically"
         }
       },
       "subtitle": "Get an agent connected in 4 steps"
@@ -465,7 +469,14 @@
       "comingSoon": "Coming soon"
     },
     "installInstructions": "Install instructions",
-    "copyChecksum": "Copy SHA-256 checksum"
+    "copyChecksum": "Copy SHA-256 checksum",
+    "site": {
+      "label": "Site of the agent",
+      "placeholder": "Select a site",
+      "help": "An agent registers for one site. The install commands below use the one selected here.",
+      "unavailable": "The sites could not be read. Replace SITE_ID in the commands with the id of the site.",
+      "placeholderId": "SITE_ID"
+    }
   },
   "ReleaseCataloguePanel": {
     "title": "Agent release catalogue",
@@ -569,7 +580,7 @@
     "verifyBytes": "The server independently verifies the uploaded bytes.",
     "url": "External download URL",
     "checksum": "External SHA-256",
-    "checksumHelp": "Enter64 lowercase hexadecimal characters from your release artifact. The URL is not fetched.",
+    "checksumHelp": "Enter 64 lowercase hexadecimal characters from your release artifact. The URL is not fetched.",
     "size": "External size in bytes",
     "sizeHelp": "Exact integer bytes, up to 10 GiB.",
     "prepare": "Prepare release intent",
@@ -660,5 +671,17 @@
     "publication": "Prepare, publish or recover a release",
     "promotion": "Mark a release as latest",
     "deletion": "Prepare or recover a deletion"
+  },
+  "RegisterCommands": {
+    "macForegroundNote": "It runs until the terminal is closed. There is no service for macOS yet.",
+    "intro": "Install the agent on its machine, then run the command for that machine there.",
+    "downloadLink": "Agent downloads",
+    "copy": "Copy the {{platform}} command",
+    "after": "The command asks for a FreeSDN login. The agent then appears in FreeSDN: approve it, and start it on its machine as the install instructions show.",
+    "httpNote": "This page is open over http://. An agent refuses to register without https://, because the login would travel unencrypted. On a lab or trusted network, add --allow-http to the command.",
+    "approveNote": "Approve the agent in FreeSDN under Agents, then:",
+    "windowsNote": "Download win64-freesdn-agent.exe and open a terminal as administrator in its folder, then:",
+    "macNote": "Download macos-freesdn-agent and open a terminal in its folder. If macOS blocks the file, allow it in System Settings under Privacy & Security.",
+    "foregroundNote": "It runs until the terminal is closed. The documentation says how to run it as a service."
   }
 }

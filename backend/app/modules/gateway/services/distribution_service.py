@@ -18,21 +18,24 @@ import ipaddress
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import MADE_KINDS, AdapterResult, already_existed, made_kind
 from app.core.events import Event, EventCategory, get_event_bus
 from app.core.task_time_limit import time_limit_in
+from app.core.tls_errors import failure_name
 from app.modules.firewall.models import GatewayConnection
-from app.modules.gateway.adapter_helpers import build_adapter
+from app.modules.gateway.adapter_helpers import build_adapter, limb_refusal
+from app.modules.gateway.managed_marker import managed_marker
 from app.modules.gateway.models import (
+    CanonicalDHCPScope,
     CanonicalVLAN,
     DistributionLock,
     DistributionRecord,
@@ -41,6 +44,8 @@ from app.modules.gateway.models import (
     SiteRoleAssignment,
     SiteRoleMap,
 )
+from app.modules.gateway.schemas import dhcp_domain, dhcp_servers
+from app.modules.gateway.services.canonical_service import in_subnet
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +80,9 @@ _ALLOWED_ACTIONS: frozenset[str] = frozenset(
         "delete_vlan",
     }
 )
+#: Steps with which an OPNsense can reload its firewall rules (E503: where Dnsmasq serves
+#: DHCP).
+_DHCP_STEPS = frozenset({"create_dhcp_scope", "delete_dhcp_scope", "suppress_dhcp"})
 
 
 #: A create a distribution runs, and the delete that undoes it with the one parameter
@@ -138,6 +146,10 @@ class DistributionError(Exception):
     """Error during distribution execution."""
 
 
+class DistributionUnconfirmedError(DistributionError):
+    """A step may cut FreeSDN off from its router: run once the operator confirms it."""
+
+
 class DistributionLockError(DistributionError):
     """Could not acquire distribution lock."""
 
@@ -178,6 +190,38 @@ def _routeros_undo(made: Any, entry: Any) -> tuple[str | None, dict[str, Any]]:
     return None, {}
 
 
+def _router_writes(gateway_id: UUID, action: str, params: dict[str, Any]) -> list[Any]:
+    """What a step writes to a MikroTik gateway that may cut FreeSDN off from it, as the
+    lockout check knows it (``adapter_mikrotik_reach``); [] for a step that cannot."""
+    from app.services.adapter_mikrotik_reach import DirectWrite
+
+    entry = "mikrotik.firewall.address_list"
+    if action == "create_alias":
+        return [
+            DirectWrite(
+                gateway_id, entry, "create", None, {"list": params["name"], "address": member}
+            )
+            for member in params["members"]
+        ]
+    if action == "delete_alias":
+        return [DirectWrite(gateway_id, entry, "delete", None, {"list": params["name"]})]
+    if action == "create_vlan_interface" and params["subnet"] and params["gateway_ip"]:
+        # The router reaches the network of an address by the interface that has it.
+        prefix = params["subnet"].partition("/")[2] or "24"
+        network = ipaddress.ip_interface(f"{params['gateway_ip']}/{prefix}").network
+        route = {"dst-address": str(network), "gateway": params["name"], "distance": "0"}
+        return [DirectWrite(gateway_id, "mikrotik.routing.static_route", "create", None, route)]
+    if action == "delete_vlan_interface":
+        return [
+            DirectWrite(gateway_id, "mikrotik.interfaces.vlan", "delete", params.get("iface_id"))
+        ]
+    if action == "delete_vlan" and params.get("bridge"):
+        # Taken away, an entry of a bridge's VLAN table decides what it decides when made.
+        row = {"bridge": params["bridge"], "vlan-ids": str(params["vlan_id"])}
+        return [DirectWrite(gateway_id, "mikrotik.interfaces.bridge_vlan", "create", None, row)]
+    return []
+
+
 def _not_loaded(result: Any) -> list[str] | None:
     """What a write saved on the gateway that the gateway did not load (an OpenWrt
     reload it refused): the step is done and its undo removes it, but it is not running
@@ -190,6 +234,17 @@ def _not_loaded(result: Any) -> list[str] | None:
     if not isinstance(notes, list) or not notes:
         return ["the gateway did not load the change"]
     return [str(note) for note in notes]
+
+
+def _openwrt_usual_range(subnet: str) -> str:
+    """What OpenWrt hands out where the VLAN has no range (its adapter's
+    ``_ip_range_to_offset``: start 100, limit 150), for the step to say."""
+    said = "the VLAN has no DHCP range, so the router's usual one is used: "
+    network = ipaddress.ip_network(subnet, strict=False)
+    if network.num_addresses < 256:
+        return said + "150 addresses from the 100th on, as far as the subnet goes"
+    first = network.network_address + 100
+    return said + f"{first} to {first + 149}"
 
 
 def _left_in_place(result: Any) -> str | None:
@@ -363,6 +418,35 @@ def _made_scope(result: Any) -> dict[str, str] | None:
     }
 
 
+_DAY = 86400
+#: What clears each value of a DHCP scope a VLAN may set (``_dhcp_answers``).
+_SCOPE_CLEARS: dict[str, Any] = {"dns_servers": [], "domain_name": "", "lease_time": _DAY}
+
+
+def _sendable(check: Callable[[Any], Any], value: Any) -> bool:
+    """Whether a value stored for a DHCP scope passes the ``check`` a new one has to."""
+    try:
+        check(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _scope_as_set(params: dict[str, Any], result: Any) -> dict[str, Any]:
+    """The ``params`` of a DHCP step as its result keeps them: without a value it was to
+    clear and that the gateway did not say it cleared (``cleared`` in its answer: the names
+    of those the scope does not have any more). The record said "sent" where the adapter had
+    dropped it, so it was never sent again and the scope kept the old one."""
+    data = getattr(result, "data", None)
+    cleared = data.get("cleared") if isinstance(data, dict) else None
+    done = cleared if isinstance(cleared, list) else []
+    return {
+        name: value
+        for name, value in params.items()
+        if name in done or name not in _SCOPE_CLEARS or value != _SCOPE_CLEARS[name]
+    }
+
+
 #: A DHCP range as a create answers it: "first-last", no spaces
 #: (a range with inner spaces was kept, and never matched pfSense's).
 _RANGE = re.compile(r"[^\s-]+-[^\s-]+")
@@ -434,6 +518,19 @@ def _member_notes(record: DistributionRecord) -> str:
     return f"distribution {record.id} ({record.action} {record.resource_type}{tail})"
 
 
+def _rows_of_runs(records: Sequence[DistributionRecord]) -> tuple[Any, ...]:
+    """The staged rows distributions of these records' organizations wrote. The notes that
+    name a run are a staged change's free text, and nobody stages this feature from outside
+    (``DIRECT_FEATURE_PREFIX``): a change with such a note was taken for a run's own, and
+    its rollback deleted what no run had made."""
+    from app.models.staging import AdapterPendingChange
+
+    return (
+        AdapterPendingChange.feature.startswith("direct.gateway.distribution."),
+        AdapterPendingChange.organization_id.in_({r.organization_id for r in records}),
+    )
+
+
 def _run_of(notes: str | None) -> UUID | None:
     """The distribution a staged row's notes name first (``distribution <id> (``)."""
     parts = (notes or "").split(" ", 2)
@@ -487,6 +584,10 @@ class DistributionService:
         #: The runs ``recover_interrupted`` finished, announced once committed: each
         #: record's id, the owed mark its recovery set, and its event.
         self._recovered_events: list[tuple[UUID, datetime, Event]] = []
+        #: The hardware each MikroTik was on when its steps were checked for what may cut
+        #: FreeSDN off, and whether the operator accepted that (``_refuse_cutting_off``).
+        self._checked_on: dict[str, str | None] = {}
+        self._cut_off_confirmed = False
 
     # ─── Lock Management ────────────────────────────────────────────────
 
@@ -545,16 +646,158 @@ class DistributionService:
             return
         try:
             network = ipaddress.ip_network(str(vlan.subnet or ""), strict=False)
+            # 0.0.0.0/0 is what an import up to 26.12 stored for "not read".
             inside = ipaddress.ip_address(str(vlan.gateway_ip or "")) in network
+            inside = inside and network.prefixlen > 0
         except ValueError:
             inside = False
         if not inside:
             raise DistributionError(
                 f"VLAN {vlan.vlan_id} needs a subnet in CIDR form and a gateway address in "
                 f"it for the brain to route it (subnet {vlan.subnet!r}, gateway "
-                f"{vlan.gateway_ip!r}): edit the VLAN, then distribute it again. Nothing was "
-                "written"
+                f"{vlan.gateway_ip!r}): delete the VLAN and create it again with both, or "
+                "change them through the API (PATCH /api/v1/firewall/vlans/<id>), then "
+                "distribute it again. Nothing was written"
             )
+
+    async def _dhcp_answers(
+        self, vlan: CanonicalVLAN, brain: SiteRoleAssignment | None
+    ) -> dict[str, Any]:
+        """What the brain's DHCP scope for ``vlan`` hands out, as ``create_dhcp_scope``
+        takes it, and ``note``: what to say of it. {} when the brain gets no scope.
+
+        Refuses, before any write, what the brain refuses after its VLAN interface was made,
+        which left the VLAN half made (E115): no address range (a template may turn DHCP on
+        without one), or one outside the VLAN's subnet. A range may be in a DHCP scope
+        record of the VLAN's own. OpenWrt needs none: its adapter then sets dnsmasq's usual
+        start and limit. A stored DNS server or domain that no scope can hand out (older
+        versions took any text, and never sent it) is left out, and ``note`` says so: it
+        stopped the whole distribution, for a value that had never mattered.
+
+        ``dns_servers``, ``domain_name`` and ``lease_time`` each stand for themselves, for
+        every vendor. None: nobody set it, so a scope that is there keeps its own and a new
+        one gets the gateway's default. FreeSDN never sent these before 27.01, so an
+        operator may have set them on the gateway (review of E121). ``[]`` or ``""`` clears
+        it, sent only to take back what a distribution of this VLAN had written. A lease
+        time has no empty value: the column's default, a day, counts as not set, and is
+        sent only to take another one back. A new scope gets a day from every vendor.
+        """
+        if brain is None or not vlan.dhcp_enabled:
+            return {}
+        start, end = vlan.dhcp_range_start, vlan.dhcp_range_end
+        servers, domain = vlan.dhcp_dns_servers or [], vlan.dhcp_domain or ""
+        lease, note = vlan.dhcp_lease_time, ""
+        gateway = await self.db.scalar(
+            select(GatewayConnection).where(
+                GatewayConnection.id == brain.gateway_id, GatewayConnection.deleted_at.is_(None)
+            )
+        )
+        change = (
+            "through the API (PATCH /api/v1/firewall/vlans/<id>), then distribute it again. "
+            "Nothing was written"
+        )
+        if not (start and end):
+            scope = await self.db.scalar(
+                select(CanonicalDHCPScope)
+                .where(CanonicalDHCPScope.vlan_id == vlan.id)
+                .order_by(CanonicalDHCPScope.created_at.desc())
+                .limit(1)
+            )
+            if scope is not None:
+                start, end, lease = scope.range_start, scope.range_end, scope.lease_time
+                servers, domain = scope.dns_servers or servers, scope.domain_name or domain
+            elif gateway is not None and gateway.vendor == "openwrt":
+                start = end = None
+                note = _openwrt_usual_range(vlan.subnet)
+            else:
+                raise DistributionError(
+                    f"VLAN {vlan.vlan_id} has DHCP on and no address range to hand out, and "
+                    "its gateway needs one: delete the VLAN and create it again with a range "
+                    f"or with DHCP off, or set its range {change}"
+                )
+        if start and end and not in_subnet(vlan.subnet, [start, end]):
+            # An edit is held to it (E605); a DHCP scope record and what an older version
+            # stored are not.
+            raise DistributionError(
+                f"VLAN {vlan.vlan_id} would hand out {start} to {end}, which is not in its "
+                f"subnet {vlan.subnet}: set its range or its subnet {change}"
+            )
+        bad_servers = [s for s in servers if not _sendable(dhcp_servers, [s])]
+        bad_domain = not _sendable(dhcp_domain, domain)
+        if bad := [f"DNS server {s!r}" for s in bad_servers] + [f"domain {domain!r}"] * bad_domain:
+            warning = (
+                f"{', '.join(bad)} not sent: no DHCP scope can hand that out. Set it again "
+                "through the API (PATCH /api/v1/firewall/vlans/<id>)"
+            )
+            note = "; ".join(filter(None, (note, warning)))
+        domain = "" if bad_domain else dhcp_domain(domain) or ""
+        # The VLAN's own DHCP answers: they were asked for and stored and never sent, so
+        # every scope had the defaults (E121). A DHCPv4 scope can only name DNS servers by
+        # an IPv4 address.
+        if v6 := [s for s in servers if s not in bad_servers and ":" in s]:
+            unsent = f"{', '.join(v6)} not sent: a DHCPv4 scope names DNS servers by IPv4 only"
+            note = "; ".join(filter(None, (note, unsent)))
+        servers = [s for s in servers if s not in bad_servers and s not in v6]
+        lease = lease or _DAY
+        written = await self._scope_written(vlan, gateway)
+        return {
+            "range_start": start,
+            "range_end": end,
+            "dns_servers": servers
+            or ([] if written.get("dns_servers") and not bad_servers else None),
+            "domain_name": domain
+            or ("" if written.get("domain_name") and not bad_domain else None),
+            "lease_time": lease
+            if lease != _DAY or written.get("lease_time", lease) != lease
+            else None,
+            "note": note,
+        }
+
+    async def _scope_written(
+        self, vlan: CanonicalVLAN, gateway: GatewayConnection | None
+    ) -> dict[str, Any]:
+        """What this VLAN's distributions wrote in the DHCP scope ``gateway`` has for it now,
+        each value as the newest one to send it did (empty: cleared); {} when no record
+        tells, or when the gateway points at another box now.
+
+        Read back to the removal that took the scope away. That a run was rolled back does
+        not say it is gone: ``rollback_executed`` is set when the removal failed too, and a
+        rollback leaves a scope an earlier run had made, with what this one wrote in it."""
+        if gateway is None:
+            return {}
+        here = {
+            "status": "success",
+            "device_id": str(gateway.id),
+            "device_identity": _device_identity(gateway),
+        }
+        made = {"action": "create_dhcp_scope", **here}
+        gone = {"action": "delete_dhcp_scope", **here}
+        runs = await self.db.scalars(
+            select(DistributionRecord.step_results)
+            .where(
+                DistributionRecord.site_id == vlan.site_id,
+                DistributionRecord.resource_type == "vlan",
+                DistributionRecord.resource_id == vlan.id,
+                or_(
+                    DistributionRecord.step_results.contains([made]),
+                    DistributionRecord.step_results.contains([gone]),
+                ),
+            )
+            .order_by(DistributionRecord.started_at.desc().nulls_last())
+        )
+        written: dict[str, Any] = {}
+        for steps in runs:
+            for step in steps:
+                if made.items() <= step.items():
+                    for name in _SCOPE_CLEARS:
+                        value = (step.get("params") or {}).get(name)
+                        if value is not None:
+                            written.setdefault(name, value)
+                elif gone.items() <= step.items() and not step.get("reason"):
+                    # With a ``reason`` it left part of the scope there (RouterOS's network
+                    # row, which holds these values).
+                    return written
+        return written
 
     @staticmethod
     def _reject_unsupported_limbs(limbs: list[SiteRoleAssignment]) -> None:
@@ -596,6 +839,129 @@ class DistributionService:
             "openwrt) as the limb."
         )
 
+    async def refuse_unpushable(
+        self, vlan: CanonicalVLAN, role_map: SiteRoleMap, *, confirmed: bool = False
+    ) -> dict[str, Any]:
+        """Raise ``DistributionError`` for what no run could push, before anything is
+        written or claimed. "Reapply" on a drift event asks this first: its run is a
+        background task, whose refusal nobody would see (E114). So does a run that may
+        cut FreeSDN off from a router, unless ``confirmed``. Answers the brain's DHCP
+        scope for the plan (``_dhcp_answers``)."""
+        brain = next((a for a in role_map.assignments if a.role == NetworkRole.BRAIN), None)
+        self._reject_unroutable_vlan(vlan, brain)
+        dhcp = await self._dhcp_answers(vlan, brain)
+        limbs = [a for a in role_map.assignments if a.role == NetworkRole.LIMB]
+        self._reject_unsupported_limbs(limbs)
+        steps = self._build_vlan_plan(vlan, brain, limbs, dhcp)["steps"]
+        await self._refuse_cutting_off(steps, vlan.organization_id, confirmed=confirmed)
+        return dhcp
+
+    async def _refuse_cutting_off(
+        self, steps: list[dict[str, Any]], org_id: UUID | None, *, confirmed: bool
+    ) -> None:
+        """Raise ``DistributionError`` when a step surely cuts FreeSDN off from the MikroTik
+        it is for, and ``DistributionUnconfirmedError`` when it may and nobody confirmed
+        it, with all there is to confirm: the check a staged change of such a router passes,
+        before anything is recorded. A gateway that does not answer is the preflight's to
+        report. Each step is checked again right before it is written (``_plan_members``):
+        nothing keeps the router, or the gateway's address, as they are now."""
+        from fastapi import HTTPException
+
+        from app.core.url_secrets import JudgedText, reply_text
+        from app.services.adapter_mikrotik_reach import in_one_text
+        from app.services.adapter_staging import AdapterStagingService
+
+        self._cut_off_confirmed = confirmed
+
+        if await AdapterStagingService(self.db).read_only_now():
+            return  # refused for that, and nothing is written
+        gateways = await self._preload_gateways(steps, org_id=org_id)
+        asked: list[str] = []
+        for gw in gateways.values():
+            if str(getattr(gw.vendor, "value", gw.vendor)) != "mikrotik":
+                continue
+            self._checked_on[str(gw.id)] = _device_identity(gw)
+            mine = [
+                (step["action"], step.get("params") or {})
+                for step in steps
+                if step.get("device_id") == str(gw.id)
+            ]
+            if not any(_router_writes(gw.id, action, params) for action, params in mine):
+                continue
+            doubts: list[str] = []
+            try:
+                async with build_adapter(gw) as adapter:
+                    for action, params in mine:
+                        found = await self._may_cut_off(
+                            adapter._api, gw, action, params, confirmed=confirmed
+                        )
+                        doubts += [doubt for doubt in found if doubt not in doubts]
+            except HTTPException as exc:
+                raise DistributionError(f"{gw.name}: {exc.detail}") from None
+            except Exception as exc:  # noqa: BLE001 - not reached: every step refuses for that
+                logger.warning(
+                    "Gateway %s not read before a distribution (%s)", gw.id, failure_name(exc)
+                )
+            if doubts:
+                asked.append(
+                    "This could cut FreeSDN off from the router "
+                    f"{reply_text(gw.name)}: {in_one_text(doubts)}"
+                )
+        if asked:
+            raise DistributionUnconfirmedError(JudgedText(". ".join(asked)))
+
+    async def _may_cut_off(
+        self,
+        client: Any,
+        gw: GatewayConnection,
+        action: str,
+        params: dict[str, Any],
+        *,
+        confirmed: bool,
+    ) -> list[str]:
+        """What a step may do to FreeSDN's own connection to its MikroTik, over ``client``;
+        an ``HTTPException`` when it surely ends it."""
+        from app.services.adapter_mikrotik_reach import what_writing_could_cut
+
+        writes = _router_writes(gw.id, action, params)
+        if not writes or await self._is_there_already(client, action, params):
+            return []
+        return await what_writing_could_cut(self.db, client, writes, confirmed=confirmed)
+
+    async def _cut_off_now(
+        self, client: Any, gw: GatewayConnection, action: str, params: dict[str, Any]
+    ) -> str | None:
+        """:meth:`_may_cut_off` for a step about to be written: why it is not, or None."""
+        from fastapi import HTTPException
+
+        from app.core.url_secrets import JudgedText
+        from app.services.adapter_mikrotik_reach import in_one_text
+
+        try:
+            doubts = await self._may_cut_off(
+                client, gw, action, params, confirmed=self._cut_off_confirmed
+            )
+        except HTTPException as exc:
+            return str(exc.detail)
+        if not doubts:
+            return None
+        return JudgedText(
+            f"this could cut FreeSDN off from the router: {in_one_text(doubts)}. That was not "
+            "so when the distribution was checked; nothing was sent to it for this step"
+        )
+
+    @staticmethod
+    async def _is_there_already(client: Any, action: str, params: dict[str, Any]) -> bool:
+        """Whether a step makes no VLAN interface, as the router has one with the tag."""
+        if action != "create_vlan_interface":
+            return False
+        try:
+            rows = await client.get_vlan_interfaces()
+        except Exception as exc:  # noqa: BLE001 - then it is judged as one that is made
+            logger.warning("VLAN interfaces not read before a distribution (%s)", failure_name(exc))
+            return False
+        return any(str(row.get("vlan-id")) == str(params["vlan_id"]) for row in rows)
+
     async def distribute_vlan(
         self,
         vlan: CanonicalVLAN,
@@ -603,8 +969,11 @@ class DistributionService:
         *,
         triggered_by: UUID | None = None,
         retries: DistributionRecord | None = None,
+        confirmed: bool = False,
     ) -> DistributionRecord:
         """Distribute a canonical VLAN across all devices in the site.
+
+        ``confirmed``: the operator's answer to ``DistributionUnconfirmedError``.
 
         ``retries`` is the failed distribution this run retries. The retry takes over
         what that run created: the devices now report those things as already there,
@@ -618,12 +987,11 @@ class DistributionService:
             None,
         )
         limbs = [a for a in role_map.assignments if a.role == NetworkRole.LIMB]
-        self._reject_unroutable_vlan(vlan, brain)
+        dhcp = await self.refuse_unpushable(vlan, role_map, confirmed=confirmed)
 
         earlier = await self._claim_for_retry(retries) if retries is not None else None
 
-        self._reject_unsupported_limbs(limbs)
-        plan = self._build_vlan_plan(vlan, brain, limbs)
+        plan = self._build_vlan_plan(vlan, brain, limbs, dhcp)
         carried = _carried_notes(earlier) if earlier is not None else {}
         if earlier is not None:
             plan = {**plan, "retry_of": str(earlier.id)}
@@ -656,8 +1024,10 @@ class DistributionService:
         vlan: CanonicalVLAN,
         brain: SiteRoleAssignment | None,
         limbs: list[SiteRoleAssignment],
+        dhcp: dict[str, Any],
     ) -> dict[str, Any]:
-        """Build tiered execution plan for a VLAN distribution."""
+        """Build tiered execution plan for a VLAN distribution. ``dhcp``: the brain's
+        scope (``_dhcp_answers``), {} for none."""
         steps: list[dict[str, Any]] = []
 
         # Tier 0 — prerequisites
@@ -692,13 +1062,14 @@ class DistributionService:
                         "name": vlan.name,
                         "subnet": vlan.subnet,
                         "gateway_ip": vlan.gateway_ip,
-                        "description": f"[FreeSdn:managed] {vlan.name}",
+                        "description": managed_marker(vlan.name),
                     },
                 }
             )
 
         # Tier 2 — brain services
-        if brain and vlan.dhcp_enabled:
+        if brain and dhcp:
+            note = dhcp["note"]
             steps.append(
                 {
                     "tier": 2,
@@ -706,11 +1077,12 @@ class DistributionService:
                     "action": "create_dhcp_scope",
                     "params": {
                         "interface": f"vlan{vlan.vlan_id}",
-                        "range_start": vlan.dhcp_range_start,
-                        "range_end": vlan.dhcp_range_end,
                         "gateway": vlan.gateway_ip,
                         "subnet": vlan.subnet,
+                        **{key: value for key, value in dhcp.items() if key != "note"},
                     },
+                    # Said with the step's result, before the gateway's own words.
+                    **({"reason": note} if note else {}),
                 }
             )
         if brain:
@@ -723,7 +1095,7 @@ class DistributionService:
                         "name": f"FreeSdn_VLAN{vlan.vlan_id}_net",
                         "type": "network",
                         "members": [vlan.subnet],
-                        "description": f"[FreeSdn:managed] {vlan.name} subnet",
+                        "description": managed_marker(f"{vlan.name} subnet"),
                     },
                 }
             )
@@ -957,19 +1329,24 @@ class DistributionService:
                     unloaded = carried.get((str(step.get("device_id")), action))
                 if unloaded:
                     unloaded_all.extend(n for n in unloaded if n not in unloaded_all)
+                # The plan's own words are for the result, not for the undo.
+                undone = {k: v for k, v in step.items() if k != "reason"}
                 if existed:
                     # The device had it before this distribution: undoing the
                     # step must not delete it.
-                    succeeded_steps.append({**step, "already_existed": True})
+                    succeeded_steps.append({**undone, "already_existed": True})
                 else:
                     # A RouterOS create's answer, so the kept plan removes what it made.
                     succeeded_steps.append(
                         {
-                            **step,
+                            **undone,
                             **({"made": kind} if kind else {}),
                             **({"entry": entry} if entry else {}),
                         }
                     )
+                if action == "create_dhcp_scope":
+                    asked = step.get("params") or {}
+                    step = {**step, "params": _scope_as_set(asked, member.result)}
                 step_results.append(
                     {
                         **step,
@@ -990,8 +1367,13 @@ class DistributionService:
                         **({"scope": scope} if scope else {}),
                         # Saved on the device, not loaded by it yet.
                         **({"not_loaded": unloaded} if unloaded else {}),
-                        # Left on the device on purpose, and why.
-                        **({"reason": left} if left else {}),
+                        # Left on the device on purpose, and why; or what a create did
+                        # not set, in the gateway's words, after the plan's own.
+                        **(
+                            {"reason": "; ".join(filter(None, (step.get("reason"), left)))}
+                            if left
+                            else {}
+                        ),
                         "device_identity": (
                             identities.get(key)
                             if identities is not None
@@ -1032,7 +1414,12 @@ class DistributionService:
             if failure is None:
                 failure = f"Tier {step['tier']} failed on {action}: {member.reason}"
         if outcome.preflight_refused and failure is None:
-            refused = next((m for m in outcome.members if m.reason), None)
+            # The one that refused, not one left out because of it.
+            refused = min(
+                (m for m in outcome.members if m.reason),
+                key=lambda m: m.reason.startswith("not applied: "),
+                default=None,
+            )
             failure = f"Preflight refused: {refused.reason if refused else 'not applied'}"
         if not outcome.applied and has_members:
             raise DistributionError(failure or "the distribution did not complete")
@@ -1055,7 +1442,7 @@ class DistributionService:
         from app.services.adapter_staging import storable_text
 
         record.status = DistributionStatus.FAILED
-        record.error_message = storable_text(str(exc))
+        record.error_message = storable_text(str(exc))[:1000]
         # Build a compensating plan from steps that DID succeed.
         # Operator inspects + executes manually via the rollback
         # endpoint — auto-rollback would risk destroying live
@@ -1115,7 +1502,13 @@ class DistributionService:
             # The hardware this step is for: an undo's is the device its create ran
             # on, any other step's the gateway as planned. Committed with the plan,
             # so a write that stopped can be looked for there.
-            planned = step.get("device_identity") or _device_identity(gw)
+            # A MikroTik's is the one its steps were checked on: pointed elsewhere between
+            # the check and this read, the gateway was written unchecked (E529).
+            planned = (
+                step.get("device_identity")
+                or self._checked_on.get(str(device_id))
+                or _device_identity(gw)
+            )
             # And the site it was planned at: the distribution's own. The staged write
             # checks the operator's permissions there, and a gateway at another site (a
             # move leaves its old site's role map in place) is not written, whoever
@@ -1127,7 +1520,14 @@ class DistributionService:
                 gw: Any = gw,
                 action: str = action,
                 identity: str | None = step.get("device_identity"),
+                planned: str | None = planned,
                 planned_site: Any = planned_site,
+                params: dict[str, Any] = params,
+                loaded_first: bool = any(
+                    earlier.get("device_id") == device_id
+                    and earlier.get("action") in ("create_alias", "delete_alias")
+                    for earlier in ordered[:index]
+                ),
             ) -> str | None:
                 if gw is None:
                     return f"Gateway {device_id} not found"
@@ -1144,12 +1544,21 @@ class DistributionService:
                         f"Gateway {device_id} now points at other hardware than the "
                         "distribution wrote to"
                     )
+                if _device_identity(gw) != planned:
+                    return (
+                        f"Gateway {device_id} was pointed at other hardware after the "
+                        "distribution was checked; nothing was sent to it"
+                    )
                 if device_id not in reach:
                     reach[device_id] = await self._reachability(gw)
                 if reach[device_id]:
                     return reach[device_id]
                 if not hasattr(build_adapter(gw), action):
                     return f"Adapter missing method: {action}"
+                if action == "create_vlan":
+                    return await limb_refusal(build_adapter(gw), gw.name, params["vlan_id"])
+                if action in _DHCP_STEPS:
+                    return await self._rules_wait(gw, action, loaded_first)
                 return None
 
             async def _perform(
@@ -1192,13 +1601,36 @@ class DistributionService:
 
                     await claim_renewed()
                     adapter = build_adapter(gw)
+                    from app.adapters.mikrotik.adapter import MikroTikAdapter
+                    from app.services.adapter_opnsense_firewall import (
+                        hand_down_restore_point,
+                        settle_direct_load,
+                    )
+
+                    feature = f"distribution.{action}"
                     async with adapter:
+                        if getattr(gw.vendor, "value", gw.vendor) == "opnsense":
+                            # As a gateway page's write: an alias step loads the staged
+                            # rules waiting there too, and a DHCP step may (E208, E503).
+                            await hand_down_restore_point(self.db, gw.id, feature, adapter)
+                        if isinstance(adapter, MikroTikAdapter):
+                            # With the router's turn and the gateway held, over the very
+                            # connection the step is written by.
+                            cut = await self._cut_off_now(adapter._api, gw, action, params)
+                            if cut:
+                                return AdapterResult.fail(cut)
                         if action == "create_vlan_interface":
                             return await adapter.create_vlan_interface(**params)
                         if action == "create_dhcp_scope":
                             return await adapter.create_dhcp_scope(**params)
                         if action == "create_alias":
-                            return await adapter.create_alias(**params)
+                            return await settle_direct_load(
+                                self.db,
+                                gw.id,
+                                feature,
+                                adapter,
+                                await adapter.create_alias(**params),
+                            )
                         if action == "create_vlan":
                             made = await adapter.create_vlan(**params)
                             answer = made.data if made.success else None
@@ -1221,7 +1653,13 @@ class DistributionService:
                         if action == "delete_dhcp_scope":
                             return await adapter.delete_dhcp_scope(**params)
                         if action == "delete_alias":
-                            return await adapter.delete_alias(**params)
+                            return await settle_direct_load(
+                                self.db,
+                                gw.id,
+                                feature,
+                                adapter,
+                                await adapter.delete_alias(**params),
+                            )
                         if action == "delete_vlan":
                             return await adapter.delete_vlan(**params)
                         raise DistributionError(f"Disallowed distribution action: {action}")
@@ -1252,10 +1690,10 @@ class DistributionService:
                         "destination": planned,
                         "destination_site": str(planned_site) if planned_site else None,
                         **params,
-                        # The step it is: a run whose request stopped has its results
-                        # rebuilt by it, never by the order of its rows.
-                        "distribution_step": key,
                     },
+                    # The step it is: a run whose request stopped has its results
+                    # rebuilt by it, never by the order of its rows (review of G10-3).
+                    own_payload={"distribution_step": key},
                     perform=_perform,
                     preflight=_preflight,
                     slot_key=gateway_slot_key(gw) if gw is not None else None,
@@ -1285,6 +1723,24 @@ class DistributionService:
             return None
         return gw
 
+    async def _rules_wait(
+        self, gw: GatewayConnection, action: str, loaded_first: bool
+    ) -> str | None:
+        """Why this DHCP step may not make an OPNsense reload its firewall rules (E503), asked
+        before the first step runs: refused at its own turn, it left the run half done.
+        ``loaded_first``: an alias step before it loads the changes that wait, with a way
+        back; not so those that cut FreeSDN off."""
+        from app.services.adapter_opnsense_firewall import why_rules_wait
+
+        if getattr(gw.vendor, "value", gw.vendor) != "opnsense":
+            return None
+        async with build_adapter(gw) as adapter:
+            client = getattr(adapter, "client", None)
+            waits = await why_rules_wait(self.db, gw.id, f"distribution.{action}", client)
+        if waits is None or (loaded_first and not waits.cut_off):
+            return None
+        return f"{waits.reason}; {waits.way_on}; nothing was sent"
+
     @staticmethod
     async def _reachability(gw: GatewayConnection) -> str | None:
         """None when the gateway answers; otherwise why it did not."""
@@ -1293,7 +1749,7 @@ class DistributionService:
             async with adapter:
                 pass  # successful connect/disconnect proves reachability
         except Exception as exc:  # noqa: BLE001 - the reason is the answer
-            return f"Gateway {gw.id} is unreachable ({type(exc).__name__})"
+            return f"Gateway {gw.id} is unreachable ({failure_name(exc)})"
         return None
 
     @staticmethod
@@ -1332,7 +1788,7 @@ class DistributionService:
             try:
                 adapter = build_adapter(gw)
             except Exception as exc:  # noqa: BLE001 - the reason is the answer
-                return f"the gateway's adapter could not be built ({type(exc).__name__})"
+                return f"the gateway's adapter could not be built ({failure_name(exc)})"
             if not adapter_implements(adapter, inverse):
                 return f"the gateway's adapter has no {inverse}"
             return None
@@ -1630,7 +2086,7 @@ class DistributionService:
                     if not adapter_implements(build_adapter(gw), step_action):
                         reason = f"the gateway's adapter has no {step_action}"
                 except Exception as exc:  # noqa: BLE001 - the reason is the answer
-                    reason = f"the gateway's adapter could not be built ({type(exc).__name__})"
+                    reason = f"the gateway's adapter could not be built ({failure_name(exc)})"
             if reason is not None:
                 kept.append({**where, "reason": reason})
                 continue
@@ -1668,6 +2124,33 @@ class DistributionService:
             own.add(DistributionRecord(id=record_id, **fields))
             await own.commit()
         return await self._lock_record(record_id)
+
+    async def record_refused(
+        self, vlan: CanonicalVLAN, reason: str, *, triggered_by: UUID | None
+    ) -> DistributionRecord:
+        """The failed record of a run in the background that was refused before anything was
+        recorded or written: nobody is there to read the refusal, and a drift event said it
+        was fixed (E529). A retry of the record asks what the run could not."""
+        from app.services.adapter_staging import storable_text
+
+        now = datetime.now(UTC)
+        record = await self._committed_record(
+            uuid4(),
+            organization_id=vlan.organization_id,
+            site_id=vlan.site_id,
+            resource_type="vlan",
+            resource_id=vlan.id,
+            action="create",
+            plan={"steps": []},
+            step_results=[],
+            status=DistributionStatus.FAILED,
+            started_at=now,
+            completed_at=now,
+            error_message=storable_text(reason)[:1000],
+            triggered_by=triggered_by,
+        )
+        await self._publish_lifecycle(record)
+        return record
 
     async def _lock_record(self, record_id: UUID) -> DistributionRecord:
         """The record, re-read under a row lock: a second undo of the same
@@ -1717,6 +2200,7 @@ class DistributionService:
         rows = (
             await self.db.execute(
                 select(AdapterPendingChange.notes, AdapterPendingChange.status).where(
+                    *_rows_of_runs(records),
                     or_(
                         *(
                             AdapterPendingChange.notes.startswith(f"distribution {r.id} (")
@@ -1730,7 +2214,7 @@ class DistributionService:
                             AdapterPendingChange.notes.contains(f"; retries {r.id}")
                             for r in records
                         ),
-                    )
+                    ),
                 )
             )
         ).all()
@@ -1834,6 +2318,8 @@ class DistributionService:
         removed: frozenset[str],
         triggered_by: UUID | None,
         retries: DistributionRecord | None = None,
+        *,
+        confirmed: bool = False,
     ) -> DistributionRecord:
         chain = await self._whole_retry_chain(original)
         results = [r for run in chain for r in (run.step_results or []) if isinstance(r, dict)]
@@ -1856,6 +2342,7 @@ class DistributionService:
                 + (f" ({reasons})" if reasons else "")
                 + ". Nothing was removed"
             )
+        await self._refuse_cutting_off(plan["steps"], original.organization_id, confirmed=confirmed)
         undo_id = uuid4()
         async with self._site_lock(original.site_id, undo_id):
             undo = await self._committed_record(
@@ -1924,7 +2411,11 @@ class DistributionService:
                 run.status = DistributionStatus.ROLLED_BACK
 
     async def rollback_distribution(
-        self, record: DistributionRecord, *, triggered_by: UUID | None = None
+        self,
+        record: DistributionRecord,
+        *,
+        triggered_by: UUID | None = None,
+        confirmed: bool = False,
     ) -> DistributionRecord:
         """Undo a VLAN distribution: delete what its own steps created, nothing else.
 
@@ -1956,10 +2447,14 @@ class DistributionService:
                 "Only a finished distribution can be rolled back. Nothing was removed"
             )
         await self._refuse_unresolved(await self._whole_retry_chain(original))
-        return await self._run_undo(original, frozenset(), triggered_by)
+        return await self._run_undo(original, frozenset(), triggered_by, confirmed=confirmed)
 
     async def retry_removal(
-        self, record: DistributionRecord, *, triggered_by: UUID | None = None
+        self,
+        record: DistributionRecord,
+        *,
+        triggered_by: UUID | None = None,
+        confirmed: bool = False,
     ) -> DistributionRecord:
         """Retry a failed rollback: remove what its distribution created and no undo
         of it has removed yet. Each failed removal is retried once (the retry names it),
@@ -1994,7 +2489,9 @@ class DistributionService:
             if isinstance(r, dict) and r.get("status") == "success" and r.get("undo_key")
         )
         await self._refuse_unresolved([record, *await self._whole_retry_chain(original)])
-        return await self._run_undo(original, removed, triggered_by, retries=record)
+        return await self._run_undo(
+            original, removed, triggered_by, retries=record, confirmed=confirmed
+        )
 
     # ─── Fabric orchestration plane (lifecycle events) ──────────────────
 
@@ -2307,13 +2804,13 @@ class DistributionService:
                 .with_for_update(skip_locked=True)
             )
         ).scalar_one_or_none()
-        if record is None or await self._run_rows(record_id):
+        if record is None or await self._run_rows(record):
             return False
         await self.db.delete(record)
         await self.db.flush()
         return True
 
-    async def _run_rows(self, record_id: UUID) -> list[Any]:
+    async def _run_rows(self, record: DistributionRecord) -> list[Any]:
         """The ledger rows a run's change group wrote: their notes name the run."""
         from app.models.staging import AdapterPendingChange
 
@@ -2321,7 +2818,10 @@ class DistributionService:
             (
                 await self.db.execute(
                     select(AdapterPendingChange)
-                    .where(AdapterPendingChange.notes.startswith(f"distribution {record_id} ("))
+                    .where(
+                        *_rows_of_runs([record]),
+                        AdapterPendingChange.notes.startswith(f"distribution {record.id} ("),
+                    )
                     .order_by(AdapterPendingChange.created_at, AdapterPendingChange.id)
                 )
             )
@@ -2334,7 +2834,7 @@ class DistributionService:
         finished or removed, 0 while its rows are still settling."""
         from app.services.adapter_staging import GroupOutcome, storable_json
 
-        rows = await self._run_rows(record.id)
+        rows = await self._run_rows(record)
         if not rows:
             # Stopped before its change group was written: no device was contacted.
             logger.warning(

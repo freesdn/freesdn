@@ -28,7 +28,10 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.url_secrets import reply_text
+from app.core.tls_errors import failure_name
+from app.core.url_secrets import exception_text, reply_text
+from app.modules.gateway.adapter_helpers import limb_refusal
+from app.modules.gateway.managed_marker import managed_name, whole_name
 from app.modules.gateway.models import (
     CanonicalVLAN,
     ManagementState,
@@ -37,6 +40,14 @@ from app.modules.gateway.models import (
     SiteRoleMap,
     VLANPurpose,
 )
+from app.modules.gateway.services.canonical_service import CanonicalService, in_subnet
+from app.modules.gateway.services.import_service import (
+    _known_as,
+    _one_per_port,
+    _one_per_tag,
+    _wizard_vlans,
+)
+from app.modules.gateway.services.sync_service import _as_int, _first, _rows
 from app.services.device_writes import controller_scope, ledger_session, request_actor_id
 
 logger = logging.getLogger(__name__)
@@ -187,25 +198,41 @@ class ReconciliationService:
         try:
             adapter = await self._get_gateway_adapter(brain.gateway_id)
         except Exception as exc:
-            result.errors.append(f"Cannot connect to brain: {exc}")
+            result.errors.append(f"Cannot connect to brain: {exception_text(exc)}")
             return result
 
-        # Fetch VLAN interfaces from brain
+        # Fetch VLAN interfaces from brain, and the interfaces: on pfSense and OPNsense
+        # a VLAN's address is on the interface, not on the VLAN row.
         try:
-            async with _DEVICE_SEMAPHORE:
-                adapter_result = await asyncio.wait_for(
-                    adapter.get_vlan_devices(),
-                    timeout=_DEVICE_TIMEOUT,
-                )
+            async with _DEVICE_SEMAPHORE, asyncio.timeout(2 * _DEVICE_TIMEOUT), adapter:
+                adapter_result = await adapter.get_vlan_devices()
+                iface_result = await adapter.get_interfaces()
             if not adapter_result.success:
                 result.errors.append(f"Brain returned error: {adapter_result.error or 'unknown'}")
                 return result
-            brain_vlans = adapter_result.data or []
+            if not iface_result.success:
+                result.errors.append(
+                    "The brain's interfaces could not be read: a VLAN whose address was "
+                    "not read keeps the one it has"
+                )
+            interfaces = _rows(iface_result.data, "interfaces") if iface_result.success else []
+            on_brain = _wizard_vlans(adapter_result.data, interfaces)
+            # What the operator called each VLAN on the brain. A device's own name for
+            # the interface (``vlan30``) names a new VLAN, never renames one, and nor does
+            # the marker of a VLAN FreeSDN distributed: it was taken for the operator's
+            # label, and the next distribution put a marker before the marker.
+            labels = {
+                (
+                    _as_int(_first(row, "tag", "vlan_id", "vlan-id", "vlan")),
+                    str(_first(row, "device", "vlanif", "name") or "").strip(),
+                ): str(_first(row, "description", "descr", "comment") or "")
+                for row in _rows(adapter_result.data, "vlans", "rows")
+            }
         except TimeoutError:
             result.errors.append("Timeout reading VLANs from brain")
             return result
         except Exception as exc:
-            result.errors.append(f"Error reading brain VLANs: {exc}")
+            result.errors.append(f"Error reading brain VLANs: {exception_text(exc)}")
             return result
 
         # Load existing canonical VLANs for this site
@@ -216,40 +243,63 @@ class ReconciliationService:
         )
         existing_rows = (await self.db.execute(existing_stmt)).scalars().all()
         existing_map = {v.vlan_id: v for v in existing_rows}
-
-        # Reconcile — same alias set as the alignment check below
-        # so vendor responses that use ``vid`` / ``VlanID`` don't
-        # silently disappear from imports.
-        for bv in brain_vlans:
-            vlan_id = (
-                bv.get("vlan_id")
-                or bv.get("tag")
-                or bv.get("vlan")
-                or bv.get("vid")
-                or bv.get("VlanID")
+        brain_vlans, twice = _one_per_tag(
+            on_brain, {v.vlan_id: _known_as(v, brain.gateway_id) for v in existing_rows}
+        )
+        result.errors.extend(twice.values())
+        for tag in sorted(twice.keys() - {bv["tag"] for bv in brain_vlans}):
+            # On the brain, and nothing tells which of them it is: nothing is changed.
+            left = existing_map[tag]
+            result.unchanged += 1
+            result.vlans.append(
+                {
+                    "vlan_id": tag,
+                    "name": left.name,
+                    "subnet": left.subnet,
+                    "gateway_ip": left.gateway_ip,
+                    "external_id": (left.external_ids or {}).get(str(brain.gateway_id), ""),
+                }
             )
-            if vlan_id is None:
-                continue
-            try:
-                vlan_id = int(vlan_id)
-            except (TypeError, ValueError):
-                continue
 
-            name = bv.get("name") or bv.get("description") or f"VLAN {vlan_id}"
-            subnet = bv.get("subnet") or bv.get("ipv4_address") or ""
-            gateway_ip = bv.get("gateway") or bv.get("ipv4_address") or ""
-            iface_id = bv.get("external_id") or bv.get("if") or bv.get("interface") or ""
-
+        # A value the brain did not give (a VLAN with no address, no description) is
+        # not a change: it used to blank the subnet, gateway and name of every VLAN
+        # already here, on a pfSense or MikroTik brain (E112).
+        for bv in brain_vlans:
+            vlan_id = bv["tag"]
+            existing = existing_map.get(vlan_id)
+            label = labels.get((vlan_id, bv["device"])) or ""
+            if existing:
+                # A name an earlier import took from a marker is put right.
+                name = label if managed_name(label) is None else whole_name(existing.name, label)
+            else:
+                name = bv["description"]
             vlan_data = {
                 "vlan_id": vlan_id,
-                "name": str(name)[:64],
-                "subnet": str(subnet)[:18],
-                "gateway_ip": str(gateway_ip)[:45],
-                "external_id": str(iface_id),
+                "name": (name or "")[:64] or (existing.name if existing else f"VLAN {vlan_id}"),
+                "subnet": bv["subnet"] or (existing.subnet if existing else ""),
+                "gateway_ip": bv["gateway_ip"] or (existing.gateway_ip if existing else ""),
+                "external_id": bv["device"] or bv["parent"],
             }
 
-            if vlan_id in existing_map:
-                existing = existing_map[vlan_id]
+            if existing is not None:
+                ends = [e for e in (existing.dhcp_range_start, existing.dhcp_range_end) if e]
+                if (
+                    existing.dhcp_enabled
+                    and ends
+                    and vlan_data["subnet"] != existing.subnet
+                    and not in_subnet(vlan_data["subnet"], ends)
+                ):
+                    # The subnet and the range stay a pair: half of it was taken over, and the
+                    # next distribution sent the old range into the new subnet.
+                    result.errors.append(
+                        f"VLAN {vlan_id} is {vlan_data['subnet']} on the brain, and its DHCP "
+                        f"range in FreeSDN ({' to '.join(ends)}) is not in that: it keeps the "
+                        f"subnet {existing.subnet or '(none)'} and its gateway address. Set its "
+                        "subnet, gateway address and range together through the API (PATCH "
+                        "/api/v1/firewall/vlans/<id>), then import again"
+                    )
+                    vlan_data["subnet"] = existing.subnet
+                    vlan_data["gateway_ip"] = existing.gateway_ip
                 # Check if anything changed
                 changed = (
                     existing.name != vlan_data["name"]
@@ -258,25 +308,31 @@ class ReconciliationService:
                 )
                 if changed:
                     if not dry_run:
-                        existing.name = vlan_data["name"]
-                        existing.subnet = vlan_data["subnet"]
-                        existing.gateway_ip = vlan_data["gateway_ip"]
-                        existing.external_ids = {
-                            **existing.external_ids,
-                            str(brain.gateway_id): vlan_data["external_id"],
-                        }
+                        # Its DHCP scope and address group go along, as with an edit (E648).
+                        await CanonicalService(self.db).change_vlan(
+                            existing,
+                            {key: vlan_data[key] for key in ("name", "subnet", "gateway_ip")},
+                        )
                     result.updated += 1
                 else:
                     result.unchanged += 1
+                # The port it is on now, also when that is all that moved.
+                port = {str(brain.gateway_id): vlan_data["external_id"]}
+                if not dry_run and vlan_data["external_id"]:
+                    existing.external_ids = {**(existing.external_ids or {}), **port}
             else:
                 if not dry_run:
+                    # As the import wizard makes one: with no address on the brain the
+                    # subnet stays empty, which a distribution refuses (0.0.0.0/0 went
+                    # out to the devices), and the DHCP range is not known.
                     new_vlan = CanonicalVLAN(
                         organization_id=org_id,
                         site_id=role_map.site_id,
                         vlan_id=vlan_id,
                         name=vlan_data["name"],
-                        subnet=vlan_data["subnet"] or "0.0.0.0/0",
-                        gateway_ip=vlan_data["gateway_ip"] or "0.0.0.0",
+                        subnet=vlan_data["subnet"],
+                        gateway_ip=vlan_data["gateway_ip"],
+                        dhcp_enabled=False,
                         source_device_id=brain.gateway_id,
                         management_state=ManagementState.ADOPTED,
                         purpose=VLANPurpose.GENERAL,
@@ -346,7 +402,7 @@ class ReconciliationService:
         tasks = []
         for assign in role_map.assignments:
             if assign.role in (NetworkRole.BRAIN, NetworkRole.LIMB):
-                tasks.append(self._check_device_alignment(assign, canon_by_id))
+                tasks.append(self._check_device_alignment(assign, canon_by_id, report.errors))
 
         if not tasks:
             report.errors.append("No brain or limb devices to check")
@@ -356,7 +412,7 @@ class ReconciliationService:
 
         for r in results:
             if isinstance(r, Exception):
-                report.errors.append(str(r))
+                report.errors.append(exception_text(r))
                 continue
             for item in r:
                 report.items.append(item)
@@ -380,26 +436,66 @@ class ReconciliationService:
         total_checks = report.aligned + report.missing + report.modified + report.extra
         if total_checks > 0:
             report.score = round((report.aligned / total_checks) * 100, 1)
+        elif report.errored or report.errors:
+            # Nothing was measured: 100 % aligned was shown for a site whose every
+            # device failed to answer (E113).
+            report.score = 0.0
 
         return report
+
+    async def _not_told_apart(
+        self,
+        brain: SiteRoleAssignment,
+        adapter: Any,
+        vlans: Any,
+        canon_by_id: dict[int, CanonicalVLAN],
+    ) -> list[str]:
+        """What to say of each FreeSDN VLAN whose tag the brain has more than once, where
+        nothing tells which of them it is. The interfaces are read only for such a tag."""
+        read = _wizard_vlans(vlans.data, [])
+        twice = {
+            tag
+            for tag in canon_by_id
+            if len(_one_per_port([v for v in read if v["tag"] == tag])) > 1
+        }
+        if not twice:
+            return []
+        interfaces = await adapter.get_interfaces()
+        if not interfaces.success:
+            return []
+        rows = _wizard_vlans(vlans.data, _rows(interfaces.data, "interfaces"))
+        chosen, said = _one_per_tag(
+            [row for row in rows if row["tag"] in twice],
+            {tag: _known_as(canon_by_id[tag], brain.gateway_id) for tag in twice},
+        )
+        return [said[tag] for tag in sorted(twice - {vlan["tag"] for vlan in chosen})]
 
     async def _check_device_alignment(
         self,
         assign: SiteRoleAssignment,
         canon_by_id: dict[int, CanonicalVLAN],
+        said: list[str],
     ) -> list[AlignmentItem]:
-        """Check a single device's VLANs against canonical state."""
+        """Check a single device's VLANs against canonical state. ``said``: the report's
+        ``errors``, for a brain's VLAN an import leaves alone (the page shows them, and reads
+        the report again after each import, whose own reply it does not show)."""
         items: list[AlignmentItem] = []
 
         try:
             if assign.device_type == "gateway":
                 adapter = await self._get_gateway_adapter(assign.gateway_id)
-                async with _DEVICE_SEMAPHORE:
-                    ar = await asyncio.wait_for(
-                        adapter.get_vlan_devices(),
-                        timeout=_DEVICE_TIMEOUT,
-                    )
-                device_vlans = ar.data or [] if ar.success else []
+                brain = assign.role == NetworkRole.BRAIN
+                # A brain with a tag twice is read twice, as in the import.
+                limit = (2 if brain else 1) * _DEVICE_TIMEOUT
+                async with _DEVICE_SEMAPHORE, asyncio.timeout(limit), adapter:
+                    ar = await adapter.get_vlan_devices()
+                    if ar.success and brain:
+                        said.extend(await self._not_told_apart(assign, adapter, ar, canon_by_id))
+                if not ar.success:
+                    # An error row, not "every VLAN is missing" (E113).
+                    raise ReconciliationError(ar.error or "The VLANs could not be read")
+                # OPNsense answers {"vlans": [...]}, the others a list.
+                device_vlans = _rows(ar.data, "vlans", "rows")
             else:
                 # Controller — get VLANs via network module
                 device_vlans = await self._get_controller_vlans(assign.controller_id)
@@ -418,8 +514,8 @@ class ReconciliationService:
                     device_role=assign.role,
                     status="error",
                     details={
-                        "error": reply_text(type(exc).__name__),
-                        "message": reply_text(str(exc))[:200],
+                        "error": reply_text(failure_name(exc)),
+                        "message": reply_text(exc)[:200],
                     },
                 )
             )
@@ -752,8 +848,14 @@ class ReconciliationService:
         self, key: str, controller_id: UUID, vlan: CanonicalVLAN, org_id: UUID
     ) -> Any:
         """A controller limb (Omada, UniFi)."""
+        from fastapi import HTTPException
+
         from app.models.core import Controller
-        from app.services.adapter_factory import build_adapter_for_controller
+        from app.services.adapter_factory import (
+            build_adapter_for_controller,
+            enter_record_site,
+            sites_of_records,
+        )
         from app.services.adapter_staging import GroupMember
         from app.services.device_writes import adapter_implements
 
@@ -762,11 +864,13 @@ class ReconciliationService:
         refusal: str | None = None
         adapter: Any = None
         organization_id, site_id = org_id, None
+        read_from: set[str] = set()
         if ctrl is None or ctrl.deleted_at is not None:
             # A soft-deleted controller is never written to.
             refusal = "the controller is no longer registered"
         else:
             organization_id, site_id = await controller_scope(self.db, ctrl.id)
+            read_from = await sites_of_records(self.db, ctrl)
             try:
                 # Was `await get_adapter(ctrl, self.db)`. get_adapter is
                 # synchronous and takes (controller_type, host, username,
@@ -774,7 +878,7 @@ class ReconciliationService:
                 # packet reached the device.
                 adapter = build_adapter_for_controller(ctrl)
             except Exception as exc:  # noqa: BLE001 - the preflight reports it
-                refusal = f"its adapter could not be built ({type(exc).__name__})"
+                refusal = f"its adapter could not be built ({failure_name(exc)})"
             else:
                 if not adapter_implements(adapter, "create_vlan"):
                     refusal = "this controller's adapter cannot create a VLAN"
@@ -784,10 +888,13 @@ class ReconciliationService:
                 return refusal
             try:
                 async with adapter:
-                    pass
+                    # The adapter keeps the site for ``_create``.
+                    await enter_record_site(adapter, ctrl, vlan.site_id, read_from=read_from)
+                    return await limb_refusal(adapter, ctrl.name, vlan.vlan_id, connected=True)
+            except HTTPException as exc:
+                return reply_text(str(exc.detail))
             except Exception as exc:  # noqa: BLE001 - the reason is the answer
-                return f"the controller did not answer ({type(exc).__name__})"
-            return None
+                return f"the controller did not answer ({failure_name(exc)})"
 
         # Only Omada's create_vlan takes the network as a dict; every other
         # controller's takes (vlan_id, name), the BaseAdapter contract. Handing
@@ -849,7 +956,7 @@ class ReconciliationService:
             try:
                 adapter = await self._get_gateway_adapter(gateway_id)
             except Exception as exc:  # noqa: BLE001 - the preflight reports it
-                refusal = f"its adapter could not be built ({type(exc).__name__})"
+                refusal = f"its adapter could not be built ({failure_name(exc)})"
             else:
                 if not adapter_implements(adapter, "create_vlan"):
                     refusal = "this gateway's adapter cannot create a VLAN"
@@ -859,10 +966,9 @@ class ReconciliationService:
                 return refusal
             try:
                 async with adapter:
-                    pass
+                    return await limb_refusal(adapter, gw.name, vlan.vlan_id, connected=True)
             except Exception as exc:  # noqa: BLE001 - the reason is the answer
-                return f"the gateway did not answer ({type(exc).__name__})"
-            return None
+                return f"the gateway did not answer ({failure_name(exc)})"
 
         def _where(row: Any) -> tuple[Any, ...]:
             # Its site too: a gateway moved to another site of the organization is no

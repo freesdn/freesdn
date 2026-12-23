@@ -77,6 +77,8 @@ async def test_dispatches_on_failure(mock_dispatch):
     call = mock_dispatch.call_args
     assert "FAILED" in call.kwargs["title"]
     assert "scan timeout" in call.kwargs["body"]
+    # Stored as "info" it was the last to go out once a limit held messages back (E125).
+    assert call.kwargs["severity"] == "warning"
 
 
 @pytest.mark.asyncio
@@ -99,6 +101,7 @@ async def test_dispatches_on_new_devices_threshold(mock_dispatch):
     call = mock_dispatch.call_args
     assert "7" in call.kwargs["title"]
     assert "new device" in call.kwargs["title"].lower()
+    assert call.kwargs["severity"] == "info"
 
 
 @pytest.mark.asyncio

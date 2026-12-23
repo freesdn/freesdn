@@ -5,13 +5,17 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore } from '@/stores/authStore';
 import BackupsPage from '../BackupsPage';
+import { identity } from './vaultPageFixture';
 
 const network = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), manifest: vi.fn(), toast: vi.fn() }));
 vi.mock('@/lib/api', () => ({
   api: { get: network.get, post: network.post },
   backupApi: { previewManifest: network.manifest },
   getApiErrorMessage: (_error: unknown, fallback: string) => fallback,
+  sitePickerQuery: { queryKey: ['sites', 'picker'], queryFn: async () => ({ items: [] }) },
+  parseApiError: () => ({ status: null, requestId: null }),
 }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: network.toast }) }));
 
@@ -28,6 +32,8 @@ const legacyNotice = 'No recorded archive identity; integrity is unverified.';
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // Restore is for a super administrator.
+  useAuthStore.setState({ user: identity('super_admin') });
   currentBackup = { ...backup };
   network.get.mockImplementation(async (path: string) => {
     if (path.startsWith('/backups?')) return { data: { items: [currentBackup], total: 1 } };
@@ -80,12 +86,12 @@ describe('honest archive preview state in the actual backups page', () => {
         requires_passphrase: false, artifact_integrity: integrity,
       } });
       const dialog = await openRestore();
-      expect(await within(dialog).findByRole('checkbox', { name: 'Restore core module' })).toBeChecked();
+      expect(await within(dialog).findByRole('checkbox', { name: 'Restore Sites, devices and users module' })).toBeChecked();
       expect(within(dialog).getByText(integrity === 'verified' ? verifiedNotice : legacyNotice)).toBeInTheDocument();
       expect(within(dialog).queryByText(recordedNotice)).not.toBeInTheDocument();
       expect(within(dialog).queryByText('Passphrase required to preview this vault.')).not.toBeInTheDocument();
-      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Restore core module' }));
-      expect(within(dialog).getByRole('checkbox', { name: 'Restore core module' })).not.toBeChecked();
+      fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Restore Sites, devices and users module' }));
+      expect(within(dialog).getByRole('checkbox', { name: 'Restore Sites, devices and users module' })).not.toBeChecked();
       expect(network.post).not.toHaveBeenCalled();
     },
   );
@@ -105,7 +111,7 @@ describe('honest archive preview state in the actual backups page', () => {
       contributors: [{ ...core, restorable: false, incompatibility_reason: 'Owned schema mismatch' }],
     } });
     const dialog = await openRestore();
-    expect(await within(dialog).findByRole('checkbox', { name: 'Restore core module' })).toBeDisabled();
+    expect(await within(dialog).findByRole('checkbox', { name: 'Restore Sites, devices and users module' })).toBeDisabled();
     expect(within(dialog).getByText('Owned schema mismatch')).toBeInTheDocument();
     expect(within(dialog).getByText(/No restorable modules in this backup/)).toBeInTheDocument();
     expect(within(dialog).queryByText('Passphrase required to preview this vault.')).not.toBeInTheDocument();

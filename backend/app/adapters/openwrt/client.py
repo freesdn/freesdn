@@ -52,6 +52,7 @@ from app.adapters.exceptions import (
 from app.adapters.http_utils import CircuitBreaker
 from app.core.http_client import build_async_client
 from app.core.url_host import url_host
+from app.core.url_secrets import exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -402,6 +403,7 @@ class OpenWRTClient:
     """
 
     SESSION_TTL = 280  # refresh before 300 s expiry
+    UCI_COMMIT_WINDOW = 60  # how long an uncommitted UCI change keeps its session
 
     def __init__(
         self,
@@ -424,6 +426,9 @@ class OpenWRTClient:
 
         self._session_id: str = "00000000000000000000000000000000"
         self._session_time: float = 0.0
+        #: UCI packages with a change this session has not committed yet, and when the
+        #: change was sent: see :meth:`_ensure_session`.
+        self._uci_staged: dict[str, float] = {}
         self._rpc_id: int = 0
         self._client: httpx.AsyncClient | None = None
         self._breaker = CircuitBreaker(failure_threshold=5, reset_timeout=60.0)
@@ -509,8 +514,16 @@ class OpenWRTClient:
         Without this reset the client would keep trying to use the
         old expired session_id, cycling failed logins on every call
         until the breaker opens.
+
+        Not between a UCI change and its commit: rpcd keeps uncommitted changes per
+        session, so a commit in a new one saved nothing and the write was reported
+        done (E275). The router counts its 300 s from the last call, so the session
+        that has just made the change is still good for its commit.
         """
-        if time.monotonic() - self._session_time > self.SESSION_TTL:
+        now = time.monotonic()
+        if any(now - staged < self.UCI_COMMIT_WINDOW for staged in self._uci_staged.values()):
+            return
+        if now - self._session_time > self.SESSION_TTL:
             logger.debug("Refreshing OpenWRT session")
             try:
                 await self._login()
@@ -860,7 +873,7 @@ class OpenWRTClient:
             except AdapterAuthenticationError:
                 return await self.call("network", "restart")
         except Exception as exc:
-            return {"reload_skipped": True, "reason": str(exc)}
+            return {"reload_skipped": True, "reason": exception_text(exc)}
 
     # ═══════════════════════════════════════════════════════════════════════
     # UCI — Unified Configuration Interface
@@ -895,6 +908,12 @@ class OpenWRTClient:
             await self.call("uci", "get", {"config": config}), config, None, whole=True
         )
 
+    async def _uci_change(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """A UCI change: it waits in this session until :meth:`uci_commit`."""
+        result = await self.call("uci", method, params)
+        self._uci_staged[str(params["config"])] = time.monotonic()
+        return result
+
     async def uci_add(
         self,
         config: str,
@@ -908,7 +927,7 @@ class OpenWRTClient:
             params["name"] = name
         if values:
             params["values"] = values
-        return await self.call("uci", "add", params)
+        return await self._uci_change("add", params)
 
     async def uci_set(
         self,
@@ -927,8 +946,7 @@ class OpenWRTClient:
         rest = {k: v for k, v in values.items() if k not in empty}
         result: dict[str, Any] = {}
         if rest or not empty:
-            result = await self.call(
-                "uci",
+            result = await self._uci_change(
                 "set",
                 {
                     "config": config,
@@ -954,15 +972,19 @@ class OpenWRTClient:
         params: dict[str, Any] = {"config": config, "section": section}
         if option:
             params["option"] = option
-        return await self.call("uci", "delete", params)
+        return await self._uci_change("delete", params)
 
     async def uci_commit(self, config: str) -> dict[str, Any]:
         """Commit pending UCI changes for a config file."""
-        return await self.call("uci", "commit", {"config": config})
+        result = await self.call("uci", "commit", {"config": config})
+        self._uci_staged.pop(config, None)
+        return result
 
     async def uci_revert(self, config: str) -> dict[str, Any]:
         """Revert uncommitted UCI changes."""
-        return await self.call("uci", "revert", {"config": config})
+        result = await self.call("uci", "revert", {"config": config})
+        self._uci_staged.pop(config, None)
+        return result
 
     async def uci_changes(self, config: str) -> dict[str, Any]:
         """List uncommitted UCI changes."""
@@ -1019,7 +1041,7 @@ class OpenWRTClient:
         try:
             return await self.service_action(name, "restart")
         except Exception as exc:
-            return {"reload_skipped": True, "service": name, "reason": str(exc)}
+            return {"reload_skipped": True, "service": name, "reason": exception_text(exc)}
 
     async def service_action(self, name: str, action: str) -> dict[str, Any]:
         """Run ``/etc/init.d/<name> <action>`` through rpcd's ``rc init``.
@@ -1036,12 +1058,11 @@ class OpenWRTClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_package_list(self) -> dict[str, Any]:
-        """List installed packages (requires rpcd-mod-packagelist)."""
-        try:
-            return await self.call("rpc-sys", "packagelist")
-        except OpenWRTAPIError:
-            # packagelist module may not be installed
-            return {"packages": {}}
+        """List installed packages (requires rpcd-mod-rpcsys).
+
+        A refusal goes to the caller: it was answered as an empty list, so a router
+        that could not say what it has installed read as one with nothing (E259)."""
+        return await self.call("rpc-sys", "packagelist")
 
     async def create_backup(self) -> bytes:
         """Export a LuCI/sysupgrade archive; this does not save backup history.

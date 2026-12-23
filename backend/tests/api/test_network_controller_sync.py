@@ -54,11 +54,11 @@ def _unrestricted_user(org_id):
 @pytest.mark.asyncio
 async def test_block_client_raises_502_and_does_not_commit_on_controller_failure(monkeypatch):
     org = uuid4()
-    device = SimpleNamespace(site_id=uuid4(), controller_id=uuid4())
+    device = SimpleNamespace(site_id=uuid4(), controller_id=uuid4(), device_metadata=None)
     client = SimpleNamespace(
         id="c1", device=device, mac_address="aa:bb:cc:dd:ee:ff", client_metadata={}
     )
-    ctrl = SimpleNamespace(id=device.controller_id)
+    ctrl = SimpleNamespace(id=device.controller_id, controller_type="unifi")
     res_client = MagicMock(scalar_one_or_none=MagicMock(return_value=client))
     res_ctrl = MagicMock(scalar_one_or_none=MagicMock(return_value=ctrl))
     session = MagicMock()
@@ -79,11 +79,11 @@ async def test_block_client_raises_502_and_does_not_commit_on_controller_failure
 @pytest.mark.asyncio
 async def test_unblock_client_raises_502_and_does_not_commit_on_controller_failure(monkeypatch):
     org = uuid4()
-    device = SimpleNamespace(site_id=uuid4(), controller_id=uuid4())
+    device = SimpleNamespace(site_id=uuid4(), controller_id=uuid4(), device_metadata=None)
     client = SimpleNamespace(
         id="c1", device=device, mac_address="aa:bb:cc:dd:ee:ff", client_metadata={"blocked": True}
     )
-    ctrl = SimpleNamespace(id=device.controller_id)
+    ctrl = SimpleNamespace(id=device.controller_id, controller_type="unifi")
     session = MagicMock()
     session.execute = AsyncMock(
         side_effect=[
@@ -134,7 +134,7 @@ def _wifi():
 @pytest.mark.asyncio
 async def test_push_wifi_reports_unsynced_on_controller_failure(monkeypatch):
     wifi = _wifi()
-    ctrl = SimpleNamespace(id=wifi.controller_id)
+    ctrl = SimpleNamespace(id=wifi.controller_id, controller_type="unifi")
     session = MagicMock()
     session.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=ctrl))
@@ -152,7 +152,7 @@ async def test_push_wifi_reports_unsynced_on_controller_failure(monkeypatch):
 @pytest.mark.asyncio
 async def test_push_wifi_reports_synced_on_success(monkeypatch):
     wifi = _wifi()
-    ctrl = SimpleNamespace(id=wifi.controller_id)
+    ctrl = SimpleNamespace(id=wifi.controller_id, controller_type="unifi")
     session = MagicMock()
     session.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=ctrl))
@@ -232,7 +232,7 @@ def _stored_wifi(**overrides):
 
 
 def _patch_session(wifi):
-    ctrl = SimpleNamespace(id=wifi.controller_id)
+    ctrl = SimpleNamespace(id=wifi.controller_id, controller_type="unifi")
     session = MagicMock()
     session.execute = AsyncMock(
         return_value=MagicMock(
@@ -354,6 +354,98 @@ async def test_the_edit_form_resending_unchanged_settings_is_not_refused(monkeyp
     )
 
     assert out.controller_synced is True and wifi.ssid == "renamed"
+
+
+def _vlan_sent(adapter):
+    return {k: v for k, v in adapter.updates[-1].items() if "vlan" in k.lower()}
+
+
+@pytest.mark.parametrize(
+    ("known", "stored", "fields", "sent"),
+    [
+        # No VLAN in the record: none on the controller, or several FreeSDN cannot read.
+        (None, None, {"ssid": "x"}, {}),
+        (None, None, {"ssid": "x", "vlan_id": None}, {}),
+        # The record can be older than the controller's VLAN.
+        (30, 30, {"ssid": "x"}, {}),
+        (30, 30, {"ssid": "x", "vlan_id": 30}, {}),
+        (30, 30, {"vlan_id": None}, {"vlanEnable": False}),
+        (30, 30, {"vlan_id": 40}, {"vlanEnable": True, "vlanId": 40}),
+        # Saved before and never taken by the controller: the same form sends it again.
+        (30, 40, {"vlan_id": 40}, {"vlanEnable": True, "vlanId": 40}),
+        (30, None, {"ssid": "x"}, {"vlanEnable": False}),
+    ],
+    ids=[
+        "rename-without-vlan",
+        "form-resends-no-vlan",
+        "rename-with-vlan",
+        "form-resends-the-vlan",
+        "vlan-taken-off",
+        "new-vlan",
+        "new-vlan-again",
+        "vlan-taken-off-again",
+    ],
+)
+async def test_the_vlan_goes_out_only_with_an_edit_of_it(monkeypatch, known, stored, fields, sent):
+    """Sent with every edit, a rename turned the VLANs of an SSID off that FreeSDN had read
+    as none, and undid a VLAN changed on the controller since the last sync."""
+    wifi = _stored_wifi(vlan_id=stored, wifi_metadata={"vlan_id": known, "wlan_group_id": "g"})
+    adapter = _RecordingAdapter()
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, **fields)
+
+    assert _vlan_sent(adapter) == sent and out.controller_synced is True
+    assert wifi.wifi_metadata == {"vlan_id": wifi.vlan_id, "wlan_group_id": "g"}
+
+
+async def test_a_vlan_saved_while_a_sync_ran_stays(monkeypatch):
+    """The sync had read VLAN 100, held the controller's turn, and wrote its records while
+    the new VLAN waited: the next rename sent 100 again."""
+    wifi = _stored_wifi(vlan_id=100, wifi_metadata={"vlan_id": 100})
+    adapter, session_of = _RecordingAdapter(), _patch_session
+    before_the_sync = [True]
+
+    async def refresh(row):
+        if adapter.updates and before_the_sync:
+            before_the_sync.clear()
+            row.vlan_id, row.wifi_metadata = 100, {"vlan_id": 100, "wlan_group_id": "g"}
+
+    def session_with_a_sync(row):
+        session = session_of(row)
+        session.refresh = refresh
+        return session
+
+    monkeypatch.setitem(globals(), "_patch_session", session_with_a_sync)
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=200)
+    assert (out.vlan_id, before_the_sync) == (200, [])
+    assert wifi.wifi_metadata == {"vlan_id": 200, "wlan_group_id": "g"}
+
+    await _patch_wifi(monkeypatch, wifi, adapter, ssid="renamed")
+    assert _vlan_sent(adapter) == {}
+
+
+async def test_a_vlan_the_controller_refused_goes_out_with_the_next_save(monkeypatch):
+    """100 to 200 is done, back to 100 is refused, and the form is saved again: the record
+    says 100 by then, so nothing is changed in FreeSDN, and the controller still has 200."""
+    from app.adapters.base import AdapterResult
+
+    wifi = _stored_wifi(vlan_id=100, wifi_metadata={"vlan_id": 100})
+    adapter = _RecordingAdapter()
+    await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=200)
+
+    async def refuse(ssid_id, config):
+        return AdapterResult.fail("refused")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(adapter, "update_ssid", refuse)
+        out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=100)
+        assert out.controller_synced is False and wifi.vlan_id == 100
+
+    out, _session = await _patch_wifi(monkeypatch, wifi, adapter, vlan_id=100)
+
+    assert out.controller_synced is True
+    assert _vlan_sent(adapter) == {"vlanEnable": True, "vlanId": 100}
 
 
 async def test_a_wifi_kept_only_in_freesdn_saves_every_setting(monkeypatch):

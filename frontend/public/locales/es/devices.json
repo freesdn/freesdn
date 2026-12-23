@@ -23,7 +23,7 @@
     "router": "Router",
     "accessPoint": "Punto de acceso",
     "camera": "Cámara",
-    "gateway": "Gateway",
+    "gateway": "Puerta de enlace",
     "controller": "Controlador",
     "firewall": "Firewall",
     "server": "Servidor",
@@ -32,7 +32,7 @@
   },
   "actions": {
     "reboot": "Reiniciar",
-    "rebootConfirm": "¿Está seguro de que desea reiniciar este dispositivo?",
+    "rebootConfirm": "¿Seguro que quieres reiniciar este dispositivo?",
     "provision": "Aprovisionar",
     "locate": "Localizar",
     "locateDescription": "Parpadear los LEDs del dispositivo para ayudar a localizarlo",
@@ -42,7 +42,7 @@
     "restore": "Restaurar configuración",
     "adopt": "Adoptar",
     "forget": "Olvidar",
-    "forgetConfirm": "¿Está seguro de que desea olvidar este dispositivo?"
+    "forgetConfirm": "¿Seguro que quieres olvidar este dispositivo?"
   },
   "properties": {
     "name": "Nombre",
@@ -95,8 +95,7 @@
       "exportCsv": "Exportar CSV",
       "actionsFor": "Acciones para {{name}}",
       "viewDetails": "Ver detalles",
-      "reboot": "Reiniciar",
-      "exportConfig": "Exportar configuración"
+      "reboot": "Reiniciar"
     },
     "badges": {
       "unmanaged": "No gestionado"
@@ -236,7 +235,15 @@
       "server": "Servidor",
       "iot": "IoT",
       "sensor": "Sensor",
-      "other": "Otro"
+      "hypervisor": "Hipervisor",
+      "other": "Otro",
+      "unknown": "Tipo desconocido"
+    },
+    "connectionTypes": {
+      "wired": "Cableada",
+      "wireless": "Inalámbrica",
+      "poe": "PoE",
+      "fiber": "Fibra"
     },
     "statuses": {
       "online": "En línea",
@@ -285,13 +292,14 @@
     },
     "toast": {
       "credentialUpdated": "Credencial actualizada",
-      "updateFailed": "Error al actualizar"
+      "updateFailed": "Error al actualizar",
+      "rebootSent": "Reinicio enviado",
+      "rebootSentDescription": "El dispositivo desconecta sus clientes y enlaces hasta que vuelva a estar activo."
     },
     "badge": {
       "unmanaged": "No gestionado"
     },
     "actions": {
-      "sync": "Sincronizar",
       "reboot": "Reiniciar",
       "back": "Volver a dispositivos",
       "more": "Más acciones"
@@ -300,9 +308,6 @@
       "editDevice": "Editar dispositivo",
       "changeCredential": "Cambiar credencial",
       "assignCredential": "Asignar credencial",
-      "reprobe": "Volver a sondear (sincronizar ahora)",
-      "backupConfig": "Copia de configuración",
-      "upgradeFirmware": "Actualizar firmware",
       "removeDevice": "Eliminar dispositivo"
     },
     "banner": {
@@ -374,7 +379,9 @@
       "description_one": "{{active}} de {{total}} puerto activo ({{pct}} % de uso)",
       "portTooltip": "Puerto {{n}} · {{state}}",
       "active": "Activo",
-      "inactive": "Inactivo"
+      "inactive": "Inactivo",
+      "disabled": "Deshabilitado",
+      "unknown": "Desconocido"
     },
     "systemHealth": {
       "title": "Estado del sistema",

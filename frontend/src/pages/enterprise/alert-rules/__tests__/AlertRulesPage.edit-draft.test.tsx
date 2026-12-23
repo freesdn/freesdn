@@ -12,6 +12,9 @@ import userEvent from '@testing-library/user-event';
 import AlertRulesPage from '../AlertRulesPage';
 import { renderWithProviders } from '@/test-utils';
 
+// Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 const api = vi.hoisted(() => ({
   listRules: vi.fn(),
   updateRule: vi.fn(),
@@ -235,7 +238,7 @@ it('sends the duration it opened with a type change', async () => {
   await user.click(await screen.findByRole('button', { name: 'Edit Link down' }));
   await user.click(await screen.findByRole('combobox', { name: 'Type' }));
   await user.click(await screen.findByRole('option', { name: 'Pattern' }));
-  await user.type(screen.getByRole('textbox', { name: 'Event type' }), 'camera.motion');
+  await user.type(screen.getByRole('combobox', { name: 'Event type' }), 'camera.motion');
   await user.click(screen.getByRole('button', { name: 'Update rule' }));
 
   await waitFor(() => expect(api.updateRule).toHaveBeenCalledTimes(1));
@@ -592,7 +595,7 @@ describe('a count above a million', () => {
     await user.type(name, ' renamed');
     expect(screen.getByRole('button', { name: 'Update rule' })).toBeEnabled();
 
-    await user.type(screen.getByRole('textbox', { name: 'Event type' }), '.x');
+    await user.type(screen.getByRole('combobox', { name: 'Event type' }), '.x');
     expect(screen.getByRole('button', { name: 'Update rule' })).toBeDisabled();
   });
 });

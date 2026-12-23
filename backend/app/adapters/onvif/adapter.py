@@ -32,6 +32,7 @@ import asyncio
 import contextlib
 import logging
 import math
+from collections.abc import AsyncIterator, Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlparse, urlsplit, urlunparse, urlunsplit
@@ -57,19 +58,29 @@ from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    CapabilityNotSupportedError,
 )
 from app.adapters.exceptions import (
     AdapterReadOnlyError as _BaseAdapterReadOnlyError,
 )
 from app.adapters.onvif.profiles import (
+    NS_RECORDING,
+    NS_REPLAY,
+    NS_SEARCH,
     ONVIFCapabilities,
     parse_legacy_capabilities,
     parse_services_response,
 )
 from app.core.http_client import build_async_client
+from app.core.tls_errors import tls_verify_failure
 from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
+
+#: What a camera is stored with of the addresses its device reports.
+ADDRESS_FIELDS = ("rtsp_main_stream", "rtsp_sub_stream", "snapshot_url")
+#: How long a device is asked for those of one channel, in all calls together (E525).
+_CHANNEL_ADDRESS_SECONDS = 5.0
 
 
 # ── Read-only write gate (parity with the Hikvision camera adapter) ───────────
@@ -181,6 +192,21 @@ _ONVIF_SERVICES = frozenset(
 )
 
 
+def _extension_sections(capabilities: Any) -> dict[str, dict[str, str]]:
+    """The services a GetCapabilities answer names under Extension, with their address.
+
+    Its schema starts with "anything", and zeep puts every section there, as plain XML: the
+    fields named Recording and Search stay empty whatever the device sends."""
+    schema = "{http://www.onvif.org/ver10/schema}"
+    sections: dict[str, dict[str, str]] = {}
+    for section in getattr(getattr(capabilities, "Extension", None), "_value_1", None) or []:
+        tag = getattr(section, "tag", None)
+        if isinstance(tag, str) and tag.startswith(schema):
+            address = section.findtext(f"{schema}XAddr") or ""
+            sections[tag.removeprefix(schema)] = {"XAddr": address.strip()}
+    return sections
+
+
 def _safe_str(value: Any, default: str = "") -> str:
     """Convert zeep object / None to plain string."""
     if value is None:
@@ -229,7 +255,7 @@ def _rewrite_uri_host(uri: str, host: str, port: int | None = None) -> str:
         return ""
     new_port = port or parsed.port
     # Strip credentials from camera-returned URIs for safety
-    netloc = host
+    netloc = url_host(host)
     if new_port:
         netloc += f":{new_port}"
     return urlunparse(parsed._replace(netloc=netloc))
@@ -428,6 +454,11 @@ class ONVIFAdapter(BaseAdapter):
         supports_bulk_operations=False,
     )
 
+    #: ``search_recordings`` lists what the device holds, not what lies in the window it is
+    #: given, and its rows have no start or end: a recording timeline made of it was
+    #: always empty and read as "no footage" (E455).
+    searches_recordings_by_time: ClassVar[bool] = False
+
     def __init__(self, host: str, username: str, password: str, **kwargs: Any):
         super().__init__(host, username, password, **kwargs)
         self.port: int = int(kwargs.get("port", 80))
@@ -445,6 +476,9 @@ class ONVIFAdapter(BaseAdapter):
         # ONVIF client (from onvif-zeep)
         self._cam: Any = None  # ONVIFCamera instance
         self._device_info: dict[str, str] = {}
+        #: False when the channels were asked for and could not be read: an NVR sync must
+        #: not read that as an NVR without channels.
+        self.channel_list_read = True
         self._onvif_caps: ONVIFCapabilities = ONVIFCapabilities()
 
         # Service proxy cache — lazily created
@@ -473,6 +507,13 @@ class ONVIFAdapter(BaseAdapter):
         self._no_source_list = False
         # profile token -> the stream address the camera reported (no login in it)
         self._stream_uris: dict[str, str] = {}
+        #: Whether connect() asks for channel 1's. Off for a caller that shows no address,
+        #: or asks for each channel's itself.
+        self.asks_addresses = True
+        # channel -> how long this connection has asked for its addresses, and the channels
+        # that did not answer in that time (E525).
+        self._address_seconds: dict[int, float] = {}
+        self._silent_channels: set[int] = set()
 
         # httpx client for snapshot downloads
         self._http: httpx.AsyncClient | None = None
@@ -501,6 +542,13 @@ class ONVIFAdapter(BaseAdapter):
             )
         except Exception as exc:
             logger.warning("ONVIF test_connection failed for %s:%d: %s", self.host, self.port, exc)
+            # A refused certificate first: the HTTP library's error for it is an OSError,
+            # which read "Connection timed out" (a camera may redirect to HTTPS).
+            certificate = tls_verify_failure(exc)
+            if certificate:
+                return AdapterResult.fail(
+                    f"Connection failed. {certificate}", error_code="CONN_FAILED"
+                )
             # Classify by exception type first, message string as fallback
             if isinstance(exc, (PermissionError,)):
                 return AdapterResult.fail("Authentication failed", error_code="AUTH_FAILED")
@@ -542,7 +590,8 @@ class ONVIFAdapter(BaseAdapter):
 
             # 3. Cache media profiles, and the camera's own stream addresses
             await self._cache_media_profiles()
-            await self._cache_stream_uris()
+            if self.asks_addresses:
+                await self._cache_stream_uris()
 
             # 4. Create httpx client for snapshots
             self._http = build_async_client(
@@ -635,6 +684,8 @@ class ONVIFAdapter(BaseAdapter):
         self._source_tokens = None
         self._sources_unreadable = False
         self._no_source_list = False
+        self._address_seconds = {}
+        self._silent_channels = set()
 
     # =========================================================================
     # ONVIF Client Helpers
@@ -668,7 +719,9 @@ class ONVIFAdapter(BaseAdapter):
             )
 
         kwargs: dict[str, Any] = {
-            "host": self.host,
+            # The library makes the device's first address of it as it is, and one with a
+            # bare IPv6 address cannot be read: such a camera never connected (E595).
+            "host": url_host(self.host),
             "port": self.port,
             "user": self.username,
             "passwd": self.password,
@@ -765,6 +818,7 @@ class ONVIFAdapter(BaseAdapter):
                     }
                 )
             caps = parse_services_response(svc_list)
+            self._learn_service_addresses(caps)
             logger.debug("Detected services via GetServices: %s", list(caps.services.keys()))
         except Exception:
             # Fallback to GetCapabilities (ONVIF 1.x)
@@ -772,7 +826,9 @@ class ONVIFAdapter(BaseAdapter):
                 params = self._cam.devicemgmt.create_type("GetCapabilities")
                 params.Category = "All"
                 raw_caps = await self._run_in_executor(self._cam.devicemgmt.GetCapabilities, params)
-                # Convert zeep object to dict-like access
+                # Convert zeep object to dict-like access. Recording, search and replay
+                # came after ONVIF 1.0, so they sit one level down, under Extension.
+                extension = _extension_sections(raw_caps)
                 cap_dict: dict[str, Any] = {}
                 for attr_name in (
                     "Media",
@@ -785,9 +841,12 @@ class ONVIFAdapter(BaseAdapter):
                     "Analytics",
                 ):
                     val = getattr(raw_caps, attr_name, None)
+                    if val is None:
+                        val = extension.get(attr_name)
                     if val is not None:
                         cap_dict[attr_name] = val
                 caps = parse_legacy_capabilities(cap_dict)
+                self._learn_service_addresses(caps)
                 logger.debug("Detected capabilities via GetCapabilities (legacy)")
             except Exception as exc:
                 logger.warning("Failed to detect capabilities: %s", exc)
@@ -820,6 +879,20 @@ class ONVIFAdapter(BaseAdapter):
                 pass
 
         self._onvif_caps = caps
+
+    def _learn_service_addresses(self, caps: ONVIFCapabilities) -> None:
+        """Give onvif-zeep the addresses of the recording, search and replay services.
+
+        It keeps those at the top level of GetCapabilities only, and these three are
+        under Extension: the services were never found, so every recording search and
+        track list was empty (E533)."""
+        known = getattr(self._cam, "xaddrs", None)
+        if not isinstance(known, dict):
+            return
+        for suffix in (NS_RECORDING, NS_SEARCH, NS_REPLAY):
+            for namespace, address in caps.services.items():
+                if address and namespace.endswith(suffix):
+                    known.setdefault(f"http://www.onvif.org/ver10/{suffix}", address)
 
     async def _cache_media_profiles(self) -> None:
         """Fetch and cache media profiles (main + sub stream)."""
@@ -895,6 +968,16 @@ class ONVIFAdapter(BaseAdapter):
     # Discovery Methods (BaseAdapter interface)
     # =========================================================================
 
+    @property
+    def device_info(self) -> dict[str, str]:
+        """What the device said about itself at connect, under the names the camera import
+        reads from every adapter (ONVIF has no device name, id or type of its own). The
+        import found no such attribute here, so no ONVIF device could be added (E160)."""
+        info = dict(self._device_info)
+        if info.get("model"):
+            info["deviceName"] = info["model"]
+        return info
+
     async def discover_devices(self) -> list[DiscoveredDevice]:
         """Discover the device itself.  For NVRs, also enumerate channels."""
         if not self._connected:
@@ -905,8 +988,10 @@ class ONVIFAdapter(BaseAdapter):
 
         # If this is an NVR, try to enumerate video sources as channels
         if device.device_type == "nvr":
+            self.channel_list_read = False
             try:
                 channels = await self.get_channels()
+                self.channel_list_read = True
                 for ch in channels:
                     ch_caps = [Capability.CAMERA_SNAPSHOT, Capability.CAMERA_STREAM_RTSP]
                     if self._onvif_caps.has_ptz:
@@ -927,6 +1012,7 @@ class ONVIFAdapter(BaseAdapter):
                         capabilities=ch_caps,
                         raw_data={
                             "channel_id": ch.get("id", 0),
+                            "online": ch.get("online", True),
                             "profile_token": ch.get("profile_token", ""),
                             "source_token": ch.get("source_token", ""),
                             "parent_nvr_serial": device.serial_number or "",
@@ -958,6 +1044,21 @@ class ONVIFAdapter(BaseAdapter):
         devices = await self.discover_devices()
         return devices[0] if devices else None
 
+    async def mac_address(self) -> str:
+        """The MAC address of its first network interface, "" when it names none."""
+        # Try to get MAC address (async to avoid blocking event loop)
+        mac = ""
+        try:
+            if self._cam:
+                ifaces = await self._run_in_executor(self._cam.devicemgmt.GetNetworkInterfaces)
+                if ifaces:
+                    hw = getattr(ifaces[0], "Info", None)
+                    if hw:
+                        mac = _safe_str(getattr(hw, "HwAddress", ""))
+        except Exception:
+            pass
+        return mac if len(mac) <= 17 else ""  # what the column holds
+
     async def _build_discovered_device(self) -> DiscoveredDevice:
         """Build a DiscoveredDevice from cached device info."""
         model = self._device_info.get("model", "").upper()
@@ -970,20 +1071,8 @@ class ONVIFAdapter(BaseAdapter):
 
         caps = self._onvif_caps.to_freesdn_capabilities(device_type)
 
-        # Try to get MAC address (async to avoid blocking event loop)
-        mac = ""
-        try:
-            if self._cam:
-                ifaces = await self._run_in_executor(self._cam.devicemgmt.GetNetworkInterfaces)
-                if ifaces:
-                    hw = getattr(ifaces[0], "Info", None)
-                    if hw:
-                        mac = _safe_str(getattr(hw, "HwAddress", ""))
-        except Exception:
-            pass
-
         return DiscoveredDevice(
-            mac_address=mac,
+            mac_address=await self.mac_address(),
             ip_address=self.host,
             name=self._device_info.get("model", self.host),
             vendor=self._device_info.get("manufacturer", "ONVIF"),
@@ -1014,10 +1103,10 @@ class ONVIFAdapter(BaseAdapter):
             except Exception:
                 return fallback
 
-        net_ifaces, time_info = await asyncio.gather(
-            _safe(self.get_network_interfaces(), []),
-            _safe(self.get_time_info(), {}),
-        )
+        # One after the other: a client's calls share the object that signs them, which keeps
+        # the time of the call it is signing.
+        net_ifaces = await _safe(self.get_network_interfaces(), [])
+        time_info = await _safe(self.get_time_info(), {})
 
         return {
             "device": dict(self._device_info),
@@ -1323,12 +1412,63 @@ class ONVIFAdapter(BaseAdapter):
             self._stream_uris[profile_token] = address
         return address
 
+    @contextlib.asynccontextmanager
+    async def _address_time(self, channel: int, until: float | None = None) -> AsyncIterator[None]:
+        """The time a channel is asked for its addresses in: 5 s for all calls of a connection
+        together, and not past ``until`` (the event loop's clock). One call alone may hang for
+        30 s, and there are up to six. What came in before stays; a channel that did not
+        answer in time is not asked again."""
+        clock = asyncio.get_running_loop().time
+        began, asked = clock(), self._address_seconds.get(channel, 0.0)
+        end = began + _CHANNEL_ADDRESS_SECONDS - asked
+        try:
+            async with asyncio.timeout_at(end if until is None else min(end, until)):
+                yield
+        except TimeoutError:
+            self._silent_channels.add(channel)
+        self._address_seconds[channel] = asked + clock() - began
+
+    async def reported_addresses(
+        self, channel: int, fields: Collection[str] = ADDRESS_FIELDS, *, until: float | None = None
+    ) -> dict[str, str | None]:
+        """The addresses the device itself reports for a channel's own profiles: main and
+        sub stream and snapshot, on the host FreeSDN reaches it at and without a login.
+        None for one it does not report: a stored guess would never be corrected (E525).
+
+        It is asked for ``fields`` only, in the time ``_address_time`` gives it.
+
+        Not named get_...: the base class answers those for every adapter, so a caller could
+        not tell which adapters have it."""
+        out: dict[str, str | None] = dict.fromkeys(ADDRESS_FIELDS)
+        tokens = {
+            "rtsp_main_stream": self._resolve_profile_token(channel, "main"),
+            "rtsp_sub_stream": self._resolve_profile_token(channel, "sub"),
+        }
+        out.update({field: self._stream_uris.get(token) for field, token in tokens.items()})
+        if channel in self._silent_channels:
+            return out
+        # An address that cannot be read (ValueError) counts as not reported: it must not
+        # cost the recorder's other cameras their import.
+        async with self._address_time(channel, until):
+            for field, token in tokens.items():
+                if field in fields and token and not out[field]:
+                    with contextlib.suppress(ValueError):
+                        out[field] = await self._camera_stream_uri(token) or None
+            if "snapshot_url" in fields:
+                snapshot = await self._get_snapshot_uri(channel)
+                with contextlib.suppress(ValueError):
+                    # On the web port, as get_snapshot fetches it.
+                    out["snapshot_url"] = _rewrite_uri_host(snapshot, self.host, self.port) or None
+        return out
+
     async def _cache_stream_uris(self) -> None:
-        """Ask the camera for the main and sub stream addresses (best effort: a camera
-        that will not say keeps the guessed path)."""
-        for token in dict.fromkeys((self._profile_token, self._sub_profile_token)):
-            if token:
-                await self._camera_stream_uri(token)
+        """Ask the camera for the main and sub stream addresses of channel 1 (best effort: a
+        camera that will not say keeps the guessed path)."""
+        async with self._address_time(1):
+            for token in dict.fromkeys(self._resolve_profile_token(1, s) for s in ("main", "sub")):
+                if token:
+                    with contextlib.suppress(ValueError):  # an address that cannot be read
+                        await self._camera_stream_uri(token)
 
     # =========================================================================
     # PTZ Control
@@ -1404,18 +1544,13 @@ class ONVIFAdapter(BaseAdapter):
             else:
                 params = ptz.create_type("ContinuousMove")
                 params.ProfileToken = profile_token
-                velocity = ptz.create_type("PTZSpeed")
-
-                pan_tilt = ptz.create_type("Vector2D")
-                pan_tilt.x = vec[0] * norm_speed
-                pan_tilt.y = vec[1] * norm_speed
-                velocity.PanTilt = pan_tilt
-
-                zoom_vec = ptz.create_type("Vector1D")
-                zoom_vec.x = vec[2] * norm_speed
-                velocity.Zoom = zoom_vec
-
-                params.Velocity = velocity
+                # Plain dicts: PTZSpeed and its vectors are types of ONVIF's schema
+                # namespace, not of the PTZ service's, so create_type raised LookupError
+                # and no move was ever sent (E172; as StreamSetup above).
+                params.Velocity = {
+                    "PanTilt": {"x": vec[0] * norm_speed, "y": vec[1] * norm_speed},
+                    "Zoom": {"x": vec[2] * norm_speed},
+                }
                 # Auto-stop after 5 seconds if client doesn't send stop
                 params.Timeout = "PT5S"
                 await self._write_in_executor(ptz.ContinuousMove, params)
@@ -1724,16 +1859,20 @@ class ONVIFAdapter(BaseAdapter):
             end_time: ISO 8601 end time.
             event_type: Optional filter.
             max_results: Maximum number of results.
+
+        Raises:
+            CapabilityNotSupportedError: the device has no recording search.
+            AdapterError: the search failed. Both returned an empty list, which reads
+                as "no recordings" (E533).
         """
         if not self._connected:
             await self.connect()
 
-        if not self._onvif_caps.has_search:
-            return []
-
-        search = await self._get_service("search")
+        search = await self._get_service("search") if self._onvif_caps.has_search else None
         if not search:
-            return []
+            raise CapabilityNotSupportedError(
+                "The device offers no ONVIF recording search", adapter_id="onvif"
+            )
 
         try:
             # Parse times
@@ -1749,13 +1888,10 @@ class ONVIFAdapter(BaseAdapter):
 
             # FindRecordings
             params = search.create_type("FindRecordings")
-            scope = search.create_type("SearchScope")
-
-            # Set time range
-            included_sources = search.create_type("SourceReference")
-            scope.IncludedSources = [included_sources]
-
-            params.Scope = scope
+            # An empty scope: every recording. SearchScope and SourceReference are types
+            # of ONVIF's schema namespace, not of the search service's, so create_type
+            # raised LookupError before anything was sent (E172).
+            params.Scope = {}
             params.MaxMatches = max_results
             # KeepAliveTime must be a duration string
             params.KeepAliveTime = "PT60S"
@@ -1775,16 +1911,16 @@ class ONVIFAdapter(BaseAdapter):
             for rec in result_list:
                 entry: dict[str, Any] = {
                     "recording_token": _safe_str(getattr(rec, "RecordingToken", "")),
-                    "source": _safe_str(
-                        getattr(rec, "Source", {}).get("SourceId", "")
-                        if isinstance(getattr(rec, "Source", None), dict)
-                        else ""
-                    ),
+                    "source": _safe_str(getattr(getattr(rec, "Source", None), "SourceId", "")),
                 }
 
                 # Earliest/latest recording time
                 entry["earliest"] = _safe_str(getattr(rec, "EarliestRecording", ""))
                 entry["latest"] = _safe_str(getattr(rec, "LatestRecording", ""))
+                if entry["earliest"] and entry["earliest"] == entry["latest"]:
+                    # Nothing is recorded: a camera without storage names one recording that
+                    # begins and ends now (lab camera .21, 2026-12-22).
+                    continue
 
                 # Track information
                 tracks = getattr(rec, "Track", []) or []
@@ -1803,10 +1939,16 @@ class ONVIFAdapter(BaseAdapter):
             return recordings
         except Exception as exc:
             logger.error("search_recordings failed: %s", exc)
-            return []
+            raise AdapterError("The recording search failed", adapter_id="onvif") from exc
 
     async def get_recording_tracks(self) -> list[dict[str, Any]]:
-        """Get recording track information from the device."""
+        """Get recording track information from the device. Empty for one without the
+        recording service.
+
+        Raises:
+            AdapterError: the tracks could not be read. An empty list said that the
+                recorder has no recordings (E633).
+        """
         if not self._connected:
             await self.connect()
 
@@ -1815,7 +1957,7 @@ class ONVIFAdapter(BaseAdapter):
 
         recording = await self._get_service("recording")
         if not recording:
-            return []
+            raise AdapterError("The recording service did not open", adapter_id="onvif")
 
         try:
             recs = await self._run_in_executor(recording.GetRecordings)
@@ -1836,11 +1978,16 @@ class ONVIFAdapter(BaseAdapter):
                 track_list = getattr(rec, "Tracks", None)
                 if track_list:
                     track_items = getattr(track_list, "Track", []) or []
+                    # What a track is, is one level down, in its Configuration.
                     track_entry["tracks"] = [
                         {
                             "token": _safe_str(getattr(t, "TrackToken", "")),
-                            "track_type": _safe_str(getattr(t, "TrackType", "")),
-                            "description": _safe_str(getattr(t, "Description", "")),
+                            "track_type": _safe_str(
+                                getattr(getattr(t, "Configuration", None), "TrackType", "")
+                            ),
+                            "description": _safe_str(
+                                getattr(getattr(t, "Configuration", None), "Description", "")
+                            ),
                         }
                         for t in track_items
                     ]
@@ -1850,7 +1997,9 @@ class ONVIFAdapter(BaseAdapter):
             return tracks
         except Exception as exc:
             logger.warning("get_recording_tracks failed: %s", exc)
-            return []
+            raise AdapterError(
+                "The recording tracks could not be read", adapter_id="onvif"
+            ) from exc
 
     def get_playback_url(
         self,

@@ -209,3 +209,24 @@ async def test_status_sync_reads_an_adapter_result(db_session, monkeypatch):
 
     assert out["success"] is True, out
     assert str(fw.status) == "online"
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [("omada", "AA:BB:CC:00:00:01"), ("proxmox", "pve1"), ("opnsense", "AA:BB:CC:00:00:01")],
+)
+def test_the_adapter_at_hand_says_which_id_it_takes(kind, expected):
+    """E626: a caller that has the adapter need not load the device's controller."""
+    from app.services.adapter_factory import device_id_for
+
+    device = SimpleNamespace(
+        mac_address="AA:BB:CC:00:00:01",
+        serial_number="SN",
+        name="node",
+        discovery_data={"source_name": "pve1"},
+        external_id="switch:1",
+    )
+
+    adapter = SimpleNamespace(manifest=SimpleNamespace(id=kind))
+    assert device_id_for(adapter, device) == expected
+    assert device_id_for(object(), SimpleNamespace(external_id="switch:1")) == ""

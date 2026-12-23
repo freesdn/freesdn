@@ -42,6 +42,8 @@ OPNSENSE_SNAT = {
 def _stored(**fields):
     row = {
         "id": uuid4(),
+        "site_id": uuid4(),
+        "device_id": uuid4(),
         "external_id": "n1",
         "name": "outbound",
         "description": None,
@@ -67,6 +69,8 @@ def test_a_rule_stored_with_plain_sides_is_listed():
     reply = ImportedRuleResponse.model_validate(
         SimpleNamespace(
             id=uuid4(),
+            site_id=uuid4(),
+            device_id=uuid4(),
             external_id="r1",
             name="allow lan",
             description=None,

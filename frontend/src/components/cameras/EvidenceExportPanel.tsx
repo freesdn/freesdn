@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { recorderClockWindow } from '@/lib/recorderClockNote';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -57,9 +57,13 @@ export function EvidenceExportPanel({
   const [watermark, setWatermark] = useState(true);
 
   // Seed the start field from the playhead the first time the panel opens.
+  // Once only: an emptied field stays empty while the playback goes on.
+  const seeded = useRef(false);
   useEffect(() => {
-    if (open && !startInput && playheadMs) setStartInput(toLocalInput(playheadMs));
-  }, [open, playheadMs, startInput]);
+    if (!open || seeded.current || !playheadMs) return;
+    seeded.current = true;
+    setStartInput(toLocalInput(playheadMs));
+  }, [open, playheadMs]);
 
   const { data: holds, isError: holdsFailed, error: holdsError } = useQuery({
     queryKey: ['evidence', 'all'],

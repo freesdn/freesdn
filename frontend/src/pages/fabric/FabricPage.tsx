@@ -31,16 +31,18 @@ import {
   fabricApi,
   type FabricCatalog,
   type FabricConnection,
+  type FabricEvent,
   type FabricOperation,
   type FabricRun,
   type FabricSuggestedTarget,
 } from '@/lib/api/fabric';
+import { ViewOnlyNote } from '@/components/auth/writeAccess';
 import { getApiErrorMessage } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { PageHeader } from '@/components/layout';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, InlineErrorBanner } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -74,11 +76,23 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { FabricFlowCanvas, PermissionSummary, TargetPicker, TierBadge } from './fabricFlow';
+import {
+  FabricFlowCanvas,
+  LiveActionBadge,
+  PermissionSummary,
+  TargetPicker,
+  TierBadge,
+  filesBefore,
+  fitsStep,
+  handoff,
+} from './fabricFlow';
+import { sentences } from '@/lib/sentences';
+import { useAuthStore } from '@/stores/authStore';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { cn } from '@/lib/utils';
 import { formatElapsedMs } from '@/lib/duration';
+import { CONDITIONS_EXAMPLE, isConditionGroup } from './conditionGroup';
 
 interface DraftStep {
   operation_id: string;
@@ -96,11 +110,14 @@ export default function FabricPage() {
   const navigate = useNavigate();
   const { tab: urlTab } = useParams<{ tab?: string }>();
   const tab = urlTab === 'catalog' ? 'catalog' : 'connections';
+  // The server's own rule (fabric.py `_require_author`): creating, changing, testing and deleting take an organization admin.
+  const mayAuthorHere = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin);
   const setTab = (v: string) => navigate(v === 'connections' ? '/fabric' : `/fabric/${v}`, { replace: true });
   const [catalogSearch, setCatalogSearch] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<FabricConnection | null>(null);
   const [runsFor, setRunsFor] = useState<FabricConnection | null>(null);
+  const [testFor, setTestFor] = useState<FabricConnection | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FabricConnection | null>(null);
 
   // ── data ────────────────────────────────────────────────────────────────
@@ -138,6 +155,11 @@ export default function FabricPage() {
     staleTime: 60_000,
   });
   const suggestedTargets = suggestQ.data?.targets;
+  const hasPermission = useAuthStore((s) => s.hasPermission);
+  const myId = useAuthStore((s) => s.user?.id);
+  // The server's own rule for a step (fabric.py suggest_targets `_allowed`), for the operations it did not list.
+  const mayAuthor = (o: FabricOperation) =>
+    o.permission === null ? o.tier === 'native' && !o.write : hasPermission(o.permission);
 
   // Lookups for the visual builder (canvas / target picker / permission summary).
   const opById = useMemo(() => {
@@ -156,7 +178,9 @@ export default function FabricPage() {
   // loaded yet) is optimistically true, the backend re-gates on save.
   const isAllowed = (id: string) => {
     const st = suggestById.get(id);
-    return st ? st.allowed : true;
+    if (st) return st.allowed;
+    const op = opById.get(id);
+    return suggestedTargets && op ? mayAuthor(op) : true;
   };
   // The chosen source event's catalog descriptor (for the canvas trigger node).
   const eventForSource =
@@ -164,43 +188,47 @@ export default function FabricPage() {
     (catalog?.events ?? []).find((e) => e.event_type === sourceEvent) ??
     null;
 
-  // The full negotiator target list for the picker, with a graceful fallback to
-  // the whole catalog before a source event is chosen / while suggestions load.
-  const pickerTargets: FabricSuggestedTarget[] =
-    suggestedTargets ??
-    (catalog?.operations ?? []).map((o) => ({
+  // The operations a step can use: the negotiator's list for the chosen source event, which knows only the event, plus
+  // those that work with what the steps before it hand on (store a file after a snapshot). Before a source event is
+  // chosen / while suggestions load it is the full catalog, optimistically selectable.
+  const targetsFor = (index: number): FabricSuggestedTarget[] => {
+    const operations = catalog?.operations ?? [];
+    const files = filesBefore(index, eventForSource, steps, resolveOp);
+    const annotate = (o: FabricOperation, allowed: boolean): FabricSuggestedTarget => ({
       ...o,
-      match: (o.accepts?.length ? 'artifact' : 'data') as 'artifact' | 'data',
-      allowed: true,
-    }));
-
-  // The option list for a step's operation picker: the negotiator's compatible
-  // targets for the chosen source (ranked + permission-gated) when available,
-  // else the full catalog (optimistically selectable). Always keeps the step's
-  // current selection present so editing never silently drops it.
-  const buildOpOptions = (currentId: string): FabricSuggestedTarget[] => {
-    const base: FabricSuggestedTarget[] =
-      suggestedTargets ??
-      (catalog?.operations ?? []).map((o) => ({
-        ...o,
-        match: (o.accepts?.length ? 'artifact' : 'data') as 'artifact' | 'data',
-        allowed: true,
-      }));
-    if (currentId && !base.some((o) => o.id === currentId)) {
-      const fromCatalog = (catalog?.operations ?? []).find((o) => o.id === currentId);
-      if (fromCatalog) {
-        return [
-          {
-            ...fromCatalog,
-            match: (fromCatalog.accepts?.length ? 'artifact' : 'data') as 'artifact' | 'data',
-            allowed: true,
-          },
-          ...base,
-        ];
-      }
-    }
-    return base;
+      match: handoff(files, o.accepts).kind,
+      allowed,
+    });
+    if (!suggestedTargets) return operations.map((o) => annotate(o, true));
+    return [
+      ...suggestedTargets.map((o) => annotate(o, o.allowed)),
+      ...operations
+        .filter((o) => !suggestById.has(o.id) && fitsStep(files, o.accepts))
+        .map((o) => annotate(o, mayAuthor(o))),
+    ].sort(
+      // The server's order: what can be used, then what takes the file, then by name.
+      (a, b) =>
+        Number(!a.allowed) - Number(!b.allowed) ||
+        Number(a.match !== 'artifact') - Number(b.match !== 'artifact') ||
+        (a.id < b.id ? -1 : 1),
+    );
   };
+  /** The same, with the step's current selection always present, so editing never silently drops it. */
+  const buildOpOptions = (index: number): FabricSuggestedTarget[] => {
+    const targets = targetsFor(index);
+    const current = opById.get(steps[index].operation_id);
+    return current && !targets.some((o) => o.id === current.id)
+      ? [{ ...current, match: 'data', allowed: true }, ...targets]
+      : targets;
+  };
+  /** The step's operation needs a file, and nothing before it makes one: the server then fails the step. */
+  const lacksFile = (index: number) => {
+    if (!suggestedTargets) return false;
+    const op = resolveOp(steps[index].operation_id);
+    return !!op && !fitsStep(filesBefore(index, eventForSource, steps, resolveOp), op.accepts);
+  };
+
+  const firstStepTargets = targetsFor(0);
 
   const resetForm = () => {
     setName('');
@@ -218,6 +246,9 @@ export default function FabricPage() {
     resetForm();
     setDialogOpen(true);
   };
+
+  // A connection acts as whoever made it, and from the moment somebody else saves it switched on, as that person.
+  const rightsNote = editing && editing.created_by !== myId ? 'FabricPage.dialog.rightsOther' : 'FabricPage.dialog.rightsYours';
 
   const openEdit = (c: FabricConnection) => {
     setEditing(c);
@@ -251,9 +282,9 @@ export default function FabricPage() {
   const createMut = useMutation({
     mutationFn: (body: Parameters<typeof fabricApi.createConnection>[0]) =>
       fabricApi.createConnection(body),
-    onSuccess: () => {
+    onSuccess: (_res, body) => {
       queryClient.invalidateQueries({ queryKey: ['fabric-connections'] });
-      toast({ title: t('FabricPage.toast.created'), description: t('FabricPage.toast.createdDescription') });
+      toast({ title: t('FabricPage.toast.created'), description: body.enabled ? t('FabricPage.toast.createdDescription') : t('FabricPage.toast.savedDisabled') });
       setDialogOpen(false);
       resetForm();
     },
@@ -264,9 +295,9 @@ export default function FabricPage() {
   const updateMut = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Partial<Parameters<typeof fabricApi.createConnection>[0]> }) =>
       fabricApi.updateConnection(id, body),
-    onSuccess: () => {
+    onSuccess: (_res, { body }) => {
       queryClient.invalidateQueries({ queryKey: ['fabric-connections'] });
-      toast({ title: t('FabricPage.toast.updated'), description: t('FabricPage.toast.updatedDescription') });
+      toast({ title: t('FabricPage.toast.updated'), description: body.enabled ? t('FabricPage.toast.updatedDescription') : t('FabricPage.toast.savedDisabled') });
       setDialogOpen(false);
       setEditing(null);
       resetForm();
@@ -295,15 +326,25 @@ export default function FabricPage() {
   });
 
   const testMut = useMutation({
-    mutationFn: (id: string) => fabricApi.testConnection(id, {}),
-    onSuccess: (res) => {
-      const run = res.data as { success?: boolean; steps?: unknown[] };
+    mutationFn: ({ id, payload }: { id: string; payload: Record<string, unknown> }) => fabricApi.testConnection(id, payload),
+    onSuccess: (res, { id }) => {
+      const run = res.data as { success?: boolean; error?: string; steps?: Array<Record<string, unknown>> };
+      const ran = run.steps ?? [];
+      const failed = ran.find((s) => s.error);
+      const staged = ran.filter((s) => s.staged_change_id).length;
       toast({
         title: run.success ? t('FabricPage.toast.testSucceeded') : t('FabricPage.toast.testWithErrors'),
-        description: t('FabricPage.toast.testSteps', { count: (run.steps ?? []).length }),
+        description: failed
+          ? `${String(failed.operation_id ?? '')}: ${String(failed.error)}`
+          : run.error || [
+              t('FabricPage.toast.testSteps', { count: ran.length }),
+              staged > 0 && t('FabricPage.toast.testStaged', { count: staged }),
+            ].filter(Boolean).join(' '),
         variant: run.success ? 'default' : 'destructive',
       });
+      setTestFor(null);
       queryClient.invalidateQueries({ queryKey: ['fabric-connections'] });
+      queryClient.invalidateQueries({ queryKey: ['fabric-runs', id] });
     },
     onError: (err) =>
       toast({ title: t('FabricPage.toast.testFailed'), description: getApiErrorMessage(err), variant: 'destructive' }),
@@ -347,6 +388,10 @@ export default function FabricPage() {
         }
       } catch {
         toast({ title: t('FabricPage.toast.conditionsJson'), variant: 'destructive' });
+        return;
+      }
+      if (!isConditionGroup(parsedConditions)) {
+        toast({ title: t('FabricPage.toast.conditionsShape'), description: t('FabricPage.toast.conditionsShapeHint'), variant: 'destructive' });
         return;
       }
     }
@@ -421,31 +466,31 @@ export default function FabricPage() {
         id: 'actions',
         header: '',
         sortable: false,
-        className: 'w-[300px] text-right',
+        className: 'w-[200px] text-right',
         cell: (c) => (
           <div className="flex justify-end gap-1">
-            <Button variant="ghost" size="sm" onClick={() => testMut.mutate(c.id)} disabled={testMut.isPending}>
-              <Play className="mr-1 h-3.5 w-3.5" /> {t('FabricPage.actions.test')}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setRunsFor(c)}>
-              <History className="mr-1 h-3.5 w-3.5" /> {t('FabricPage.actions.runs')}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => openEdit(c)}>
-              <Pencil className="mr-1 h-3.5 w-3.5" /> {t('FabricPage.actions.edit')}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => toggleMut.mutate({ id: c.id, enabled: !c.enabled })}
-              disabled={toggleMut.isPending}
-            >
-              <Power className="mr-1 h-3.5 w-3.5" />
-              {c.enabled ? t('FabricPage.actions.disable') : t('FabricPage.actions.enable')}
-            </Button>
+            {/* Icons only: with words this sticky column lay over the date of the last run. */}
+            {[
+              { label: t('FabricPage.actions.test'), icon: Play, onClick: () => setTestFor(c), disabled: !mayAuthorHere || !catalog },
+              { label: t('FabricPage.actions.runs'), icon: History, onClick: () => setRunsFor(c) },
+              { label: t('FabricPage.actions.edit'), icon: Pencil, onClick: () => openEdit(c), disabled: !mayAuthorHere || !catalog },
+              {
+                label: c.enabled ? t('FabricPage.actions.disable') : t('FabricPage.actions.enable'),
+                icon: Power,
+                onClick: () => toggleMut.mutate({ id: c.id, enabled: !c.enabled }),
+                disabled: !mayAuthorHere || toggleMut.isPending,
+              },
+            ].map(({ label, icon: Icon, onClick, disabled }) => (
+              <Button key={label} variant="ghost" size="icon" title={label} aria-label={label} onClick={onClick} disabled={disabled}>
+                <Icon className="h-4 w-4" />
+              </Button>
+            ))}
             <Button
               variant="ghost"
               size="icon"
+              disabled={!mayAuthorHere}
               onClick={() => setDeleteTarget(c)}
+              title={t('FabricPage.deleteDialog.confirm')}
               aria-label={t('FabricPage.actions.delete', { name: c.name })}
             >
               <Trash2 className="h-4 w-4 text-destructive" />
@@ -454,11 +499,14 @@ export default function FabricPage() {
         ),
       },
     ],
-    [t, testMut, toggleMut],
+    [t, toggleMut, catalog, mayAuthorHere],
   );
 
   // ── catalog groupings ──────────────────────────────────────────────────────
   const catalogNeedle = catalogSearch.trim().toLowerCase();
+  const catalogEmpty = !catalog
+    ? t('FabricPage.catalog.notRead')
+    : catalogNeedle ? t('FabricPage.catalog.noMatch') : t('FabricPage.catalog.none');
   const eventsByProvider = useMemo(
     () =>
       groupBy(
@@ -488,7 +536,7 @@ export default function FabricPage() {
     [catalog, catalogNeedle],
   );
 
-  if (connectionsQ.isError) {
+  if (connectionsQ.isError && !connectionsQ.data) {
     return (
       <div className="space-y-6">
         <PageHeader icon={Workflow} title={t('FabricPage.header.title')} />
@@ -507,11 +555,16 @@ export default function FabricPage() {
         onRefresh={() => Promise.all([connectionsQ.refetch(), catalogQ.refetch()])}
         refreshing={connectionsQ.isLoading || catalogQ.isFetching}
         actions={
-          <Button onClick={openCreate} disabled={!catalog}>
+          <Button onClick={openCreate} disabled={!mayAuthorHere || !catalog}>
             <Plus className="mr-2 h-4 w-4" /> {t('FabricPage.header.create')}
           </Button>
         }
       />
+
+      <ViewOnlyNote show={!mayAuthorHere} />
+      {catalogQ.isError && !catalog && (
+        <InlineErrorBanner onRetry={() => void catalogQ.refetch()}>{t('FabricPage.errors.catalogFailed')}</InlineErrorBanner>
+      )}
 
       <Tabs value={tab} onValueChange={setTab} className="space-y-6">
         <TabsList>
@@ -535,7 +588,7 @@ export default function FabricPage() {
               icon={Workflow}
               title={t('FabricPage.empty.title')}
               description={t('FabricPage.empty.description')}
-              action={{ label: t('FabricPage.header.create'), onClick: openCreate, icon: Plus }}
+              action={catalog && mayAuthorHere ? { label: t('FabricPage.header.create'), onClick: openCreate, icon: Plus } : undefined}
             />
           ) : (
             <DataTable
@@ -581,6 +634,7 @@ export default function FabricPage() {
               </div>
             )}
             loading={catalogQ.isLoading}
+            emptyLabel={catalogEmpty}
           />
           <CatalogSection
             icon={Zap}
@@ -599,6 +653,7 @@ export default function FabricPage() {
                         <ShieldAlert className="mr-1 h-3 w-3" /> {t('FabricPage.catalog.writesStaged')}
                       </Badge>
                     )}
+                    {o.live_action && <LiveActionBadge />}
                     {o.permission && <Badge variant="muted" className="text-[10px]">{o.permission}</Badge>}
                   </div>
                   <div className="text-xs text-muted-foreground">{o.title}</div>
@@ -606,6 +661,7 @@ export default function FabricPage() {
               </div>
             )}
             loading={catalogQ.isLoading}
+            emptyLabel={catalogEmpty}
           />
         </TabsContent>
       </Tabs>
@@ -624,11 +680,11 @@ export default function FabricPage() {
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
           <DialogHeader>
             <DialogTitle>{editing ? t('FabricPage.dialog.editTitle') : t('FabricPage.dialog.createTitle')}</DialogTitle>
-            <DialogDescription>{t('FabricPage.dialog.description')}</DialogDescription>
+            <DialogDescription>{sentences(t('FabricPage.dialog.description'), t(rightsNote))}</DialogDescription>
           </DialogHeader>
           <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); submitDialog(); }}>
 
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <div className="grid gap-2">
               <Label htmlFor="fabric-name">{t('FabricPage.dialog.name')}</Label>
               <Input
@@ -656,7 +712,10 @@ export default function FabricPage() {
               </Select>
               {sourceEvent && suggestQ.data && (
                 <p className="text-xs text-muted-foreground">
-                  {t('FabricPage.dialog.compatible', { count: suggestQ.data.counts.total, allowed: suggestQ.data.counts.allowed })}
+                  {t('FabricPage.dialog.compatible', {
+                    count: firstStepTargets.length,
+                    allowed: firstStepTargets.filter((o) => o.allowed).length,
+                  })}
                   {suggestQ.data.event?.produces?.length ? (
                     <>
                       {' '}
@@ -707,7 +766,7 @@ export default function FabricPage() {
                 </Button>
               </div>
               {steps.map((s, i) => {
-                const options = buildOpOptions(s.operation_id);
+                const options = buildOpOptions(i);
                 const isSel = selectedStepIndex === i;
                 return (
                   <div
@@ -723,7 +782,7 @@ export default function FabricPage() {
                         value={s.operation_id}
                         onValueChange={(v) => setSteps(steps.map((x, j) => (j === i ? { ...x, operation_id: v } : x)))}
                       >
-                        <SelectTrigger className="flex-1" aria-label={t('FabricPage.dialog.stepNumber', { n: i + 1 })}>
+                        <SelectTrigger className="min-w-0 flex-1" aria-label={t('FabricPage.dialog.stepNumber', { n: i + 1 })}>
                           <SelectValue placeholder={t('FabricPage.dialog.pickOperation')} />
                         </SelectTrigger>
                         <SelectContent>
@@ -735,6 +794,7 @@ export default function FabricPage() {
                                 <span className="font-mono text-xs">{o.id}</span>
                                 <TierBadge tier={o.tier} />
                                 {o.write && <span className="text-[10px] text-destructive">{t('FabricPage.dialog.writes')}</span>}
+                                {o.live_action && <span className="text-[10px] text-warning">{t('FabricPage.flow.actsAtOnce')}</span>}
                                 {!o.allowed && (
                                   <span className="text-[10px] text-muted-foreground">
                                     {o.permission
@@ -764,13 +824,17 @@ export default function FabricPage() {
                       )}
                     </div>
 
+                    {lacksFile(i) && (
+                      <p role="status" className="text-xs text-warning">{t('FabricPage.dialog.noFile')}</p>
+                    )}
+
                     <Collapsible open={isSel} onOpenChange={(o) => setSelectedStepIndex(o ? i : null)}>
                       <CollapsibleTrigger className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
                         <ChevronDown className="h-3 w-3" /> {t('FabricPage.dialog.browseCompatible')}
                       </CollapsibleTrigger>
                       <CollapsibleContent className="pt-2">
                         <TargetPicker
-                          targets={pickerTargets}
+                          targets={options}
                           value={s.operation_id}
                           onPick={(id) =>
                             setSteps(steps.map((x, j) => (j === i ? { ...x, operation_id: id } : x)))
@@ -819,7 +883,7 @@ export default function FabricPage() {
                 className="font-mono text-xs"
                 value={conditions}
                 onChange={(e) => setConditions(e.target.value)}
-                placeholder='{"all": [{"field": "name", "op": "eq", "value": "n8n_done"}]}'
+                placeholder={CONDITIONS_EXAMPLE}
               />
               <p className="text-xs text-muted-foreground">
                 {t('FabricPage.dialog.conditionsHelp')}
@@ -856,6 +920,18 @@ export default function FabricPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      {testFor && (
+        <TestDialog
+          key={testFor.id}
+          connection={testFor}
+          event={(catalog?.events ?? []).find((e) => e.event_type === testFor.source_event)}
+          operations={opById}
+          pending={testMut.isPending}
+          onRun={(payload) => testMut.mutate({ id: testFor.id, payload })}
+          onClose={() => setTestFor(null)}
+        />
+      )}
 
       {/* Runs dialog */}
       <RunsDialog connection={runsFor} onClose={() => setRunsFor(null)} />
@@ -905,11 +981,14 @@ function CatalogSection<T>({
   render,
   loading,
   loadingLabel,
+  emptyLabel,
 }: {
   icon: typeof Workflow;
   title: string;
   subtitle: string;
   loadingLabel: string;
+  /** Said when there is nothing to list. */
+  emptyLabel: string;
   grouped: Record<string, T[]>;
   render: (item: T) => React.ReactNode;
   loading: boolean;
@@ -924,6 +1003,8 @@ function CatalogSection<T>({
       </div>
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> {loadingLabel}</div>
+      ) : providers.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{emptyLabel}</p>
       ) : (
         <div className="space-y-4">
           {providers.map((p) => (
@@ -938,6 +1019,79 @@ function CatalogSection<T>({
   );
 }
 
+/** The fields the event declares, empty, so the person testing sees what a step can read from {{trigger.…}}. */
+function emptyPayload(event: FabricEvent | undefined): Record<string, unknown> {
+  const fields = (event?.payload_schema as { properties?: Record<string, { type?: string }> } | undefined)?.properties ?? {};
+  const blank: Record<string, unknown> = { number: 0, integer: 0, boolean: false, array: [], object: {} };
+  return Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, blank[field?.type ?? ''] ?? '']));
+}
+
+/** A test is a real run: it says so, takes the trigger data, and names the steps that act at once. */
+function TestDialog({ connection, event, operations, pending, onRun, onClose }: {
+  connection: FabricConnection;
+  event: FabricEvent | undefined;
+  operations: Map<string, FabricOperation>;
+  pending: boolean;
+  onRun: (payload: Record<string, unknown>) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation('fabric');
+  const [text, setText] = useState(() => JSON.stringify(emptyPayload(event), null, 2));
+  const [invalid, setInvalid] = useState(false);
+  const live = connection.steps.map((s) => s.operation_id).filter((id) => operations.get(id)?.live_action);
+  const run = () => {
+    try {
+      const payload = text.trim() ? JSON.parse(text) : {};
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('not an object');
+      onRun(payload);
+    } catch {
+      setInvalid(true);
+    }
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="pr-8">{t('FabricPage.testDialog.title', { name: connection.name })}</DialogTitle>
+          <DialogDescription>{t('FabricPage.testDialog.description')}</DialogDescription>
+        </DialogHeader>
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); run(); }}>
+          <div className="min-w-0 space-y-4">
+            {live.length > 0 && (
+              <p className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm">
+                {t('FabricPage.testDialog.live')} <code className="break-all text-xs">{[...new Set(live)].join(', ')}</code>
+              </p>
+            )}
+            <div className="grid gap-2">
+              <Label htmlFor="fabric-test-data">{t('FabricPage.testDialog.data')}</Label>
+              <Textarea
+                id="fabric-test-data"
+                spellCheck={false}
+                rows={6}
+                className="font-mono text-xs"
+                value={text}
+                aria-invalid={invalid}
+                aria-describedby="fabric-test-data-help"
+                onChange={(e) => { setText(e.target.value); setInvalid(false); }}
+              />
+              <p id="fabric-test-data-help" className={cn('text-xs', invalid ? 'text-destructive' : 'text-muted-foreground')}>
+                {invalid ? t('FabricPage.testDialog.invalid') : t('FabricPage.testDialog.dataHelp')}
+              </p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>{t('FabricPage.dialog.cancel')}</Button>
+            <Button type="submit" disabled={pending}>
+              {pending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {t('FabricPage.testDialog.run')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function RunsDialog({ connection, onClose }: { connection: FabricConnection | null; onClose: () => void }) {
   const { t } = useTranslation('fabric');
   const runsQ = useQuery<FabricRun[]>({
@@ -949,11 +1103,13 @@ function RunsDialog({ connection, onClose }: { connection: FabricConnection | nu
     <Dialog open={!!connection} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{t('FabricPage.runsDialog.title', { name: connection?.name ?? '' })}</DialogTitle>
+          <DialogTitle className="pr-8">{t('FabricPage.runsDialog.title', { name: connection?.name ?? '' })}</DialogTitle>
           <DialogDescription>{t('FabricPage.runsDialog.description')}</DialogDescription>
         </DialogHeader>
         {runsQ.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> {t('FabricPage.runsDialog.loading')}</div>
+        ) : runsQ.isError && !runsQ.data ? (
+          <ErrorState error={runsQ.error} onRetry={() => void runsQ.refetch()} variant="compact" />
         ) : (runsQ.data ?? []).length === 0 ? (
           <p className="text-sm text-muted-foreground">{t('FabricPage.runsDialog.empty')}</p>
         ) : (

@@ -7,7 +7,16 @@ from __future__ import annotations
 from typing import Any, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StrictBool,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from app.schemas.gateway_vpn import ProviderTaskResponse
 
@@ -56,15 +65,31 @@ class FirewallRuleSettings(BaseModel):
             raise ValueError("Control characters are not allowed")
         return value
 
-    @model_validator(mode="after")
-    def action_matches_type(self) -> Self:
-        if self.type != "group" and self.action not in ("ACCEPT", "DROP", "REJECT"):
+    def check_action(self, kind: str) -> None:
+        """Raise ValueError when the settings do not suit a rule of the type ``kind``."""
+        if kind != "group" and self.action not in ("ACCEPT", "DROP", "REJECT"):
             raise ValueError("Invalid firewall action")
-        if self.type == "group" and any(
+        if kind == "group" and any(
             getattr(self, k) for k in ("source", "dest", "sport", "dport", "proto", "macro")
         ):
             raise ValueError("Security-group references cannot include match fields")
+
+    @model_validator(mode="after")
+    def action_matches_type(self) -> Self:
+        if "type" in self.model_fields_set:
+            self.check_action(self.type)
         return self
+
+    @model_serializer(mode="wrap")
+    def without_unsent_defaults(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """An update that leaves out the type or ``enable`` is stored without it: the default
+        read as a choice, so an outgoing, forward or group rule was written back as an
+        incoming one, and an enabled rule was switched off."""
+        data: dict[str, Any] = handler(self)
+        for name in ("type", "enable"):
+            if name not in self.model_fields_set:
+                data.pop(name, None)
+        return data
 
 
 class FirewallOptionSettings(BaseModel):
@@ -96,6 +121,12 @@ class FirewallReviewRequest(BaseModel):
             raise ValueError("Destination position must match action")
         if (self.action in ("create", "update")) != (self.rule is not None):
             raise ValueError("Rule settings must match action")
+        if self.action == "create" and self.rule is not None:
+            # A new rule has no values of its own to keep. Assigning marks the defaults as
+            # sent, so they are stored and reach Proxmox.
+            self.rule.type = self.rule.type
+            self.rule.enable = self.rule.enable
+            self.rule.check_action(self.rule.type)
         if (self.action == "options") != (self.options is not None):
             raise ValueError("Options must match action")
         if self.options is not None:

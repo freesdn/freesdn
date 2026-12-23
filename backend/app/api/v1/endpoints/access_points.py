@@ -13,6 +13,8 @@ Frontend expects these routes under ``/access-points/``.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -23,8 +25,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.exceptions import AdapterError
-from app.core.adapter_result import raise_for_adapter_result
-from app.core.crypto import decrypt_credential, is_encrypted
+from app.adapters.omada.client import RADIO_WIDTHS, radio_channel, radio_width
+from app.core.adapter_result import (
+    adapter_read_data,
+    controller_error,
+    raise_for_adapter_result,
+)
 from app.core.dependencies import (
     removes_a_record,
     require_permissions,
@@ -38,8 +44,11 @@ from app.models.devices import (
     DeviceStatus,
     DeviceType,
 )
-from app.services.adapter_factory import get_adapter
+from app.services.adapter_factory import build_adapter_for_controller, choose_site_to_adopt
+from app.services.adapter_preflight_common import confirmation_required
+from app.services.device_metadata import firmware_update_known
 from app.services.device_writes import device_action, within, write_device_config
+from app.services.ztp import NOT_ADOPTED_AGAIN, note_forgotten
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -56,7 +65,7 @@ class RadioOut(BaseModel):
     channel_width: int | None = None
     tx_power: int | None = None
     tx_power_mode: str | None = None
-    clients: int = 0
+    clients: int | None = None
 
 
 class APSummaryOut(BaseModel):
@@ -71,10 +80,11 @@ class APSummaryOut(BaseModel):
     controller_id: str | None = None
     status: str = "unknown"
     firmware_version: str | None = None
-    clients: int = 0
-    uptime: int = 0
-    cpu_usage: float = 0.0
-    memory_usage: float = 0.0
+    #: These four are null when neither the sync nor a live read learned them (E643).
+    clients: int | None = None
+    uptime: int | None = None
+    cpu_usage: float | None = None
+    memory_usage: float | None = None
     mesh_enabled: bool = False
     led_enabled: bool | None = None
     radios: list[RadioOut] = Field(default_factory=list)
@@ -93,10 +103,11 @@ class APDetailOut(BaseModel):
     controller_id: str | None = None
     status: str = "unknown"
     firmware_version: str | None = None
-    clients: int = 0
-    uptime: int = 0
-    cpu_usage: float = 0.0
-    memory_usage: float = 0.0
+    #: These four are null when neither the sync nor a live read learned them (E643).
+    clients: int | None = None
+    uptime: int | None = None
+    cpu_usage: float | None = None
+    memory_usage: float | None = None
     mesh_enabled: bool = False
     led_enabled: bool | None = None
     radios: list[RadioOut] = Field(default_factory=list)
@@ -179,18 +190,6 @@ def _org_site_filter(organization_id: UUID) -> Any:
     )
 
 
-def _decrypt_if_needed(value: str | None) -> str:
-    """Return plaintext value for encrypted controller secrets."""
-    if not value:
-        return ""
-    if not is_encrypted(value):
-        return value
-    try:
-        return decrypt_credential(value)
-    except ValueError:
-        raise ValueError("Stored controller credential could not be decrypted") from None
-
-
 async def _get_adapter_for_device(device: Device) -> Any:
     """Create adapter from device's controller credentials."""
     from app.services.adapter_base import GatewayServiceBase
@@ -211,26 +210,9 @@ async def _get_adapter_for_device(device: Device) -> Any:
 
     await take_device_turn(controller_slot_key(ctrl))
 
-    cloud_kwargs: dict[str, Any] = {}
-    if ctrl.connection_mode == "cloud":
-        cloud_kwargs = {
-            "client_id": ctrl.client_id or "",
-            "client_secret": _decrypt_if_needed(ctrl.client_secret),
-            "omada_id": ctrl.omada_id or "",
-            "cloud_region": ctrl.cloud_region or "us",
-        }
-
-    return get_adapter(
-        controller_type=ctrl.controller_type,
-        host=ctrl.host,
-        username=ctrl.username or "",
-        password=_decrypt_if_needed(ctrl.password),
-        port=ctrl.port,
-        use_ssl=ctrl.use_ssl,
-        verify_ssl=ctrl.verify_ssl,
-        mode=ctrl.connection_mode or "local",
-        **cloud_kwargs,
-    )
+    # The shared builder: a copy of it here left out the site a UniFi controller is
+    # configured for, and Omada's site of this device.
+    return build_adapter_for_controller(ctrl, device)
 
 
 async def _get_ap(session: AsyncSession, ap_id: str, current_user: Any) -> Device:
@@ -253,27 +235,78 @@ async def _get_ap(session: AsyncSession, ap_id: str, current_user: Any) -> Devic
     return device
 
 
+async def _live_read(device: Device, read: Callable[[Any], Awaitable[Any]]) -> Any:
+    """What the controller says about an access point now, or None when there is nothing
+    to ask: no controller, or a vendor without this read. Its page then shows what
+    FreeSDN has on record.
+
+    A read that failed is an error. Answered as an empty one, it said that the access
+    point has no SSIDs of its own and uses no CPU or memory (E461).
+    """
+    if device.controller is None:
+        return None
+    try:
+        adapter = await _get_adapter_for_device(device)
+        async with adapter:
+            answer = await read(adapter)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Controller communication error: %s", e, exc_info=True)
+        raise HTTPException(502, detail="Controller error")
+    try:
+        return adapter_read_data(answer)
+    except HTTPException as e:
+        if e.status_code == 501:
+            return None
+        raise
+
+
+def _first_read(*values: Any) -> Any:
+    """The first of ``values`` that was read, a 0 too; None when none of them was."""
+    return next((value for value in values if value is not None), None)
+
+
+def _width_mhz(measured: Any, radio: dict[str, Any]) -> int | None:
+    """How wide a radio's channel is in MHz, or None when that is not known.
+
+    What the radio really uses is in ``measured`` as ``bandWidth``, in MHz. Without that it
+    is what the radio is set to: Omada's ``channelWidth`` is a code, which the server and
+    the page read with two tables of their own (E472). Set to choose a width by itself, it
+    has none here.
+    """
+    used = measured.get("bandWidth") if isinstance(measured, dict) else None
+    for value in (used, radio.get("bandWidth"), radio.get("channel_width")):
+        digits = str(value or "").upper().replace("MHZ", "").strip()
+        if digits.isdecimal() and int(digits) in RADIO_WIDTHS:
+            return int(digits)
+    return radio_width(radio.get("channelWidth"))
+
+
+def _radio_out(radio: dict[str, Any], meta: dict[str, Any]) -> RadioOut:
+    """A radio as a controller's read gives it. ``meta`` is the access point's metadata:
+    Omada's inventory keeps each band's measured state there (``wp2g``, ``wp5g``)."""
+    measured = meta.get(f"wp{str(radio.get('band') or '').replace('-', '')}")
+    return RadioOut(
+        band=radio.get("band"),
+        channel=radio.get("channel"),
+        channel_width=_width_mhz(measured, radio),
+        tx_power=radio.get("txPower") or radio.get("tx_power"),
+        tx_power_mode=radio.get("txPowerMode") or radio.get("tx_power_mode"),
+        clients=radio.get("clients"),
+    )
+
+
 def _device_to_summary(d: Device) -> APSummaryOut:
     """Convert a Device ORM record to APSummaryOut."""
     meta = d.device_metadata or {}
     radios_raw = meta.get("radios") or meta.get("radioConfig") or []
     radios = []
     if isinstance(radios_raw, list):
-        for r in radios_raw:
-            radios.append(
-                RadioOut(
-                    band=r.get("band"),
-                    channel=r.get("channel"),
-                    channel_width=r.get("channelWidth") or r.get("channel_width"),
-                    tx_power=r.get("txPower") or r.get("tx_power"),
-                    tx_power_mode=r.get("txPowerMode") or r.get("tx_power_mode"),
-                    clients=r.get("clients", 0),
-                )
-            )
+        radios = [_radio_out(r, meta) for r in radios_raw]
 
     # Build radios from per-band Omada fields when radioConfig / radios is absent
     if not radios:
-        _CW_MAP = {"0": 20, "1": 20, "2": 40, "3": 20, "4": 40, "5": 80, "6": 80, "7": 160}
         for band_suffix, band_label in [
             ("2g", "2.4 GHz"),
             ("5g", "5 GHz"),
@@ -286,33 +319,28 @@ def _device_to_summary(d: Device) -> APSummaryOut:
                 continue
             if not rs.get("radioEnable", True):
                 continue
-            actual_ch = ""
-            channel_int = 0
+            # 0 is the controller's word for "chosen automatically", so a channel that
+            # cannot be read is unknown, not 0 (E469).
+            channel_int: int | None = None
             if wp and wp.get("actualChannel"):
                 actual_ch = str(wp["actualChannel"]).strip()
                 try:
                     channel_int = int(actual_ch.split()[0])
                 except (ValueError, IndexError):
-                    channel_int = 0
+                    channel_int = None
             else:
                 try:
-                    channel_int = int(rs.get("channel", 0))
+                    channel_int = int(radio_channel(rs))
                 except (ValueError, TypeError):
-                    channel_int = 0
-            cw_raw = str(rs.get("channelWidth", "0"))
-            channel_width = _CW_MAP.get(cw_raw, int(cw_raw) if cw_raw.isdigit() else 0)
-            if wp and wp.get("bandWidth"):
-                bw_str = str(wp["bandWidth"]).replace("MHz", "").strip()
-                if bw_str.isdigit():
-                    channel_width = int(bw_str)
+                    channel_int = None
             radios.append(
                 RadioOut(
                     band=band_label,
                     channel=channel_int,
-                    channel_width=channel_width,
+                    channel_width=_width_mhz(wp, rs),
                     tx_power=rs.get("txPower"),
                     tx_power_mode=None,
-                    clients=meta.get(f"clientNum{band_suffix}", 0),
+                    clients=meta.get(f"clientNum{band_suffix}"),
                 )
             )
 
@@ -328,14 +356,14 @@ def _device_to_summary(d: Device) -> APSummaryOut:
         controller_id=str(d.controller_id) if d.controller_id else None,
         status=d.status or "unknown",
         firmware_version=d.firmware_version,
-        clients=meta.get("clientNum") or meta.get("clients") or 0,
-        uptime=d.uptime_seconds or meta.get("uptimeLong") or 0,
-        cpu_usage=d.cpu_usage_percent or meta.get("cpuUtil") or 0,
-        memory_usage=d.memory_usage_percent or meta.get("memUtil") or 0,
+        clients=_first_read(meta.get("clientNum"), meta.get("clients")),
+        uptime=_first_read(d.uptime_seconds, meta.get("uptimeLong")),
+        cpu_usage=_first_read(d.cpu_usage_percent, meta.get("cpuUtil")),
+        memory_usage=_first_read(d.memory_usage_percent, meta.get("memUtil")),
         mesh_enabled=meta.get("meshEnabled", False),
         led_enabled=meta.get("ledSetting") == 1 if meta.get("ledSetting") is not None else None,
         radios=radios,
-        update_available=bool(meta.get("firmwareUpdateAvailable")),
+        update_available=firmware_update_known(meta),
     )
 
 
@@ -381,6 +409,7 @@ async def list_access_points(
             selectinload(Device.site),
             selectinload(Device.controller),
         )
+        .order_by(Device.name, Device.id)
         .offset((page - 1) * per_page)
         .limit(per_page)
     )
@@ -405,38 +434,16 @@ async def get_access_point(
     device = await _get_ap(session, ap_id, _user)
     meta = device.device_metadata or {}
 
-    # Try to fetch live detail from controller
-    live_detail: dict[str, Any] = {}
-    try:
-        adapter = await _get_adapter_for_device(device)
-        async with adapter:
-            live_detail = await adapter.get_ap_detail(device.mac_address)
-    except Exception as e:
-        logger.warning("Could not fetch live AP detail for %s: %s", ap_id, e)
+    mac = device.mac_address
+    live_detail: dict[str, Any] = await _live_read(device, lambda a: a.get_ap_detail(mac)) or {}
 
     # Merge live data with DB data
     radios_raw = live_detail.get("radios") or meta.get("radios") or meta.get("radioConfig") or []
     radios = []
     if isinstance(radios_raw, list):
-        for r in radios_raw:
-            radios.append(
-                RadioOut(
-                    band=r.get("band"),
-                    channel=r.get("channel"),
-                    channel_width=r.get("channelWidth") or r.get("channel_width"),
-                    tx_power=r.get("txPower") or r.get("tx_power"),
-                    tx_power_mode=r.get("txPowerMode") or r.get("tx_power_mode"),
-                    clients=r.get("clients", 0),
-                )
-            )
+        radios = [_radio_out(r, meta) for r in radios_raw]
 
-    ssid_overrides: list[dict[str, Any]] = []
-    try:
-        adapter = await _get_adapter_for_device(device)
-        async with adapter:
-            ssid_overrides = await adapter.get_ap_ssid_overrides(device.mac_address)
-    except Exception as e:
-        logger.warning("Could not fetch live SSID overrides for %s: %s", ap_id, e)
+    ssid_overrides = await _live_read(device, lambda a: a.get_ap_ssid_overrides(mac)) or []
 
     return APDetailOut(
         id=str(device.id),
@@ -450,10 +457,10 @@ async def get_access_point(
         controller_id=str(device.controller_id) if device.controller_id else None,
         status=live_detail.get("status") or device.status or "unknown",
         firmware_version=live_detail.get("firmware_version") or device.firmware_version,
-        clients=live_detail.get("clients") or meta.get("clientNum") or 0,
-        uptime=live_detail.get("uptime") or device.uptime_seconds or 0,
-        cpu_usage=live_detail.get("cpu_usage") or device.cpu_usage_percent or 0,
-        memory_usage=live_detail.get("memory_usage") or device.memory_usage_percent or 0,
+        clients=_first_read(live_detail.get("clients"), meta.get("clientNum")),
+        uptime=_first_read(live_detail.get("uptime"), device.uptime_seconds),
+        cpu_usage=_first_read(live_detail.get("cpu_usage"), device.cpu_usage_percent),
+        memory_usage=_first_read(live_detail.get("memory_usage"), device.memory_usage_percent),
         mesh_enabled=live_detail.get("mesh_enabled", meta.get("meshEnabled", False)),
         led_enabled=live_detail.get("led_enabled"),
         radios=radios,
@@ -502,7 +509,7 @@ async def get_ap_clients(
             vlan_id=c.get("vlan_id") or c.get("vid"),
             uptime=c.get("uptime"),
         )
-        for c in clients
+        for c in adapter_read_data(clients) or []
     ]
 
 
@@ -528,17 +535,7 @@ async def get_ap_radios(
         logger.error("Controller communication error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
 
-    return [
-        RadioOut(
-            band=r.get("band"),
-            channel=r.get("channel"),
-            channel_width=r.get("channelWidth") or r.get("channel_width"),
-            tx_power=r.get("txPower") or r.get("tx_power"),
-            tx_power_mode=r.get("txPowerMode") or r.get("tx_power_mode"),
-            clients=r.get("clients", 0),
-        )
-        for r in radios
-    ]
+    return [_radio_out(r, device.device_metadata or {}) for r in adapter_read_data(radios) or []]
 
 
 @router.patch("/{ap_id}/radios/{band}")
@@ -579,11 +576,11 @@ async def update_ap_radio(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("Radio update failed: %s", result.message)
-        raise HTTPException(502, detail="Radio update failed")
+        raise_for_adapter_result(result)
     return {"success": True, "band": band}
 
 
@@ -609,7 +606,7 @@ async def get_ap_ssid_overrides(
         logger.error("Controller communication error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
 
-    return overrides
+    return adapter_read_data(overrides)
 
 
 @router.put("/{ap_id}/ssid-overrides")
@@ -641,11 +638,11 @@ async def update_ap_ssid_overrides(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("SSID override update failed: %s", result.message)
-        raise HTTPException(502, detail="SSID override update failed")
+        raise_for_adapter_result(result)
     return {"success": True}
 
 
@@ -671,7 +668,7 @@ async def get_ap_lan_port(
         logger.error("Controller communication error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
 
-    return lan_port
+    return adapter_read_data(lan_port)
 
 
 @router.patch("/{ap_id}/lan-port")
@@ -709,11 +706,11 @@ async def update_ap_lan_port(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("LAN port update failed: %s", result.message)
-        raise HTTPException(502, detail="LAN port update failed")
+        raise_for_adapter_result(result)
     return {"success": True}
 
 
@@ -749,11 +746,11 @@ async def update_ap_mesh(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("Mesh update failed: %s", result.message)
-        raise HTTPException(502, detail="Mesh update failed")
+        raise_for_adapter_result(result)
     return {"success": True, "mesh_enabled": data.enabled}
 
 
@@ -789,11 +786,11 @@ async def update_ap_led(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("LED update failed: %s", result.message)
-        raise HTTPException(502, detail="LED update failed")
+        raise_for_adapter_result(result)
     return {"success": True, "led_setting": data.setting}
 
 
@@ -830,13 +827,15 @@ async def update_ap_location(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("Location update failed: %s", result.message)
-        raise HTTPException(502, detail="Location update failed")
+        raise_for_adapter_result(result)
 
-    # Update DB metadata
+    # Update DB metadata, as it is stored now: this copy was read before the controller
+    # was contacted, and a sync may have written since (E396).
+    await session.refresh(device, ["device_metadata"], with_for_update={"key_share": True})
     meta = dict(device.device_metadata or {})
     meta["location"] = {"latitude": data.latitude, "longitude": data.longitude}
     device.device_metadata = meta
@@ -867,7 +866,7 @@ async def get_ap_rf_scan(
         logger.error("Controller communication error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
 
-    return scan
+    return adapter_read_data(scan)
 
 
 # =====================================================================
@@ -906,11 +905,11 @@ async def reboot_ap(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("AP reboot failed: %s", result.message)
-        raise HTTPException(502, detail="Reboot failed")
+        raise_for_adapter_result(result)
     return {"success": True, "message": f"Reboot initiated for {device.name}"}
 
 
@@ -921,7 +920,8 @@ async def locate_ap(
     session: AsyncSession = Depends(get_session),
     _user: Any = Depends(require_permissions("network:write")),
 ) -> Any:
-    """Flash LEDs to physically locate the AP."""
+    """Let the AP's LED blink, to find it. No controller takes a ``duration``: it blinks
+    until Locate is ended on the controller."""
     device = await _get_ap(session, ap_id, _user)
     adapter = await _get_adapter_for_device(device)
     # A locate is a write to the controller: its gate acts on read-only mode as it is
@@ -946,7 +946,7 @@ async def locate_ap(
     if not result.success:
         logger.error("AP locate failed: %s", result.message)
         raise_for_adapter_result(result)
-    return {"success": True, "duration": duration}
+    return {"success": True}
 
 
 @router.post("/{ap_id}/adopt")
@@ -958,6 +958,7 @@ async def adopt_ap(
     """Adopt a pending AP into the controller."""
     device = await _get_ap(session, ap_id, _user)
     adapter = await _get_adapter_for_device(device)
+    choose_site_to_adopt(adapter, device.controller, device, device.site_id)
 
     try:
         result = await write_device_config(
@@ -973,14 +974,15 @@ async def adopt_ap(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("AP adoption failed: %s", result.message)
-        raise HTTPException(502, detail="Adoption failed")
+        raise_for_adapter_result(result)
 
     device.is_adopted = True
     device.status = DeviceStatus.ADOPTING
+    device.adopted_at = datetime.now(UTC)
     await session.commit()
 
     return {"success": True, "message": f"Adoption initiated for {device.name}"}
@@ -1003,13 +1005,10 @@ async def forget_ap(
     # CATASTROPHIC) — block on a single network:write toggle unless the caller
     # supplies an explicit second-factor confirmation.
     if not confirmed:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Forgetting an access point is irreversible (it is unadopted and its "
-                "config is dropped; the device must be re-adopted). Re-issue with "
-                "confirmed=true to proceed."
-            ),
+        raise confirmation_required(
+            "Forgetting an access point is irreversible (it is unadopted and its "
+            "config is dropped; the device must be re-adopted). Re-issue with "
+            "confirmed=true to proceed."
         )
     adapter = await _get_adapter_for_device(device)
 
@@ -1027,17 +1026,19 @@ async def forget_ap(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("AP forget failed: %s", result.message)
-        raise HTTPException(502, detail="Forget failed")
+        raise_for_adapter_result(result)
 
-    device.is_adopted = False
-    device.status = DeviceStatus.UNKNOWN
+    await note_forgotten(session, Device.id == device.id)
     await session.commit()
 
-    return {"success": True, "message": f"Device {device.name} forgotten"}
+    return {
+        "success": True,
+        "message": f"Device {device.name} forgotten. {NOT_ADOPTED_AGAIN}",
+    }
 
 
 @router.post("/{ap_id}/upgrade")
@@ -1056,12 +1057,9 @@ async def upgrade_ap_firmware(
     # and is not undoable. Mirror the staged Omada preflight (firmware.upgrade is
     # CATASTROPHIC) — block unless the caller supplies an explicit confirmation.
     if not confirmed:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Flashing AP firmware reboots the device and can brick it (not undoable). "
-                "Re-issue with confirmed=true to proceed."
-            ),
+        raise confirmation_required(
+            "Flashing AP firmware reboots the device and can brick it (not undoable). "
+            "Re-issue with confirmed=true to proceed."
         )
     adapter = await _get_adapter_for_device(device)
 
@@ -1079,11 +1077,11 @@ async def upgrade_ap_firmware(
         raise
     except Exception as e:
         logger.error("Controller communication error: %s", e, exc_info=True)
-        raise HTTPException(502, detail="Controller error")
+        raise controller_error(e) from e
 
     if not result.success:
         logger.error("AP firmware upgrade failed: %s", result.message)
-        raise HTTPException(502, detail="Firmware upgrade failed")
+        raise_for_adapter_result(result)
     return {"success": True, "message": f"Firmware upgrade initiated for {device.name}"}
 
 
@@ -1104,7 +1102,7 @@ async def get_ap_firmware_info(
         logger.error("Controller communication error: %s", e, exc_info=True)
         raise HTTPException(502, detail="Controller error")
 
-    return info
+    return adapter_read_data(info)
 
 
 @router.patch("/{ap_id}/name")
@@ -1114,31 +1112,38 @@ async def update_ap_name(
     session: AsyncSession = Depends(get_session),
     _user: Any = Depends(require_permissions("network:write")),
 ) -> Any:
-    """Update AP display name (pushes to controller)."""
+    """Rename the AP on its controller, then here.
+
+    The name is saved only once the controller took it: a failed write, read-only
+    mode or a vendor without this write (501) answers its error and changes nothing.
+    """
     device = await _get_ap(session, ap_id, _user)
     adapter = await _get_adapter_for_device(device)
-    site_id = None
 
-    ctrl_synced = True
-    ctrl_warning: str | None = None
     try:
-        async with adapter:
-            site_id = await adapter._ensure_site_id()
-            if site_id:
-                from app.adapters.omada.utils import normalize_mac
-
-                mac = normalize_mac(device.mac_address)
-                await adapter._client.update_ap(site_id, mac, {"name": data.name})
+        result = await write_device_config(
+            session,
+            device,
+            actor_id=_user.id,
+            feature="ap.name",
+            operation="update",
+            payload={"name": data.name},
+            perform=lambda: within(
+                adapter, lambda: adapter.update_ap_name(device.mac_address, data.name)
+            ),
+        )
+    except HTTPException:
+        raise
     except Exception as e:
-        ctrl_synced = False
-        ctrl_warning = f"Local DB updated but controller write failed: {e}"
-        logger.warning("Failed to push name to controller: %s", e)
+        logger.error("Controller communication error: %s", e, exc_info=True)
+        raise controller_error(e) from e
+    raise_for_adapter_result(result)
 
     device.name = data.name
     await session.commit()
     return {
         "success": True,
         "name": data.name,
-        "controller_synced": ctrl_synced,
-        "controller_warning": ctrl_warning,
+        "controller_synced": True,
+        "controller_warning": None,
     }

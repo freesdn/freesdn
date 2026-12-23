@@ -24,6 +24,7 @@ import re
 from typing import Any
 from xml.etree.ElementTree import tostring
 
+from app.adapters.grandstream.constants import MAX_SIP_ACCOUNT, sip_account_p_values
 from app.core.url_secrets import may_hold_credential
 
 SECRET_PLACEHOLDER = "********"
@@ -32,10 +33,12 @@ SECRET_PLACEHOLDER = "********"
 _PLACEHOLDERS = frozenset({SECRET_PLACEHOLDER, "***"})
 
 # Grandstream P-values known to hold a credential: admin (P2) and end-user
-# (P196) passwords, each account's SIP password (P34, P134, ... P1634,
-# P406/P506/P606 on GXP21xx), the XML config passwords (P145, P1359), the
-# config-server and firmware-server HTTP passwords (P1361, P6769) and P1.
-_CREDENTIAL_PVALUES: frozenset[str] = frozenset(
+# (P196) passwords, each account's SIP password (P34, P134, ... P1634; on GXP21xx
+# the numbers FreeSDN writes, P406 ... P806), the XML config passwords (P145, P1359),
+# the config-server and firmware-server HTTP passwords (P1361, P6769) and P1. The one
+# list for what is shown, kept in a snapshot or a backup, and read by a connection test:
+# a copy of it lacked accounts 5 and 6.
+CREDENTIAL_PVALUES: frozenset[str] = frozenset(
     {
         "1",
         "2",
@@ -44,9 +47,7 @@ _CREDENTIAL_PVALUES: frozenset[str] = frozenset(
         "134",
         "234",
         *(f"{n}34" for n in range(4, 17)),
-        "406",
-        "506",
-        "606",
+        *(sip_account_p_values(n)["password"][1:] for n in range(1, MAX_SIP_ACCOUNT + 1)),
         "145",
         "1359",
         "1361",
@@ -71,7 +72,7 @@ def is_secret_setting(key: object) -> bool:
         return True
     if lowered in {"pin", "psk"} or lowered.endswith(("_pass", "pwd", "_pin", "_psk")):
         return True
-    return _pvalue_number(key) in _CREDENTIAL_PVALUES
+    return _pvalue_number(key) in CREDENTIAL_PVALUES
 
 
 # A field that holds a secret by its name's ending (extPassword, vmPin, apiKey).

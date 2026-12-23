@@ -148,7 +148,7 @@ async def test_the_dhcp_page_reads_with_the_26x_fallback(method: str, reader: st
     page = await getattr(svc, method)(controller_id, uuid4())
     # The staged route lists the search answer's rows, not the answer itself.
     assert page["items"] == rows["rows"] and page["controller_id"] == controller_id
-    client.close.assert_awaited_once()
+    client.close.assert_not_awaited()  # shared with other requests (E220)
 
 
 async def test_running_config_has_26x_dhcp_instead_of_leaving_it_out() -> None:

@@ -45,24 +45,22 @@
     "loadFailed": "加载设置失败",
     "saveFailed": "保存设置失败",
     "saveFailedWithStatus": "保存设置失败（{{status}}）",
-    "noOrganization": "当前用户未关联任何组织"
+    "noOrganization": "当前用户未关联任何组织",
+    "orgAdminOnly": "只有组织管理员可以更改此项。",
+    "superAdminOnly": "此项适用于整个安装，因此只有超级管理员可以更改。"
   },
   "generalPage": {
-    "description": "配置基本的站点设置和区域偏好。",
-    "siteInformation": {
-      "title": "站点信息",
-      "description": "关于您的 FreeSDN 实例的基本信息",
-      "nameLabel": "站点名称",
-      "namePlaceholder": "我的网络仪表板",
+    "description": "您的组织名称和界面语言。",
+    "organization": {
+      "title": "组织",
+      "description": "组织中的所有人都会看到此名称。",
+      "nameLabel": "组织名称",
       "descriptionLabel": "描述",
-      "descriptionPlaceholder": "此安装的简要描述"
+      "descriptionPlaceholder": "组织的简要描述"
     },
-    "regional": {
-      "title": "区域设置",
-      "description": "配置时区和日期格式",
-      "timezone": "时区",
-      "dateFormat": "日期格式",
-      "language": "语言"
+    "language": {
+      "title": "语言",
+      "description": "立即生效，仅限此浏览器。时区、时间格式和日期格式在各站点的页面中按站点设置。"
     }
   },
   "SettingsPage": {
@@ -87,22 +85,6 @@
         "about": "关于",
         "access": "只读 / 写入权限"
       }
-    },
-    "timezones": {
-      "utc": "UTC",
-      "easternUs": "东部时间（美国）",
-      "centralUs": "中部时间（美国）",
-      "mountainUs": "山地时间（美国）",
-      "pacificUs": "太平洋时间（美国）",
-      "london": "伦敦（GMT）",
-      "paris": "巴黎（CET）",
-      "tokyo": "东京（JST）",
-      "shanghai": "上海（CST）"
-    },
-    "regional": {
-      "selectTimezonePlaceholder": "选择时区",
-      "selectFormatPlaceholder": "选择格式",
-      "selectLanguagePlaceholder": "选择语言"
     },
     "security": {
       "saveChanges": "保存更改",
@@ -180,7 +162,7 @@
       "autoSaveNote": "更改将自动应用并保存"
     },
     "system": {
-      "fetchError": "无法获取基础设施健康状态。部分数值为静态默认值。",
+      "fetchError": "无法读取服务器状态，因此下方字段显示短横线或“未知”。FreeSDN 每 30 秒重试一次。",
       "status": {
         "connected": "已连接",
         "unknown": "未知"
@@ -241,12 +223,12 @@
       },
       "notifications": {
         "title": "通知设置",
-        "description": "管理通知偏好、严重性阈值、免打扰时段、分类订阅、摘要批处理和投递提供商。"
+        "description": "您的电子邮件 SLA 报告，以及 FreeSDN 用于发送消息的提供商。"
       },
       "modules": {
         "title": "模块管理",
         "description": "启用、禁用和配置 FreeSDN 模块。模块可添加摄像头、VoIP、防火墙管理等新功能。",
-        "enablementBoundary": "模块选择控制导航和生命周期钩子。它不会阻止 API 访问，也不会取消所有后台任务。请使用权限、站点访问授权和明确的调度器控制来实现这些目的。"
+        "enablementBoundary": "禁用模块后，对您的组织而言，其页面会隐藏、API 会关闭、轮询会停止。其数据会保留。其他一些后台任务可能仍会运行。"
       },
       "access": {
         "title": "只读 / 写入权限",
@@ -338,7 +320,8 @@
       "apiKeyHint": "留空以保留现有密钥",
       "baseUrl": "基础 URL",
       "defaultModel": "默认模型",
-      "defaultModelPlaceholder": "选择默认模型…"
+      "defaultModelPlaceholder": "选择默认模型…",
+      "baseUrlHint": "FreeSDN 服务器访问 Ollama 的地址。localhost 指 FreeSDN 容器本身。除非服务器设置 AI_OLLAMA_ALLOW_PRIVATE_HOSTS 为 true，否则私有地址会被拒绝。"
     },
     "test": {
       "success": "连接成功",
@@ -356,7 +339,7 @@
       "saveFailed": "保存配置失败",
       "governanceUpdateFailed": "更新治理设置失败",
       "governanceLoadFailed": "加载治理数据失败",
-      "loadProvidersPrefix": "加载 AI 提供商设置失败。你可能需要",
+      "loadProvidersPrefix": "加载 AI 提供商设置失败。您可能需要",
       "loadProvidersSuffix": "权限。"
     },
     "policy": {
@@ -402,15 +385,18 @@
     "info": {
       "title": "关于 AI 提供商",
       "encryption": "API 密钥在静态时使用 Fernet 对称加密进行加密",
-      "ollamaLocal": "Ollama 连接到本地运行的模型服务器 · 没有数据离开你的网络",
-      "readAccess": "除非你明确授予写入工具，否则 AI 助手仅对你的网络数据具有读取访问权限"
+      "ollamaLocal": "Ollama 连接到本地运行的模型服务器 · 没有数据离开您的网络",
+      "readAccess": "除非您明确授予写入工具，否则 AI 助手仅对您的网络数据具有读取访问权限"
     },
     "models": {
       "live": "您的 API 密钥可用的 {{count}} 个模型",
-      "fallbackHint": "内置列表 - 请添加 API 密钥或检查网络连接，以加载该密钥允许的模型",
+      "fallbackHint": "内置列表。请添加 API 密钥或检查网络连接，以加载该密钥允许的模型。",
       "refresh": "刷新",
-      "loading": "正在加载模型…"
-    }
+      "loading": "正在加载模型…",
+      "liveLocal": "此 Ollama 服务器上有 {{count}} 个模型",
+      "fallbackHintLocal": "内置列表。FreeSDN 连接到您的服务器后，此处会显示该服务器上的模型。"
+    },
+    "serverSwitch": "AI 还需要一项服务器设置：FreeSDN 运行环境中的 LLM_GLOBALLY_ENABLED 必须为 true。它默认关闭，此页面无法查看其状态。只要它处于关闭状态，即使此处已启用提供商且连接测试成功，所有 AI 请求也会被拒绝。"
   },
   "APIKeysTab": {
     "header": {
@@ -456,7 +442,7 @@
       "descriptionLabel": "描述",
       "descriptionPlaceholder": "此密钥用于什么用途？",
       "scopesLabel": "范围",
-      "scopesDescription": "留空以继承您的全部权限。选择特定范围以限制访问。",
+      "scopesDescription": "留空以继承您的全部权限。选择特定范围以限制访问。备份和自动化需要使用不带范围的密钥。",
       "expiresLabel": "有效期（天）",
       "expiresPlaceholder": "留空表示永不过期"
     },
@@ -466,11 +452,7 @@
       "networkRead": "网络 · 读取",
       "networkWrite": "网络 · 写入",
       "camerasRead": "摄像头 · 读取",
-      "camerasWrite": "摄像头 · 写入",
-      "backupRead": "备份 · 读取",
-      "backupWrite": "备份 · 写入",
-      "automationRead": "自动化 · 读取",
-      "automationWrite": "自动化 · 写入"
+      "camerasManage": "摄像头 · 管理"
     },
     "validation": {
       "nameRequired": "名称为必填项",
@@ -541,7 +523,7 @@
       },
       "comingSoon": {
         "title": "即将推出",
-        "body": "此模块为预览版，尚不可启用。此处列出它是为了让你在正式发布前了解其功能。"
+        "body": "此模块为预览版，尚不可启用。此处列出它是为了让您在正式发布前了解其功能。"
       }
     },
     "minVersion": "(≥ {{version}})",
@@ -605,7 +587,7 @@
     "dialog": {
       "disableTitle": "禁用 {{name}}？",
       "enableTitle": "启用 {{name}}？",
-      "disableDescription": "这将为您的组织停用该模块。模块数据和配置将会保留。",
+      "disableDescription": "对您的组织而言，此模块的页面将被隐藏，其 API 将关闭，轮询将停止。其数据和设置会保留。",
       "enableDescription": "这将激活该模块并注册其路由、导航项和权限。",
       "dependentsWarningPrefix": "以下已启用的模块依赖于",
       "dependentsWarningSuffix": "：",
@@ -678,120 +660,26 @@
     "dialog": {
       "titleDisable": "禁用 {{module}}",
       "titleEnable": "启用 {{module}}",
-      "descriptionDisable": "这将禁用该模块并从导航中隐藏其页面。模块数据将被保留。",
+      "descriptionDisable": "对您的组织而言，此模块的页面将被隐藏，其 API 将关闭，轮询将停止。其数据和设置会保留。",
       "descriptionEnable": "这将启用该模块并注册其路由和导航项。"
     }
   },
   "NotificationsSettingsTab": {
-    "categories": {
-      "system": {
-        "label": "系统",
-        "desc": "平台更新、维护"
-      },
-      "security": {
-        "label": "安全",
-        "desc": "登录提醒、访问变更"
-      },
-      "device": {
-        "label": "设备",
-        "desc": "在线 / 离线状态变更"
-      },
-      "network": {
-        "label": "网络",
-        "desc": "连接性、性能"
-      },
-      "alert": {
-        "label": "告警",
-        "desc": "告警规则触发"
-      },
-      "user": {
-        "label": "用户",
-        "desc": "账户变更、邀请"
-      }
-    },
     "channels": {
       "email": "邮件",
       "slack": "Slack",
-      "in_app": "应用内",
       "webhook": "Webhook",
       "sms": "短信",
       "teams": "Teams"
     },
-    "general": {
-      "title": "常规偏好",
-      "description": "通知主控开关与各通道设置",
-      "enable": {
-        "label": "启用通知",
-        "description": "主开关 · 关闭时不会通过任何通道发送通知"
-      },
-      "channelToggles": "通道开关",
-      "email": {
-        "label": "邮件通知",
-        "description": "通过邮件接收通知"
-      },
-      "slack": {
-        "label": "Slack 通知",
-        "description": "将通知发送到 Slack 频道"
-      },
-      "inApp": {
-        "label": "应用内通知",
-        "description": "在 FreeSDN 通知中心显示通知"
-      },
-      "emailOverride": {
-        "label": "通知邮箱覆盖",
-        "description": "将邮件通知发送到与账户邮箱不同的地址",
-        "placeholder": "留空则使用账户邮箱"
-      }
-    },
-    "severity": {
-      "title": "严重级别阈值",
-      "description": "仅接收达到或高于这些严重级别的通知",
-      "minForChannel": "{{channel}}通知的最低严重级别",
-      "example": {
-        "before": "例如，将邮件设置为“error”表示只有 ",
-        "error": "error",
-        "middle": " 和 ",
-        "critical": "critical",
-        "after": " 通知会通过邮件发送。"
-      }
-    },
     "quietHours": {
-      "title": "免打扰时段",
-      "description": "在特定时段暂停通知 · 严重告警仍会送达",
-      "active": "已启用",
       "enable": {
         "label": "启用免打扰时段",
-        "description": "在某个时间段内静默非严重通知"
+        "description": "在此时段内到期的报告会在时段结束后发送。时间为 UTC。"
       },
-      "startTime": "开始时间",
-      "endTime": "结束时间",
-      "timezone": "时区",
-      "bypass": {
-        "label": "豁免类别",
-        "description": "这些类别始终会发送通知，即使在免打扰时段内"
-      }
-    },
-    "subscriptions": {
-      "title": "类别订阅",
-      "description": "选择每个类别由哪些通道接收通知",
-      "categoryHeader": "类别"
-    },
-    "digest": {
-      "title": "摘要与批处理",
-      "description": "将非严重通知批量汇总为定期摘要邮件",
-      "enable": {
-        "label": "启用摘要",
-        "description": "将非严重通知汇总为定期摘要邮件"
-      },
-      "frequency": "频率",
-      "frequencies": {
-        "realtime": "实时（无摘要）",
-        "hourly": "每小时",
-        "daily": "每天",
-        "weekly": "每周"
-      },
-      "deliveryTime": "发送时间",
-      "deliveryTimeHint": "基于你的免打扰时段时区"
+      "startTime": "开始时间（UTC）",
+      "endTime": "结束时间（UTC）",
+      "sameHour": "开始和结束为同一时间，因此没有免打扰时段。"
     },
     "providers": {
       "title": "投递服务商",
@@ -800,7 +688,7 @@
       "verifiedCount": "已验证 {{count}} 个",
       "empty": {
         "title": "未配置服务商",
-        "description": "前往专门的服务商页面，设置你的邮件、Slack、Teams、SMS 或 webhook 集成。"
+        "description": "前往专门的服务商页面，设置您的邮件、Slack、Teams、SMS 或 webhook 集成。"
       },
       "errors": {
         "one": "{{count}} 个服务商存在错误 · 请查看服务商页面了解详情。",
@@ -817,12 +705,20 @@
         "link": "检查提供程序"
       }
     },
-    "loadError": "部分数据加载失败，结果可能不完整。",
+    "loadError": "加载偏好失败",
     "save": {
       "success": "偏好已保存",
       "error": "保存偏好失败",
-      "idle": "未保存的更改在保存前仅为本地",
+      "idle": "您有未保存的更改",
       "button": "保存偏好"
+    },
+    "reportMail": {
+      "title": "电子邮件 SLA 报告",
+      "description": "仅适用于您的账户。告警、应用内通知和聊天消息不受这些设置影响。",
+      "enable": {
+        "label": "通过电子邮件向我发送 SLA 报告",
+        "description": "适用于将您列为收件人的报告。"
+      }
     }
   },
   "OAuth2AppsTab": {
@@ -997,7 +893,7 @@
       "title": "卸载插件？",
       "description": "这将调用插件的卸载钩子并删除其所有文件。其已保存的设置（包括任何凭据）会保留，以便重新安装时继续使用。",
       "purgeLabel": "同时删除此插件的设置和凭据",
-      "purgeHint": "适用于所有组织，而不仅是你的组织。当你确实不再需要该插件时选择此项，而非排查问题时。"
+      "purgeHint": "适用于所有组织，而不仅是您的组织。当您确实不再需要该插件时选择此项，而非排查问题时。"
     },
     "errors": {
       "installFailed": "安装失败",
@@ -1021,7 +917,9 @@
     },
     "supervision": {
       "title": "监管",
-      "reset": "解除隔离"
+      "reset": "解除隔离",
+      "calls_other": "{{count}} 次调用",
+      "errors_other": "{{count}} 个错误"
     },
     "settings": {
       "title": "设置",
@@ -1056,7 +954,7 @@
   "SSOSettingsPage": {
     "header": {
       "title": "SSO / 身份提供商",
-      "subtitle": "管理用于单点登录的 OIDC、SAML 和 LDAP 身份提供商。"
+      "subtitle": "管理用于单点登录的 OIDC 和 LDAP 身份提供商。"
     },
     "backToSecurity": "返回安全设置",
     "backToProviders": "返回提供商列表",
@@ -1084,7 +982,7 @@
     },
     "empty": {
       "title": "尚未配置 SSO 提供商",
-      "description": "添加 OIDC、SAML 或 LDAP 身份提供商，为用户启用单点登录。",
+      "description": "添加 OIDC 或 LDAP 身份提供商，为用户启用单点登录。",
       "action": "添加第一个提供商"
     },
     "form": {
@@ -1092,42 +990,48 @@
       "editTitle": "编辑提供商"
     },
     "fields": {
-      "providerName": "提供商名称 *",
+      "providerName": "提供商名称",
       "providerNamePlaceholder": "例如 公司 Azure AD",
-      "slug": "标识符 *",
-      "protocol": "协议 *",
+      "slug": "标识符",
+      "protocol": "协议",
       "enabled": "已启用"
     },
     "placeholders": {
-      "unchanged": "（保持不变）",
-      "autoDiscoveredFromIssuer": "（从颁发者自动发现）",
-      "autoDiscovered": "（自动发现）"
+      "unchanged": "（保持不变）"
     },
     "oidc": {
       "legend": "OIDC 配置",
-      "clientId": "客户端 ID *",
+      "clientId": "客户端 ID",
       "clientSecret": "客户端密钥",
-      "issuerUrl": "颁发者 URL *",
+      "issuerUrl": "颁发者 URL",
       "scopes": "作用域",
-      "authorizationEndpoint": "授权端点",
-      "tokenEndpoint": "令牌端点",
-      "userinfoEndpoint": "用户信息端点"
+      "discoveryUrl": "发现 URL（可选）",
+      "discoveryUrlHint": "仅当提供商未在颁发者 URL 下发布其配置时才需要填写。"
     },
     "saml": {
       "legend": "SAML 配置",
-      "entityId": "IdP 实体 ID *",
-      "ssoUrl": "SSO URL *",
+      "entityId": "IdP 实体 ID",
+      "ssoUrl": "SSO URL",
       "sloUrl": "SLO URL",
-      "certificate": "IdP 证书（PEM）*"
+      "certificate": "IdP 证书（PEM）",
+      "comingSoon": "SAML 2.0（即将推出）"
     },
     "ldap": {
+      "useSslHint": "ldaps:// 地址从一开始就加密，ldap:// 地址通过 StartTLS 加密。两种情况下，只有证书对该服务器有效时 FreeSDN 才会登录。",
+      "certificateNotChecked": "未验证目录服务器的证书：中间的任何机器都可以读取所有密码。",
+      "notEncrypted": "与目录服务器的连接未加密：任何能够监听网络的人都可以读取所有密码。",
+      "caCert": "目录服务器的 CA 证书",
+      "caCertHint": "仅当证书由您自己的证书颁发机构签发时才需要。PEM 格式。",
+      "caCertKept": "已保存的证书不会显示；留空即可保留。",
       "legend": "LDAP 配置",
-      "url": "LDAP URL *",
-      "baseDn": "Base DN *",
-      "bindDn": "Bind DN *",
+      "url": "LDAP URL",
+      "baseDn": "Base DN",
+      "bindDn": "Bind DN",
       "bindPassword": "绑定密码",
       "userFilter": "用户过滤器",
-      "useSsl": "使用 SSL/TLS（ldaps）"
+      "useSsl": "使用 SSL/TLS 并验证证书",
+      "userFilterHint": "Active Directory：(&(objectClass=user)(sAMAccountName={username}))。OpenLDAP：(uid={username})。FreeSDN 会用登录名替换 {username}。留空则使用 Active Directory 的形式。",
+      "userFilterInvalid": "过滤器中登录名的位置需要写成 {username}，使用单层花括号。"
     },
     "provisioning": {
       "legend": "用户预配",

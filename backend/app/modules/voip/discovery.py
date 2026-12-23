@@ -27,8 +27,10 @@ import contextlib
 import ipaddress
 import logging
 import re
+import sys
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -36,7 +38,9 @@ import aiohttp
 from app.adapters.grandstream.constants import MAX_SIP_ACCOUNT, sip_account_p_values
 from app.core.http_client import build_aiohttp_session, checked_connector
 from app.core.security_utils import is_ssrf_blocked_ip
+from app.core.tls_errors import failure_name
 from app.core.url_host import url_host
+from app.modules.voip.setting_secrets import CREDENTIAL_PVALUES
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +52,11 @@ FACTORY_DEFAULT_LOGIN: dict[str, str] = {"username": "admin", "password": "admin
 # =============================================================================
 # Constants
 # =============================================================================
+
+# The ARP scan asks the operating system: Windows and Linux (the shipped image) differ.
+_ON_WINDOWS = sys.platform == "win32"
+_PROC_NET_ARP = Path("/proc/net/arp")
+_PROC_NET_ROUTE = Path("/proc/net/route")
 
 # Maximum concurrent probes to avoid network saturation
 _MAX_CONCURRENT_PROBES = 50
@@ -195,7 +204,7 @@ async def arp_scan_subnet(
     Scan a subnet for VoIP devices using ARP table inspection.
 
     Strategy:
-    1. Ping-sweep the subnet to populate the ARP table
+    1. Ping the subnet's hosts on this machine's own networks to fill the ARP table
     2. Read ARP table and filter for known VoIP OUIs
     3. Return discovered phones
 
@@ -218,15 +227,16 @@ async def arp_scan_subnet(
     # Step 1: Concurrent ping sweep to populate ARP cache
     logger.info("Starting ARP scan of %s (%d hosts)", subnet, network.num_addresses - 2)
 
+    # One request, a short wait: Windows counts it in milliseconds, Linux in seconds.
+    # Windows' options on Linux made ping refuse every address (E198).
+    ping_options = ("-n", "1", "-w", "500") if _ON_WINDOWS else ("-c", "1", "-W", "1")
+
     async def ping_host(ip: str) -> None:
         async with sem:
             try:
                 proc = await asyncio.create_subprocess_exec(
                     "ping",
-                    "-n",
-                    "1",
-                    "-w",
-                    "500",
+                    *ping_options,
                     str(ip),
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL,
@@ -240,6 +250,7 @@ async def arp_scan_subnet(
     # IPs before any credentialed probe, even if a network slipped past the
     # schema validator. RFC1918 LAN hosts (the real targets) pass through.
     hosts = [str(h) for h in network.hosts() if not is_ssrf_blocked_ip(str(h))]
+    hosts = await _hosts_seen_by_arp(hosts)
     # Process in batches to avoid overwhelming the system
     batch_size = 200
     for i in range(0, len(hosts), batch_size):
@@ -273,9 +284,55 @@ async def arp_scan_subnet(
     return results
 
 
+async def _hosts_seen_by_arp(hosts: list[str]) -> list[str]:
+    """The hosts on this machine's own networks: an ARP table never holds another.
+
+    In the shipped stack the worker is on Docker's network, not on the LAN: pinging a
+    /18 of phones took more than half of the scan's time and could find nothing (E198).
+    All of them where the networks cannot be read (Windows).
+    """
+    if _ON_WINDOWS:
+        return hosts
+    try:
+        table = await asyncio.to_thread(_PROC_NET_ROUTE.read_text)
+    except OSError as exc:
+        logger.warning("Failed to read this machine's networks: %s", exc)
+        return hosts
+    networks = _parse_proc_net_route(table)
+    return [h for h in hosts if any(ipaddress.ip_address(h) in net for net in networks)]
+
+
+def _parse_proc_net_route(text: str) -> list[ipaddress.IPv4Network]:
+    """The networks Linux reaches without a gateway (``/proc/net/route``).
+
+    Columns: interface, destination, gateway, flags, ..., mask (the 8th); addresses are
+    hexadecimal in the machine's byte order. Flag 0x2 is a route through a gateway.
+    """
+    networks: list[ipaddress.IPv4Network] = []
+    for line in text.splitlines()[1:]:
+        columns = line.split()
+        with contextlib.suppress(ValueError, IndexError):
+            address, mask = (
+                ipaddress.IPv4Address(int(columns[i], 16).to_bytes(4, sys.byteorder))
+                for i in (1, 7)
+            )
+            if int(mask) and not int(columns[3], 16) & 0x2:
+                networks.append(ipaddress.IPv4Network(f"{address}/{mask}"))
+    return networks
+
+
 async def _read_arp_table() -> dict[str, str]:
     """Read the system ARP table. Returns {ip: mac} dict."""
     entries: dict[str, str] = {}
+
+    if not _ON_WINDOWS:
+        # The kernel's own table: Linux's ``arp -a`` prints another layout, which the
+        # pattern below never matched (E198).
+        try:
+            return _parse_proc_net_arp(await asyncio.to_thread(_PROC_NET_ARP.read_text))
+        except OSError as exc:
+            logger.warning("Failed to read ARP table: %s", exc)
+            return entries
 
     try:
         # Windows: arp -a
@@ -304,6 +361,23 @@ async def _read_arp_table() -> dict[str, str]:
     except (TimeoutError, OSError, FileNotFoundError) as exc:
         logger.warning("Failed to read ARP table: %s", exc)
 
+    return entries
+
+
+def _parse_proc_net_arp(text: str) -> dict[str, str]:
+    """Linux's own ARP table (``/proc/net/arp``) as {ip: mac}.
+
+    Columns: address, hardware type, flags, hardware address, mask, device. Flag 0x2 is
+    a complete entry; one still being asked for reads 00:00:00:00:00:00.
+    """
+    entries: dict[str, str] = {}
+    for line in text.splitlines()[1:]:
+        columns = line.split()
+        if len(columns) < 4 or columns[3] == "00:00:00:00:00:00":
+            continue
+        with contextlib.suppress(ValueError):
+            if int(columns[2], 16) & 0x2:
+                entries[columns[0]] = columns[3]
     return entries
 
 
@@ -1175,7 +1249,10 @@ async def run_discovery_scan(
     await _emit("init", total_hosts=total_hosts, scan_type=scan_type, subnet=subnet)
 
     # --- ARP Scan ---
-    if scan_type in ("full", "arp"):
+    if scan_type in ("full", "arp") and not await _hosts_seen_by_arp(hosts):
+        logger.info("Phase 1: no ARP scan of %s, it is not on this machine's network", subnet)
+        await _emit("arp_skipped")
+    elif scan_type in ("full", "arp"):
         logger.info("Phase 1: ARP scan of %s", subnet)
         await _emit("arp_start", total_hosts=total_hosts)
         arp_results = await arp_scan_subnet(subnet, semaphore)
@@ -1189,12 +1266,13 @@ async def run_discovery_scan(
         )
 
     # --- HTTP Probe ---
+    http_found = 0
     if scan_type in ("full", "http"):
-        probe_ips = list(all_results.keys()) if all_results else hosts
+        # Every host, also after ARP found some: ARP knows only the phone makers' own
+        # addresses, and the phones of another maker were left out (E198).
+        probe_ips = hosts
         logger.info("Phase 2: HTTP probe of %d hosts", len(probe_ips))
         await _emit("http_start", hosts_to_probe=len(probe_ips))
-
-        http_found = 0
 
         async def _http_task(ip: str) -> tuple[str, DiscoveredPhone | None]:
             result = await http_probe_host(
@@ -1233,7 +1311,7 @@ async def run_discovery_scan(
 
     # --- SIP Probe ---
     if scan_type in ("full", "sip"):
-        probe_ips = list(all_results.keys()) if all_results else hosts
+        probe_ips = list(all_results.keys()) if http_found else hosts
         logger.info("Phase 3: SIP OPTIONS probe")
         await _emit("sip_start", hosts_to_probe=len(probe_ips))
 
@@ -1342,29 +1420,10 @@ async def _get_local_ip() -> str:
 # Phone Connection Test
 # =============================================================================
 
-# Grandstream P-values that hold a credential: admin (P2) and user (P196)
-# passwords, the SIP auth password of each account (P34, then a stride of 100
-# on the GXP16xx numbering and P406/P506/P606 on the GXP21xx numbering), and
-# the XML config passwords (P145, P1359). Mirrors the write-side
-# _FORBIDDEN_P_VALUES in app/adapters/grandstream/adapter.py. The connection
-# test returns every config value it reads, so these must never be read into
+# Grandstream P-values that hold a credential, the one list of setting_secrets.py. The
+# connection test returns every config value it reads, so these must never be read into
 # it; stored SIP secrets are write-only everywhere else in FreeSDN.
-_CREDENTIAL_PVALUES: frozenset[str] = frozenset(
-    {
-        "2",
-        "196",
-        "34",
-        "134",
-        "234",
-        *(f"{n}34" for n in range(4, 17)),
-        "406",
-        "506",
-        "606",
-        *(sip_account_p_values(n)["password"][1:] for n in range(2, MAX_SIP_ACCOUNT + 1)),
-        "145",
-        "1359",
-    }
-)
+_CREDENTIAL_PVALUES = CREDENTIAL_PVALUES
 
 
 #: What the connection test reads of each SIP account after the first: never its password.
@@ -1638,7 +1697,7 @@ async def test_phone_connection(
                     break
                 except (TimeoutError, aiohttp.ClientError, OSError) as exc:
                     result["status"] = "unreachable"
-                    result["error"] = f"Connection failed ({type(exc).__name__})"
+                    result["error"] = f"Connection failed ({failure_name(exc)})"
             if not base:
                 return result
             result["status"], result["error"] = "unknown", None
@@ -1991,6 +2050,6 @@ async def test_phone_connection(
 
     except Exception as exc:
         result["status"] = "error"
-        result["error"] = f"Connection test error ({type(exc).__name__})"
+        result["error"] = f"Connection test error ({failure_name(exc)})"
 
     return result

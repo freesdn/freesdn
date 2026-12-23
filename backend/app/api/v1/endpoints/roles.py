@@ -87,14 +87,21 @@ class RoleUpdate(BaseModel):
 # Helpers
 # ---------------------------------------------------------------------------
 
+# What the routes allow, not what a permission's name suggests: ``audit:read`` opens the
+# security events and their summary, while the audit log itself is an administrator's
+# (E498). A user without a site grant reaches every site (``is_site_limited``).
 _ROLE_DESCRIPTIONS: dict[str, str] = {
     "super_admin": "Full platform access across all organizations and system settings.",
     "admin": "Organization-wide administration including user and role management.",
     "org_admin": "Manage sites, controllers, devices and users within the organization.",
-    "site_admin": "Manage controllers and devices within assigned sites.",
-    "operator": "Day-to-day device monitoring and limited device actions.",
-    "viewer": "Read-only access to sites, controllers, devices and audit logs.",
-    "guest": "Minimal read-only access to sites and devices.",
+    "site_admin": (
+        "Manage controllers and devices within assigned sites, or all sites if none is assigned."
+    ),
+    "operator": (
+        "Day-to-day device monitoring, limited device actions and read access to security events."
+    ),
+    "viewer": "Read-only access to sites, controllers, devices and security events.",
+    "guest": "Minimal read-only access to sites, devices, events and cameras.",
 }
 
 _ROLE_DISPLAY_NAMES: dict[str, str] = {

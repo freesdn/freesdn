@@ -315,7 +315,9 @@ async def test_migration_validates_real_writer_result_after_proven_table_wait(re
         observed = False
         try:
             async with f.engine.connect() as observer:
-                for _ in range(400):
+                # The migration is a process of its own: on a busy machine it took 13 s to
+                # reach the lock, and 400 looks were over after 12. It ends early if it is done.
+                for _ in range(2400):
                     # pg_stat_activity is cached within an observer transaction.
                     # Refresh only this read-only observer, never the writer.
                     await observer.rollback()

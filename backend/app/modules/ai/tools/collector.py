@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import UTC
 from typing import Any
 
-from app.modules.ai.tools import AITool, register_tool
+from app.modules.ai.tools import AITool, register_tool, total_rows
 
 
 async def _search_logs(
@@ -83,9 +83,8 @@ async def _search_logs(
         escaped = query[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         q = q.where(CollectorLog.message.ilike(f"%{escaped}%", escape="\\"))
 
-    q = q.order_by(CollectorLog.timestamp.desc()).limit(max(1, min(limit, 100)))
-
-    result = await db.execute(q)
+    limit = max(1, min(limit, 100))
+    result = await db.execute(q.order_by(CollectorLog.timestamp.desc()).limit(limit))
     logs = result.scalars().all()
     return {
         "logs": [
@@ -101,7 +100,7 @@ async def _search_logs(
             }
             for log in logs
         ],
-        "total": len(logs),
+        "total": await total_rows(db, q, len(logs), limit),
         "hours_searched": hours,
     }
 
@@ -169,9 +168,10 @@ async def _get_top_talkers(
         "top_talkers": [
             {
                 "source_ip": row.source_ip,
-                "total_bytes": row.total_bytes or 0,
-                "total_packets": row.total_packets or 0,
-                "total_bytes_human": _human_bytes(row.total_bytes or 0),
+                # A SUM over a bigint is a Decimal, which JSON has no form for (E410).
+                "total_bytes": int(row.total_bytes or 0),
+                "total_packets": int(row.total_packets or 0),
+                "total_bytes_human": _human_bytes(int(row.total_bytes or 0)),
             }
             for row in rows
         ],
@@ -227,6 +227,7 @@ register_tool(
         },
         handler=_search_logs,
         permission="collector.logs.read",
+        module="collector",
     )
 )
 
@@ -251,5 +252,6 @@ register_tool(
         },
         handler=_get_top_talkers,
         permission="collector.flows.read",
+        module="collector",
     )
 )

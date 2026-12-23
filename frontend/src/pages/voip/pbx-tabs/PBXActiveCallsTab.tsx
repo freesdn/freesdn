@@ -8,9 +8,10 @@
  */
 import { PhoneCall, RefreshCw, Play, Radio } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { DisabledReason } from '@/components/ui/disabled-reason';
-import { ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import type { ActiveCall } from '../types';
 
@@ -25,6 +26,11 @@ export interface PBXActiveCallsTabProps {
   onOriginate: () => void;
   /** Why a new call cannot be placed (read-only mode refuses it), if so. */
   originateBlocked?: string;
+  /**
+   * The AMI is not connected, so the backend cannot see calls: an older one answers an empty list, a newer one an
+   * error. Either way this is why, and a retry changes nothing.
+   */
+  amiDown?: boolean;
 }
 
 export function PBXActiveCallsTab({
@@ -36,8 +42,11 @@ export function PBXActiveCallsTab({
   onRefresh,
   onOriginate,
   originateBlocked,
+  amiDown,
 }: PBXActiveCallsTabProps) {
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -52,7 +61,7 @@ export function PBXActiveCallsTab({
             <RefreshCw className="h-4 w-4 mr-2" /> {t('PBXActiveCallsTab.actions.refresh')}
           </Button>
           <DisabledReason reason={originateBlocked}>
-            <Button size="sm" onClick={onOriginate} disabled={!!originateBlocked}>
+            <Button size="sm" onClick={onOriginate} disabled={!mayWrite || !!originateBlocked}>
               <Play className="h-4 w-4 mr-2" /> {t('PBXActiveCallsTab.actions.originate')}
             </Button>
           </DisabledReason>
@@ -64,7 +73,9 @@ export function PBXActiveCallsTab({
         isLoading={callsLoading}
         itemName={t('PBXActiveCallsTab.itemName')}
         emptyState={
-          loadError ? (
+          amiDown ? (
+            <EmptyState icon={PhoneCall} title={t('PBXActiveCallsTab.amiDown.title')} description={t('PBXActiveCallsTab.amiDown.body')} />
+          ) : loadError ? (
             <ErrorState error={loadError} onRetry={onRetryLoad} />
           ) :
           <div className="flex flex-col items-center gap-3 py-12">

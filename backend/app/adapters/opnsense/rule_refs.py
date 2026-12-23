@@ -51,6 +51,13 @@ def marks(row: dict[str, Any]) -> dict[str, bool]:
     }
 
 
+def lists_old_page_rules(rows: list[dict[str, Any]]) -> bool:
+    """This rule search also lists the rules outside OPNsense's own model (26.x: the
+    automatic ones are always among them). One without any (up to 25.x, or an answer
+    without rules) says nothing about the old rules page."""
+    return any(_flag(row.get("legacy")) or _flag(row.get("is_automatic")) for row in rows)
+
+
 # The static built-in aliases of a stock 26.7 (``static_aliases/*.json``).
 _STATIC_ALIASES = frozenset({"bogons", "bogonsv6", "sshlockout", "virusprot"})
 

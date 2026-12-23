@@ -76,7 +76,8 @@
         "enable": "Enable ({{count}})",
         "disable": "Disable ({{count}})",
         "cancel": "Cancel",
-        "select": "Bulk select"
+        "select": "Bulk select",
+        "selectPort": "Select {{port}}, {{device}}"
       },
       "table": {
         "port": "Port",
@@ -124,7 +125,7 @@
         "affects": "Affects:",
         "affectsValue": "{{count}} ports",
         "affectsValue_one": "{{count}} port",
-        "nextRun": "Next run: {{time}}"
+        "lastRun": "Last run: {{time}}"
       },
       "dayNames": {
         "mon": "Mon",
@@ -142,11 +143,12 @@
       },
       "confirmDelete": {
         "title": "Delete PoE schedule \"{{name}}\"?",
-        "body": "FreeSDN stops switching these ports on this schedule. Each port keeps its current power state, so a port the schedule turned off stays off until you turn it on.",
+        "body": "FreeSDN stops switching these ports on this schedule. Ports the schedule turned off get their power back shortly.",
         "action": "Delete schedule"
       }
     },
     "portDialog": {
+      "shownOnly": "FreeSDN cannot change this. Set it on the controller.",
       "title": "Configure {{name}}",
       "description": "Adjust PoE settings for this port",
       "poeEnabled": "PoE enabled",
@@ -155,14 +157,8 @@
         "auto": "Auto detect"
       },
       "powerLimit": "Power limit",
-      "priority": "Priority",
-      "priorityOptions": {
-        "critical": "Critical",
-        "high": "High",
-        "low": "Low"
-      },
-      "priorityHelp": "Higher priority ports maintain power during budget constraints",
-      "save": "Save changes"
+      "save": "Save changes",
+      "notReported": "Not reported"
     },
     "scheduleDialog": {
       "title": "Create PoE schedule",
@@ -195,14 +191,19 @@
         "fri": "F",
         "sat": "S",
         "sun": "S"
-      }
+      },
+      "editTitle": "Edit PoE schedule",
+      "timezoneNote": "PoE is off from the start time to the end time, in the time zone {{zone}}."
     },
     "toast": {
       "updated": "PoE settings updated",
       "updateFailed": "Failed to update PoE",
       "reset": "Power cycle started",
       "resetFailed": "Failed to power-cycle the port",
-      "bulkUpdateFailed": "Failed to bulk update PoE ports"
+      "bulkUpdateFailed": "Failed to bulk update PoE ports",
+      "bulkPartial": "Ports changed: {{updated}} of {{total}}. {{reasons}}",
+      "bulkUpdated_one": "{{count}} port changed",
+      "bulkUpdated_other": "{{count}} ports changed"
     }
   }
 }

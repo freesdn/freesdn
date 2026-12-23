@@ -125,6 +125,7 @@ class CoreBackupContributor:
             include_users=options.get("include_users", True),
             include_automation=options.get("include_automation", True),
             include_secrets=options.get("include_secrets", False),
+            for_undo=options.get("for_undo", False),
             organization_id=organization_id,
         )
 
@@ -151,7 +152,8 @@ class CoreBackupContributor:
         # the manifest doesn't need to advertise empty resources.
         counts: dict[str, int] = {}
         for key, value in data.items():
-            if key == "account_security_format":
+            # Not resources: they belong to the accounts and their grants.
+            if key in ("account_security_format", "deleted_sites"):
                 continue
             if isinstance(value, list):
                 counts[key] = len(value)
@@ -167,6 +169,9 @@ class CoreBackupContributor:
                 "source": "core_contributor.collect",
                 # Preserve the source envelope's version for provenance.
                 "source_envelope_version": (raw.get("version") if isinstance(raw, dict) else None),
+                # Shown on the backup's row, and again in the report of a restore.
+                **({"warnings": warnings} if (warnings := list(svc.collect_warnings)) else {}),
+                **svc.vault_secrets.metadata(),
             },
         )
 
@@ -199,6 +204,8 @@ class CoreBackupContributor:
             rows that already exist; otherwise skipped.
           - ``restore_devices`` (bool, default True): include the
             devices subset of the restore.
+          - ``restore_automation`` (bool, default True): include the
+            automation rules.
           - ``restore_users`` (bool, default False): include users.
             Default OFF. Config-only restores preserve live account security;
             explicit vault recovery can restore login and permission state.
@@ -212,7 +219,9 @@ class CoreBackupContributor:
         svc.org_id = organization_id
 
         start = time.monotonic()
-        from .account_security_codec import AccountSecurityFormatError
+        from .account_security_codec import ACCOUNT_SETUP_STEPS, AccountSecurityFormatError
+        from .restore_helpers import kept_login_notes
+        from .vault_settings import left_out_of_restore, listed
 
         try:
             if (
@@ -229,6 +238,7 @@ class CoreBackupContributor:
                 overwrite_existing=options.get("overwrite_existing", False),
                 restore_devices=options.get("restore_devices", True),
                 restore_users=options.get("restore_users", False),
+                restore_automation=options.get("restore_automation", True),
                 include_secrets=options.get("include_secrets", False),
             )
         except AccountSecurityFormatError as exc:
@@ -272,18 +282,59 @@ class CoreBackupContributor:
                     f"normal outcome when restoring a backup taken on a "
                     f"different organization."
                 )
+            if counts.get("rejected_deleted"):
+                names = counts.get("deleted_names")
+                warnings.append(
+                    f"{counts['rejected_deleted']} {resource} record(s) NOT restored: they, "
+                    f"or the site or account they belong to, were deleted on this system after "
+                    f"the backup, and a restore does not bring a deleted record back."
+                    + (f" Left out are {listed(names)}." if names else "")
+                )
+            if counts.get("rejected_parent"):
+                warnings.append(
+                    f"{counts['rejected_parent']} {resource} record(s) NOT restored: the "
+                    f"site or controller they belong to is not on this system."
+                )
+            if counts.get("controllers_missing"):
+                warnings.append(
+                    f"{counts['controllers_missing']} {resource} record(s) are in a site that "
+                    f"the controller in the backup does not serve here. They were restored "
+                    f"without that controller; check its site mappings."
+                )
+            if counts.get("credentials_missing"):
+                warnings.append(
+                    f"{counts['credentials_missing']} {resource} record(s) name a stored "
+                    f"credential that is deleted. They were restored without it; choose a "
+                    f"credential for them again."
+                )
+            if counts.get("login_kept") or counts.get("login_missing"):
+                warnings.extend(
+                    left_out_of_restore(
+                        resource, counts.get("login_kept", []), counts.get("login_missing", [])
+                    )
+                )
+            warnings.extend(kept_login_notes(resource, counts.get("address_kept") or []))
+            if counts.get("unlimited_here"):
+                warnings.append(
+                    f"These accounts have no site limit here, but had one in the backup: "
+                    f"{listed(counts['unlimited_here'])}. Each of them reaches every site on "
+                    f"this system. Give it the sites it may reach, or deactivate it."
+                )
 
         if not options.get("include_secrets", False):
             if created.get("users"):
                 warnings.append(
-                    "Config-only recovery creates disabled viewer profiles without usable logins; "
-                    "normal account setup and separate access grants are required."
+                    "Config-only recovery creates disabled viewer profiles without a password. "
+                    + ACCOUNT_SETUP_STEPS
                 )
             if skipped.get("user_site_access"):
                 warnings.append(
                     "Config-only recovery leaves current site grants unchanged; "
                     "use explicit vault recovery to restore account access."
                 )
+
+        # What the backup said about itself when it was made (E331).
+        warnings.extend(str(note) for note in payload.metadata.get("warnings") or [])
 
         return RestoreResult(
             contributor_id=self.contributor_id,

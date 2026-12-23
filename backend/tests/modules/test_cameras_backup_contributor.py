@@ -97,6 +97,7 @@ def _cam(org, site, **kw):
         "id": uuid4(), "site_id": site, "nvr_id": None, "controller_id": None,
         "organization_id": org, "channel_id": 1, "name": "Lobby", "description": None,
         "camera_type": "ip_camera", "ip_address": "10.0.0.20", "port": 554,
+        "web_port": None,
         "mac_address": None, "vendor": "hikvision", "model": "DS-2CD",
         "firmware_version": "5.0", "serial_number": "C1",
         "rtsp_main_stream": "rtsp://main", "rtsp_sub_stream": None, "snapshot_url": None,
@@ -171,6 +172,43 @@ class TestCollect:
         session = FakeAsyncSession(execute_results=[[], [], [], [], []])
         payload = await CamerasBackupContributor().collect(session, org, {})
         assert payload.counts["camera_group_members"] == 0
+
+    @staticmethod
+    async def _collected(cam: Any, options: dict[str, Any]) -> dict[str, Any]:
+        session = FakeAsyncSession(execute_results=[[], [cam], [], [], []])
+        payload = await CamerasBackupContributor().collect(session, uuid4(), options)
+        return payload.data["cameras"][0]
+
+    async def test_the_web_port_is_backed_up(self) -> None:
+        """E173: it was left out, so a restored camera on another web port than 80 was
+        called on 80. The restore takes every column it is given."""
+        out = await self._collected(_cam(uuid4(), uuid4(), web_port=8080), {})
+        assert (out["web_port"], out["port"]) == (8080, 554)
+
+    async def test_a_config_snapshot_carries_no_login_of_a_stream(self) -> None:
+        """E174: the snapshot says it holds no secrets, and carried the login typed into a
+        stream address, a password in its query, and the stream encryption key."""
+        cam = _cam(
+            uuid4(),
+            uuid4(),
+            rtsp_main_stream="rtsp://viewer:hunter2@10.0.0.20:554/Streaming/Channels/101",
+            rtsp_sub_stream="rtsp://10.0.0.20:554/live?channel=1&password=hunter2",
+            snapshot_url="http://10.0.0.20/picture",
+            settings={"codec": "h265", "stream_encryption_key": "hunter2"},
+            password_encrypted=None,
+        )
+        out = await self._collected(cam, {})
+        assert "hunter2" not in str(out)
+        assert out["rtsp_main_stream"] == "rtsp://10.0.0.20:554/Streaming/Channels/101"
+        assert out["snapshot_url"] == "http://10.0.0.20/picture"
+        # Left out, not null: a restore over the camera keeps the address it has.
+        assert "rtsp_sub_stream" not in out
+        assert out["settings"] == {"codec": "h265"}
+
+        vault = await self._collected(cam, {"include_secrets": True})
+        assert vault["rtsp_main_stream"] == cam.rtsp_main_stream
+        assert vault["rtsp_sub_stream"] == cam.rtsp_sub_stream
+        assert vault["settings"]["stream_encryption_key"] == "hunter2"
 
 
 # ── restore ──────────────────────────────────────────────────────────────

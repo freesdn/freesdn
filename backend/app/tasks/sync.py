@@ -13,7 +13,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import selectinload
 
 from app.adapters.base import AdapterResult
@@ -24,11 +24,16 @@ from app.core.events import (
     publish_controller_event,
     publish_device_event,
 )
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.db.models import Controller, ControllerStatus, Device, DeviceStatus
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
-from app.models.devices import normalize_device_status
+from app.models.devices import (
+    device_status_after,
+    device_was_seen,
+    normalize_device_status,
+)
 from app.services.adapter_factory import adapter_device_id, build_adapter_for_controller
+from app.services.scan_sightings import judged_by_scans
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +91,7 @@ async def _sync_device_status(device_id: str) -> dict[str, Any]:
             # build_adapter_for_controller): the per-task copies here passed no
             # Proxmox API token, so a token-authenticated controller failed
             # every one of these paths while discovery succeeded.
-            adapter = build_adapter_for_controller(device.controller)
+            adapter = build_adapter_for_controller(device.controller, device)
 
             ident = adapter_device_id(device, device.controller.controller_type)
             if ident is None:
@@ -105,11 +110,15 @@ async def _sync_device_status(device_id: str) -> dict[str, Any]:
                 # get_device_status returns HEALTH ("ok"/"warning"/"error"),
                 # not DeviceStatus. Writing it raw made a healthy appliance
                 # count as offline.
-                new_status = normalize_device_status(status_data.get("status", device.status))
+                new_status = device_status_after(
+                    old_status, normalize_device_status(status_data.get("status", device.status))
+                )
 
-                # Update device
+                # Update device. Seen only when it answered: a device its controller
+                # reports offline showed "last seen just now".
                 device.status = new_status
-                device.last_seen = datetime.now(UTC)
+                if device_was_seen(new_status):
+                    device.last_seen = datetime.now(UTC)
 
                 if "ip_address" in status_data:
                     device.ip_address = status_data["ip_address"]
@@ -177,7 +186,7 @@ async def _sync_device_status(device_id: str) -> dict[str, Any]:
             return {
                 "success": False,
                 "device_id": str(device.id),
-                "error": reply_text(str(e)),
+                "error": reply_text(e),
             }
 
 
@@ -230,9 +239,12 @@ async def _write_device_statuses(answers: dict[Any, dict[str, Any]]) -> list[dic
                 continue
             old_status = d.status
             if status_data:
-                new_status = normalize_device_status(status_data.get("status", d.status))
+                new_status = device_status_after(
+                    old_status, normalize_device_status(status_data.get("status", d.status))
+                )
                 d.status = new_status
-                d.last_seen = datetime.now(UTC)
+                if device_was_seen(new_status):
+                    d.last_seen = datetime.now(UTC)
                 if "ip_address" in status_data:
                     d.ip_address = status_data["ip_address"]
                 if "uptime" in status_data:
@@ -292,6 +304,8 @@ async def _sync_all_device_statuses(
     """
     from uuid import UUID as _UUID
 
+    from app.modules.poll_gate import site_not_deleted
+
     async with AsyncSessionLocal() as session:
         # Load devices grouped with their controller, skip unreachable controllers
         q = (
@@ -305,6 +319,7 @@ async def _sync_all_device_statuses(
                 Controller.is_active.is_(True),
                 Controller.sync_enabled.is_(True),
                 Controller.status != ControllerStatus.UNREACHABLE,
+                site_not_deleted(Controller.site_id),
             )
         )
         if organization_id:
@@ -403,8 +418,18 @@ async def _sync_all_device_statuses(
                                 }
                             )
                             continue
+                        if known is not None and ident not in known:
+                            # Its site was not read: the status it has stays.
+                            results_list.append(
+                                {
+                                    "success": False,
+                                    "device_id": str(dev.id),
+                                    "error": "its controller did not answer for it",
+                                }
+                            )
+                            continue
                         try:
-                            if known is not None and ident in known:
+                            if known is not None:
                                 raw = known[ident]
                             else:
                                 raw = await adapter.get_device_status(ident)
@@ -415,7 +440,7 @@ async def _sync_all_device_statuses(
                                 {
                                     "success": False,
                                     "device_id": str(dev.id),
-                                    "error": reply_text(str(e)),
+                                    "error": reply_text(e),
                                 }
                             )
                     if not answers:
@@ -428,7 +453,7 @@ async def _sync_all_device_statuses(
                             {
                                 "success": False,
                                 "device_id": str(device_id),
-                                "error": reply_text(str(e)),
+                                "error": reply_text(e),
                             }
                             for device_id in answers
                         )
@@ -438,7 +463,7 @@ async def _sync_all_device_statuses(
             logger.error("Controller %s unreachable during sync: %s", ctrl_id, e)
             for dev in devs:
                 results_list.append(
-                    {"success": False, "device_id": str(dev.id), "error": reply_text(str(e))}
+                    {"success": False, "device_id": str(dev.id), "error": reply_text(e)}
                 )
 
         return results_list
@@ -516,9 +541,18 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
     here. A device whose source says no task reads it (``status_read``, kept in
     ``discovery_data``) is left alone: no read failed, and its import shows it
     unknown once its last reading is this old (R13).
+
+    A device adopted without a controller is one no module reads, whatever its type: a
+    camera, phone or firewall adopted on the Discovery page stayed online for good. An
+    agent that sees it is its only witness, so that agent's scans judge it
+    (``app/services/scan_sightings.py``): offline when they looked and did not find it,
+    unknown when nobody looked for long. Unknown is not announced: nothing happened to
+    the device, and nobody is to be alarmed.
     """
     MODULE_MANAGED_TYPES = {"voip_phone", "camera", "firewall"}
-    stale_threshold = datetime.now(UTC) - timedelta(minutes=30)
+    now = datetime.now(UTC)
+    stale_threshold = now - timedelta(minutes=30)
+    standalone = and_(Device.controller_id.is_(None), Device.external_id.is_(None))
 
     async with AsyncSessionLocal() as session:
         # Find stale devices that are not already offline
@@ -530,17 +564,24 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
                 Device.device_type,
                 Device.controller_id,
                 Device.site_id,
+                standalone.label("standalone"),
             ).where(
                 Device.last_seen < stale_threshold,
                 Device.status != DeviceStatus.OFFLINE,
-                Device.device_type.notin_(MODULE_MANAGED_TYPES),
+                or_(Device.device_type.notin_(MODULE_MANAGED_TYPES), standalone),
                 Device.deleted_at.is_(None),
                 Device.discovery_data["status_read"].astext.is_distinct_from("false"),
             )
         )
         candidates = result.all()
-
-        if not candidates:
+        alone = [row.id for row in candidates if row.standalone]
+        judged = await judged_by_scans(session, alone, now) if alone else {}
+        by_status: dict[Any, list[Any]] = {}
+        for row in candidates:
+            new = judged.get(row.id, row.status) if row.standalone else DeviceStatus.OFFLINE
+            if new != row.status:
+                by_status.setdefault((row.status, new), []).append(row)
+        if not by_status:
             return {
                 "success": True,
                 "devices_marked_offline": 0,
@@ -551,11 +592,8 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
         # made a device fresh after the read was overwritten with offline, and a
         # stale-offline change was announced for a device that had just answered
         # (baseline review B29). Only the rows the UPDATE returns changed.
-        by_status: dict[Any, list[Any]] = {}
-        for row in candidates:
-            by_status.setdefault(row.status, []).append(row)
-        changed: list[tuple[Any, Any]] = []
-        for old_status, rows in by_status.items():
+        changed: list[tuple[Any, Any, DeviceStatus]] = []
+        for (old_status, new_status), rows in by_status.items():
             marked = await session.execute(
                 update(Device)
                 .where(
@@ -564,17 +602,19 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
                     Device.last_seen < stale_threshold,
                     Device.deleted_at.is_(None),
                 )
-                .values(status=DeviceStatus.OFFLINE)
+                .values(status=new_status)
                 .returning(Device.id)
             )
             marked_ids = set(marked.scalars().all())
-            changed.extend((row, old_status) for row in rows if row.id in marked_ids)
+            changed.extend((row, old_status, new_status) for row in rows if row.id in marked_ids)
 
         # Announced after the commit (G05-1): a change announced before a commit that
         # failed was stored, and a pattern rule counted a change the device never made.
         changes: list[dict[str, Any]] = []
         site_orgs: dict[Any, str | None] = {}
-        for row, old_status in changed:
+        for row, old_status, new_status in changed:
+            if new_status is not DeviceStatus.OFFLINE:
+                continue
             if row.site_id not in site_orgs:
                 site_orgs[row.site_id] = await org_id_for_site(session, row.site_id)
             changes.append(
@@ -583,7 +623,7 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
                     "data": {
                         "name": row.name,
                         "old_status": old_status,
-                        "new_status": DeviceStatus.OFFLINE,
+                        "new_status": new_status,
                         "reason": "stale",
                     },
                     "device_type": row.device_type,
@@ -599,7 +639,7 @@ async def _mark_stale_devices_offline() -> dict[str, Any]:
 
         return {
             "success": True,
-            "devices_marked_offline": len(changes),
+            "devices_marked_offline": sum(new is DeviceStatus.OFFLINE for *_, new in changed),
         }
 
 
@@ -639,7 +679,7 @@ async def _sync_device_config(device_id: str) -> dict[str, Any]:
             return {"success": False, "error": "Device or controller not found"}
 
         try:
-            adapter = build_adapter_for_controller(device.controller)
+            adapter = build_adapter_for_controller(device.controller, device)
 
             ident = adapter_device_id(device, device.controller.controller_type)
             if ident is None:
@@ -649,7 +689,10 @@ async def _sync_device_config(device_id: str) -> dict[str, Any]:
                 config = await adapter.get_device_config(ident)
 
             if config:
-                device.device_metadata = config
+                # Added to what is stored now: the device's site on its controller is kept
+                # there too, and every write to the device goes by it.
+                await session.refresh(device, ["device_metadata"])
+                device.device_metadata = {**(device.device_metadata or {}), **config}
                 device.last_seen = datetime.now(UTC)
                 await session.commit()
 
@@ -666,7 +709,7 @@ async def _sync_device_config(device_id: str) -> dict[str, Any]:
 
         except Exception as e:
             logger.exception("Error syncing config for device %s", device_id)
-            return {"success": False, "error": reply_text(str(e))}
+            return {"success": False, "error": reply_text(e)}
 
 
 @celery_app.task(soft_time_limit=180, time_limit=240)
@@ -786,7 +829,7 @@ async def _probe_omada_keeping_session(adapter: Any) -> tuple[str | None, bool]:
         return None, False
     except Exception as e:  # noqa: BLE001 - every failure is a probe result
         _KEPT_OMADA_SESSIONS.pop(key, None)
-        detail = str(e)
+        detail = exception_text(e)
         text = (f"{type(e).__name__}: {detail}" if detail else type(e).__name__)[:500]
         return text, io_policy.is_device_failure(e)
     finally:
@@ -816,7 +859,7 @@ async def _probe_controller_outcome(adapter: Any) -> tuple[str | None, bool]:
     try:
         connected = await asyncio.wait_for(adapter.connect(), timeout=_HEALTH_PROBE_TIMEOUT)
     except Exception as e:  # noqa: BLE001 - every failure is a probe result
-        detail = str(e)
+        detail = exception_text(e)
         text = (f"{type(e).__name__}: {detail}" if detail else type(e).__name__)[:500]
         return text, io_policy.is_device_failure(e)
     finally:
@@ -840,6 +883,7 @@ async def _check_controller_health() -> dict[str, Any]:
     """
     from app.core.device_breaker import controller_breaker, controller_key
     from app.core.device_slot import controller_slot_key, device_slots
+    from app.modules.poll_gate import site_not_deleted
     from app.services.adapter_factory import build_adapter_for_controller
 
     async with AsyncSessionLocal() as session:
@@ -848,6 +892,7 @@ async def _check_controller_health() -> dict[str, Any]:
                 Controller.deleted_at.is_(None),
                 Controller.is_active.is_(True),
                 Controller.sync_enabled.is_(True),
+                site_not_deleted(Controller.site_id),
             )
         )
         targets: list[tuple[Any, str, str, Any, str]] = []
@@ -857,7 +902,7 @@ async def _check_controller_health() -> dict[str, Any]:
             try:
                 adapter = build_adapter_for_controller(ctrl)
             except Exception as e:  # noqa: BLE001 - e.g. a secret that no longer decrypts
-                build_failures[ctrl.id] = f"{type(e).__name__}: {e}"[:500]
+                build_failures[ctrl.id] = f"{type(e).__name__}: {exception_text(e)}"[:500]
                 continue
             targets.append((ctrl.id, ctrl.name, ctrl.host, adapter, controller_slot_key(ctrl)))
             spacing[ctrl.id] = _probe_spacing(ctrl)
@@ -990,8 +1035,15 @@ def check_controller_health(self) -> dict[str, Any]:
     lock_token = acquire_solo_lock("sync.check_controller_health", ttl_seconds=360)
     if not lock_token:
         return {"success": True, "skipped": True, "reason": "already_running"}
+
+    async def _run() -> dict[str, Any]:
+        from app.tasks.discovery import take_back_syncing
+
+        await take_back_syncing()
+        return await _check_controller_health()
+
     try:
-        return asyncio.run(_check_controller_health())
+        return asyncio.run(_run())
     finally:
         release_solo_lock("sync.check_controller_health", lock_token)
 
@@ -1055,7 +1107,7 @@ async def _sync_module_devices() -> dict[str, Any]:
         except Exception as e:
             await session.rollback()
             logger.exception("Module device sync failed: %s", e)
-            return {"success": False, "error": reply_text(str(e))}
+            return {"success": False, "error": reply_text(e)}
 
 
 @celery_app.task(name="sync.sync_module_devices", soft_time_limit=300, time_limit=360)
@@ -1088,7 +1140,7 @@ async def _sync_module_incremental(module_id: str) -> dict[str, Any]:
         except Exception as e:
             await session.rollback()
             logger.exception("Incremental device sync failed [%s]: %s", module_id, e)
-            return {"success": False, "module": module_id, "error": reply_text(str(e))}
+            return {"success": False, "module": module_id, "error": reply_text(e)}
 
 
 @celery_app.task(name="sync.sync_module_incremental", soft_time_limit=120, time_limit=180)

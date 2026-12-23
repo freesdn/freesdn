@@ -56,6 +56,7 @@ import { modulesApi } from '@/lib/api';
 import { useModuleStore, type ModuleManifest } from '@/stores/moduleStore';
 import { useModuleNames } from '@/lib/moduleNames';
 import { useAuthStore } from '@/stores/authStore';
+import { LockedNote } from './LockedNote';
 import { useModuleToggle, moduleQueryKeys } from '@/hooks/useModules';
 import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -110,6 +111,7 @@ function ModuleRow({
   isToggling,
   enabledModules,
   allModules,
+  canChange,
   onToggle,
   onNavigate,
 }: {
@@ -118,6 +120,7 @@ function ModuleRow({
   isToggling: boolean;
   enabledModules: string[];
   allModules: ModuleManifest[];
+  canChange: boolean;
   onToggle: (moduleId: string, enabled: boolean) => void;
   onNavigate: (moduleId: string) => void;
 }) {
@@ -201,7 +204,7 @@ function ModuleRow({
       aria-label={t('common:enableNamed', { name: module.name })}
       checked={isEnabled}
       onCheckedChange={() => onToggle(module.id, isEnabled)}
-      disabled={module.is_core && isEnabled}
+      disabled={!canChange || (module.is_core && isEnabled)}
       className="scale-90"
     />
   );
@@ -307,6 +310,8 @@ export function ModulesSettingsTab() {
   const { toggleModule, toggleError, resetError } = useModuleToggle();
   const queryClient = useQueryClient();
   const orgId = user?.organization_id;
+  // The server lets only an organization or super administrator switch a module.
+  const canChange = !!(user?.is_superuser || user?.is_org_admin);
 
   // Fetch modules directly · shares cache with useModulesInit() via same query key
   const {
@@ -570,6 +575,8 @@ export function ModulesSettingsTab() {
         </Button>
       </div>
 
+      {!canChange && <LockedNote>{t('messages.orgAdminOnly')}</LockedNote>}
+
       {/* Error banner */}
       {toggleError && (
         <div className="flex items-center gap-2 p-2.5 rounded-md border border-destructive/30 bg-destructive/5 text-sm text-destructive">
@@ -609,6 +616,7 @@ export function ModulesSettingsTab() {
               isToggling={togglingId === module.id}
               enabledModules={currentEnabledModules}
               allModules={allModules}
+              canChange={canChange}
               onToggle={handleToggle}
               onNavigate={handleNavigate}
             />

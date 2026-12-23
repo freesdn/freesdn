@@ -9,6 +9,196 @@ FreeSDN is a Community Edition project maintained by its sole owner and
 developer. Releases may contain breaking changes between versions -
 **back up your data before upgrading.**
 
+## [27.01.0-beta.3] - 2026-12-23 - The wizard adds controllers, and FreeSDN asks before it cuts itself off
+
+The third public beta of FreeSDN 27.01. The setup wizard can add a controller again,
+and FreeSDN asks before it makes a change that could cut it off from a MikroTik or an
+OPNsense. Every module was gone through for this beta, which fixed several hundred bugs;
+the ones you are most likely to meet are below. It is a beta: **back up your data before
+upgrading**, and report what you find.
+
+### Upgrade notes
+
+- **No database migrations since 27.01.0-beta.1.** Coming from 26.12.0, the upgrade
+  notes of 27.01.0-beta.1 below apply unchanged.
+- **LDAP sign-ins no longer follow referrals.** If your directory refers FreeSDN to
+  another server, set the provider's LDAP URL to the server that holds the accounts,
+  or to a global catalog, **before you update**; or make sure that an administrator
+  can sign in with a local password. After the update the provider's connection test
+  names the server, and if nobody can sign in, this makes a local administrator, in
+  the folder with `docker-compose.yml` (`<tier>` is `lite`, `pro` or `max`; with a
+  plain `.env` file leave `--env-file` out). It asks for the password:
+
+  ```bash
+  docker compose --env-file .env.<tier> exec api python scripts/manage.py create-user --email you@example.com --username you
+  ```
+
+- **32 settings of the environment file take effect for the first time.** The compose
+  file never passed them on, among them `ALLOW_REGISTRATION`, `RATE_LIMIT_ENABLED`,
+  `ENFORCE_ORG_QUOTAS` and the password rules. Look through your `.env.<tier>` before
+  you update; the installer lists the ones that differ from the default.
+- **`docker-compose.override.yml` is used** by `install.sh` and `start.sh` where it
+  exists.
+- **FreeSDN does not start with the wrong encryption key.** When three or more stored
+  secrets do not open and none opens under the present key, the start stops and says
+  so. `ALLOW_CREDENTIAL_KEY_MISMATCH=true` starts it all the same.
+- **Camera scene labels need the AI switch.** They are made only with
+  `LLM_GLOBALLY_ENABLED=true`, an AI policy of the organization and budget left.
+  Administrators of an installation that labelled scenes without these get one notice.
+- **Guest commands are split into the program and its arguments.** Put quotes around a
+  path with spaces. A command staged before the update that would now run differently
+  is refused and has to be staged again.
+- **Some actions need another permission.** Starting a gateway backup or restarting a
+  gateway service from the diagnostics needs `firewall.manage_rules`. Resolving a drift
+  event with "reapply" and importing VLANs in the import wizard need
+  `gateway.distribute`. Locking a recording needs `cameras.manage`, and searching
+  recordings across sites needs `cameras.playback`. Site groups are changed only by
+  accounts that are not limited to sites.
+- **API keys no longer register edge agents or create users.** Both need a signed-in
+  person.
+- **n8n node:** "Confirm Reboot" has to be turned on, also in saved workflows, and a new
+  VLAN needs a Site ID.
+- **Ring groups made earlier without a prefix** may carry "ringall" as their name prefix
+  on the phone system. Clear it there.
+- **Sites filled by a controller show a real health value for the first time**, and SLA
+  rules on health start to count.
+
+### Security updates
+
+- **The SIP passwords of accounts 5 and 6 of a Grandstream phone are hidden** like the
+  others, when they were set by hand in the settings of a phone or a template, and stay
+  out of a normal backup. Backups made before may hold them: delete those files or change
+  these two passwords.
+- **A crafted OpenVPN file is refused.** It could carry settings past the check into the
+  optional VPN container.
+- **A directory sign-in stays at the directory.** FreeSDN signed in at a server that a
+  referral named, with the same password. The connection test also says when `ldaps://`
+  runs without a check of the certificate, and every refused sign-in gives the same
+  answer.
+- **Audit records name the user and the address** for every change made through the API,
+  also for calls on a phone system. The key of the audit log can be changed.
+- **The metrics collector no longer writes the SNMP community to its log.**
+- **The library for ONVIF cameras, zeep, is updated to 5.0.0** for CVE-2026-150361. FreeSDN
+  does not use the part with the flaw, the check of signed messages.
+- **After a restore a phone's SIP password goes only to the server it belongs to.** Where
+  that is not possible, the report names the phones.
+- **Accounts limited to sites** see and change incidents, SLA policies, alerts and devices
+  only at their sites; a few lists showed more than that.
+
+### Added
+
+- **FreeSDN asks before it could cut itself off.** On a MikroTik, a change to a rule, an
+  address list, a route, an interface, a WireGuard peer or a tunnel that FreeSDN may come
+  in by is asked about first, on the gateway's page, for staged changes and for VLAN
+  distributions. The delete of what surely lets FreeSDN in is refused. On an OPNsense, a
+  restart, a firmware update and every change that reloads the rules is asked about while
+  the firewall holds a saved change that cut FreeSDN off, also when somebody made that
+  change in OPNsense itself. When FreeSDN could not get in again after such a load, or got
+  in again but no longer has a state to go back to that surely lets it in, it refuses
+  further rule changes until the alert about it is resolved: remove the change that blocks
+  FreeSDN in OPNsense first.
+- **Notifications have backups.** When a channel has several providers, the default one
+  sends, and the next one only when it fails or is at its own limit, so nobody gets a
+  message twice. Alerts reach Discord and ntfy.
+- **"Unknown" is a state of its own.** A device that nobody could read for 30 minutes is
+  no longer shown as online, and sites and controllers count such devices apart.
+- **Every port of a change to many ports has its own outcome**, and a restart command
+  whose answer was lost says so instead of "failed".
+- **The adopt dialog asks when the chosen host may be a device FreeSDN already knows**,
+  and a device adopted by its address is found again by the next scan.
+- **A running Proxmox container can be moved to another cluster** with a restart.
+
+### Changed
+
+- **Omada controllers with several sites:** a change that names no site is refused, with
+  a hint to set the site mapping; before, it went to the first site. A device that was
+  moved to another site is found there, and pages about a whole site say which one.
+- **A new Omada device is adopted only into a site that was named**, by you, by the
+  auto-adoption rule or by the site mapping. When several sites list it and none was named,
+  nothing is sent and FreeSDN says what to do; before, it could end up in the wrong site.
+- **A site-wide reboot or firmware job takes switches and access points only.** Everything
+  else is chosen by hand.
+- **MikroTik and OpenWrt:** a new DHCP range gets a lease of one day when none is set.
+
+### Fixed
+
+- **The setup wizard adds controllers.** Its connection test sent an empty site, which the
+  server refused, and Omada is asked for its sites at the address that was tested.
+- **Confirmed changes can be applied from the page.** Restore, prune, rollback and convert
+  to template on Proxmox, firmware, forget and factory reset on Omada, and the delete of an
+  OPNsense backup asked for a confirmation that the page could not give.
+- **Switch ports on Omada take what was set.** PoE, VLAN and port settings are sent in the
+  form the controller accepts and are read back; it answered "Success" and dropped most of
+  them.
+- **PoE schedules switch every switch.** One controller that did not answer could keep a
+  healthy switch from its turn for the whole time window. A switch that leaves its device
+  group, or whose group is deleted, while its ports are off gets its power back.
+- **Changing a FreePBX extension keeps the rest of it.** A change of the name, the caller ID
+  or the voicemail PIN no longer gives it a new SIP password or clears its ring time. It
+  needs the phone system's AMI login with the class `system`. An extension with an emergency
+  caller ID is not changed, because FreePBX would clear that. A lost answer or a restart of
+  FreeSDN no longer loses the change. An inbound route keeps its other settings.
+- **A forgotten device stays forgotten.** An automatic rule adopted it again, also after its
+  record had been deleted. Adopting a device from its page works again.
+- **Scans no longer mark devices as missing** when they reached nobody in a network, came
+  late or were cut short.
+- **A stored login that cannot be opened no longer stops every backup.** Undoing a restore
+  puts the addresses back where the login is still the same one, and the report names what
+  stayed. An old complete backup is deleted only when a newer one is there to read.
+- **A rule change no longer locks FreeSDN out of an older OPNsense for good.** Up to
+  OPNsense 26.1 the firewall's own rollback puts back rules and source NAT, but no alias
+  and no port forward. FreeSDN now guards such a load itself, and puts all of it back.
+  This needs an API key with the right "Diagnostics: Configuration History": without it,
+  nothing is put back on these versions.
+- **An edited WireGuard peer stays on its server on an OPNsense.** Every edit of a peer
+  took it off its server and ended its tunnel, and the page said it was updated. A peer
+  that lost its server this way in 27.01.0-beta.1 or beta.2 stays without one: open it,
+  pick the server and save.
+- **An edited WiFi network on an Omada keeps its VLANs, and a new VLAN takes effect.** Any
+  edit, a rename too, turned the VLANs off where a network has several, a range or one
+  chosen by network. A changed VLAN was saved on the controller, but the old one stayed in
+  force. The page said both were done. After the update, look through your WiFi networks:
+  once the controller has been synchronized, FreeSDN shows the VLAN in force. Pick the
+  VLAN again where the old one is shown, and set VLANs that are gone on the controller.
+- **A distributed VLAN keeps the DNS servers it asks for on an OPNsense with Kea.** Kea
+  replaced them, and another gateway, with the firewall's own address at the next save of
+  its settings. FreeSDN now switches "Auto collect option data" off for a subnet with DNS
+  servers or a gateway of its own. That option also handed out the firewall as NTP server,
+  which such a subnet no longer does: add it in OPNsense (Services > Kea DHCP) if clients
+  need it.
+- **Exporting a camera clip or downloading a file held as evidence no longer holds up
+  everybody else.** Until such a file was sent completely, every action that is recorded
+  in the audit log waited, and signing in took ten seconds longer and was not recorded.
+  On the lite tier about 20 waiting requests stopped the whole interface. The record is
+  now saved before the first byte, and without a record the file is not handed out.
+- **Open live pictures no longer use up the database connections.** Each held one for as
+  long as it was open: a wall of about 20 cameras stopped every other page on the lite
+  tier.
+- **MikroTik address lists with a space or a sign in their name** are read again.
+- **TrueNAS 24.10 and older accept an API key.**
+- **NetBird stays connected.** The VPN container deleted its interface.
+- **Clearing a VLAN's DHCP range clears it**, and a VLAN is not saved with one end of a
+  range.
+- **An import says why a row was refused**, for example because its MAC address is taken.
+- **One press of Ctrl+K opens the command palette.**
+
+### API
+
+- `GET /api/v1/auth/me` has a new field `site_access`: null for a user who is not limited
+  to sites, else each granted site with `read`, `write` or `admin`.
+- Sites, organizations and controllers answer `unknown_device_count`.
+- A change that needs a confirmation answers 409 with the type `confirmation_required`;
+  send it again with `confirmed=true` (MikroTik) or `confirm_cut_off=true` (OPNsense).
+- In `PATCH /api/v1/firewall/vlans/<id>`, `null` or an empty string for `dhcp_range_start`
+  and `dhcp_range_end` clears the range and deletes its DHCP scope records. Leave both
+  fields out to keep it.
+- The batch restart and batch firmware upgrade of a controller's devices say for each one
+  `outcome`: `accepted`, `rejected`, `unknown` or `not_attempted`. A second restart of the
+  same Omada device within a minute gets 429.
+- New: `GET /api/v1/sla/report-schedules/email-providers/`, the verified email providers a
+  report schedule may use.
+- Confirming that a discovered host is a device you have needs `device:update`.
+
 ## [27.01.0-beta.2] - 2026-12-22 - Pro and max installs build again
 
 The second public beta of FreeSDN 27.01. Pro and max installs of beta.1 stopped at

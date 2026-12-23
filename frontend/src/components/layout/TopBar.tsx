@@ -3,7 +3,7 @@
 import { useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, Link } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
   User,
@@ -14,7 +14,6 @@ import {
   Key,
   Shield,
   Mail,
-  Trash2,
   AlertCircle,
   Info,
   X,
@@ -41,6 +40,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { ErrorState } from '../ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -61,7 +62,7 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { cn } from '@/lib/utils';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
-import { humanizeValue } from '@/lib/statusText';
+import { notificationCategoryText } from '@/lib/statusText';
 
 // NOTE: The backend returns these field names, ``body`` (not ``message``),
 // ``read`` (not ``is_read``), no ``icon``. The shared
@@ -84,18 +85,18 @@ interface TopBarProps {
   connectionStatus: 'online' | 'offline' | 'connecting';
 }
 
-interface TopBarProps {
-  connectionStatus: 'online' | 'offline' | 'connecting';
-}
-
-// Severity to icon mapping (semantic tokens)
+// Severity to icon mapping (semantic tokens). The server sends info, warning, error and critical; the others come
+// from older rows.
 const getSeverityIcon = (severity: string) => {
   switch (severity) {
     case 'critical':
+    case 'error':
     case 'high':
       return <AlertCircle className="h-4 w-4 text-destructive" />;
+    case 'warning':
     case 'medium':
       return <AlertTriangle className="h-4 w-4 text-warning" />;
+    case 'info':
     case 'low':
       return <Info className="h-4 w-4 text-info" />;
     default:
@@ -108,10 +109,13 @@ const getSeverityBadgeColor = (severity: string) => {
   switch (severity) {
     case 'critical':
       return 'bg-destructive';
+    case 'error':
     case 'high':
       return 'bg-destructive/80';
+    case 'warning':
     case 'medium':
       return 'bg-warning';
+    case 'info':
     case 'low':
       return 'bg-info';
     default:
@@ -125,14 +129,15 @@ export function TopBar({ connectionStatus }: TopBarProps) {
   const { t } = useTranslation('common');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { user, logout } = useAuthStore();
+  const { user, logout, hasPermission } = useAuthStore();
+  // Without it only the account page of the settings opens.
+  const maySeeSettings = hasPermission('settings:read');
   const toggleSidebarMobile = useUIStore((s) => s.toggleSidebarMobile);
   const openCommandPalette = useUIPaletteStore((s) => s.toggleCommandPalette);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileDialog, setShowProfileDialog] = useState(false);
   const [showChangeEmailDialog, setShowChangeEmailDialog] = useState(false);
   const [showChangePasswordDialog, setShowChangePasswordDialog] = useState(false);
-  const [showDeleteAccountDialog, setShowDeleteAccountDialog] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -142,27 +147,41 @@ export function TopBar({ connectionStatus }: TopBarProps) {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [deleteConfirmation, setDeleteConfirmation] = useState('');
+
+  // The server lets only these change a user's email, their own included.
+  const canChangeEmail = Boolean(
+    user?.is_superuser || user?.is_org_admin || user?.permissions?.includes('user:update'),
+  );
 
   // Active vs Archive (dismissed) toggle. Backend interprets
   // ``include_dismissed`` as the Archive filter.
   const [showArchive, setShowArchive] = useState(false);
-  // Offset-pagination, bumped by "Load more". Reset to 0 whenever the
-  // tab changes so we don't paginate past the wrong dataset.
-  const [pageOffset, setPageOffset] = useState(0);
   const pageSize = 20;
 
-  // Fetch in-app notifications
-  const { data: notificationsData } = useQuery({
-    queryKey: ['in-app-notifications', showArchive, pageOffset],
-    queryFn: async () => {
+  // Fetch in-app notifications. "Load more" adds the next page below the ones already shown.
+  const {
+    data: notificationPages,
+    isError: notificationsFailed,
+    error: notificationsError,
+    refetch: refetchNotifications,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
+    queryKey: ['in-app-notifications', showArchive],
+    queryFn: async ({ pageParam }) => {
       const response = await notificationApi.getInAppNotifications(
         false,
         pageSize,
-        pageOffset,
+        pageParam,
         showArchive,
       );
       return response.data;
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last, all) => {
+      const loaded = all.reduce((n, page) => n + page.items.length, 0);
+      return last.items.length > 0 && loaded < last.total ? loaded : undefined;
     },
     refetchInterval: 30000, // Refetch every 30 seconds
     enabled: !!user,
@@ -180,18 +199,17 @@ export function TopBar({ connectionStatus }: TopBarProps) {
   });
 
   // Cast to local BE-correct schema (see ``BellNotification`` comment).
-  const notifications = useMemo<BellNotification[]>(
-    () => (notificationsData?.items ?? []) as unknown as BellNotification[],
-    [notificationsData?.items],
-  );
+  // A new one moves the others down a place, so a page can repeat a row of the page before it.
+  const notifications = useMemo<BellNotification[]>(() => {
+    const rows = (notificationPages?.pages ?? []).flatMap((page) => page.items) as unknown as BellNotification[];
+    return [...new Map(rows.map((row) => [row.id, row])).values()];
+  }, [notificationPages]);
   // Prefer the envelope's unread_count (returned by the same query) so
   // we stay in sync after mark-all-read without waiting for the
   // separate badge query to refetch. Fall back to the dedicated badge
   // query when the envelope is still loading.
   const unreadCount =
-    notificationsData?.unread_count ?? unreadCountData?.total ?? 0;
-  const totalForTab = notificationsData?.total ?? 0;
-  const hasMore = pageOffset + notifications.length < totalForTab;
+    notificationPages?.pages[0]?.unread_count ?? unreadCountData?.total ?? 0;
 
   // Mark notifications as read/dismissed
   const markMutation = useMutation({
@@ -234,13 +252,22 @@ export function TopBar({ connectionStatus }: TopBarProps) {
     markMutation.mutate({ ids: [id], action: 'dismiss' });
   }, [markMutation]);
 
-  const clearAllNotifications = useCallback(() => {
-    const allIds = notifications.map(n => n.id);
-    if (allIds.length > 0) {
-      markMutation.mutate({ ids: allIds, action: 'dismiss' });
-    }
-    setShowNotifications(false);
-  }, [notifications, markMutation]);
+  // "Clear all" means all, also those not loaded here. The server has no call for that and takes 200 at a time.
+  const clearAllMutation = useMutation({
+    mutationFn: async () => {
+      // The reply counts every id it was given, dismissed or not, so only a shorter list shows that it worked.
+      for (let left = Infinity; ;) {
+        const { data } = await notificationApi.getInAppNotifications(false, 200, 0, false);
+        if (data.items.length === 0 || data.total >= left) return;
+        left = data.total;
+        await notificationApi.markNotifications(data.items.map((n) => n.id), 'dismiss');
+      }
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['in-app-notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['notification-unread-count'] });
+    },
+  });
 
   const handleChangeEmail = async () => {
     if (!newEmail) {
@@ -255,10 +282,8 @@ export function TopBar({ connectionStatus }: TopBarProps) {
       await api.patch(`/users/${user?.id}`, { email: newEmail });
       setSuccess(t('TopBar.success.emailUpdated'));
       setNewEmail('');
-      setTimeout(() => {
-        setShowChangeEmailDialog(false);
-        setSuccess(null);
-      }, 2000);
+      // The server has ended every session of this account, this one included.
+      setTimeout(() => void handleLogout(), 2000);
     } catch (err: unknown) {
       const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
       setError(getApiErrorMessage(axiosErr, t('TopBar.errors.updateEmailFailed')));
@@ -295,34 +320,12 @@ export function TopBar({ connectionStatus }: TopBarProps) {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setTimeout(() => {
-        setShowChangePasswordDialog(false);
-        setSuccess(null);
-      }, 2000);
+      // The server has ended every session of this account, this one included.
+      setTimeout(() => void handleLogout(), 2000);
     } catch (err: unknown) {
       const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
       setError(getApiErrorMessage(axiosErr, t('TopBar.errors.changePasswordFailed')));
     } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleDeleteAccount = async () => {
-    if (deleteConfirmation !== 'DELETE') {
-      setError(t('TopBar.errors.typeDeleteToConfirm'));
-      return;
-    }
-    
-    setIsLoading(true);
-    setError(null);
-    
-    try {
-      await api.delete(`/users/${user?.id}`);
-      await logout();
-      navigate('/login');
-    } catch (err: unknown) {
-      const axiosErr = err as import('axios').AxiosError<{ detail?: string }>;
-      setError(getApiErrorMessage(axiosErr, t('TopBar.errors.deleteAccountFailed')));
       setIsLoading(false);
     }
   };
@@ -350,7 +353,6 @@ export function TopBar({ connectionStatus }: TopBarProps) {
     setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');
-    setDeleteConfirmation('');
   };
 
   return (
@@ -444,8 +446,8 @@ export function TopBar({ connectionStatus }: TopBarProps) {
           {/* Camera Event Alerts · consolidated into main notification bell */}
 
           {/* Notifications */}
-          <DropdownMenu open={showNotifications} onOpenChange={setShowNotifications}>
-            <DropdownMenuTrigger asChild>
+          <Popover open={showNotifications} onOpenChange={setShowNotifications}>
+            <PopoverTrigger asChild>
               <button
                 className="relative p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
                 aria-label={unreadCount > 0 ? t('TopBar.notifications.ariaWithCount', { n: unreadCount }) : t('TopBar.notifications.title')}
@@ -457,8 +459,8 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                   </span>
                 )}
               </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-80">
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-80" aria-label={t('TopBar.notifications.title')}>
               <div className="flex items-center justify-between px-3 py-2 border-b">
                 <span className="font-semibold">{t('TopBar.notifications.title')}</span>
                 {notifications.length > 0 && !showArchive && (
@@ -470,17 +472,16 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                       {t('TopBar.notifications.markAllRead')}
                     </button>
                     <button
-                      onClick={clearAllNotifications}
-                      className="text-xs text-muted-foreground hover:text-destructive"
+                      onClick={() => clearAllMutation.mutate()}
+                      disabled={clearAllMutation.isPending}
+                      className="text-xs text-muted-foreground hover:text-destructive disabled:opacity-50"
                     >
                       {t('TopBar.notifications.clearAll')}
                     </button>
                   </div>
                 )}
               </div>
-              {/* Active / Archive tab toggle. Switching tabs resets the
-                  paging cursor so we don't show past the end of the
-                  dataset. */}
+              {/* Active / Archive tab toggle */}
               <div role="tablist" className="flex border-b text-xs">
                 <button
                   type="button"
@@ -491,11 +492,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                       ? 'border-b-2 border-primary text-foreground font-medium'
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
-                  onClick={() => {
-                    setShowArchive(false);
-                    setPageOffset(0);
-                  }}
-                  aria-pressed={!showArchive}
+                  onClick={() => setShowArchive(false)}
                 >
                   {t('TopBar.notifications.tabActive')}
                 </button>
@@ -508,17 +505,23 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                       ? 'border-b-2 border-primary text-foreground font-medium'
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
-                  onClick={() => {
-                    setShowArchive(true);
-                    setPageOffset(0);
-                  }}
-                  aria-pressed={showArchive}
+                  onClick={() => setShowArchive(true)}
                 >
                   {t('TopBar.notifications.tabArchive')}
                 </button>
               </div>
               <div className="max-h-80 overflow-y-auto">
-                {notifications.length === 0 ? (
+                {!notificationPages ? (
+                  notificationsFailed ? (
+                    <ErrorState
+                      variant="compact"
+                      error={notificationsError}
+                      onRetry={() => void refetchNotifications()}
+                    />
+                  ) : (
+                    <p role="status" className="py-8 text-center text-sm text-muted-foreground">{t('loading')}</p>
+                  )
+                ) : notifications.length === 0 ? (
                   <div className="py-8 text-center text-muted-foreground">
                     <Bell className="h-8 w-8 mx-auto mb-2 opacity-50" />
                     <p className="text-sm">
@@ -586,7 +589,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                             </p>
                             {notification.category && (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
-                                {humanizeValue(notification.category)}
+                                {notificationCategoryText(t, notification.category)}
                               </span>
                             )}
                           </div>
@@ -598,21 +601,19 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                     </div>
                   ))
                 )}
-                {/* Offset-pagination terminus. Cursor pagination would be
-                    nicer (no skew on inserts) but offset/limit is fine for
-                    the bell drawer's typical depth. */}
-                {hasMore && (
+                {hasNextPage && (
                   <button
                     type="button"
-                    onClick={() => setPageOffset(pageOffset + pageSize)}
-                    className="w-full py-2 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors border-t"
+                    onClick={() => void fetchNextPage()}
+                    disabled={isFetchingNextPage}
+                    className="w-full py-2 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors border-t disabled:opacity-50"
                   >
                     {t('TopBar.notifications.loadMore')}
                   </button>
                 )}
               </div>
-            </DropdownMenuContent>
-          </DropdownMenu>
+            </PopoverContent>
+          </Popover>
 
           {/* User Menu */}
           <DropdownMenu>
@@ -648,7 +649,7 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                 <Key className="mr-2 h-4 w-4" />
                 <span>{t('TopBar.userMenu.changePassword')}</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => navigate('/settings')}>
+              <DropdownMenuItem onClick={() => navigate(maySeeSettings ? '/settings' : '/settings/security')}>
                 <Settings className="mr-2 h-4 w-4" />
                 <span>{t('TopBar.userMenu.settings')}</span>
               </DropdownMenuItem>
@@ -696,9 +697,11 @@ export function TopBar({ connectionStatus }: TopBarProps) {
               <Label>{t('TopBar.profileDialog.email')}</Label>
               <div className="flex gap-2">
                 <Input aria-label={t('TopBar.profileDialog.email')} value={user?.email || ''} disabled className="flex-1" />
-                <Button variant="outline" size="sm" onClick={() => { setShowProfileDialog(false); setShowChangeEmailDialog(true); }}>
-                  {t('TopBar.profileDialog.change')}
-                </Button>
+                {canChangeEmail && (
+                  <Button variant="outline" size="sm" onClick={() => { setShowProfileDialog(false); setShowChangeEmailDialog(true); }}>
+                    {t('TopBar.profileDialog.change')}
+                  </Button>
+                )}
               </div>
             </div>
             <div className="space-y-2">
@@ -716,21 +719,13 @@ export function TopBar({ connectionStatus }: TopBarProps) {
                   disabled
                   className="flex-1"
                 />
-                <Button asChild variant="outline" size="sm"><Link to="/settings/security">
+                <Button asChild variant="outline" size="sm"><Link to="/settings/security" onClick={() => setShowProfileDialog(false)}>
                   {user?.mfa_enabled ? t('TopBar.profileDialog.manage') : t('TopBar.profileDialog.enable')}
                 </Link></Button>
               </div>
             </div>
           </div>
           <DialogFooter className="flex-col sm:flex-row gap-2">
-            <Button
-              variant="destructive"
-              onClick={() => { setShowProfileDialog(false); setShowDeleteAccountDialog(true); }}
-              className="w-full sm:w-auto"
-            >
-              <Trash2 className="mr-2 h-4 w-4" />
-              {t('TopBar.profileDialog.deleteAccount')}
-            </Button>
             <Button variant="outline" onClick={() => setShowProfileDialog(false)} className="w-full sm:w-auto">
               {t('TopBar.actions.close')}
             </Button>
@@ -850,57 +845,6 @@ export function TopBar({ connectionStatus }: TopBarProps) {
             </Button>
           </DialogFooter>
           </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Delete Account Dialog */}
-      <Dialog open={showDeleteAccountDialog} onOpenChange={(open) => { setShowDeleteAccountDialog(open); if (!open) resetDialogState(); }}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-destructive">{t('TopBar.deleteDialog.title')}</DialogTitle>
-            <DialogDescription>
-              {t('TopBar.deleteDialog.description')}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            {error && (
-              <div className="bg-destructive/10 text-destructive px-3 py-2 rounded-md text-sm">
-                {error}
-              </div>
-            )}
-            <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-4">
-              <h3 className="font-medium text-destructive mb-2">{t('TopBar.deleteDialog.warningHeading')}</h3>
-              <ul className="text-sm text-muted-foreground space-y-1">
-                <li>{t('TopBar.deleteDialog.warningData')}</li>
-                <li>{t('TopBar.deleteDialog.warningKeys')}</li>
-                <li>{t('TopBar.deleteDialog.warningIrreversible')}</li>
-              </ul>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="deleteConfirm">
-                {t('TopBar.deleteDialog.confirmPrefix')} <span className="font-mono font-bold">DELETE</span> {t('TopBar.deleteDialog.confirmSuffix')}
-              </Label>
-              <Input verbatim
-                id="deleteConfirm"
-                value={deleteConfirmation}
-                onChange={(e) => setDeleteConfirmation(e.target.value)}
-                placeholder="DELETE"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setShowDeleteAccountDialog(false)}>
-              {t('TopBar.actions.cancel')}
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDeleteAccount}
-              disabled={isLoading || deleteConfirmation !== 'DELETE'}
-            >
-              {isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
-              {t('TopBar.deleteDialog.submit')}
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
     </header>

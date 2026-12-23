@@ -268,6 +268,29 @@ async def test_partial_bulk_retry_retains_receipts_and_uses_guest_specific_modes
     assert len(await rows(power)) == 3
 
 
+async def test_a_failed_bulk_migration_says_why(power):
+    """E513: the row dropped the reason the single migration's receipt has."""
+
+    async def dispatch(request):
+        return httpx.Response(
+            403,
+            json={"data": None},
+            extensions={"reason_phrase": b"Permission check failed (/vms/101, VM.Migrate)"},
+        )
+
+    power.handler = dispatch
+    target = {"node": "pve1", "vm_type": "qemu", "vmid": 101, "request_id": uuid4()}
+    async with power.sessions() as db:
+        (refused,) = await api.bulk_migrate(
+            power.controller,
+            BulkMigrateRequest(targets=[target], target_node="pve2", force=True),
+            db,
+            power.user,
+        )
+    assert (refused.success, refused.status) == (False, "failed")
+    assert "VM.Migrate on /vms/101" in refused.failure_reason
+
+
 @pytest.mark.parametrize("kind", ["missing", "duplicate_id", "duplicate_guest"])
 def test_bulk_contract_rejects_ambiguous_migration_targets(kind):
     targets = [

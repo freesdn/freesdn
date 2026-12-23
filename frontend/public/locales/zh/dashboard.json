@@ -77,6 +77,7 @@
       }
     },
     "siteHealth": {
+      "devicesUnknown": "{{count}} 台状态未知",
       "title": "站点健康状况",
       "devicesOnline": "{{online}}/{{total}} 台设备在线",
       "controllerCount": "{{count}} 个控制器",
@@ -100,13 +101,19 @@
       "loadFailed": "无法加载流量数据。"
     },
     "networkHealth": {
-      "notAvailable": "不可用",
-      "windowLabel": "{{hours}} 小时窗口"
+      "notAvailable": "不可用"
+    },
+    "drag": {
+      "instructions": "要移动小部件，请在其手柄上按空格键或回车键，用方向键移动，再按一次空格键或回车键放下。按 Esc 键取消。",
+      "start": "已选中 {{widget}}，可以移动。",
+      "over": "{{widget}} 位于 {{target}} 的位置上方。",
+      "end": "{{widget}} 已移到 {{target}} 的位置。",
+      "back": "{{widget}} 保持在原位。"
     },
     "services": {
       "apiServer": "API 服务器",
       "database": "数据库",
-      "redisCache": "Redis 缓存"
+      "redisCache": "Valkey 缓存"
     },
     "activity": {
       "severityStatus": "严重程度：{{severity}} - 状态：{{status}}"
@@ -117,7 +124,7 @@
     "widgetCatalog": {
       "traffic": {
         "label": "网络流量",
-        "description": "过去 24 小时的总上传 / 下载量"
+        "description": "设备计数器统计的总上传和下载量"
       },
       "alerts": {
         "label": "活动告警",
@@ -157,7 +164,7 @@
       },
       "audit-activity": {
         "label": "审计活动",
-        "description": "按严重级别分组的近期审计事件"
+        "description": "按结果分组的近期审计事件"
       },
       "wifi-bands": {
         "label": "Wi-Fi 频段分布",
@@ -172,7 +179,7 @@
         "description": "设备按厂商分布"
       },
       "poe-budget": {
-        "label": "PoE 功率预算",
+        "label": "PoE 功率",
         "description": "所有交换机提供的 PoE 总功率"
       },
       "quick-actions": {
@@ -189,7 +196,7 @@
       },
       "system-status": {
         "label": "系统状态",
-        "description": "后端服务健康状况和资源使用情况"
+        "description": "FreeSDN 服务的健康状况和设备的平均负载"
       }
     },
     "widgetCategories": {
@@ -203,7 +210,8 @@
   "DashboardWidgetCard": {
     "dragHandle": {
       "ariaLabel": "拖动以重新排序 {{title}} 小部件",
-      "title": "拖动以重新排序"
+      "title": "拖动以重新排序",
+      "role": "可移动的小部件"
     },
     "remove": {
       "ariaLabel": "移除 {{title}} 小部件",
@@ -211,6 +219,8 @@
     }
   },
   "extraWidgets": {
+    "loadFailed": "无法加载这些数据。",
+    "allSites": "所有站点，不仅限于所选站点",
     "cpu": {
       "empty": "暂无 CPU 遥测数据"
     },
@@ -235,11 +245,12 @@
       "active": "活动"
     },
     "security": {
+      "platformOnly": "登录失败和 IP 封锁：仅平台管理员可见",
       "failedLogins": "登录失败",
       "ipBlocks": "IP 封锁",
       "anomalies": "异常",
       "secEvents": "安全事件",
-      "lastHours": "最近 {{hours}} 小时"
+      "lastHours": "登录和事件：最近 {{hours}} 小时"
     },
     "audit": {
       "empty": "暂无审计事件",
@@ -247,7 +258,7 @@
     },
     "incidents": {
       "allClear": "一切正常",
-      "noneInWindow": "此时间段内无事件",
+      "none": "无事件",
       "open": "未处理",
       "investigating": "调查中",
       "resolved": "已解决",

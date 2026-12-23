@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  CircleOff,
   ArrowLeft,
   ArrowUpCircle,
   Download,
@@ -37,7 +38,7 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead } from '@/components/ui/empty-state';
 import { isNotFoundError } from '@/lib/api/errors';
 import { isUpdateAvailable } from '@/lib/plugin-version';
 import { Input } from '@/components/ui/input';
@@ -139,10 +140,11 @@ export default function PluginDetailPage() {
     enabled: !!slug,
   });
 
-  const { data: installedPlugins = [] } = useQuery<InstalledPlugin[]>({
+  const installedQuery = useQuery<InstalledPlugin[]>({
     queryKey: ['plugins'],
     queryFn: () => api.get('/plugins').then((r) => r.data),
   });
+  const installedPlugins = installedQuery.data ?? [];
 
   const installedPlugin = plugin
     ? installedPlugins.find((p) => p.plugin_id === plugin.plugin_id)
@@ -169,9 +171,12 @@ export default function PluginDetailPage() {
   // An installed plugin the catalogue has moved past. Without this the page
   // showed "Installed v1.1.0" next to a catalogue entry reading v1.2.0 and
   // offered no way to close the gap.
-  const updateAvailable =
+  // The server updates only a plugin that runs: a disabled one is enabled first.
+  const runs = !installedPlugin || installedPlugin.status === 'installed';
+  const newer =
     installedPlugin !== undefined &&
     isUpdateAvailable(installedPlugin?.version, plugin?.latest_version);
+  const updateAvailable = newer && runs;
 
   const submitReviewMutation = useMutation({
     mutationFn: () =>
@@ -230,10 +235,17 @@ export default function PluginDetailPage() {
         actions={
           installedPlugin && !updateAvailable ? (
             <Button variant="outline" disabled>
-              <CheckCircle className="mr-2 h-4 w-4 text-success" />
-              {t('PluginDetailPage.installedWithVersion', { version: installedPlugin.version })}
+              {runs ? <CheckCircle className="mr-2 h-4 w-4 text-success" /> : <CircleOff className="mr-2 h-4 w-4" />}
+              {t(
+                runs
+                  ? 'PluginDetailPage.installedWithVersion'
+                  : installedPlugin.status === 'disabled'
+                    ? 'PluginDetailPage.disabledWithVersion'
+                    : 'PluginDetailPage.notRunningWithVersion',
+                { version: installedPlugin.version },
+              )}
             </Button>
-          ) : !isSuperuser ? null : updateAvailable && installedPlugin && plugin ? (
+          ) : !isSuperuser || !installedQuery.data ? null : updateAvailable && installedPlugin && plugin ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button disabled={upgradeMutation.isPending}>
@@ -319,8 +331,15 @@ export default function PluginDetailPage() {
         }
       />
 
+      <FailedRead read={installedQuery} />
+
       {/* Metadata: badges + author / version / rating / downloads */}
       <div className="space-y-2">
+        {newer && !runs && (
+          <p className="text-sm text-muted-foreground">
+            {t('MarketplacePage.card.enableToUpdate', { version: plugin.latest_version })}
+          </p>
+        )}
         <div className="flex items-center gap-2 flex-wrap">
           {plugin.is_verified && (
             <Badge className="bg-info/10 text-info border-info/20" variant="outline">
@@ -351,14 +370,18 @@ export default function PluginDetailPage() {
             )}
           </span>
           <span className="text-muted-foreground">v{plugin.latest_version}</span>
-          <span className="flex items-center gap-1 text-muted-foreground">
-            <Star className="h-3.5 w-3.5 fill-yellow-400 text-yellow-400" />
-            {t('PluginDetailPage.ratingSummary', { rating: formatDecimal(plugin.rating, 1), count: plugin.rating_count })}
-          </span>
-          <span className="flex items-center gap-1 text-muted-foreground">
-            <Download className="h-3.5 w-3.5" />
-            {plugin.download_count.toLocaleString(formatLocale())}
-          </span>
+          {plugin.rating_count > 0 && (
+            <span className="flex items-center gap-1 text-muted-foreground">
+              <Star className="h-3.5 w-3.5 fill-yellow-400 text-yellow-400" />
+              {t('PluginDetailPage.ratingSummary', { rating: formatDecimal(plugin.rating, 1), count: plugin.rating_count })}
+            </span>
+          )}
+          {plugin.download_count > 0 && (
+            <span className="flex items-center gap-1 text-muted-foreground" title={t('MarketplacePage.card.installCount', { count: plugin.download_count })}>
+              <Download className="h-3.5 w-3.5" />
+              {plugin.download_count.toLocaleString(formatLocale())}
+            </span>
+          )}
         </div>
       </div>
 
@@ -419,7 +442,7 @@ export default function PluginDetailPage() {
                   <div className="flex items-center gap-3">
                     <Badge variant="outline">v{v.version}</Badge>
                     <span className="text-sm text-muted-foreground">
-                      {formatDateTime(new Date(v.released_at), 'date')}
+                      {v.released_at ? formatDateTime(new Date(v.released_at), 'date') : '-'}
                     </span>
                   </div>
                 </AccordionTrigger>
@@ -440,6 +463,9 @@ export default function PluginDetailPage() {
       <div>
         <h2 className="mb-4 text-lg font-semibold">{t('PluginDetailPage.reviews')}</h2>
 
+        {reviews?.reviews.length === 0 && (
+          <p className="text-sm text-muted-foreground">{t('PluginDetailPage.noReviews')}</p>
+        )}
         {reviews?.reviews.map((review) => (
           <div key={review.id} className="border-b py-4">
             <div className="flex items-center gap-2">
@@ -463,9 +489,9 @@ export default function PluginDetailPage() {
         {/* Submit review */}
         <div className="mt-4 space-y-3 rounded-lg border p-4">
           <h3 className="font-medium">{t('PluginDetailPage.writeReview')}</h3>
-          <div className="flex gap-1">
+          <div className="-ml-1.5 flex">
             {[1, 2, 3, 4, 5].map((n) => (
-              <button type="button" aria-label={t('common:rateStars', { count: n })} aria-pressed={n <= reviewRating} key={n} onClick={() => setReviewRating(n)}>
+              <button type="button" className="p-1.5" aria-label={t('common:rateStars', { count: n })} aria-pressed={n <= reviewRating} key={n} onClick={() => setReviewRating(n)}>
                 <Star
                   className={`h-5 w-5 ${n <= reviewRating ? 'fill-yellow-400 text-yellow-400' : 'text-muted-foreground'} hover:fill-yellow-400 hover:text-yellow-400 transition-colors`}
                 />

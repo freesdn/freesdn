@@ -112,7 +112,13 @@ async def _push(
         id=uuid4(), ip_address="10.250.20.31", extension_id=uuid4(), pbx_id=uuid4(), site_id=None
     )
     ext = SimpleNamespace(extension_number="7921", display_name="fsdn line 7921")
-    pbx = SimpleNamespace(id=phone.pbx_id, ip_address="10.250.0.16", pbx_type="freepbx", name="lab")
+    pbx = SimpleNamespace(
+        id=phone.pbx_id,
+        ip_address="10.250.0.16",
+        sip_port=5060,
+        pbx_type="freepbx",
+        name="lab",
+    )
     client = _PhoneClient()
 
     class _Result:
@@ -144,8 +150,8 @@ async def _push(
     async def _client(*_a: Any) -> _PhoneClient:
         return client
 
-    async def _secret(*_a: Any, **_k: Any) -> str:
-        return "sip-secret-2"
+    async def _secret(*_a: Any, **_k: Any) -> tuple[dict[str, str], dict[str, str]]:
+        return {"7921": "sip-secret-2"}, {}
 
     async def _through_staging(*_a: Any, perform: Any, **_k: Any) -> dict[str, Any]:
         return await perform()

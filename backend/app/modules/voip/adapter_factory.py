@@ -99,4 +99,5 @@ def build_freepbx_adapter_from_pbx(pbx: Any) -> Any:
         verify_ssl=not ack,
         api_client_id=api_client_id or None,
         api_client_secret=api_client_secret or None,
+        plain_asterisk=getattr(pbx, "pbx_type", None) == "asterisk",
     )

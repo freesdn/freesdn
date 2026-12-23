@@ -18,6 +18,7 @@ from fastapi import HTTPException
 
 from app.adapters.exceptions import AdapterError, AdapterReadOnlyError
 from app.adapters.mikrotik.client import MikroTikAPIError, MikroTikClient
+from app.schemas.gateway_mikrotik import MikroTikSnmpV3User
 
 _COMMUNITIES = [
     {".id": "*0", "name": "public", "security": "none", "addresses": "::/0"},
@@ -38,6 +39,8 @@ _COMMUNITIES = [
         "authentication-password": "secret-auth-2",
         "encryption-protocol": "AES",
         "encryption-password": "secret-priv",
+        "addresses": "10.0.0.0/8",
+        "comment": "night shift",
     },
 ]
 
@@ -71,15 +74,33 @@ def _client(*bodies: Any, status: int = 200) -> tuple[MikroTikClient, AsyncMock]
 
 
 async def test_the_users_are_the_v3_communities_without_passwords() -> None:
+    """With their allowed addresses and comment: the edit dialog showed both boxes empty
+    for a user that has them (E542)."""
     c, http = _client(_COMMUNITIES)
     users = await c.get_snmp_users()
     call = http.request.await_args
     assert call.args[0] == "GET"
     assert call.args[1].endswith("/rest/snmp/community")
     assert users == [
-        {".id": "*1", "name": "monitor", "auth-protocol": "SHA1", "encryption-protocol": "-"},
-        {".id": "*2", "name": "noc", "auth-protocol": "SHA256", "encryption-protocol": "AES"},
+        {
+            ".id": "*1",
+            "name": "monitor",
+            "auth-protocol": "SHA1",
+            "encryption-protocol": "-",
+            "addresses": None,
+            "comment": None,
+        },
+        {
+            ".id": "*2",
+            "name": "noc",
+            "auth-protocol": "SHA256",
+            "encryption-protocol": "AES",
+            "addresses": "10.0.0.0/8",
+            "comment": "night shift",
+        },
     ]
+    sent = MikroTikSnmpV3User.model_validate(users[1]).model_dump()
+    assert (sent["addresses"], sent["comment"]) == ("10.0.0.0/8", "night shift")
     assert "secret" not in repr(users)
     assert "public" not in repr(users)
 

@@ -75,3 +75,31 @@ def test_dev_stub_api_matches_runtime() -> None:
     ]
     missing = [name for name in promised if not hasattr(RuntimeFreeSDNPlugin, name)]
     assert not missing, f"runtime FreeSDNPlugin is missing dev-SDK surface: {missing}"
+
+
+def test_a_plugin_written_against_the_short_name_loads(tmp_path) -> None:
+    """E366: the ``freesdn`` package says ``from freesdn import FreeSDNPlugin`` is the same
+    as ``from freesdn_sdk import ...``. On a server it was a missing module, so the plugin
+    was refused at install."""
+    from app.plugins.loader import _load_plugin_class  # noqa: PLC0415
+    from app.plugins.schema import PluginManifest  # noqa: PLC0415
+
+    (tmp_path / "plugin.py").write_text(
+        "from freesdn import FreeSDNPlugin, PluginContext\n\n\n"
+        "class ShortName(FreeSDNPlugin):\n"
+        "    context = PluginContext\n",
+        encoding="utf-8",
+    )
+    manifest = PluginManifest(
+        id="short-name", name="Short name", version="1.0.0", class_name="ShortName"
+    )
+
+    instance, cls, _paths = _load_plugin_class(tmp_path, manifest)
+
+    assert isinstance(instance, RuntimeFreeSDNPlugin)
+    assert cls.context is RuntimePluginContext
+
+
+def test_the_short_name_is_no_second_module() -> None:
+    install_freesdn_sdk_alias()
+    assert sys.modules["freesdn"] is sys.modules["freesdn_sdk"]

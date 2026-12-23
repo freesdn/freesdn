@@ -11,6 +11,7 @@ import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/hooks/use-toast';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useSiteStore } from '@/stores/siteStore';
 import {
   Workflow,
@@ -28,6 +29,7 @@ import {
   Check,
   X as XIcon,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -54,6 +56,7 @@ import { TypeBadge } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { cn } from '@/lib/utils';
 import { filledColumns } from '@/lib/filledColumns';
 import { devicesApi, enterpriseApi, type LifecycleLogEntry } from '@/lib/api';
@@ -134,45 +137,53 @@ interface DeviceWithLifecycle {
   site_id?: string;
 }
 
+/** The most devices one read returns: the largest page GET /devices/ takes. */
+const PAGE_LIMIT = 500;
+
 export default function LifecyclePage() {
   const { t } = useTranslation('enterprise');
   const STATE_LABEL = useMemo(() => buildStateLabel(t), [t]);
   const [search, setSearch] = useState('');
   const [filterState, setFilterState] = useRememberedState<string>('filterState', 'all');
+  // One device per dialog: with one for both, Cancel in Transition opened History.
+  const [historyDevice, setHistoryDevice] = useState<DeviceWithLifecycle | null>(null);
   const [selectedDevice, setSelectedDevice] = useState<DeviceWithLifecycle | null>(null);
   const [selectedDevices, setSelectedDevices] = useState<DeviceWithLifecycle[]>([]);
   const [showTransition, setShowTransition] = useState(false);
   const [transitionTarget, setTransitionTarget] = useState('');
   const queryClient = useQueryClient();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  // The server's own rule for a transition (enterprise.py).
+  const mayWrite = useMayWrite('device:write');
 
-  const { data: devices, isLoading, isError, refetch } = useQuery({
+  const { data: deviceList, isLoading, isError, refetch } = useQuery({
     queryKey: ['devices', 'list', 'lifecycle', { siteId: selectedSiteId }],
-    // Forward the global site context AND request a meaningful page
-    // size. The backend default is per_page=25, max=100, the previous
-    // version sent neither and the page silently rendered (and counted
-    // in StatsGrid) only the first 25 devices in the org. With a max
-    // of 100, organisations >100 devices need real pagination (see
-    // deferred chapter work) but at least the lie is now sized to the
-    // backend cap rather than the default.
+    // The site in the header, and the largest page the API gives. An organization with
+    // more devices is told so (``total``): the counts and the search cover the ones read.
     queryFn: () => devicesApi.getAll({
       ...(selectedSiteId ? { site_id: selectedSiteId } : {}),
-      per_page: 100,
+      per_page: PAGE_LIMIT,
     }).then(r => {
       const d = r.data;
-      if (Array.isArray(d)) return d as DeviceWithLifecycle[];
-      if (d && Array.isArray(d.items)) return d.items as DeviceWithLifecycle[];
-      return [] as DeviceWithLifecycle[];
+      const items = (Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : []) as DeviceWithLifecycle[];
+      return { items, total: typeof d?.total === 'number' ? d.total : items.length };
     }),
   });
+  const devices = deviceList?.items;
 
-  const { data: history, isLoading: historyLoading } = useQuery({
-    queryKey: ['enterprise', 'lifecycle', 'history', selectedDevice?.id, { siteId: selectedSiteId }],
-    queryFn: () => enterpriseApi.getLifecycleHistory(selectedDevice!.id).then(r => r.data),
-    enabled: !!selectedDevice,
+  const {
+    data: history,
+    isLoading: historyLoading,
+    isError: historyFailed,
+    refetch: refetchHistory,
+  } = useQuery({
+    queryKey: ['enterprise', 'lifecycle', 'history', historyDevice?.id, { siteId: selectedSiteId }],
+    queryFn: () => enterpriseApi.getLifecycleHistory(historyDevice!.id).then(r => r.data),
+    enabled: !!historyDevice,
   });
 
   const { toast } = useToast();
+  const confirm = useConfirm();
   const transitionMutation = useMutation({
     mutationFn: ({ deviceId, toState }: { deviceId: string; toState: string }) =>
       enterpriseApi.transitionLifecycle(deviceId, { to_state: toState, trigger: 'user_action' }),
@@ -199,13 +210,26 @@ export default function LifecyclePage() {
       (VALID_TRANSITIONS[d.lifecycle_state] || []).includes(toState),
     );
     const skipped = selectedDevices.length - eligible.length;
-    setSelectedDevices([]);
     if (eligible.length === 0) {
       // Nothing was actionable for the current selection, say so honestly
       // rather than firing a no-op success.
-      toast({ title: t('BulkOperationsPage.detailsDialog.skipped', { count: skipped }) });
+      setSelectedDevices([]);
+      toast({ title: t('LifecyclePage.bulkResult.skipped', { count: skipped }) });
       return;
     }
+    // The state machine has no way out of ``decommissioned``: it is asked first, about the
+    // devices it reaches, and the selection stays on Cancel.
+    if (toState === 'decommissioned') {
+      const ok = await confirm({
+        title: t('LifecyclePage.confirmDecommission.title', { count: eligible.length }),
+        description: t('LifecyclePage.confirmDecommission.description'),
+        items: eligible.map((d) => d.name || t('LifecyclePage.unnamed')),
+        confirmLabel: t('LifecyclePage.bulkActions.decommission'),
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    setSelectedDevices([]);
     const results = await Promise.allSettled(
       eligible.map((d) =>
         enterpriseApi.transitionLifecycle(d.id, { to_state: toState, trigger: 'user_action' }),
@@ -215,9 +239,9 @@ export default function LifecyclePage() {
     queryClient.invalidateQueries({ queryKey: ['enterprise', 'lifecycle'] });
     const applied = results.filter((r) => r.status === 'fulfilled').length;
     const failed = results.filter((r) => r.status === 'rejected').length;
-    const parts = [`${applied} ${t('common:success')}`];
-    if (failed > 0) parts.push(`${failed} ${t('BulkOperationsPage.status.failed')}`);
-    if (skipped > 0) parts.push(t('BulkOperationsPage.detailsDialog.skipped', { count: skipped }));
+    const parts = [t('LifecyclePage.bulkResult.changed', { count: applied })];
+    if (failed > 0) parts.push(t('LifecyclePage.bulkResult.failed', { count: failed }));
+    if (skipped > 0) parts.push(t('LifecyclePage.bulkResult.skipped', { count: skipped }));
     toast({
       variant: failed > 0 ? 'destructive' : undefined,
       title: failed > 0 ? t('LifecyclePage.toast.transitionFailedTitle') : t('common:success'),
@@ -280,14 +304,14 @@ export default function LifecyclePage() {
       id: 'actions', header: '', sortable: false,
       cell: (r) => (
         <div className="flex items-center gap-1 justify-end">
-          <Button variant="ghost" size="sm" onClick={() => setSelectedDevice(r)}>
+          <Button variant="ghost" size="sm" onClick={() => setHistoryDevice(r)}>
             <Clock className="h-4 w-4 mr-1" /> {t('LifecyclePage.actions.history')}
           </Button>
           <Button
             variant="ghost"
             size="sm"
             onClick={() => { setSelectedDevice(r); setShowTransition(true); setTransitionTarget(''); }}
-            disabled={VALID_TRANSITIONS[r.lifecycle_state || 'discovered']?.length === 0}
+            disabled={!mayWrite || VALID_TRANSITIONS[r.lifecycle_state || 'discovered']?.length === 0}
           >
             <ArrowRight className="h-4 w-4 mr-1" /> {t('LifecyclePage.actions.transition')}
           </Button>
@@ -340,6 +364,8 @@ export default function LifecyclePage() {
         refreshing={isLoading}
       />
 
+      <ViewOnlyNote show={!mayWrite} />
+
       <StatsGrid
         columns={4}
         isLoading={isLoading}
@@ -363,7 +389,10 @@ export default function LifecyclePage() {
               const count = stateCounts[state] || 0;
               return (
                 <div key={state} className="flex items-center gap-1">
-                  {i > 0 && <ArrowRight className="h-3 w-3 text-muted-foreground mx-1" />}
+                  {/* An arrow only where the change exists: not from Decommissioned, which is final. */}
+                  {i > 0 && VALID_TRANSITIONS[LIFECYCLE_STATES[i - 1]]?.includes(state) && (
+                    <ArrowRight className="h-3 w-3 text-muted-foreground mx-1" />
+                  )}
                   <button
                     aria-pressed={filterState === state}
                     onClick={() => setFilterState(filterState === state ? 'all' : state)}
@@ -382,6 +411,8 @@ export default function LifecyclePage() {
           </div>
         </CardContent>
       </Card>
+
+      <ListCapNote shown={allDevices.length} total={deviceList?.total} />
 
       <PageToolbar>
         <SearchBar
@@ -410,7 +441,7 @@ export default function LifecyclePage() {
         // The Error column shows only while some listed device has a lifecycle error.
         columns={filledColumns(filtered, columns, { error: (r) => r.lifecycle_error })}
         isLoading={isLoading}
-        selectable
+        selectable={mayWrite}
         onSelectionChange={setSelectedDevices}
         searchable={false}
         getRowId={r => r.id}
@@ -433,8 +464,8 @@ export default function LifecyclePage() {
             onClick: () => { void runBulkTransition('ignored'); },
           },
           {
-            label: t('LifecyclePage.bulkActions.markStale'),
-            icon: AlertOctagon,
+            label: t('LifecyclePage.bulkActions.decommission'),
+            icon: Trash2,
             variant: 'destructive',
             onClick: () => { void runBulkTransition('decommissioned'); },
           },
@@ -442,13 +473,22 @@ export default function LifecyclePage() {
       />
 
       {/* History Dialog */}
-      <Dialog open={!!selectedDevice && !showTransition} onOpenChange={open => { if (!open) setSelectedDevice(null); }}>
+      <Dialog open={!!historyDevice} onOpenChange={open => { if (!open) setHistoryDevice(null); }}>
         <DialogContent className="max-w-3xl max-h-[80vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{t('LifecyclePage.historyDialog.title', { name: selectedDevice?.name })}</DialogTitle>
+            <DialogTitle>{t('LifecyclePage.historyDialog.title', { name: historyDevice?.name })}</DialogTitle>
             <DialogDescription>{t('LifecyclePage.historyDialog.description')}</DialogDescription>
           </DialogHeader>
-          <DataTable data={history ?? []} columns={historyColumns} isLoading={historyLoading} searchable={false} paginated getRowId={r => r.id} itemName={t('LifecyclePage.itemName.entries')} />
+          <DataTable
+            data={history ?? []}
+            columns={historyColumns}
+            isLoading={historyLoading}
+            searchable={false}
+            paginated
+            getRowId={r => r.id}
+            itemName={t('LifecyclePage.itemName.entries')}
+            emptyState={historyFailed ? <ErrorState variant="compact" onRetry={() => void refetchHistory()} /> : undefined}
+          />
         </DialogContent>
       </Dialog>
 
@@ -481,14 +521,22 @@ export default function LifecyclePage() {
                 </SelectContent>
               </Select>
             </div>
+            {transitionTarget === 'decommissioned' && (
+              <p role="status" className="text-sm text-destructive">{t('LifecyclePage.transitionDialog.finalWarning')}</p>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowTransition(false)}>{t('LifecyclePage.actions.cancel')}</Button>
             <Button
+              variant={transitionTarget === 'decommissioned' ? 'destructive' : 'default'}
               onClick={() => selectedDevice && transitionTarget && transitionMutation.mutate({ deviceId: selectedDevice.id, toState: transitionTarget })}
-              disabled={!transitionTarget || transitionMutation.isPending}
+              disabled={!mayWrite || !transitionTarget || transitionMutation.isPending}
             >
-              {transitionMutation.isPending ? t('LifecyclePage.actions.transitioning') : t('LifecyclePage.actions.transition')}
+              {transitionMutation.isPending
+                ? t('LifecyclePage.actions.transitioning')
+                : transitionTarget === 'decommissioned'
+                  ? t('LifecyclePage.bulkActions.decommission')
+                  : t('LifecyclePage.actions.transition')}
             </Button>
           </DialogFooter>
         </DialogContent>

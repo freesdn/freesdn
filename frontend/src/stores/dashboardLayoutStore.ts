@@ -17,8 +17,11 @@ import { devtools, persist } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 
 interface DashboardLayoutState {
-  /** Ordered widget-ids the user has enabled. Index in the array IS the render position. */
-  enabledWidgets: string[];
+  /**
+   * Ordered widget-ids the user has enabled. Index in the array IS the render position.
+   * null: nothing chosen yet, so the page shows its defaults. An empty list is a choice too.
+   */
+  enabledWidgets: string[] | null;
   /** Customize mode toggles edit affordances on each widget (X button, drag handle, dashed outline). */
   isCustomizing: boolean;
 
@@ -35,8 +38,8 @@ export const useDashboardLayoutStore = create<DashboardLayoutState>()(
   devtools(
     persist(
       immer((set) => ({
-        // Empty until first read · DashboardPage seeds defaults from the registry.
-        enabledWidgets: [],
+        // DashboardPage seeds the defaults from the registry on the first visit.
+        enabledWidgets: null,
         isCustomizing: false,
 
         setEnabledWidgets: (ids) =>
@@ -46,6 +49,7 @@ export const useDashboardLayoutStore = create<DashboardLayoutState>()(
 
         addWidget: (id) =>
           set((state) => {
+            state.enabledWidgets ??= [];
             if (!state.enabledWidgets.includes(id)) {
               state.enabledWidgets.push(id);
             }
@@ -53,11 +57,12 @@ export const useDashboardLayoutStore = create<DashboardLayoutState>()(
 
         removeWidget: (id) =>
           set((state) => {
-            state.enabledWidgets = state.enabledWidgets.filter((w) => w !== id);
+            state.enabledWidgets = (state.enabledWidgets ?? []).filter((w) => w !== id);
           }),
 
         reorderWidgets: (activeId, overId) =>
           set((state) => {
+            if (!state.enabledWidgets) return;
             const from = state.enabledWidgets.indexOf(activeId);
             const to = state.enabledWidgets.indexOf(overId);
             if (from === -1 || to === -1 || from === to) return;

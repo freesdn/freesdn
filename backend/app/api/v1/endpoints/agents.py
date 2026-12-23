@@ -43,7 +43,7 @@ from app.core.dependencies import (
 )
 from app.core.site_access import assert_can_access_site, reachable_site_ids, site_scope_filter
 from app.core.tenancy import tenant_filter
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.db.session import get_logdb_session
 from app.models.agents import AgentSchedule, AgentScheduleRun, AgentTaskType, RemoteAgent
@@ -68,7 +68,7 @@ from app.schemas.agents import (
     TaskUpdate,
 )
 from app.schemas.core import MessageResponse, PaginatedResponse
-from app.services.adapter_preflight_common import payload_confirmed
+from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 from app.services.adapter_staging import AdapterStagingService
 from app.services.release_signing_async import agent_release_operation
 from app.services.remote_agent import (
@@ -80,6 +80,8 @@ from app.services.remote_agent import (
     AgentRegistryService,
     AgentReportType,
     PersistentAgentService,
+    log_agent_update,
+    scan_for_agent,
 )
 
 logger = logging.getLogger(__name__)
@@ -219,11 +221,20 @@ async def register_agent(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
     """
-    Register a new remote agent for a site.
+    Register a new remote agent for a site. This needs a signed-in session: an API
+    key cannot register one.
 
     Returns a one-time API key that must be stored securely.
     The key is never shown again after this response.
     """
+    # The agent's own key never expires, so an API key that ends tomorrow, or is about
+    # to be revoked, left a login behind, as it did by making another key (E504).
+    if current_user.is_scoped or current_user.token_claims.get("auth_method") == "api_key":
+        raise HTTPException(
+            status_code=403,
+            detail="Sign in to register an agent; an API key cannot register one",
+        )
+
     svc = PersistentAgentService(session)
 
     org_id = _org_id(current_user)
@@ -337,13 +348,14 @@ async def register_agent(
         agent_key=api_key,
         websocket_url=ws_url,
         release_key_sha256=_release_key_fp,
+        # The agent's ``register`` command makes this call and keeps the answer itself. This
+        # text is for whoever made it by hand: nothing of the agent takes an id and a key.
         instructions=(
-            f"Set these environment variables on the agent:\n"
-            f"  FREESDN_AGENT_ID={agent.id}\n"
-            f"  FREESDN_API_KEY={api_key}\n"
-            f"  FREESDN_SERVER_URL={ws_url}\n"
-            f"\nPin release_public_key_sha256={_release_key_fp} in daemon configuration.\n"
-            f"Then start the agent process."
+            f"The FreeSDN agent registers itself and gets its own id and key; it cannot take "
+            f"the ones above. Delete this agent, then run on the agent's machine:\n"
+            f"  freesdn-agent register --server {base} --site-id {data.site_id}\n"
+            f"The Downloads page has the full command for each system; on Linux it has to run "
+            f"as the service's account. Then approve the agent under Agents."
         ),
     )
 
@@ -804,12 +816,9 @@ async def create_task(
     if str(data.task_type) in _CONFIRM_REQUIRED_TASK_TYPES and not payload_confirmed(
         data.task_data
     ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"Task type {str(data.task_type)!r} mutates live device/agent state; "
-                "re-submit with task_data.confirmed=true to proceed"
-            ),
+        raise confirmation_required(
+            f"Task type {str(data.task_type)!r} mutates live device/agent state; "
+            "re-submit with task_data.confirmed=true to proceed"
         )
 
     device_write = str(data.task_type) in DEVICE_WRITE_TASK_TYPES
@@ -964,12 +973,12 @@ async def create_task(
     except Exception as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = AgentTaskStatus.FAILED
-        task.error_message = reply_text(f"Could not deliver to agent: {exc}")
+        task.error_message = reply_text(f"Could not deliver to agent: {exception_text(exc)}")
         await session.commit()
         logger.warning("Task %s could not be delivered to agent %s: %s", task.id, agent_id, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=reply_text(f"Could not deliver the task to the agent: {exc}"),
+            detail=reply_text(f"Could not deliver the task to the agent: {exception_text(exc)}"),
         ) from exc
 
     return TaskResponse.model_validate(task)
@@ -1147,12 +1156,13 @@ async def run_interactive_scan(
             detail=(f"Agent has no active WebSocket connection (DB status: {agent.status})"),
         )
 
+    scan_type, note = scan_for_agent(agent, data.scan_type)
     svc = PersistentAgentService(session)
     task = await svc.create_task(
         agent_id=agent.id,
         task_type=AgentCommandType.SCAN_NETWORK.value,
         task_data={
-            "scan_type": data.scan_type,
+            "scan_type": scan_type,
             "targets": data.targets or [],
             "requested_by": str(current_user.id),
             "interactive": True,
@@ -1164,6 +1174,8 @@ async def run_interactive_scan(
     # show "pending" against a command we've already wired.
     task.status = "running"
     task.started_at = datetime.now(UTC)
+    if note:
+        task.result = {"note": note}
     await session.commit()
     await session.refresh(task)
 
@@ -1171,7 +1183,7 @@ async def run_interactive_scan(
         id=str(task.id),
         type=AgentCommandType.SCAN_NETWORK,
         payload={
-            "scan_type": data.scan_type,
+            "scan_type": scan_type,
             "targets": data.targets or [],
         },
         priority=3,
@@ -1184,7 +1196,7 @@ async def run_interactive_scan(
     except AgentNotFoundError as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = "failed"
-        task.error_message = reply_text(str(exc))
+        task.error_message = reply_text(exc)
         task.completed_at = datetime.now(UTC)
         await session.commit()
         raise HTTPException(
@@ -1194,7 +1206,7 @@ async def run_interactive_scan(
     except Exception as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = "failed"
-        task.error_message = reply_text(f"Dispatch failed: {exc}")
+        task.error_message = reply_text(f"Dispatch failed: {exception_text(exc)}")
         task.completed_at = datetime.now(UTC)
         await session.commit()
         logger.exception("Interactive scan dispatch failed for agent %s", agent.id)
@@ -1206,10 +1218,10 @@ async def run_interactive_scan(
     return InteractiveScanResponse(
         task_id=task.id,
         agent_id=agent.id,
-        scan_type=data.scan_type,
+        scan_type=scan_type,
         status=task.status,
         dispatched_at=task.started_at or datetime.now(UTC),
-        message=f"Scan dispatched to agent {agent.name!r}",
+        message=f"Scan dispatched to agent {agent.name!r}" + (f". {note}" if note else ""),
     )
 
 
@@ -1284,7 +1296,7 @@ async def run_fingerprint(
     except Exception as exc:
         registry.unregister_interactive_task(str(task.id))
         task.status = "failed"
-        task.error_message = reply_text(f"Dispatch failed: {exc}")
+        task.error_message = reply_text(f"Dispatch failed: {exception_text(exc)}")
         task.completed_at = datetime.now(UTC)
         await session.commit()
         raise HTTPException(
@@ -1568,8 +1580,10 @@ def _clip(value: Any, limit: int) -> str | None:
 async def _resolve_report_device(
     source_ip: str | None,
     organization_id: UUID | None,
+    site_id: UUID | None = None,
 ) -> UUID | None:
-    """Best-effort ``source_ip`` → ``Device.id`` for an agent-forwarded record."""
+    """Best-effort ``source_ip`` → ``Device.id`` for an agent-forwarded record. ``site_id``
+    is the agent's: a device of that site comes before one of another site."""
     global _agent_source_resolver
     if not source_ip or organization_id is None:
         return None
@@ -1579,7 +1593,7 @@ async def _resolve_report_device(
 
         if _agent_source_resolver is None:
             _agent_source_resolver = SourceResolver(async_session_factory)
-        resolved = await _agent_source_resolver.resolve(source_ip)
+        resolved = await _agent_source_resolver.resolve(source_ip, organization_id, site_id)
     except Exception:
         logger.debug("Device resolution failed for %s", source_ip, exc_info=True)
         return None
@@ -1603,11 +1617,14 @@ def _unmapped(payload: dict[str, Any], mapped: set[str]) -> str | None:
         return None
 
 
-def _make_log_report_handler(organization_id: UUID | None) -> Any:
+def _make_log_report_handler(organization_id: UUID | None, site_id: UUID | None = None) -> Any:
     """Persist agent ``log`` reports (syslog) into collector.collector_logs."""
 
     async def _handle(report: Any) -> None:
-        payload = report.payload or {}
+        from app.services.discovered_hosts import plain_from_agent
+
+        # A zero byte a device sent (the agent cleans the message, not the names) cost the line.
+        payload = plain_from_agent(report.payload or {})
         if organization_id is None:
             # ``GET /collector/logs`` filters on
             # ``CollectorLog.organization_id == caller org``, so an org-less row
@@ -1632,7 +1649,7 @@ def _make_log_report_handler(organization_id: UUID | None) -> Any:
 
         severity = (_clip(payload.get("severity"), 20) or "").lower() or None
         severity = _AGENT_SEVERITY_TO_STORED.get(severity, severity)
-        device_id = await _resolve_report_device(source_ip, organization_id)
+        device_id = await _resolve_report_device(source_ip, organization_id, site_id)
 
         from app.db import async_session_factory
         from app.modules.collector.models import CollectorLog
@@ -1673,13 +1690,17 @@ def _make_device_event_handler(
     """Persist agent ``device_event`` reports (SNMP traps, DHCP sightings)."""
 
     async def _handle(report: Any) -> None:
-        payload = report.payload or {}
+        from app.services.discovered_hosts import plain_from_agent
+
+        payload = plain_from_agent(report.payload or {})
         event_type = str(payload.get("event_type") or "")
 
         if event_type == "snmp_trap":
-            await _store_snmp_trap(payload, organization_id, report.agent_id)
+            await _store_snmp_trap(payload, organization_id, report.agent_id, site_id)
         elif event_type == "dhcp_discovery":
             await _store_dhcp_sighting(payload, site_id, organization_id, agent_uuid)
+        elif event_type == "agent_update":
+            log_agent_update(report.agent_id, payload)
         else:
             # Named rather than silently dropped: a new agent listener that
             # invents a device_event shape should show up in the log, not
@@ -1697,6 +1718,7 @@ async def _store_snmp_trap(
     payload: dict[str, Any],
     organization_id: UUID | None,
     agent_id: str | None,
+    site_id: UUID | None = None,
 ) -> None:
     if organization_id is None:
         # Unreadable once stored — see the note in _make_log_report_handler.
@@ -1719,7 +1741,7 @@ async def _store_snmp_trap(
         )
 
     variables = payload.get("variables")
-    device_id = await _resolve_report_device(source_ip, organization_id)
+    device_id = await _resolve_report_device(source_ip, organization_id, site_id)
 
     from app.db import async_session_factory
     from app.modules.collector.models import CollectorLog
@@ -1773,18 +1795,24 @@ async def _store_dhcp_sighting(
     }
 
     from app.db import async_session_factory
-    from app.services.discovered_hosts import upsert_batch
+    from app.services.discovered_hosts import (
+        announce_found_again,
+        in_one_transaction,
+        upsert_batch,
+    )
 
     async with async_session_factory() as db:
-        summary = await upsert_batch(
+        summary = await in_one_transaction(
             db,
-            site_id=site_id,
-            organization_id=organization_id,
-            discovered_by_agent_id=agent_uuid,
-            hosts=[host],
+            lambda: upsert_batch(
+                db,
+                site_id=site_id,
+                organization_id=organization_id,
+                discovered_by_agent_id=agent_uuid,
+                hosts=[host],
+            ),
         )
-        # upsert_batch deliberately does not commit — it is built for batches.
-        await db.commit()
+        await announce_found_again(db)
         logger.debug("DHCP sighting %s persisted: %s", ip_address, summary)
 
 
@@ -2084,7 +2112,7 @@ async def agent_websocket(
         )
         connection.add_report_handler(
             AgentReportType.LOG,
-            _make_log_report_handler(report_org_id),
+            _make_log_report_handler(report_org_id, agent.site_id),
         )
         connection.add_report_handler(
             AgentReportType.DEVICE_EVENT,
@@ -2459,7 +2487,7 @@ async def get_fleet_runs(
             status=r[0].status,
             device_count=r[0].device_count,
             duration_seconds=r[0].duration_seconds,
-            error_message=r[0].error_message,
+            error_message=reply_text(r[0].error_message),
             started_at=r[0].started_at,
             completed_at=r[0].completed_at,
         )

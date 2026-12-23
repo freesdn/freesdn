@@ -78,10 +78,25 @@ def paired_controller_fields(gw: Any) -> dict[str, Any]:
     return fields
 
 
+def revive_paired_controller(ctrl: Controller, gw: Any) -> None:
+    """Take a deleted paired row back into use for a gateway that is still there, as a new
+    pairing would make it. The row has the gateway's id, so no second one can be made:
+    after an operator deleted it from the controllers page, every staged change on the
+    gateway was refused as a race to retry."""
+    from app.models.core import ControllerStatus
+
+    for key, value in paired_controller_fields(gw).items():
+        setattr(ctrl, key, value)
+    ctrl.deleted_at = None
+    ctrl.is_active = True
+    ctrl.status = ControllerStatus.UNKNOWN
+    ctrl.last_error = None
+
+
 async def paired_controller(db: AsyncSession, gw: Any) -> Controller | None:
     """The controller row paired with ``gw``, paired now when no staged change has paired
-    it yet. ``None`` for a gateway without a site (a controller belongs to one) or whose
-    paired row was deleted.
+    it yet, or when its paired row was deleted and the gateway was not. ``None`` for a
+    gateway without a site (a controller belongs to one).
 
     A new row is committed in a transaction of its own, like the staging ledger that
     records the write needing it: the ledger writes in its own transaction, and a row
@@ -95,17 +110,21 @@ async def paired_controller(db: AsyncSession, gw: Any) -> Controller | None:
     from app.services.device_writes import ledger_session
 
     ctrl = await db.get(Controller, gw.id)
-    if ctrl is not None:
-        return ctrl if ctrl.deleted_at is None else None
-    if gw.site_id is None:
+    if ctrl is not None and ctrl.deleted_at is None:
+        return ctrl
+    if gw.site_id is None or gw.deleted_at is not None:
         return None
     async with ledger_session(db) as own:
-        own.add(Controller(id=gw.id, status="unknown", **paired_controller_fields(gw)))
+        deleted = await own.get(Controller, gw.id) if ctrl is not None else None
+        if deleted is not None:
+            revive_paired_controller(deleted, gw)
+        else:
+            own.add(Controller(id=gw.id, status="unknown", **paired_controller_fields(gw)))
         try:
             await own.commit()
         except IntegrityError:
             await own.rollback()
-    ctrl = await db.get(Controller, gw.id)
+    ctrl = await db.get(Controller, gw.id, populate_existing=ctrl is not None)
     return ctrl if ctrl is not None and ctrl.deleted_at is None else None
 
 

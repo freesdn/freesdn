@@ -84,7 +84,7 @@ async def test_a_kea_scope_is_a_subnet_on_the_interfaces_network() -> None:
             {
                 "subnet": "198.18.98.0/24",
                 "description": MARKER,
-                "option_data_autocollect": "1",
+                "option_data_autocollect": "0",
                 "pools": "198.18.98.100-198.18.98.200",
                 "option_data": {
                     "routers": "198.18.98.1",

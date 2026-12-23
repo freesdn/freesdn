@@ -179,7 +179,12 @@ def _snapshot(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     snap: dict[str, Any] = {"reachable": reachable}
-    if reachable and status:
+    if not reachable:
+        # Nothing was read, so the last reading stays the one to compare with. It was
+        # dropped: after the spell a node back online or a quorum regained fired nothing,
+        # and one still offline fired again.
+        snap.update({k: prev[k] for k in ("quorate", "nodes", "unlisted") if prev and k in prev})
+    elif status:
         # When quorum is unknown (per-node fallback), persist the PRIOR quorate
         # so a later real reading diffs against a true baseline, not a guess.
         if status.get("quorum_unknown"):
@@ -235,7 +240,7 @@ async def _poll_hypervisor_health() -> dict[str, Any]:
     from app.core.device_breaker import controller_breaker, controller_key
     from app.core.device_poll import device_poll
     from app.core.device_slot import controller_slot_key
-    from app.modules.poll_gate import orgs_with_module_disabled
+    from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
     from app.services.adapter_proxmox_vm import build_proxmox_adapter
 
     polled = skipped = 0
@@ -251,6 +256,7 @@ async def _poll_hypervisor_health() -> dict[str, Any]:
                         Controller.deleted_at.is_(None),
                         Controller.is_active.is_(True),
                         Controller.sync_enabled.is_(True),
+                        site_not_deleted(Controller.site_id),
                     )
                 )
             )

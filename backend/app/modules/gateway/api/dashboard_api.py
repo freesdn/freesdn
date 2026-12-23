@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site, site_scope_filter
 from app.db import get_session
+from app.modules.firewall.models import GatewayConnection
 from app.modules.gateway.models import (
     CanonicalVLAN,
     DistributionRecord,
@@ -54,6 +55,10 @@ from app.modules.gateway.schemas import (
 )
 
 router = APIRouter(prefix="/dashboard", tags=["Gateway Dashboard"])
+
+#: Deleting a gateway only marks its row, so what was imported from it stays stored; its
+#: rules, tunnels and leases were listed on as if it were still there (E120).
+_LIVE_GATEWAYS = select(GatewayConnection.id).where(GatewayConnection.deleted_at.is_(None))
 
 
 DbSession = Annotated[AsyncSession, Depends(get_session)]
@@ -153,21 +158,19 @@ async def list_imported_firewall_rules(
     base = select(ImportedFirewallRule).where(
         ImportedFirewallRule.organization_id == org_id,
         site_scope_filter(current_user, ImportedFirewallRule.site_id),
+        ImportedFirewallRule.device_id.in_(_LIVE_GATEWAYS),
     )
     if device_id:
         base = base.where(ImportedFirewallRule.device_id == device_id)
     if site_id:
         base = base.where(ImportedFirewallRule.site_id == site_id)
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
-    rows = (
-        (
-            await db.execute(
-                base.order_by(ImportedFirewallRule.rule_index).limit(limit).offset(offset)
-            )
-        )
-        .scalars()
-        .all()
+    # A rule's number is its place on its own gateway: rules of several gateways were
+    # mixed by it (E448).
+    base = base.order_by(
+        ImportedFirewallRule.device_id, ImportedFirewallRule.rule_index, ImportedFirewallRule.id
     )
+    rows = (await db.execute(base.limit(limit).offset(offset))).scalars().all()
     return ImportedRuleListResponse(
         items=[ImportedFirewallRuleResponse.model_validate(r) for r in rows],
         total=total,
@@ -190,12 +193,14 @@ async def list_imported_nat_rules(
     base = select(ImportedNATRule).where(
         ImportedNATRule.organization_id == org_id,
         site_scope_filter(current_user, ImportedNATRule.site_id),
+        ImportedNATRule.device_id.in_(_LIVE_GATEWAYS),
     )
     if device_id:
         base = base.where(ImportedNATRule.device_id == device_id)
     if site_id:
         base = base.where(ImportedNATRule.site_id == site_id)
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
+    base = base.order_by(ImportedNATRule.device_id, ImportedNATRule.name, ImportedNATRule.id)
     rows = (await db.execute(base.limit(limit).offset(offset))).scalars().all()
     return ImportedNATListResponse(
         items=[ImportedNATRuleResponse.model_validate(r) for r in rows],
@@ -219,12 +224,14 @@ async def list_imported_vpn_tunnels(
     base = select(ImportedVPNTunnel).where(
         ImportedVPNTunnel.organization_id == org_id,
         site_scope_filter(current_user, ImportedVPNTunnel.site_id),
+        ImportedVPNTunnel.device_id.in_(_LIVE_GATEWAYS),
     )
     if device_id:
         base = base.where(ImportedVPNTunnel.device_id == device_id)
     if site_id:
         base = base.where(ImportedVPNTunnel.site_id == site_id)
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
+    base = base.order_by(ImportedVPNTunnel.device_id, ImportedVPNTunnel.name, ImportedVPNTunnel.id)
     rows = (await db.execute(base.limit(limit).offset(offset))).scalars().all()
     return ImportedVPNListResponse(
         items=[ImportedVPNTunnelResponse.model_validate(r) for r in rows],
@@ -248,12 +255,14 @@ async def list_imported_ids_events(
     base = select(ImportedIDSEvent).where(
         ImportedIDSEvent.organization_id == org_id,
         site_scope_filter(current_user, ImportedIDSEvent.site_id),
+        ImportedIDSEvent.device_id.in_(_LIVE_GATEWAYS),
     )
     if device_id:
         base = base.where(ImportedIDSEvent.device_id == device_id)
     if site_id:
         base = base.where(ImportedIDSEvent.site_id == site_id)
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
+    base = base.order_by(ImportedIDSEvent.event_time.desc(), ImportedIDSEvent.id)
     rows = (await db.execute(base.limit(limit).offset(offset))).scalars().all()
     return ImportedIDSListResponse(
         items=[ImportedIDSEventResponse.model_validate(r) for r in rows],
@@ -277,12 +286,14 @@ async def list_imported_interfaces(
     base = select(ImportedInterface).where(
         ImportedInterface.organization_id == org_id,
         site_scope_filter(current_user, ImportedInterface.site_id),
+        ImportedInterface.device_id.in_(_LIVE_GATEWAYS),
     )
     if device_id:
         base = base.where(ImportedInterface.device_id == device_id)
     if site_id:
         base = base.where(ImportedInterface.site_id == site_id)
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
+    base = base.order_by(ImportedInterface.device_id, ImportedInterface.name, ImportedInterface.id)
     rows = (await db.execute(base.limit(limit).offset(offset))).scalars().all()
     return ImportedInterfaceListResponse(
         items=[ImportedInterfaceResponse.model_validate(r) for r in rows],
@@ -306,12 +317,16 @@ async def list_imported_dhcp_leases(
     base = select(ImportedDHCPLease).where(
         ImportedDHCPLease.organization_id == org_id,
         site_scope_filter(current_user, ImportedDHCPLease.site_id),
+        ImportedDHCPLease.device_id.in_(_LIVE_GATEWAYS),
     )
     if device_id:
         base = base.where(ImportedDHCPLease.device_id == device_id)
     if site_id:
         base = base.where(ImportedDHCPLease.site_id == site_id)
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
+    base = base.order_by(
+        ImportedDHCPLease.device_id, ImportedDHCPLease.ip_address, ImportedDHCPLease.id
+    )
     rows = (await db.execute(base.limit(limit).offset(offset))).scalars().all()
     return ImportedDHCPLeaseListResponse(
         items=[ImportedDHCPLeaseResponse.model_validate(r) for r in rows],

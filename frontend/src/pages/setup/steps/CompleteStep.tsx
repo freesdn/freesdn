@@ -7,8 +7,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { setupApi, type SetupCompleteResponse } from '@/lib/setup-api';
-import { asClause } from '@/lib/statusText';
-import { getApiErrorMessage, systemApi } from '@/lib/api';
+import { getApiErrorMessage } from '@/lib/api';
 import { useSetupStore } from '@/stores/setupStore';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -51,7 +50,6 @@ export function CompleteStep() {
   const [installSampleData, setInstallSampleData] = useState(false);
   const [startDiscovery, setStartDiscovery] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [monitorWarning, setMonitorWarning] = useState<string | null>(null);
   const [result, setResult] = useState<SetupCompleteResponse | null>(null);
 
   const handleComplete = async () => {
@@ -77,21 +75,8 @@ export function CompleteStep() {
       });
 
       if (response.success) {
-        // If the user picked "Monitor only" in the Access Mode step,
-        // flip adapter read-only on now (post-completion, admin exists
-        // and is authenticated). Non-fatal: the toggle is recoverable
-        // in Settings, so a failure here surfaces a warning but does
-        // not block finishing setup.
-        if (accessMode === 'monitor') {
-          setProgressMessage(t('CompleteStep.progress.enablingMonitorOnly'));
-          try {
-            await systemApi.setAdapterReadOnly(true);
-          } catch (modeErr: unknown) {
-            setMonitorWarning(
-              getApiErrorMessage(modeErr, t('CompleteStep.errors.monitorOnlyFailed')),
-            );
-          }
-        }
+        // Nothing is left to go on with: a reload must not reopen this step.
+        useSetupStore.persist.clearStorage();
         setResult(response);
         setCompleted(true);
       } else {
@@ -128,14 +113,6 @@ export function CompleteStep() {
             {t('CompleteStep.done.subtitle')}
           </p>
         </div>
-
-        {monitorWarning && (
-          <div className="p-3 bg-warning/10 border border-warning/20 rounded-lg">
-            <p className="text-sm text-warning">
-              {t('CompleteStep.done.monitorOnlyWarning', { error: asClause(monitorWarning) })}
-            </p>
-          </div>
-        )}
 
         <Card>
           <CardHeader>

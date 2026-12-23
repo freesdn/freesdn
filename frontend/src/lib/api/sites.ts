@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { api } from './client';
+import { readAllPages } from './readAllPages';
 import type { Site, CreateSiteRequest } from './types';
 
 export const sitesApi = {
@@ -13,7 +14,7 @@ export const sitesApi = {
 };
 
 /** Backend /sites caps per_page at 100 (Query le=100). Clamp so callers
- *  asking for more get the max instead of a 422. */
+ *  asking for more get the max instead of a 422; the picker reads page after page. */
 const SITES_MAX_PER_PAGE = 100;
 
 /** Shared query config for every "pick a site" dropdown.
@@ -42,7 +43,10 @@ const SITES_MAX_PER_PAGE = 100;
  */
 export const sitePickerQuery = {
   queryKey: ['sites', 'picker', { per_page: SITES_MAX_PER_PAGE }] as const,
-  queryFn: async () => (await sitesApi.getAll({ per_page: SITES_MAX_PER_PAGE })).data,
+  queryFn: async () => {
+    const items = await readAllPages<Site>(SITES_MAX_PER_PAGE, (page) => sitesApi.getAll({ page, per_page: SITES_MAX_PER_PAGE }));
+    return { items, total: items.length };
+  },
   staleTime: 0,
   refetchOnMount: 'always' as const,
 };

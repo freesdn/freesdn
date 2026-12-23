@@ -43,18 +43,17 @@
       "allDeviceTypes": "All device types",
       "clearFilters": "Clear filters"
     },
-    "deviceTypes": {
-      "switches": "Switches",
-      "routers": "Routers",
-      "accessPoints": "Access points",
-      "cameras": "Cameras",
-      "nvrs": "NVRs"
-    },
-    "toasts": {
-      "export": {
-        "title": "Export",
-        "description": "Bulk export: not yet implemented."
-      }
+    "capabilityNames": {
+      "discovery": "Discovery",
+      "monitoring": "Monitoring",
+      "firmware": "Firmware",
+      "configuration": "Configuration",
+      "clients": "Clients",
+      "streams": "Video streams",
+      "firewall_rules": "Firewall rules",
+      "vpn": "VPN",
+      "dhcp": "DHCP",
+      "inventory": "Inventory"
     },
     "dialog": {
       "versionLabel": "Version {{version}}"

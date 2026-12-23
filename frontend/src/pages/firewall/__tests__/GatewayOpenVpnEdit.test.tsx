@@ -55,7 +55,7 @@ describe('edit dialog', () => {
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Port' }), { target: { value: '1196' } });
     fireEvent.click(update);
     await waitFor(() => expect(api.updateOpenVPNInstance).toHaveBeenCalledTimes(1));
-    expect(api.updateOpenVPNInstance).toHaveBeenCalledWith(GW, 'ovpns1', { port: 1196 });
+    expect(api.updateOpenVPNInstance).toHaveBeenCalledWith(GW, 'ovpns1', { port: 1196 }, false);
     expect(api.createOpenVPNInstance).not.toHaveBeenCalled();
   });
 
@@ -69,6 +69,6 @@ describe('edit dialog', () => {
     fireEvent.change(tunnel, { target: { value: '10.10.200.0/24' } });
     fireEvent.click(screen.getByRole('button', { name: 'Update' }));
     await waitFor(() => expect(api.updateOpenVPNInstance).toHaveBeenCalledTimes(1));
-    expect(api.updateOpenVPNInstance).toHaveBeenCalledWith(GW, opnServer.uuid, { enabled: false });
+    expect(api.updateOpenVPNInstance).toHaveBeenCalledWith(GW, opnServer.uuid, { enabled: false }, false);
   });
 });

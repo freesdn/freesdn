@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Eye } from 'lucide-react';
 import { useUIStore } from '@/stores';
+import { useAuthStore } from '@/stores/authStore';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 /**
@@ -20,6 +21,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 export function ReadOnlyBadge({ collapsed }: { collapsed: boolean }) {
   const { t } = useTranslation('common');
   const readOnlyMode = useUIStore((state) => state.readOnlyMode);
+  // The switch is on a settings page: whoever may not open that sees the badge without the link.
+  const maySeeSettings = useAuthStore((s) => !s.user || s.hasPermission('settings:read'));
   if (!readOnlyMode) return null;
 
   if (collapsed) {
@@ -27,13 +30,23 @@ export function ReadOnlyBadge({ collapsed }: { collapsed: boolean }) {
       <div className="flex justify-center pt-2">
         <Tooltip>
           <TooltipTrigger asChild>
-            <Link
-              to="/settings/access"
-              aria-label={t('ReadOnlyBadge.aria', 'Read-only mode: device writes are off')}
-              className="flex h-6 w-6 items-center justify-center rounded-md bg-warning/15 text-warning transition-colors hover:bg-warning/25"
-            >
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-            </Link>
+            {maySeeSettings ? (
+              <Link
+                to="/settings/access"
+                aria-label={t('ReadOnlyBadge.aria', 'Read-only mode: device writes are off')}
+                className="flex h-6 w-6 items-center justify-center rounded-md bg-warning/15 text-warning transition-colors hover:bg-warning/25"
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            ) : (
+              <span
+                role="img"
+                aria-label={t('ReadOnlyBadge.aria', 'Read-only mode: device writes are off')}
+                className="flex h-6 w-6 items-center justify-center rounded-md bg-warning/15 text-warning"
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            )}
           </TooltipTrigger>
           <TooltipContent side="right" sideOffset={10}>
             {t('ReadOnlyBadge.tooltip', 'Read only: device writes are off')}
@@ -43,16 +56,26 @@ export function ReadOnlyBadge({ collapsed }: { collapsed: boolean }) {
     );
   }
 
+  const look = 'flex w-fit items-center gap-1.5 rounded-md bg-warning/10 px-2 py-1 pointer-coarse:min-h-6 text-[10px] font-semibold uppercase tracking-wider text-warning';
+  const text = (
+    <>
+      <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+      {t('ReadOnlyBadge.label', 'Read only')}
+    </>
+  );
   return (
     <div className="px-3 pt-2">
-      <Link
-        to="/settings/access"
-        title={t('ReadOnlyBadge.title', 'Read-only mode: device writes are off. Click to change.')}
-        className="flex w-fit items-center gap-1.5 rounded-md bg-warning/10 px-2 py-1 pointer-coarse:min-h-6 text-[10px] font-semibold uppercase tracking-wider text-warning transition-colors hover:bg-warning/20"
-      >
-        <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
-        {t('ReadOnlyBadge.label', 'Read only')}
-      </Link>
+      {maySeeSettings ? (
+        <Link
+          to="/settings/access"
+          title={t('ReadOnlyBadge.title', 'Read-only mode: device writes are off. Click to change.')}
+          className={`${look} transition-colors hover:bg-warning/20`}
+        >
+          {text}
+        </Link>
+      ) : (
+        <span title={t('ReadOnlyBadge.tooltip', 'Read only: device writes are off')} className={look}>{text}</span>
+      )}
     </div>
   );
 }

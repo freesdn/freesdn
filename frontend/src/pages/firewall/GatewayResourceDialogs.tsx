@@ -11,7 +11,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { useState, useEffect, useId, useMemo } from 'react';
+import { useState, useEffect, useId, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
@@ -46,8 +46,9 @@ import {
 } from '@/components/ui/form';
 import { FormDialog } from '@/components/ui/form-dialog';
 import { FormFieldArray } from '@/components/ui/form-field-array';
-import { Loader2, Trash2, ListChecks } from 'lucide-react';
+import { AlertTriangle, Info, Loader2, Trash2, ListChecks } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 import {
   gatewayApi,
   type DNSOverrideRequest,
@@ -73,8 +74,13 @@ import {
   wireGuardPeerChanges, wireGuardPeerFormFromRow, wireGuardServerChanges, wireGuardServerFormFromRow,
   type WireGuardPeerForm, type WireGuardServerForm,
 } from './gateway-tabs/gatewayRowForms';
-import { aliasEntries, OPENWRT_ALIAS_TYPES } from './gateway-tabs/aliasEntries';
+import { aliasEntries, OPENWRT_ALIAS_TYPES, PFSENSE_ALIAS_TYPES } from './gateway-tabs/aliasEntries';
 import { alreadyExisted } from './alreadyExisted';
+import { saveToast } from './serverNote';
+import { sentences } from '@/lib/sentences';
+import {
+  hostOverrideAddresses, hostOverrideType, isAddressRecord, otherForwardDestination, staticMappingInterface,
+} from './gatewayRowValues';
 import { aliasTypeKey } from './gateway-tabs/aliasTypes';
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -96,7 +102,8 @@ interface EditableDialogProps<T> extends BaseDialogProps {
 // rule, port-forward and DHCP forms that do stage, so each says it writes at once (2026-12-08).
 function useWriteMutation(
   gatewayId: string,
-  mutationFn: () => Promise<any>,
+  // `confirmed` for the calls the server may ask about first; the others ignore it.
+  mutationFn: (confirmed: boolean) => Promise<any>,
   queryKeys: string[],
   successMsg: string,
   onClose: () => void,
@@ -104,16 +111,17 @@ function useWriteMutation(
   const { t } = useTranslation('firewall');
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const ask = useAskedRequest();
   const reread = () =>
     queryKeys.forEach((k) => queryClient.invalidateQueries({ queryKey: ['gateways', gatewayId, k] }));
   return useMutation({
-    mutationFn,
+    mutationFn: () => ask(mutationFn),
     onSuccess: (res) => {
+      // Asked, and the answer was no: nothing was changed, and the dialog keeps what was filled in.
+      if (res === undefined) return;
       reread();
-      toast({
-        title: t('GatewayResourceDialogs.toast.successTitle'),
-        description: alreadyExisted(res) ? t('GatewayResourceDialogs.toast.alreadyExisted') : successMsg,
-      });
+      const done = alreadyExisted(res) ? t('GatewayResourceDialogs.toast.alreadyExisted') : successMsg;
+      toast(saveToast(res, done, t('GatewayResourceDialogs.toast.successTitle')));
       onClose();
     },
     onError: (err: any) => {
@@ -127,6 +135,26 @@ function useWriteMutation(
       });
     },
   });
+}
+
+/** What an entry holds that the form has no box for. A save leaves it as it is. */
+function StaysOnDevice({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex items-start gap-2 rounded-md border border-info/40 bg-info/10 px-3 py-2 text-sm">
+      <Info className="mt-0.5 h-4 w-4 shrink-0 text-info" aria-hidden="true" />
+      <span className="min-w-0 break-words">{children}</span>
+    </p>
+  );
+}
+
+/** Why an entry can only be read here: it holds a value the form cannot carry, and a save would lose it. */
+function KeptOnDevice({ children }: { children: ReactNode }) {
+  return (
+    <p role="alert" className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+      <span className="min-w-0 break-words">{children}</span>
+    </p>
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -144,7 +172,7 @@ export function DeleteResourceDialog({
 }: BaseDialogProps & {
   resourceLabel: string;
   resourceName: string;
-  deleteFn: () => Promise<any>;
+  deleteFn: (confirmed: boolean) => Promise<any>;
   queryKeys: string[];
 }) {
   const { t } = useTranslation('firewall');
@@ -213,10 +241,10 @@ export function FirewallRuleFormDialog({ open, onOpenChange, gatewayId, vendor, 
 
   const mutation = useWriteMutation(
     gatewayId,
-    () => isEdit
+    (confirmed) => isEdit
       // D5: the rule as the list returned it, untouched, so the gateway refuses the edit if it changed since.
-      ? gatewayApi.updateFirewallRule(gatewayId, vendorRuleId!, { ...edits!, opened: rule as Record<string, unknown> })
-      : gatewayApi.pushRule(gatewayId, positioned && positionValue !== null ? { ...form, sequence: positionValue } : form),
+      ? gatewayApi.updateFirewallRule(gatewayId, vendorRuleId!, { ...edits!, opened: rule as Record<string, unknown> }, confirmed)
+      : gatewayApi.pushRule(gatewayId, positioned && positionValue !== null ? { ...form, sequence: positionValue } : form, confirmed),
     ['firewall-rules'],
     isEdit ? t('GatewayResourceDialogs.rule.updated') : t('GatewayResourceDialogs.rule.successMsg'),
     () => onOpenChange(false),
@@ -233,7 +261,7 @@ export function FirewallRuleFormDialog({ open, onOpenChange, gatewayId, vendor, 
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.rule.titleEdit') : t('GatewayResourceDialogs.rule.title')}</DialogTitle>
-          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.rule.descriptionEdit') : t('GatewayResourceDialogs.rule.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(isEdit ? t('GatewayResourceDialogs.rule.descriptionEdit') : t('GatewayResourceDialogs.rule.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (!isEdit || edits) mutation.mutate(); }}>
         <div className="space-y-4 py-2">
@@ -310,10 +338,16 @@ export function DNSOverrideFormDialog({ open, onOpenChange, gatewayId, item }: E
   const isEdit = !!item;
   const [form, setForm] = useState<DNSOverrideRequest>({ ...emptyDns });
   const set = (k: keyof DNSOverrideRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  // The form holds the first address of a name; the server keeps the others (pfSense). It writes address records only
+  // and refuses an MX or TXT record (OPNsense), so such an entry is shown, not saved.
+  const otherAddresses = hostOverrideAddresses(item).slice(1);
+  const kept = isEdit && !isAddressRecord(item)
+    ? t('GatewayResourceDialogs.dnsOverride.otherRecord', { type: hostOverrideType(item) })
+    : null;
 
   useEffect(() => {
     if (item) {
-      setForm({ hostname: item.hostname || item.host || '', domain: item.domain || '', server: item.server || firstOf(item.ip) || item.value || '', description: item.description || '', enabled: flagOn(item.enabled, true) });
+      setForm({ hostname: item.hostname || item.host || '', domain: item.domain || '', server: hostOverrideAddresses(item)[0] ?? '', description: item.description || '', enabled: flagOn(item.enabled, true) });
     } else if (open) { setForm({ ...emptyDns }); }
   }, [item, open]);
 
@@ -332,18 +366,22 @@ export function DNSOverrideFormDialog({ open, onOpenChange, gatewayId, item }: E
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.dnsOverride.titleEdit') : t('GatewayResourceDialogs.dnsOverride.titleNew')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.dnsOverride.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(t('GatewayResourceDialogs.dnsOverride.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
-        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
-        <div className="space-y-3 py-2">
+        <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (!kept) mutation.mutate(); }}>
+        {kept && <KeptOnDevice>{kept}</KeptOnDevice>}
+        {!kept && otherAddresses.length > 0 && (
+          <StaysOnDevice>{t('GatewayResourceDialogs.dnsOverride.otherAddresses', { addresses: otherAddresses.join(', ') })}</StaysOnDevice>
+        )}
+        <fieldset disabled={!!kept} className="min-w-0 space-y-3 py-2">
           <div><Label>{t('GatewayResourceDialogs.fields.hostname')}<RequiredMark /></Label><Input required aria-label={t('GatewayResourceDialogs.fields.hostname')} placeholder={t('GatewayResourceDialogs.placeholders.myserver')} value={form.hostname} onChange={(e) => set('hostname', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.domain')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.domain')} placeholder="example.com" value={form.domain} onChange={(e) => set('domain', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.ipAddress')} placeholder="192.168.1.100" value={form.server} onChange={(e) => set('server', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
-        </div>
+        </fieldset>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
-          <Button type="submit" disabled={mutation.isPending || netProblem('address', form.server) || isBlank(form.hostname) || isBlank(form.domain) || isBlank(form.server)}>
+          <Button type="submit" disabled={!!kept || mutation.isPending || netProblem('address', form.server) || isBlank(form.hostname) || isBlank(form.domain) || isBlank(form.server)}>
             {mutation.isPending ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> {t('GatewayResourceDialogs.actions.saving')}</> : isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
           </Button>
         </DialogFooter>
@@ -365,13 +403,15 @@ export function DNSDomainOverrideFormDialog({ open, onOpenChange, gatewayId, ite
   const isEdit = !!item;
   const [form, setForm] = useState<DnsDomainForm>({ ...emptyDnsDomain });
   const set = (k: keyof DnsDomainForm, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  // An entry without a server keeps the domain's names on the firewall; the API takes no save without one.
+  const noServer = isEdit && isBlank(String(item.server || firstOf(item.ip) || ''));
   const payload = (): DNSDomainOverrideRequest => ({
     domain: form.domain.trim(), server: withPort(form.server.trim(), form.port), description: form.description?.trim(), enabled: form.enabled,
   });
 
   useEffect(() => {
     if (item) {
-      setForm({ domain: item.domain || '', ...splitPort(String(item.server || '')), ...(item.port ? { port: Number(item.port) } : {}), description: item.description || '', enabled: flagOn(item.enabled, true) });
+      setForm({ domain: item.domain || '', ...splitPort(String(item.server || firstOf(item.ip) || '')), ...(item.port ? { port: Number(item.port) } : {}), description: item.description || '', enabled: flagOn(item.enabled, true) });
     } else if (open) { setForm({ ...emptyDnsDomain }); }
   }, [item, open]);
 
@@ -390,9 +430,10 @@ export function DNSDomainOverrideFormDialog({ open, onOpenChange, gatewayId, ite
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.dnsDomainOverride.titleEdit') : t('GatewayResourceDialogs.dnsDomainOverride.titleNew')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.dnsDomainOverride.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(t('GatewayResourceDialogs.dnsDomainOverride.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+        {noServer && <KeptOnDevice>{t('GatewayResourceDialogs.dnsDomainOverride.noServer')}</KeptOnDevice>}
         <div className="space-y-3 py-2">
           <div><Label>{t('GatewayResourceDialogs.fields.domain')}<RequiredMark /></Label><Input required verbatim aria-label={t('GatewayResourceDialogs.fields.domain')} placeholder="corp.example.com" value={form.domain} onChange={(e) => set('domain', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.dnsServer')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.dnsServer')} placeholder="10.0.0.1" value={form.server} onChange={(e) => set('server', e.target.value)} /></div>
@@ -422,18 +463,22 @@ export function DHCPStaticMappingFormDialog({ open, onOpenChange, gatewayId, ite
   const isEdit = !!item;
   const [form, setForm] = useState<DHCPStaticMappingRequest>({ ...emptyDhcpStatic });
   const set = (k: keyof DHCPStaticMappingRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  // OPNsense names no interface for a mapping (its address decides which DHCP server holds it), so there is nothing to
+  // show or change; the box said "lan" for every one of them.
+  const interfaceShown = !isEdit || !!staticMappingInterface(item);
 
   useEffect(() => {
     if (item) {
-      setForm({ mac_address: item.mac_address || item.mac || '', ip_address: item.ip_address || item.ipaddr || item.ip || '', hostname: item.hostname || '', description: item.description || '', interface: item.interface || item.parent_id || 'lan' });
+      const iface = staticMappingInterface(item);
+      setForm({ mac_address: item.mac_address || item.mac || '', ip_address: item.ip_address || item.ipaddr || item.ip || '', hostname: item.hostname || '', description: item.description || '', ...(iface ? { interface: iface } : {}) });
     } else if (open) { setForm({ ...emptyDhcpStatic }); }
   }, [item, open]);
 
   const mutation = useWriteMutation(
     gatewayId,
-    () => isEdit
-      ? gatewayApi.updateDHCPStaticMapping(gatewayId, item.uuid || item.id, trimFormText(form))
-      : gatewayApi.createDHCPStaticMapping(gatewayId, trimFormText(form)),
+    (confirmed) => isEdit
+      ? gatewayApi.updateDHCPStaticMapping(gatewayId, item.uuid || item.id, trimFormText(form), confirmed)
+      : gatewayApi.createDHCPStaticMapping(gatewayId, trimFormText(form), confirmed),
     ['dhcp-static'],
     isEdit ? t('GatewayResourceDialogs.dhcpStatic.updated') : t('GatewayResourceDialogs.dhcpStatic.created'),
     () => onOpenChange(false),
@@ -444,14 +489,14 @@ export function DHCPStaticMappingFormDialog({ open, onOpenChange, gatewayId, ite
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.dhcpStatic.titleEdit') : t('GatewayResourceDialogs.dhcpStatic.titleNew')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.dhcpStatic.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(t('GatewayResourceDialogs.dhcpStatic.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
           <div><Label>{t('GatewayResourceDialogs.fields.macAddress')}<RequiredMark /></Label><CheckedInput required check="mac" aria-label={t('GatewayResourceDialogs.fields.macAddress')} placeholder="00:11:22:33:44:55" value={form.mac_address} onChange={(e) => set('mac_address', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.ipAddress')}<RequiredMark /></Label><CheckedInput required check="address" aria-label={t('GatewayResourceDialogs.fields.ipAddress')} placeholder="192.168.1.150" value={form.ip_address} onChange={(e) => set('ip_address', e.target.value)} /></div>
           <div><Label>{t('GatewayResourceDialogs.fields.hostname')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.hostname')} placeholder="my-server" value={form.hostname || ''} onChange={(e) => set('hostname', e.target.value)} /></div>
-          <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder="lan" value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>
+          {interfaceShown && <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder="lan" value={form.interface || ''} onChange={(e) => set('interface', e.target.value)} /></div>}
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
         </div>
         <DialogFooter>
@@ -479,6 +524,13 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
   const isEdit = !!item;
   const [form, setForm] = useState<PortForwardRequest>({ ...emptyPortFwd });
   const set = (k: keyof PortForwardRequest, v: any) => setForm((p) => ({ ...p, [k]: v }));
+  const enabledId = useId();
+  // The form has no box for the address a forward answers on. An edit leaves it as it is.
+  const destination = isEdit ? otherForwardDestination(item) : null;
+  // A forward that names no target port keeps the outside port; the API takes no save without one (`target_port` has at
+  // least one character).
+  const noTargetPort = isEdit && isBlank(String(item.target_port ?? item.local_port ?? ''))
+    && !isBlank(String(item.destination_port ?? item.dst_port ?? item.port ?? ''));
 
   useEffect(() => {
     if (item) {
@@ -486,8 +538,10 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
         interface: item.interface || 'wan', protocol: item.protocol || 'tcp',
         source_net: item.source_net || item.src_address || item.source || '', source_port: item.source_port || item.src_port || '',
         destination_port: item.destination_port || item.dst_port || item.port || '',
-        target_ip: item.target_ip || item.target || '', target_port: item.target_port || '',
-        description: item.description || '', enabled: flagOn(item.enabled, true),
+        // pfSense sends the target port as `local_port` and an off forward as `disabled`. The two belong together:
+        // without the flag a save opens a disabled forward.
+        target_ip: item.target_ip || item.target || '', target_port: String(item.target_port || item.local_port || ''),
+        description: item.description || '', enabled: flagOn(item.enabled, true) && !flagOn(item.disabled),
       });
     } else if (open) { setForm({ ...emptyPortFwd }); }
   }, [item, open]);
@@ -507,9 +561,11 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.portForward.titleEdit') : t('GatewayResourceDialogs.portForward.titleNew')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.portForward.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(t('GatewayResourceDialogs.portForward.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
+        {destination && <StaysOnDevice>{t('GatewayResourceDialogs.portForward.otherDestination', { address: destination })}</StaysOnDevice>}
+        {noTargetPort && <KeptOnDevice>{t('GatewayResourceDialogs.portForward.noTargetPort')}</KeptOnDevice>}
         <div className="space-y-3 py-2">
           <div className="grid grid-cols-2 gap-3">
             <div><Label>{t('GatewayResourceDialogs.fields.interface')}</Label><Input verbatim aria-label={t('GatewayResourceDialogs.fields.interface')} placeholder="wan" value={form.interface} onChange={(e) => set('interface', e.target.value)} /></div>
@@ -534,6 +590,10 @@ export function PortForwardFormDialog({ open, onOpenChange, gatewayId, item }: E
             <div><Label>{t('GatewayResourceDialogs.fields.srcAddressOpt')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.srcAddressOpt')} placeholder={t('GatewayResourceDialogs.placeholders.any')} value={form.source_net || ''} onChange={(e) => set('source_net', e.target.value)} /></div>
           </div>
           <div><Label>{t('GatewayResourceDialogs.fields.description')}</Label><Input aria-label={t('GatewayResourceDialogs.fields.description')} value={form.description || ''} onChange={(e) => set('description', e.target.value)} /></div>
+          <div className="flex items-center gap-2">
+            <Switch id={enabledId} checked={form.enabled} onCheckedChange={(v) => set('enabled', v)} />
+            <Label htmlFor={enabledId}>{t('GatewayResourceDialogs.fields.ruleEnabled')}</Label>
+          </div>
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('GatewayResourceDialogs.actions.cancel')}</Button>
@@ -582,7 +642,7 @@ export function SourceNATFormDialog({ open, onOpenChange, gatewayId, item }: Edi
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.sourceNat.titleEdit') : t('GatewayResourceDialogs.sourceNat.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.sourceNat.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(t('GatewayResourceDialogs.sourceNat.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -641,9 +701,10 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item, vendor }:
   const isEdit = !!item;
   // OpenWrt aliases are fw4 address sets: the router takes hosts and networks only and refuses the other types.
   const isOpenWrt = vendor === 'openwrt';
-  const typeOptions: readonly string[] = isOpenWrt ? OPENWRT_ALIAS_TYPES : ALIAS_TYPES;
+  const typeOptions: readonly string[] = isOpenWrt ? OPENWRT_ALIAS_TYPES : vendor === 'pfsense' ? PFSENSE_ALIAS_TYPES : ALIAS_TYPES;
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const ask = useAskedRequest();
 
   // Build defaultValues from `item` (edit mode) or empty (create mode).
   // Content can arrive as either an array or a comma-separated string.
@@ -670,7 +731,7 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item, vendor }:
       open={open}
       onOpenChange={onOpenChange}
       title={isEdit ? t('GatewayResourceDialogs.alias.titleEdit') : t('GatewayResourceDialogs.alias.titleNew')}
-      description={`${isOpenWrt ? t('GatewayResourceDialogs.alias.descriptionOpenwrt') : t('GatewayResourceDialogs.alias.description')} ${t('GatewayResourceDialogs.writesNow')}`}
+      description={sentences(isOpenWrt ? t('GatewayResourceDialogs.alias.descriptionOpenwrt') : t('GatewayResourceDialogs.alias.description'), t('GatewayResourceDialogs.writesNow'))}
       schema={aliasSchema}
       defaultValues={defaults}
       submitLabel={isEdit ? t('GatewayResourceDialogs.actions.update') : t('GatewayResourceDialogs.actions.create')}
@@ -686,21 +747,20 @@ export function AliasFormDialog({ open, onOpenChange, gatewayId, item, vendor }:
         let res: unknown;
         try {
           if (isEdit) {
-            await gatewayApi.updateAlias(gatewayId, item.uuid || item.id, payload);
+            res = await gatewayApi.updateAlias(gatewayId, item.uuid || item.id, payload);
           } else {
-            res = await gatewayApi.createAlias(gatewayId, payload);
+            res = await ask((confirmed) => gatewayApi.createAlias(gatewayId, payload, confirmed));
+            if (res === undefined) return;
           }
         } finally {
           // Also after a refusal (404: the alias was deleted on the firewall), so the list shows what it now holds;
           // the dialog still shows the reason.
           queryClient.invalidateQueries({ queryKey: ['gateways', gatewayId, 'aliases'] });
         }
-        toast({
-          title: t('GatewayResourceDialogs.toast.successTitle'),
-          description: isEdit
-            ? t('GatewayResourceDialogs.alias.updated')
-            : alreadyExisted(res) ? t('GatewayResourceDialogs.toast.alreadyExisted') : t('GatewayResourceDialogs.alias.created'),
-        });
+        const done = isEdit
+          ? t('GatewayResourceDialogs.alias.updated')
+          : alreadyExisted(res) ? t('GatewayResourceDialogs.toast.alreadyExisted') : t('GatewayResourceDialogs.alias.created');
+        toast(saveToast(res, done, t('GatewayResourceDialogs.toast.successTitle')));
         onOpenChange(false);
       }}
     >
@@ -822,9 +882,9 @@ export function WireGuardServerFormDialog({ open, onOpenChange, gatewayId, item 
   const changes = isEdit ? wireGuardServerChanges(initial, form) : null;
   const mutation = useWriteMutation(
     gatewayId,
-    () => isEdit
-      ? gatewayApi.updateWireGuardServer(gatewayId, rowWriteId(item)!, wireGuardServerChanges(initial, form)!)
-      : gatewayApi.createWireGuardServer(gatewayId, { name: form.name, listen_port: form.listen_port, tunnel_address: form.tunnel.trim(), enabled: form.enabled }),
+    (confirmed) => isEdit
+      ? gatewayApi.updateWireGuardServer(gatewayId, rowWriteId(item)!, wireGuardServerChanges(initial, form)!, confirmed)
+      : gatewayApi.createWireGuardServer(gatewayId, { name: form.name, listen_port: form.listen_port, tunnel_address: form.tunnel.trim(), enabled: form.enabled }, confirmed),
     ['wireguard'],
     isEdit ? t('GatewayResourceDialogs.wireGuardServer.updated') : t('GatewayResourceDialogs.wireGuardServer.created'),
     () => onOpenChange(false),
@@ -835,7 +895,7 @@ export function WireGuardServerFormDialog({ open, onOpenChange, gatewayId, item 
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.wireGuardServer.titleEdit') : t('GatewayResourceDialogs.wireGuardServer.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.wireGuardServer.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(t('GatewayResourceDialogs.wireGuardServer.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -896,12 +956,12 @@ export function WireGuardPeerFormDialog({ open, onOpenChange, gatewayId, item }:
   const changes = isEdit ? wireGuardPeerChanges(initial, after) : null;
   const mutation = useWriteMutation(
     gatewayId,
-    () => isEdit
-      ? gatewayApi.updateWireGuardPeer(gatewayId, rowWriteId(item)!, wireGuardPeerChanges(initial, after)!)
+    (confirmed) => isEdit
+      ? gatewayApi.updateWireGuardPeer(gatewayId, rowWriteId(item)!, wireGuardPeerChanges(initial, after)!, confirmed)
       : gatewayApi.createWireGuardPeer(gatewayId, {
         name: form.name, public_key: form.public_key, server: server || null, tunnel_address: form.allowed.trim(),
         keepalive: form.keepalive, enabled: form.enabled, ...splitEndpoint(form.endpoint),
-      }),
+      }, confirmed),
     ['wireguard'],
     isEdit ? t('GatewayResourceDialogs.wireGuardPeer.updated') : t('GatewayResourceDialogs.wireGuardPeer.created'),
     () => onOpenChange(false),
@@ -912,7 +972,7 @@ export function WireGuardPeerFormDialog({ open, onOpenChange, gatewayId, item }:
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.wireGuardPeer.titleEdit') : t('GatewayResourceDialogs.wireGuardPeer.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.wireGuardPeer.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(t('GatewayResourceDialogs.wireGuardPeer.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -994,8 +1054,8 @@ export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId, vendo
 
   const mutation = useWriteMutation(
     gatewayId,
-    () => {
-      if (isEdit) return gatewayApi.updateOpenVPNInstance(gatewayId, rowWriteId(item)!, changes!);
+    (confirmed) => {
+      if (isEdit) return gatewayApi.updateOpenVPNInstance(gatewayId, rowWriteId(item)!, changes!, confirmed);
       const body: OpenVPNInstanceRequest = {
         description: form.description.trim(), role: form.role, protocol: form.protocol, port: form.port, enabled: form.enabled,
       };
@@ -1004,7 +1064,7 @@ export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId, vendo
         if (isServer) body.tunnel_network = form.tunnel_network?.trim();
         else body.remote = form.remote?.trim();
       }
-      return gatewayApi.createOpenVPNInstance(gatewayId, body);
+      return gatewayApi.createOpenVPNInstance(gatewayId, body, confirmed);
     },
     ['openvpn'],
     isEdit ? t('GatewayResourceDialogs.openVpn.updated') : t('GatewayResourceDialogs.openVpn.created'),
@@ -1016,7 +1076,7 @@ export function OpenVPNInstanceFormDialog({ open, onOpenChange, gatewayId, vendo
       <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.openVpn.titleEdit') : t('GatewayResourceDialogs.openVpn.title')}</DialogTitle>
-          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.openVpn.descriptionEdit') : t('GatewayResourceDialogs.openVpn.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(isEdit ? t('GatewayResourceDialogs.openVpn.descriptionEdit') : t('GatewayResourceDialogs.openVpn.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -1121,9 +1181,9 @@ export function StaticRouteFormDialog({ open, onOpenChange, gatewayId, item, int
   const changes = isEdit ? staticRouteChanges(initial, form) : null;
   const mutation = useWriteMutation(
     gatewayId,
-    () => isEdit
-      ? gatewayApi.updateStaticRoute(gatewayId, rowWriteId(item)!, staticRouteChanges(initial, form)!)
-      : gatewayApi.createStaticRoute(gatewayId, interfaces ? form : withoutInterface(form)),
+    (confirmed) => isEdit
+      ? gatewayApi.updateStaticRoute(gatewayId, rowWriteId(item)!, staticRouteChanges(initial, form)!, confirmed)
+      : gatewayApi.createStaticRoute(gatewayId, interfaces ? form : withoutInterface(form), confirmed),
     ['static-routes', 'routing-table'],
     isEdit ? t('GatewayResourceDialogs.staticRoute.updated') : t('GatewayResourceDialogs.staticRoute.created'),
     () => onOpenChange(false),
@@ -1134,7 +1194,7 @@ export function StaticRouteFormDialog({ open, onOpenChange, gatewayId, item, int
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.staticRoute.titleEdit') : t('GatewayResourceDialogs.staticRoute.title')}</DialogTitle>
-          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.staticRoute.descriptionEdit') : t('GatewayResourceDialogs.staticRoute.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(isEdit ? t('GatewayResourceDialogs.staticRoute.descriptionEdit') : t('GatewayResourceDialogs.staticRoute.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -1220,7 +1280,7 @@ export function ShaperPipeFormDialog({ open, onOpenChange, gatewayId, vendor, it
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.shaperPipe.titleEdit') : t('GatewayResourceDialogs.shaperPipe.title')}</DialogTitle>
-          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.shaperPipe.descriptionEdit') : t('GatewayResourceDialogs.shaperPipe.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(isEdit ? t('GatewayResourceDialogs.shaperPipe.descriptionEdit') : t('GatewayResourceDialogs.shaperPipe.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -1294,7 +1354,7 @@ export function ShaperQueueFormDialog({ open, onOpenChange, gatewayId, pipes, it
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.shaperQueue.titleEdit') : t('GatewayResourceDialogs.shaperQueue.title')}</DialogTitle>
-          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.shaperQueue.descriptionEdit') : t('GatewayResourceDialogs.shaperQueue.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(isEdit ? t('GatewayResourceDialogs.shaperQueue.descriptionEdit') : t('GatewayResourceDialogs.shaperQueue.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -1380,7 +1440,7 @@ export function ShaperRuleFormDialog({ open, onOpenChange, gatewayId, pipes, que
       <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('GatewayResourceDialogs.shaperRule.titleEdit') : t('GatewayResourceDialogs.shaperRule.title')}</DialogTitle>
-          <DialogDescription>{isEdit ? t('GatewayResourceDialogs.shaperRule.descriptionEdit') : t('GatewayResourceDialogs.shaperRule.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(isEdit ? t('GatewayResourceDialogs.shaperRule.descriptionEdit') : t('GatewayResourceDialogs.shaperRule.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); mutation.mutate(); }}>
         <div className="space-y-3 py-2">
@@ -1495,7 +1555,7 @@ export function IDSSettingsFormDialog({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{t('GatewayResourceDialogs.ids.title')}</DialogTitle>
-          <DialogDescription>{t('GatewayResourceDialogs.ids.description')}{' '}{t('GatewayResourceDialogs.writesNow')}</DialogDescription>
+          <DialogDescription>{sentences(t('GatewayResourceDialogs.ids.description'), t('GatewayResourceDialogs.writesNow'))}</DialogDescription>
         </DialogHeader>
         <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (settingsKnown) mutation.mutate(); }}>
         <div className="space-y-3 py-2">

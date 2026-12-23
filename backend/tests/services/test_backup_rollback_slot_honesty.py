@@ -171,6 +171,7 @@ async def test_the_slot_is_a_config_snapshot_and_says_so_explicitly(monkeypatch)
         "open create_backup to learn what the undo slot contains"
     )
     assert recorded["include_secrets"] is False
+    assert recorded["for_undo"] is True
     assert slot.include_secrets is False
 
 
@@ -186,8 +187,10 @@ async def test_the_operator_visible_description_names_the_limitation(monkeypatch
     assert "credential" in text
     assert "not in this snapshot" in text or "are not" in text
     assert "password hash" in text
-    # It must also say the undo cannot delete what the restore created.
+    # It must also say the undo cannot delete what the restore created, and that an address
+    # stays where the restore brought another password (E614).
     assert "created" in text
+    assert "another password" in text and "keeps the address" in text
 
 
 async def test_the_name_still_fits_the_column(monkeypatch):

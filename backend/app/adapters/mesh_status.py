@@ -69,6 +69,9 @@ def parse_netbird_status(data: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "connected": management_connected and signal_connected,
+        # "Connected", "Connecting", "Idle" (`netbird down`), "NeedsLogin", "LoginFailed" or
+        # "SessionExpired"; "" from a version that does not say
+        "daemon_status": str(data.get("daemonStatus") or ""),
         "management_state": "Running" if management_connected else "Disconnected",
         "signal_state": "Running" if signal_connected else "Disconnected",
         "management_url": mgmt.get("url", ""),

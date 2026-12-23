@@ -30,7 +30,8 @@ from app.models.enterprise import (
     HealthStatus,
     LifecycleState,
 )
-from app.services.enterprise import HealthService, TemplateResolver
+from app.services.enterprise import HealthService, TemplateResolver, set_drift
+from app.services.managed_devices import why_not_managed
 
 logger = logging.getLogger("freesdn.tasks.reconciliation")
 
@@ -38,6 +39,32 @@ logger = logging.getLogger("freesdn.tasks.reconciliation")
 # ==========================================================================
 # Config Reconciliation
 # ==========================================================================
+
+
+def _why_not_reconciled(device: Device) -> str | None:
+    """A drift check reads records only, so a device being updated is checked as well."""
+    if device.lifecycle_state == LifecycleState.UPDATING:
+        return None
+    return why_not_managed(device)
+
+
+def _drift(dc: DeviceConfig) -> tuple[str, Any] | None:
+    """The kind of drift between the stored configurations, and the values that differ."""
+    if dc.pushed_config and dc.pushed_config != dc.desired_config:
+        return "desired_ahead_of_pushed", _differing(dc.desired_config, dc.pushed_config)
+    if dc.running_config and dc.running_config != dc.pushed_config:
+        return "running_drifted_from_pushed", _differing(dc.running_config, dc.pushed_config)
+    return None
+
+
+def _differing(one: Any, other: Any) -> Any:
+    if not isinstance(one, dict) or not isinstance(other, dict):
+        return one, other
+    return {
+        key: _differing(one.get(key), other.get(key))
+        for key in one.keys() | other.keys()
+        if one.get(key) != other.get(key)
+    }
 
 
 async def _reconcile_device(device_id: str) -> dict[str, Any]:
@@ -56,15 +83,9 @@ async def _reconcile_device(device_id: str) -> dict[str, Any]:
         if not device:
             return {"success": False, "error": f"Device {device_id} not found"}
 
-        if device.lifecycle_state not in (
-            LifecycleState.MANAGED.value,
-            LifecycleState.UPDATING.value,
-        ):
-            return {
-                "success": True,
-                "skipped": True,
-                "reason": f"Device lifecycle is '{device.lifecycle_state}', skipping",
-            }
+        why = _why_not_reconciled(device)
+        if why:
+            return {"success": True, "skipped": True, "reason": f"Skipping the device: {why}"}
 
         # Get or create device config
         dc_result = await session.execute(
@@ -85,29 +106,24 @@ async def _reconcile_device(device_id: str) -> dict[str, Any]:
             desired = await resolver.resolve(device)
 
             # Update desired_config on the record
+            known = _drift(dc)
             dc.desired_config = desired
 
             # For now, we can't read the actual running config without an
             # adapter connection, so compare desired vs pushed.
             # Full adapter-based reconciliation happens in reconcile_site.
-            if dc.pushed_config and dc.pushed_config != desired:
-                dc.has_drift = True
-                dc.drift_details = {
-                    "type": "desired_ahead_of_pushed",
-                    "detected_at": datetime.now(UTC).isoformat(),
-                }
-            elif dc.running_config and dc.running_config != dc.pushed_config:
-                dc.has_drift = True
-                dc.drift_details = {
-                    "type": "running_drifted_from_pushed",
-                    "detected_at": datetime.now(UTC).isoformat(),
-                }
-            else:
-                dc.has_drift = False
-                dc.drift_details = None
+            drift = _drift(dc)
+            details = drift and {"type": drift[0], "detected_at": datetime.now(UTC).isoformat()}
+            set_drift(dc, details, known=drift == known)
 
             await session.commit()
 
+            if not dc.pushed_config and not dc.running_config:
+                return {
+                    "success": True,
+                    "skipped": True,
+                    "reason": "Not checked: no pushed or running configuration to compare with",
+                }
             return {
                 "success": True,
                 "device_id": str(device.id),
@@ -117,7 +133,7 @@ async def _reconcile_device(device_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Reconciliation error for device %s", device_id)
             await session.rollback()
-            return {"success": False, "error": reply_text(str(exc))}
+            return {"success": False, "error": reply_text(exc)}
 
 
 @celery_app.task(
@@ -134,18 +150,8 @@ def reconcile_device(self: Any, device_id: str) -> dict[str, Any]:
 async def _reconcile_all_devices() -> dict[str, Any]:
     """Fan-out reconciliation for all managed devices."""
     async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(Device.id).where(
-                Device.deleted_at.is_(None),
-                Device.lifecycle_state.in_(
-                    [
-                        LifecycleState.MANAGED.value,
-                        LifecycleState.UPDATING.value,
-                    ]
-                ),
-            )
-        )
-        device_ids = [str(row[0]) for row in result.all()]
+        result = await session.execute(select(Device).where(Device.deleted_at.is_(None)))
+        device_ids = [str(d.id) for d in result.scalars().all() if not _why_not_reconciled(d)]
 
     dispatched = 0
     for device_id in device_ids:
@@ -196,6 +202,10 @@ async def _recompute_device_health(device_id: str) -> dict[str, Any]:
         if not device:
             return {"success": False, "error": f"Device {device_id} not found"}
 
+        why = _why_not_reconciled(device)
+        if why:
+            return {"success": True, "skipped": True, "reason": f"Skipping the device: {why}"}
+
         # Get device config for drift info
         dc_result = await session.execute(
             select(DeviceConfig).where(DeviceConfig.device_id == device.id)
@@ -234,7 +244,7 @@ async def _recompute_device_health(device_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("Health computation error for device %s", device_id)
             await session.rollback()
-            return {"success": False, "error": reply_text(str(exc))}
+            return {"success": False, "error": reply_text(exc)}
 
 
 @celery_app.task(
@@ -251,28 +261,20 @@ def recompute_device_health(self: Any, device_id: str) -> dict[str, Any]:
 async def _recompute_all_health() -> dict[str, Any]:
     """Fan-out health recomputation for all managed devices."""
     async with AsyncSessionLocal() as session:
-        # A deleted device keeps no health row. It was still scored every five
-        # minutes, and every health read (organization, site, device list, top
-        # issues, modules, WAN, ranking, SLA, daily snapshots) counted it (lab,
+        # The devices the reconciliation takes. By the lifecycle state alone, a site its
+        # controller filled had no health at all (E584).
+        devices = await session.execute(select(Device).where(Device.deleted_at.is_(None)))
+        managed = {d.id for d in devices.scalars().all() if _why_not_reconciled(d) is None}
+        # A device that was deleted, or that FreeSDN no longer manages (E598), keeps no
+        # health row. Every health read (organization, site, device list, top issues,
+        # modules, WAN, ranking, SLA, daily snapshots) counted its last score (lab,
         # 2026-12-10: a deleted lab-openwrt at 0 pulled the average down).
-        pruned = await session.execute(
-            delete(DeviceHealth).where(
-                DeviceHealth.device_id.in_(select(Device.id).where(Device.deleted_at.is_not(None)))
-            )
-        )
-        await session.commit()
-        result = await session.execute(
-            select(Device.id).where(
-                Device.deleted_at.is_(None),
-                Device.lifecycle_state.in_(
-                    [
-                        LifecycleState.MANAGED.value,
-                        LifecycleState.UPDATING.value,
-                    ]
-                ),
-            )
-        )
-        device_ids = [str(row[0]) for row in result.all()]
+        kept = await session.execute(select(DeviceHealth.device_id))
+        gone = set(kept.scalars().all()) - managed
+        if gone:
+            await session.execute(delete(DeviceHealth).where(DeviceHealth.device_id.in_(gone)))
+            await session.commit()
+        device_ids = [str(device_id) for device_id in managed]
 
     dispatched = 0
     for device_id in device_ids:
@@ -282,13 +284,13 @@ async def _recompute_all_health() -> dict[str, Any]:
         )
         dispatched += 1
 
-    removed = int(getattr(pruned, "rowcount", 0) or 0)
     logger.info(
-        "Health recomputation fan-out: dispatched %d tasks, removed %d deleted devices",
+        "Health recomputation fan-out: dispatched %d tasks, removed the health of %d devices "
+        "that are deleted or no longer managed",
         dispatched,
-        removed,
+        len(gone),
     )
-    return {"dispatched": dispatched, "removed": removed}
+    return {"dispatched": dispatched, "removed": len(gone)}
 
 
 @celery_app.task(

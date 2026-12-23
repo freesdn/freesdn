@@ -13,8 +13,8 @@ vi.mock('@/lib/api', async () => {
 describe('top issue component observations', () => {
   it.each([
     [null, null, 'N/A', null],
-    ['latency', 0, 'latency: 0', 'text-destructive'],
-    ['reachability', 100, 'reachability: 100', 'text-success'],
+    ['latency', 0, 'Latency: 0', 'text-destructive'],
+    ['reachability', 100, 'Reachability: 100', 'text-success'],
   ])('renders component %s with score %s truthfully', async (name, score, label, color) => {
     vi.mocked(enterpriseApi.getTopIssues).mockResolvedValue({ data: { issues: [{
       device_id: 'owned-device', device_name: 'Measured device', device_type: 'gateway',
@@ -29,5 +29,20 @@ describe('top issue component observations', () => {
       expect(badge).not.toHaveClass('text-destructive');
     }
     expect(screen.getByText('0', { exact: true })).toHaveClass('text-destructive');
+  });
+
+  it('leaves out healthy devices: the server lists the ten lowest scores whatever they are', async () => {
+    const issue = (device_name: string, health_score: number) => ({
+      device_id: device_name, device_name, device_type: 'switch', site_name: 'Main Site', site_id: 's', health_score,
+      health_status: 'healthy', worst_component: 'reachability', worst_component_score: health_score,
+    });
+    vi.mocked(enterpriseApi.getTopIssues).mockResolvedValue({ data: { issues: [issue('Fine', 100)] } } as never);
+    const { unmount } = renderWithProviders(<TopIssuesPanel />);
+    expect(await screen.findByText('No health issues detected.')).toBeInTheDocument();
+    unmount();
+    vi.mocked(enterpriseApi.getTopIssues).mockResolvedValue({ data: { issues: [issue('Down', 0), issue('Fine', 90)] } } as never);
+    renderWithProviders(<TopIssuesPanel />);
+    expect(await screen.findByText('Down')).toBeInTheDocument();
+    expect(screen.queryByText('Fine')).not.toBeInTheDocument();
   });
 });

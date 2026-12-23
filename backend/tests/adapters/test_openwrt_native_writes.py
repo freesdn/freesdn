@@ -245,10 +245,11 @@ async def test_the_gateway_shape_and_fw4_names_still_write(monkeypatch) -> None:
     values = api.uci_add.await_args.kwargs["values"]
     assert (values["src_dport"], values["dest_port"]) == ("8443", "443")
     sent = _capture_update(monkeypatch, adapter)
-    # the OpenWrt tab's edit, and an empty API name, are not 26.11 bodies
+    # the OpenWrt tab's edit, and an empty API name, are not 26.11 bodies; the emptied
+    # source port removes that limit (E270: it was skipped and the limit stayed)
     edit = {"src_dport": "9443", "dest_port": "443", "source_port": ""}
     await adapter.update_port_forward("u-1", edit)
-    assert sent == {"src_dport": "9443", "dest_port": "443"}
+    assert sent == {"src_dport": "9443", "dest_port": "443", "src_port": ""}
 
 
 async def test_a_source_nat_rename_with_the_old_description_is_refused(monkeypatch) -> None:

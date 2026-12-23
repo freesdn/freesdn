@@ -23,11 +23,11 @@ function sources(dir: string): string[] {
 
 it('refreshes the lists the VoIP pages read after a sync', async () => {
   const client = new QueryClient();
-  for (const key of [['voip-all-extensions', ['p1'], { siteId: null }], ['voip-all-trunks', ['p1'], { siteId: null }], ['pbx-queues', 'p1']]) {
+  for (const key of [['voip-all-extensions', ['p1'], { siteId: null }], ['pbx-trunks', 'p1'], ['pbx-queues', 'p1']]) {
     client.setQueryData(key, []);
   }
   await refreshAfterPbxSync(client);
-  for (const key of ['voip-all-extensions', 'voip-all-trunks', 'pbx-queues']) {
+  for (const key of ['voip-all-extensions', 'pbx-trunks', 'pbx-queues']) {
     const [query] = client.getQueryCache().findAll({ queryKey: [key] });
     expect(query?.state.isInvalidated, key).toBe(true);
   }

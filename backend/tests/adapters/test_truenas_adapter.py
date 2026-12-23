@@ -42,7 +42,9 @@ class TestManifest:
         assert m.supports_direct is True
         assert m.supports_controller is False
         assert "storage" in m.device_types
-        assert "api_key" in m.auth_methods
+        # E281: "username_password" was listed too. A login password is taken as well
+        # (E625), but the file uploads of 25.04 and later need a key.
+        assert m.auth_methods == ["api_key"]
 
 
 class TestLifecycle:

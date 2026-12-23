@@ -2,15 +2,28 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Admission, repeated cancellation and failure retrieval for owned operations."""
 
+import ast
 import asyncio
 import contextvars
 import logging
+import pathlib
+import re
 import threading
+from contextlib import asynccontextmanager
 
 import anyio
+import httpx
 import pytest
+import uvicorn
+from fastapi import FastAPI
 
-from app.core.owned_async import complete_before_cancellation
+from app.core.controller_reach import REQUEST_SECONDS, Operation, operation_var
+from app.core.middleware import RequestIDMiddleware
+from app.core.owned_async import (
+    admitted_work_done,
+    complete_before_cancellation,
+    complete_before_stop,
+)
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -143,3 +156,86 @@ async def test_owned_child_cancellation_propagates_without_spinning(request):
         ("child_cancellation_propagated", isinstance(result, asyncio.CancelledError)),
     ])
     assert entered == [True] and isinstance(result, asyncio.CancelledError)
+
+
+@pytest.mark.parametrize("own", [complete_before_cancellation, complete_before_stop])
+async def test_a_stop_waits_only_for_a_write_that_must_not_end_half_way(own) -> None:
+    """E587, third review (High): uvicorn cancels the requests that are left after their drain
+    and does not wait for them. The teardown ran, and the process ended in the middle."""
+    steps: list[str] = []
+
+    @own
+    async def _write() -> None:
+        steps.append("removed")
+        await asyncio.sleep(2)
+        steps.append("written")
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        yield
+        await admitted_work_done()
+        steps.append("stopped")
+
+    app = FastAPI(lifespan=_lifespan)
+    app.add_middleware(RequestIDMiddleware)
+    app.post("/write")(_write)
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=0, timeout_graceful_shutdown=1, lifespan="on")
+    )
+    serving = asyncio.create_task(server.serve())
+    async with asyncio.timeout(20):
+        while not server.started:
+            await asyncio.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        async with httpx.AsyncClient() as client:
+            request = asyncio.create_task(client.post(f"http://127.0.0.1:{port}/write"))
+            while not steps:
+                await asyncio.sleep(0.01)
+            server.should_exit = True
+            await serving
+            await asyncio.gather(request, return_exceptions=True)
+    order = ["written", "stopped"] if own is complete_before_stop else ["stopped", "written"]
+    assert steps == ["removed", *order]
+
+
+async def test_a_stop_waits_no_longer_than_the_request_may_take() -> None:
+    """A write that hangs does not hold the stop: its request came in 55 seconds ago."""
+    clock = asyncio.get_running_loop().time
+    end = asyncio.Event()
+    held = operation_var.set(Operation(arrived=clock() - REQUEST_SECONDS + 0.2))
+    try:
+        hanging = asyncio.create_task(complete_before_stop(end.wait)())
+    finally:
+        operation_var.reset(held)
+    await asyncio.sleep(0.05)
+    began = clock()
+    await asyncio.wait_for(admitted_work_done(), 10)
+    assert not hanging.done() and clock() - began < 2
+    end.set()
+    await hanging
+    await asyncio.wait_for(admitted_work_done(), 0.1)  # none left: nothing to wait for
+
+
+def test_the_teardown_waits_for_the_writes_before_it_stops_what_they_need() -> None:
+    """Read from the lifespan's own source, as a whole one needs every subsystem. A request
+    that came in as the stop began ends inside gunicorn's graceful timeout."""
+    import app.main as main
+
+    tree = ast.parse(pathlib.Path(main.__file__).read_text(encoding="utf-8"))
+    (lifespan,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "lifespan"
+    ]
+    awaited = {
+        ast.unparse(node.value): node.lineno
+        for node in ast.walk(lifespan)
+        if isinstance(node, ast.Await)
+    }
+    needed = ("event_bus.disconnect()", "adapter_pool.stop()", "dispose_api_engines()")
+    assert all(awaited["admitted_work_done()"] < awaited[each] for each in needed)
+
+    backend = pathlib.Path(main.__file__).resolve().parents[1]
+    entrypoint = (backend / "docker-entrypoint.sh").read_text(encoding="utf-8")
+    graceful = re.search(r"GUNICORN_GRACEFUL_TIMEOUT:-(\d+)", entrypoint)
+    assert graceful is not None and int(graceful.group(1)) >= REQUEST_SECONDS + 5

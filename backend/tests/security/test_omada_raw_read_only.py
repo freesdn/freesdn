@@ -12,6 +12,7 @@ site-limited call ever reaches it, and that secrets in a read are masked.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -75,7 +76,7 @@ def raw(monkeypatch):
         return CurrentUser(user, ["controller:write"], accessible_site_ids=state.sites)
 
     async def session():
-        yield SimpleNamespace()
+        yield SimpleNamespace(commit=AsyncMock())
 
     app.dependency_overrides[get_current_active_user] = principal
     app.dependency_overrides[get_session] = session

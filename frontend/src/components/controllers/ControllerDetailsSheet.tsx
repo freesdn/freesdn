@@ -51,6 +51,9 @@ import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { statusText, statusTone, STATUS_TONE_DOT } from '@/lib/statusText';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
+import { firmwareState } from './firmwareState';
+import { useSyncFloor } from '@/hooks/useSyncFloor';
+import { syncIntervalText } from '@/lib/syncFloor';
 
 interface Controller {
   id: string;
@@ -127,7 +130,7 @@ function InfoRow({ label, value, copyable = false }: { label: string; value: Rea
     <div className="flex items-start justify-between gap-4 py-1.5">
       <span className="text-sm text-muted-foreground shrink-0">{label}</span>
       <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 text-sm font-medium text-right break-all">{value}</span>
+        <span className="min-w-0 text-sm font-medium text-right wrap-anywhere">{value}</span>
         {copyable && typeof value === 'string' && (
           <CopyButton
             value={value}
@@ -178,6 +181,7 @@ export function ControllerDetailsSheet({
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation(['common', 'controllers']);
+  const syncFloor = useSyncFloor('controller');
   const queryClient = useQueryClient();
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [showErrorHistory, setShowErrorHistory] = useState(false);
@@ -224,6 +228,10 @@ export function ControllerDetailsSheet({
   const dc = meta?.device_counts;
   const poe = meta?.poe_budget;
   const fw = meta?.firmware;
+  // Devices whose version was never compared with a newer one are neither up to date nor behind.
+  const fwStates = (fw?.devices ?? []).map((d) => firmwareState(d, controller.controller_type));
+  const fwCurrent = fwStates.filter((s) => s === 'current').length;
+  const fwUnknown = fwStates.filter((s) => s === 'unknown').length;
   const sync = meta?.sync;
 
   return (
@@ -470,9 +478,16 @@ export function ControllerDetailsSheet({
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-muted-foreground">{t('ControllerDetailsSheet.firmware.compliance')}</span>
                   <span className="text-sm font-medium">
-                    {t('ControllerDetailsSheet.firmware.upToDate', { current: fw.up_to_date, total: fw.total_devices })}
+                    {fwUnknown > 0 && fwUnknown === fwStates.length
+                      ? '-'
+                      : t('ControllerDetailsSheet.firmware.upToDate', { current: fwCurrent, total: fw.total_devices })}
                   </span>
                 </div>
+                {fwUnknown > 0 && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {t('controllers:ControllerDetailPage.firmware.unknownCount', { count: fwUnknown })}
+                  </p>
+                )}
                 {fw.needs_upgrade > 0 && (
                   <div className="mt-2 space-y-1">
                     {fw.devices.filter(d => d.needs_upgrade).map(d => (
@@ -511,7 +526,7 @@ export function ControllerDetailsSheet({
             <h3 className="text-sm font-semibold mb-3">{t('ControllerDetailsSheet.sync.title')}</h3>
             <div className="space-y-1 rounded-lg border p-3">
               <InfoRow label={t('ControllerDetailsSheet.sync.autoSync')} value={controller.sync_enabled ? t('ControllerDetailsSheet.common.enabled') : t('ControllerDetailsSheet.common.disabled')} />
-              <InfoRow label={t('ControllerDetailsSheet.sync.interval')} value={formatUnit(controller.sync_interval_seconds, 'second')} />
+              <InfoRow label={t('ControllerDetailsSheet.sync.interval')} value={syncIntervalText(controller.sync_interval_seconds, 'controller', t, syncFloor)} />
               <InfoRow
                 label={t('ControllerDetailsSheet.sync.lastSync')}
                 value={

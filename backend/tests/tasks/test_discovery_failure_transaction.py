@@ -6,7 +6,7 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from app.db.session import CelerySessionLocal
 from app.models.core import Controller
@@ -232,12 +232,19 @@ async def test_failure_event_outage_preserves_failed_outcome_without_raw_error(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("existing", [False, True])
-async def test_failed_database_statement_rolls_back_before_status_bookkeeping(inventory, existing):
+async def test_failed_database_statement_rolls_back_before_status_bookkeeping(
+    inventory, monkeypatch, existing
+):
     f = inventory
+
+    # What a device of its own causes is left out alone. This statement is the run's.
+    async def _refused(session, _controller):
+        await session.execute(text("SELECT 1/0"))  # Real PostgreSQL rejection.
+
+    monkeypatch.setattr(discovery, "_gateway_box_host", _refused)
     if existing:
         await seed_device(f, f.controller, f.site)
         before = await snapshot(f)
-    f.devices[0].name = "x" * 256  # Real PostgreSQL varchar(255) rejection.
     outcome = await discovery._discover_devices_for_controller_impl(str(f.controller))
     assert outcome["success"] is False
     async with CelerySessionLocal() as db:
@@ -270,7 +277,6 @@ async def test_late_event_failure_does_not_undo_already_committed_inventory(inve
 async def test_error_record_holds_current_authority_until_commit(inventory, monkeypatch, target):
     from contextlib import asynccontextmanager
 
-    from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError
 
     from app.models.core import Organization, Site
@@ -314,3 +320,33 @@ async def test_error_record_holds_current_authority_until_commit(inventory, monk
     outcome = await discovery._discover_devices_for_controller_impl(str(f.controller))
     assert outcome["success"] is False
     assert observed == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_sync_is_recorded_while_devices_are_being_added(inventory, monkeypatch):
+    """An import adds devices under an offline controller: the failing sync asked for the
+    controller, its site and its organization alone, so it waited for the import, the
+    import's next device for it, and the database ended them (review of 7f1e26290)."""
+    import asyncio
+
+    from app.services.site_contents import hold_live_site
+
+    f = inventory
+
+    def failed_adapter(*_args, **_kwargs):
+        raise RuntimeError(MARKER)
+
+    monkeypatch.setattr(discovery, "build_adapter_for_controller", failed_adapter)
+    async with CelerySessionLocal() as adding:
+        await hold_live_site(adding, f.site)
+        adding.add(
+            Device(name="New", device_type="switch", site_id=f.site, controller_id=f.controller)
+        )
+        await adding.flush()
+        async with asyncio.timeout(10):
+            outcome = await discovery._discover_devices_for_controller_impl(str(f.controller))
+        await adding.rollback()
+    assert outcome["success"] is False
+    async with CelerySessionLocal() as db:
+        controller = await db.get(Controller, f.controller)
+        assert controller.status == "error" and controller.last_error == outcome["error"]

@@ -24,6 +24,7 @@ from uuid import uuid4
 import pytest
 
 import app.tasks.cameras as cam_tasks
+from app.core.config import settings
 from app.core.crypto import encrypt_credential
 from app.models.core import Organization, Site
 from app.modules.cameras.host_guard import CameraHostRefused, check_stored_camera_host
@@ -63,8 +64,9 @@ class _Recorder:
 
 
 @pytest.fixture
-def recorder(monkeypatch, db_session):
+def recorder(monkeypatch, db_session, tmp_path):
     _Recorder.built = []
+    monkeypatch.setattr(settings, "EVIDENCE_DIR", str(tmp_path))
     monkeypatch.setattr("app.adapters.hikvision.adapter.HikvisionAdapter", _Recorder)
 
     class _Ctx:

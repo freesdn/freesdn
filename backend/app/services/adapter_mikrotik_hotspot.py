@@ -40,6 +40,7 @@ from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_mikrotik_clears import refuse_emptied_fields
 from app.services.adapter_mikrotik_interfaces import (
     _switches_off,
+    listed_row,
     management_address,
     refuse_management_lockout,
 )
@@ -101,14 +102,7 @@ async def refuse_hotspot_lockout(
         return
     before: dict[str, Any] = {}
     if operation == "update":
-        before = next(
-            (
-                row
-                for row in await client.get_hotspot_servers()
-                if isinstance(row, dict) and row.get(".id") == target_id
-            ),
-            {},
-        )
+        before = listed_row(await client.get_hotspot_servers(), target_id, "hotspot server")
     interface = str(payload.get("interface", before.get("interface", "")) or "")
     if not interface:
         return

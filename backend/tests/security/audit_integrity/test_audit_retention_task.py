@@ -83,7 +83,9 @@ async def test_actual_cleanup_task_is_bounded_truthful_and_repeatable(scenario, 
                  "audit_verdict": verdict}
         record_property("actual_first_cleanup_task", json.dumps(first))
         if scenario == "corrupt":
-            assert after == before, "Failed chain cleanup must roll back every security table deletion"
+            # Each kind for itself: with them all in one transaction, a chain that did not
+            # verify kept the others for good.
+            assert after == {name: int(name == "audit_logs") for name in MODELS}
             assert error is not None, "Cleanup failures must reach the task failure boundary"
             assert "owned_tamper_marker" not in error["message"]
             assert not verdict["valid"]

@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from app.adapters.base import AdapterResult
 from app.core.crypto import encrypt_credential
@@ -711,3 +711,88 @@ async def test_the_admin_api_pages_on_the_server(monkeypatch):
     assert "first: 1000, after: 4000," in sent[0]
     assert "after" not in sent[1] and "first: 100," in sent[1]
     assert "after" not in sent[2] and filtered == []
+
+
+def test_an_import_keeps_a_login_saved_while_it_ran(pbx, monkeypatch):
+    """E181: an import can take minutes; its outcome was written back together with the
+    PBX settings read before it, so a login saved meanwhile was undone."""
+    real = _FakeCdrAdapter.search_call_logs
+
+    async def _a_login_is_saved_now(self, **kwargs):
+        async with CelerySessionLocal() as db:
+            await db.execute(
+                update(PBX)
+                .where(PBX.id == pbx["id"])
+                .values(settings={"api_username": "admin", "ami_secret": "new"})
+            )
+            await db.commit()
+        return await real(self, **kwargs)
+
+    monkeypatch.setattr(_FakeCdrAdapter, "search_call_logs", _a_login_is_saved_now)
+
+    assert tasks.sync_cdr.run(str(pbx["id"]))["status"] == "ok"
+
+    _calls, settings = _read(pbx["id"])
+    assert settings["ami_secret"] == "new"
+    assert settings["cdr_sync"]["status"] == "ok"
+
+
+def test_calls_imported_before_the_extensions_were_known_are_corrected(pbx):
+    """E194: without extensions every call was stored as inbound, and stayed so: a call
+    read again kept its row, and older days are not read again at all."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    today = now.date().isoformat()
+
+    async def _imported_without_extensions():
+        from app.modules.voip.service import VoIPService
+
+        async with CelerySessionLocal() as db:
+            service = VoIPService(db)
+            for uid, days, src, dst in (
+                ("old-out", 5, "101", "+15550199"),
+                ("old-internal", 5, "101", "102"),
+                ("old-in", 5, "+15550100", "101"),
+                ("new-out", 0, "+15550111", "+15550199"),
+            ):
+                record = _cdr(uid, now - timedelta(days=days), src, dst)
+                await service.create_call_log(pbx_id=pbx["id"], direction="inbound", **record)
+            await db.commit()
+
+    asyncio.run(_imported_without_extensions())
+    _set_state(pbx["id"], {"status": "ok", "read_through": today})
+    # An outgoing call shows the trunk's number as ``src``; ``cnum`` is the extension.
+    again = {**_cdr("new-out", now, "+15550111", "+15550199"), "cnum": "102"}
+    _FakeCdrAdapter.by_day = {today: [again]}
+
+    tasks.sync_cdr.run(str(pbx["id"]))
+
+    calls, _settings = _read(pbx["id"])
+    assert {c.unique_id: c.direction for c in calls} == {
+        "old-out": "outbound",
+        "old-internal": "internal",
+        "old-in": "inbound",
+        "new-out": "outbound",
+    }
+
+
+@pytest.mark.parametrize(
+    ("times", "ringing"),
+    [
+        ({"duration": "75", "billsec": "60"}, 15),
+        ({"duration": "20", "billsec": "0"}, 20),
+        ({"duration": "5", "billsec": "9"}, 0),
+        ({"duration": "75"}, 0),
+        ({"duration": "75", "ring_duration_seconds": 4}, 4),
+    ],
+)
+async def test_the_ring_time_is_the_part_before_the_answer(times, ringing):
+    """E202: ``billsec``, the time talked, was stored as the time the phone rang."""
+    from types import SimpleNamespace
+
+    from app.modules.voip.service import VoIPService
+
+    service = VoIPService(SimpleNamespace(add=lambda _row: None))
+
+    call = await service.create_call_log(pbx_id=uuid4(), src="101", dst="102", **times)
+
+    assert call.ring_duration_seconds == ringing

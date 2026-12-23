@@ -85,7 +85,7 @@ class Integration(Base, UUIDMixin, AuditMixin):
     # pagerduty: {"severity_mapping": {"critical": "critical", "warning": "warning"}}
     config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
 
-    # Denormalized stats for quick display (updated by the delivery task)
+    # Written by nobody: the API reads these figures from the delivery log (E136).
     last_delivery_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_delivery_status: Mapped[str | None] = mapped_column(String(20))
     # "delivered" | "failed" | "retrying"

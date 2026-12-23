@@ -67,16 +67,16 @@ async function selectFirstTwo(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('AgentsPage removal confirmation', () => {
-  it('bulk delete names the agents and the consequence, and Cancel deletes nothing', async () => {
+  it('bulk remove names the agents and the consequence, and Cancel deletes nothing', async () => {
     const user = userEvent.setup();
     renderWithProviders(<AgentsPage />, { initialPath: '/agents' });
     expect(await screen.findByText('branch-east')).toBeInTheDocument();
     await selectFirstTwo(user);
 
-    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
 
     const dialog = await screen.findByRole('alertdialog');
-    expect(within(dialog).getByRole('heading', { name: 'Delete 2 agents?' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('heading', { name: 'Remove 2 agents?' })).toBeInTheDocument();
     expect(within(dialog).getByText(/key stops working/)).toBeInTheDocument();
     expect(within(dialog).getByText(/WireGuard VPN configuration/)).toBeInTheDocument();
     expect(within(dialog).getByText('This affects 2 items.')).toBeInTheDocument();
@@ -88,17 +88,17 @@ describe('AgentsPage removal confirmation', () => {
     expect(agentsApi.disconnect).not.toHaveBeenCalled();
   });
 
-  it('bulk delete sends one delete per selected agent only after the operator confirms', async () => {
+  it('bulk remove sends one delete per selected agent only after the operator confirms', async () => {
     const user = userEvent.setup();
     renderWithProviders(<AgentsPage />, { initialPath: '/agents' });
     expect(await screen.findByText('branch-east')).toBeInTheDocument();
     await selectFirstTwo(user);
 
-    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(agentsApi.disconnect).not.toHaveBeenCalled();
 
-    await user.click(within(dialog).getByRole('button', { name: 'Delete agents' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Remove agents' }));
 
     await waitFor(() => expect(agentsApi.disconnect).toHaveBeenCalledTimes(2));
     expect(vi.mocked(agentsApi.disconnect).mock.calls.map((c) => c[0]).sort()).toEqual(['a-1', 'a-2']);
@@ -111,7 +111,7 @@ describe('AgentsPage removal confirmation', () => {
 
     const openMenu = async () => {
       await user.click(screen.getByRole('button', { name: 'Actions for lab-scanner' }));
-      await user.click(await screen.findByRole('menuitem', { name: 'Disconnect' }));
+      await user.click(await screen.findByRole('menuitem', { name: 'Remove agent' }));
       return screen.findByRole('alertdialog');
     };
 

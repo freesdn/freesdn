@@ -30,7 +30,7 @@ from app.services.adapter_unifi_common import enforce_unifi_site_grant
 _APPLY: dict[tuple[str, str], str] = {
     ("unifi.wlans.create_ssid", "create"): "create_wlan",
     ("unifi.wlans.update", "update"): "update_wlan",
-    ("unifi.wlans.delete_ssid", "delete"): "delete_ssid",
+    ("unifi.wlans.delete_ssid", "delete"): "delete_ssid_on_site",
     ("unifi.wlans.password", "update"): "update_wlan_password",
     ("unifi.wlans.enable", "update"): "enable_wlan",
 }
@@ -133,7 +133,7 @@ class GatewayUniFiWlansService(GatewayServiceBase):
                     detail=(f"feature {c.feature!r} requires target_id (wlan_id)"),
                 )
 
-            # delete_ssid(site, wlan_id, *, force=True)
+            # delete_ssid_on_site(site, wlan_id, *, force=True)
             if c.feature == "unifi.wlans.delete_ssid":
                 return await method(site, wlan_id, force=True)
 

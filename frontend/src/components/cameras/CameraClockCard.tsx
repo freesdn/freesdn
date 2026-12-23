@@ -10,6 +10,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Clock } from 'lucide-react';
+import { useSiteAllows } from '@/components/auth/writeAccess';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -36,7 +37,8 @@ function wholeIn(value: string, min: number, max: number): number | null {
 export function CameraClockCard({ cameraId }: { cameraId: string }) {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
-  const canManage = useAuthStore((s) => s.hasPermission('cameras.manage'));
+  const canManageRole = useAuthStore((s) => s.hasPermission('cameras.manage'));
+  const canManage = useSiteAllows('write') && canManageRole;
   const key = ['camera', cameraId, 'time', 'ntp'];
   const clock = useQuery({
     queryKey: key,

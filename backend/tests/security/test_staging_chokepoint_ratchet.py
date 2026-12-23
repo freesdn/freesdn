@@ -103,6 +103,8 @@ MUTATING_PREFIXES = (
     # backup restore, config revert, VPN session kill. Verbs with no hit today
     # are here so the next write named that way is caught on arrival.
     "configure",
+    # The one write of an Omada switch port (E571: ``change_switch_port``).
+    "change",
     "toggle",
     "cycle",
     "batch",
@@ -735,9 +737,7 @@ KNOWN_SERVICE_DIRECT_WRITES: dict[str, set[str]] = {
         "delete_extension",
     },
     "services/adapter_freepbx_trunks.py": {"create_trunk", "update_trunk", "delete_trunk"},
-    "services/adapter_omada_switch_ports.py": {"update_switch_port"},
-    # The firewall commit reconfigures aliases before loading the rules.
-    "services/adapter_opnsense_firewall.py": {"apply_alias_changes"},
+    "services/adapter_omada_switch_ports.py": {"change_switch_port"},
     "services/adapter_pfsense_firewall.py": {"apply_firewall_changes"},
     "services/adapter_truenas_storage.py": {
         "create_dataset",

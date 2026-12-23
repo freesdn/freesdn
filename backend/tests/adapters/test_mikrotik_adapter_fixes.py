@@ -409,32 +409,80 @@ class TestRestartServiceRetry:
         api.update_service.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_restart_service_lockout_on_final_failure(self) -> None:
-        """Re-enable fails on all 3 attempts — adapter MUST surface
-        a failure (the service is now disabled) rather than reporting
-        success."""
+    @pytest.mark.parametrize("lost", [False, True])
+    async def test_a_service_left_off_is_said(self, lost: bool) -> None:
+        """E604: the switch-on failed each time, and the answer said "restart failed after
+        retries", not that the service is off. An attempt whose answer was lost may have
+        switched it on."""
+        from app.adapters.base import OUTCOME_UNKNOWN
+        from app.adapters.mikrotik.client import MikroTikUnsettledWriteError
+        from app.core.url_secrets import reply_text
+
         adapter, api = _make_adapter_with_mock_api()
         api.get_services = AsyncMock(
-            return_value=[
-                {".id": "*1", "name": "www-ssl", "disabled": "false"},
-            ]
+            return_value=[{".id": "*1", "name": "ssh", "port": "22", "disabled": "false"}]
         )
+        sent: list[str] = []
 
         async def _update(sid: str, body: dict, *, force: bool = False) -> Any:
-            if body.get("disabled") == "false":
-                raise MikroTikAPIError("network unreachable")
-            return {}
+            sent.append(body["disabled"])
+            if body["disabled"] == "true":
+                return {}
+            if lost and len(sent) == 2:
+                raise MikroTikUnsettledWriteError("no acknowledgement", error_code=200)
+            raise MikroTikAPIError("failure: busy")
 
         api.update_service = AsyncMock(side_effect=_update)
 
         with patch("app.adapters.mikrotik.adapter.asyncio.sleep", new=AsyncMock()):
-            result = await adapter.restart_service("www-ssl")
+            result = await adapter.restart_service("ssh")
+
+        assert sent == ["true", "false", "false", "false"]
         assert not result.success
-        # AdapterResult.fail() stores the message in ``error`` —
-        # surface that to the operator dashboard. The fail() message
-        # path is reserved for success-with-context.
-        err = (result.error or "").lower()
-        assert "retries" in err
+        shown = reply_text(result.error)
+        assert ("may be off now" if lost else "The ssh service is off now") in shown
+        assert "Switch it on on the router" in shown
+        assert result.error_code == (OUTCOME_UNKNOWN if lost else None)
+
+    @pytest.mark.parametrize(
+        ("use_ssl", "port", "row"),
+        [
+            (True, 443, {"name": "www-ssl", "port": "443"}),
+            (True, 8443, {"name": "www-ssl", "port": "443"}),  # a port forwarded to it
+            (False, 80, {"name": "www", "port": "80"}),
+            (True, 9443, {"name": "rest", "port": "9443"}),  # a name FreeSDN does not know
+        ],
+    )
+    async def test_the_service_freesdn_comes_in_through_is_not_restarted(
+        self, use_ssl: bool, port: int, row: dict[str, str]
+    ) -> None:
+        """E604: the restart switched it off, and the switch-on could not reach the router
+        any more: only its console brought FreeSDN back."""
+        adapter, api = _make_adapter_with_mock_api()
+        api.use_ssl, api.port = use_ssl, port
+        api.get_services = AsyncMock(return_value=[{".id": "*1", "disabled": "false", **row}])
+        api.update_service = AsyncMock(return_value={})
+
+        result = await adapter.restart_service(row["name"])
+
+        api.update_service.assert_not_called()
+        assert not result.success and result.error_code == "CONFLICT"  # a 409
+        assert "Nothing was changed" in (result.error or "")
+
+    async def test_another_service_is_still_restarted(self) -> None:
+        """E604: ``www`` beside the ``www-ssl`` FreeSDN uses is not its way in."""
+        adapter, api = _make_adapter_with_mock_api()
+        api.use_ssl, api.port = True, 443
+        api.get_services = AsyncMock(
+            return_value=[{".id": "*2", "name": "www", "port": "80", "disabled": "false"}]
+        )
+        api.update_service = AsyncMock(return_value={})
+
+        assert (await adapter.restart_service("www")).success
+        assert [c.args[1]["disabled"] for c in api.update_service.await_args_list] == [
+            "true",
+            "false",
+        ]
 
 
 # ─────────────────────────────────────────────────────────────────────

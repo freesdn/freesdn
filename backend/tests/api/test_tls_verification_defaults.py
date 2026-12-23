@@ -37,6 +37,9 @@ class _FakeCredentialSession:
     async def commit(self) -> None:
         self.commits += 1
 
+    async def flush(self) -> None:
+        pass
+
 
 class _FakeDiscoverySession:
     async def execute(self, _query: object) -> _ScalarResult:
@@ -106,6 +109,9 @@ async def test_credential_test_uses_tls_verification_by_default(
     monkeypatch.setattr(httpx, "AsyncClient", _CapturingAsyncClient)
 
     credential = SimpleNamespace(
+        id=uuid4(),
+        name="Switches",
+        organization_id=uuid4(),
         username="admin",
         encrypted_password="secret",
         deleted_at=None,
@@ -117,7 +123,7 @@ async def test_credential_test_uses_tls_verification_by_default(
     result = await run_credential_test(
         uuid4(),
         CredentialTestRequest(target_ip="192.168.1.10"),
-        SimpleNamespace(is_superuser=False, organization_id=uuid4()),
+        SimpleNamespace(id=uuid4(), is_superuser=False, organization_id=uuid4()),
         session,
     )
 
@@ -138,6 +144,9 @@ async def test_credential_test_allows_explicit_tls_opt_out(
     monkeypatch.setattr(httpx, "AsyncClient", _CapturingAsyncClient)
 
     credential = SimpleNamespace(
+        id=uuid4(),
+        name="Switches",
+        organization_id=uuid4(),
         username="admin",
         encrypted_password="secret",
         deleted_at=None,
@@ -148,7 +157,7 @@ async def test_credential_test_allows_explicit_tls_opt_out(
     result = await run_credential_test(
         uuid4(),
         CredentialTestRequest(target_ip="192.168.1.10", verify_ssl=False),
-        SimpleNamespace(is_superuser=False, organization_id=uuid4()),
+        SimpleNamespace(id=uuid4(), is_superuser=False, organization_id=uuid4()),
         _FakeCredentialSession(credential),
     )
 

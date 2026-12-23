@@ -18,15 +18,15 @@ from __future__ import annotations
 import copy
 import logging
 from collections.abc import Sequence
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import CursorResult, and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redaction import redact_secrets
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.models.core import Site
 from app.models.devices import Device
 from app.models.enterprise import (
@@ -44,6 +44,7 @@ from app.models.enterprise import (
     SiteGroup,
     TemplateScope,
 )
+from app.services.managed_devices import managed_devices
 
 logger = logging.getLogger("freesdn.enterprise")
 
@@ -475,6 +476,16 @@ class HealthService:
 # ==========================================================================
 
 
+def set_drift(dc: DeviceConfig, details: dict[str, Any] | None, *, known: bool) -> None:
+    """Store what a drift check found. ``known``: the same keys and values as the check
+    before it. An operator's acknowledgement is of the drift they saw: another one was
+    shown as acknowledged before anybody had seen it (E601)."""
+    if details is None or not dc.has_drift or not known:
+        dc.drift_acknowledged = False
+    dc.has_drift = details is not None
+    dc.drift_details = details
+
+
 class ReconciliationService:
     """
     The reconciliation loop: compares desired_config vs running_config
@@ -527,28 +538,31 @@ class ReconciliationService:
         dc.desired_config = desired
         dc.desired_updated_at = now
 
-        # 2. Read running config
+        # 2. Read running config. By the adapter's own id for the device: external_id is
+        # FreeSDN's ("<module>:<row id>"), and gave an empty configuration (E626).
+        from app.services.adapter_factory import device_id_for
+
+        device_ref = device_id_for(adapter, device)
         try:
-            running = await adapter.get_running_config(device.external_id or device.mac_address)
+            running = await adapter.get_running_config(device_ref)
         except Exception as exc:
             logger.warning(
                 "Failed to read running config for device %s: %s",
                 device.id,
                 exc,
             )
-            return {"status": "error", "error": reply_text(str(exc))}
+            return {"status": "error", "error": reply_text(exc)}
 
         dc.running_config = running
         dc.running_synced_at = now
 
         # 3. Compute drift
         drift = await adapter.diff_config(desired, running)
-        dc.has_drift = drift is not None
         # diff embeds raw desired/running VALUES (incl. RADIUS
-        # secrets / PSKs / SNMP communities). has_drift is already set from the
-        # raw diff above, so store a redacted copy — the secret never lands in
-        # the drift_details column and the API read-path stays clean too.
-        dc.drift_details = redact_secrets(drift) if drift else drift
+        # secrets / PSKs / SNMP communities), so store a redacted copy: the secret
+        # never lands in the drift_details column and the API read-path stays clean too.
+        details = redact_secrets(drift) if drift is not None else None
+        set_drift(dc, details, known=details == dc.drift_details)
         dc.drift_detected_at = now if drift else dc.drift_detected_at
 
         # 4. Update drift health score
@@ -558,7 +572,6 @@ class ReconciliationService:
         )
 
         if not drift:
-            dc.drift_acknowledged = False
             return {"status": "compliant"}
 
         # 5. Drift detected
@@ -608,10 +621,7 @@ class ReconciliationService:
                     feature="device.config.drift",
                     operation="update",
                     payload={"source": "drift auto-remediation"},
-                    perform=lambda: adapter.push_full_config(
-                        device.external_id or device.mac_address,
-                        desired,
-                    ),
+                    perform=lambda: adapter.push_full_config(device_ref, desired),
                 )
                 dc.pushed_config = desired
                 dc.pushed_at = now
@@ -622,9 +632,7 @@ class ReconciliationService:
 
                     # Re-read running config to verify convergence
                     try:
-                        new_running = await adapter.get_running_config(
-                            device.external_id or device.mac_address
-                        )
+                        new_running = await adapter.get_running_config(device_ref)
                         dc.running_config = new_running
                         dc.running_synced_at = datetime.now(UTC)
 
@@ -660,16 +668,16 @@ class ReconciliationService:
                     dc.push_result = ConfigPushResult.FAILED
                     dc.push_error = reply_text(result.error)
                     push_result_data["push_status"] = "failed"
-                    push_result_data["push_error"] = result.error
+                    push_result_data["push_error"] = dc.push_error
 
             except Exception as exc:
                 # A refusal before the device was contacted (read-only mode, a
                 # busy device) says why in its detail.
-                reason = str(getattr(exc, "detail", None) or exc)
+                reason = str(getattr(exc, "detail", None) or exception_text(exc))
                 dc.push_result = ConfigPushResult.FAILED
                 dc.push_error = reply_text(reason)
                 push_result_data["push_status"] = "error"
-                push_result_data["push_error"] = reason
+                push_result_data["push_error"] = dc.push_error
 
         dc.config_version += 1
         return push_result_data
@@ -685,14 +693,7 @@ class ReconciliationService:
         adapter_factory: callable(device) -> BaseAdapter (async context manager)
         Returns summary with per-device results.
         """
-        result = await self.db.execute(
-            select(Device).where(
-                Device.site_id == site_id,
-                Device.lifecycle_state == LifecycleState.MANAGED,
-                Device.deleted_at == None,  # noqa: E711
-            )
-        )
-        devices = result.scalars().all()
+        devices = await managed_devices(self.db, Device.site_id == site_id)
 
         summary = {"total": len(devices), "compliant": 0, "drifted": 0, "errors": 0}
         device_results: list[dict[str, Any]] = []
@@ -715,7 +716,7 @@ class ReconciliationService:
                     {
                         "device_id": str(device.id),
                         "status": "error",
-                        "error": reply_text(str(exc)),
+                        "error": reply_text(exc),
                     }
                 )
                 summary["errors"] += 1
@@ -728,10 +729,31 @@ class ReconciliationService:
 # ==========================================================================
 
 
+#: Where a job keeps its run state inside its ``target`` column: the number of the task
+#: run it waits for next, and the devices it was started for.
+RUN_STATE = "_run"
+
+
+def run_state(job: BulkOperation) -> dict[str, Any]:
+    """The run state of ``job`` (see ``RUN_STATE``); empty before its first run."""
+    state = (job.target or {}).get(RUN_STATE)
+    return state if isinstance(state, dict) else {}
+
+
+def left_out_count(job: BulkOperation) -> int:
+    """How many devices of a job's list were left out when it started: each has its
+    result, and none is part of a stage."""
+    return int(run_state(job).get("left_out", 0))
+
+
+def _next_run(job: BulkOperation) -> int:
+    return int(run_state(job).get("next", 0))
+
+
 class BulkOperationService:
     """
-    Manages bulk operation jobs — creation, progress tracking,
-    staged rollout execution, and automatic rollback on failure.
+    Manages bulk operation jobs: creation, progress tracking and staged rollout, which
+    stops when too many devices failed. Nothing is rolled back.
     """
 
     def __init__(self, db: AsyncSession):
@@ -747,12 +769,13 @@ class BulkOperationService:
         rollout_strategy: dict[str, Any] | None = None,
         triggered_by: UUID | None = None,
     ) -> BulkOperation:
-        """Create a new bulk operation job record."""
+        """Create a new bulk operation job record for ``device_ids``: the devices the
+        submitter's permission was checked for are the ones the job acts on."""
         job = BulkOperation(
             organization_id=organization_id,
             operation=operation,
             status=BulkOperationStatus.PENDING,
-            target=target,
+            target={**target, RUN_STATE: {"device_ids": [str(d) for d in device_ids]}},
             config=config,
             rollout_strategy=rollout_strategy,
             devices_total=len(device_ids),
@@ -794,12 +817,78 @@ class BulkOperationService:
         )
         return result.scalars().all()
 
-    async def start_job(self, job: BulkOperation) -> BulkOperation:
-        """Mark a job as running."""
-        job.status = BulkOperationStatus.RUNNING
-        job.started_at = datetime.now(UTC)
+    async def claim_run(self, job_id: UUID, step: int) -> BulkOperation | None:
+        """Take run number ``step`` of a job, or None when it is not this caller's.
+
+        A job runs as a chain of task runs (``tasks/bulk_operations.py``), and the
+        broker may deliver a message twice. Run 0 needs a pending job, a later one a
+        running job that waits for exactly that run; the claim moves the job on to the
+        next, under the row's lock, so a second delivery finds nothing to do.
+        """
+        job = (
+            await self.db.execute(
+                select(BulkOperation)
+                .where(BulkOperation.id == job_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        wanted = BulkOperationStatus.PENDING if step == 0 else BulkOperationStatus.RUNNING
+        if job is None or job.status != wanted or _next_run(job) != step:
+            await self.db.rollback()
+            return None
+        # A new dict: the JSONB column sees the change.
+        job.target = {**job.target, RUN_STATE: {**run_state(job), "next": step + 1}}
+        if step == 0:
+            job.status = BulkOperationStatus.RUNNING
+            job.started_at = datetime.now(UTC)
         await self.db.commit()
         return job
+
+    async def still_waiting(self, job_id: UUID, step: int) -> bool:
+        """Whether the job still waits for run ``step``; if so, marks it alive
+        (``updated_at``) so that :meth:`fail_abandoned` leaves a long pause alone."""
+        job = await self.get_job(job_id)
+        if job is None or _next_run(job) != step:
+            return False
+        # The update decides, not the row as read: a cancel may arrive between the two.
+        alive = await self.db.execute(
+            update(BulkOperation)
+            .where(BulkOperation.id == job_id, BulkOperation.status == BulkOperationStatus.RUNNING)
+            .values(updated_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
+        await self.db.commit()
+        return bool(cast(CursorResult[Any], alive).rowcount)
+
+    async def is_running(self, job: BulkOperation) -> bool:
+        """The job's status in the database now: a cancel arrives from another process."""
+        status = await self.db.scalar(
+            select(BulkOperation.status).where(BulkOperation.id == job.id)
+        )
+        return bool(status == BulkOperationStatus.RUNNING)
+
+    async def fail_abandoned(self, older_than: timedelta) -> int:
+        """Fail running jobs nothing has touched for ``older_than``: the worker died, or
+        the message of the next run was lost. Returns how many."""
+        result = await self.db.execute(
+            update(BulkOperation)
+            .where(
+                BulkOperation.status == BulkOperationStatus.RUNNING,
+                BulkOperation.updated_at < datetime.now(UTC) - older_than,
+            )
+            .values(
+                status=BulkOperationStatus.FAILED,
+                completed_at=datetime.now(UTC),
+                error_message=(
+                    "Stopped before it finished: the worker that ran it went away. "
+                    "The devices without a result were not reached"
+                ),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await self.db.commit()
+        return int(cast(CursorResult[Any], result).rowcount or 0)
 
     async def record_device_result(
         self,
@@ -841,12 +930,24 @@ class BulkOperationService:
         status: str = BulkOperationStatus.COMPLETED,
         error_message: str | None = None,
     ) -> BulkOperation:
-        """Mark a job as completed (or failed)."""
-        job.status = status
-        job.completed_at = datetime.now(UTC)
+        """Mark a running job as completed (or failed).
+
+        Only over ``running``: a cancel made while the last device was worked on was
+        overwritten with the outcome."""
+        values: dict[str, Any] = {"status": status, "completed_at": datetime.now(UTC)}
         if error_message:
-            job.error_message = error_message
+            values["error_message"] = error_message
+        ended = await self.db.execute(
+            update(BulkOperation)
+            .where(BulkOperation.id == job.id, BulkOperation.status == BulkOperationStatus.RUNNING)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
         await self.db.commit()
+        await self.db.refresh(job)
+        if not cast(CursorResult[Any], ended).rowcount:
+            logger.info("Bulk operation %s already ended: status=%s", job.id, job.status)
+            return job
         logger.info(
             "Bulk operation %s completed: status=%s, completed=%d, failed=%d",
             job.id,
@@ -858,31 +959,41 @@ class BulkOperationService:
 
     async def cancel_job(self, job: BulkOperation) -> BulkOperation:
         """Cancel a pending or running job."""
-        if job.status not in (BulkOperationStatus.PENDING, BulkOperationStatus.RUNNING):
-            raise ValueError(f"Cannot cancel job in {job.status} state")
-        job.status = BulkOperationStatus.CANCELLED
-        job.completed_at = datetime.now(UTC)
+        ended = await self.db.execute(
+            update(BulkOperation)
+            .where(
+                BulkOperation.id == job.id,
+                BulkOperation.status.in_(
+                    (BulkOperationStatus.PENDING, BulkOperationStatus.RUNNING)
+                ),
+            )
+            .values(status=BulkOperationStatus.CANCELLED, completed_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
         await self.db.commit()
+        await self.db.refresh(job)
+        if not cast(CursorResult[Any], ended).rowcount:
+            raise ValueError(f"Cannot cancel job in {job.status} state")
         return job
 
-    def should_rollback(self, job: BulkOperation) -> bool:
+    def should_rollback(self, job: BulkOperation, first: int, end: int) -> bool:
         """
-        Check if the job's failure rate exceeds the configured threshold,
-        triggering automatic rollback.
+        Whether the failures among the devices ``first`` to ``end`` of the job, the stage
+        it is in, exceed the configured threshold, so that it stops (E501: nothing is
+        rolled back, whatever the option's name says).
+
+        They are judged against all devices of the stage, less those skipped: against the
+        ones done so far, a first device that failed was 100 % and ended every job.
         """
         strategy = job.rollout_strategy or {}
         threshold = strategy.get("failure_threshold_percent", 5)
-        rollback_enabled = strategy.get("rollback_on_failure", True)
-
-        if not rollback_enabled:
+        if not strategy.get("rollback_on_failure", True):
             return False
 
-        total_processed = job.devices_completed + job.devices_failed
-        if total_processed == 0:
-            return False
-
-        failure_pct = (job.devices_failed / total_processed) * 100
-        return failure_pct > threshold
+        done = [r["status"] for r in job.device_results[left_out_count(job) :][first:end]]
+        failed = sum(status in ("failed", "error") for status in done)
+        counted = end - first - done.count("skipped")
+        return failed > 0 and failed / counted * 100 > threshold
 
     def get_stage_device_count(self, job: BulkOperation, stage_index: int) -> int:
         """
@@ -891,9 +1002,10 @@ class BulkOperationService:
         """
         strategy = job.rollout_strategy or {}
         stages = strategy.get("stages", [])
+        total = job.devices_total - left_out_count(job)
 
         if not stages or stage_index >= len(stages):
-            return job.devices_total  # immediate rollout
+            return total  # immediate rollout
 
         pct = stages[stage_index].get("percent", 100)
-        return max(1, (job.devices_total * pct) // 100)
+        return max(1, (total * pct) // 100)

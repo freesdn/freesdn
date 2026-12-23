@@ -7,24 +7,22 @@
  * and a specific site. Persists selection via siteStore (localStorage).
  * All pages react to site changes via useSiteFilteredQuery.
  */
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import {
   ChevronDown,
-  Search,
   Plus,
   Globe,
   Check,
 } from 'lucide-react';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '../ui/dropdown-menu';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { Command, CommandInput, CommandItem, CommandList } from '../ui/command';
+import { ErrorState } from '../ui/empty-state';
 import { cn } from '../../lib/utils';
+import { deviceCounts } from '../../lib/deviceCounts';
 import { useSiteStore } from '../../stores/siteStore';
-import { sitesApiV2 } from '../../lib/api/sites';
+import { everySite } from '../../lib/api/everyRow';
 import { useAuthStore } from '../../stores/authStore';
 import { useNavigate } from 'react-router-dom';
 import type { Site } from '../../lib/api/types';
@@ -46,19 +44,15 @@ export function SiteSelector() {
   const { t } = useTranslation('common');
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const searchRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const { isAuthenticated } = useAuthStore();
 
   const { selectedSiteId, selectSite, setSites } = useSiteStore();
 
   // Fetch sites list
-  const { data: sitesData } = useQuery({
+  const { data: sitesData, isError, error, refetch } = useQuery({
     queryKey: ['sites-selector'],
-    queryFn: async () => {
-      const res = await sitesApiV2.list({ page_size: 100 });
-      return res.data;
-    },
+    queryFn: everySite,
     enabled: isAuthenticated,
     staleTime: 30_000,
     refetchInterval: 60_000,
@@ -96,12 +90,9 @@ export function SiteSelector() {
   // Current site from API data (richer than siteStore's SiteInfo)
   const currentSite = apiSites.find((s) => s.id === selectedSiteId);
 
-  // Auto-focus search when dropdown opens
+  // Every opening starts with an empty search; the popover puts the focus there.
   useEffect(() => {
-    if (open) {
-      setSearch('');
-      setTimeout(() => searchRef.current?.focus(), 50);
-    }
+    if (open) setSearch('');
   }, [open]);
 
   const handleSelect = useCallback(
@@ -125,8 +116,8 @@ export function SiteSelector() {
   }, []);
 
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger asChild>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
         <button
           className={cn(
             'flex min-w-0 items-center gap-2 px-2 sm:px-3 py-1.5 rounded-lg border transition-colors',
@@ -143,7 +134,7 @@ export function SiteSelector() {
                 className={cn(
                   'w-2 h-2 rounded-full flex-shrink-0',
                   healthDotColor(
-                    currentSite.device_count,
+                    deviceCounts(currentSite).known,
                     currentSite.online_device_count,
                     0
                   )
@@ -156,82 +147,75 @@ export function SiteSelector() {
           ) : (
             <>
               <Globe className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-              <span className="text-sm font-medium truncate">{t('SiteSelector.allSites')}</span>
+              <span className="text-sm font-medium truncate">
+                {/* The list can still be loading or have failed: the filter is on all the same. */}
+                {selectedSiteId ? t('SiteSelector.oneSite') : t('SiteSelector.allSites')}
+              </span>
             </>
           )}
           <ChevronDown className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
         </button>
-      </DropdownMenuTrigger>
+      </PopoverTrigger>
 
-      <DropdownMenuContent align="start" className="w-[min(92vw,18rem)] p-0">
-        {/* Search */}
-        <div className="p-2 border-b border-border">
-          <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-            <input
-              ref={searchRef}
-              type="text"
-              placeholder={t('SiteSelector.searchPlaceholder')}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full h-8 pl-8 pr-3 rounded-md bg-background border border-border text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30"
-              aria-label={t('SiteSelector.ariaLabel.search')}
-            />
-          </div>
-        </div>
-
-        {/* All Sites option */}
-        <button
-          onClick={() => handleSelect(null)}
-          className={cn(
-            'w-full flex items-center gap-3 px-3 py-2.5 text-left transition-colors',
-            'hover:bg-muted/50',
-            selectedSiteId === null && 'bg-primary/5'
-          )}
-        >
-          <Globe className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-          <div className="flex-1 min-w-0">
-            <div className="text-sm font-medium">{t('SiteSelector.allSites')}</div>
-            <div className="text-[11px] text-muted-foreground">
-              {t('SiteSelector.allSitesSummary', {
-                sites: t('Counted.sites', { count: apiSites.length }),
-                devices: t('Counted.devices', {
-                  count: apiSites.reduce((sum, s) => sum + s.device_count, 0),
-                }),
-              })}
-            </div>
-          </div>
-          {selectedSiteId === null && (
-            <Check className="h-4 w-4 text-primary flex-shrink-0" />
-          )}
-        </button>
-
-        <div className="border-t border-border" />
-
-        {/* Sites list */}
-        <div className="max-h-64 overflow-y-auto">
-          {filteredSites.length === 0 ? (
-            <div className="py-6 text-center text-sm text-muted-foreground">
-              {search
-                ? t('SiteSelector.empty.noMatch')
-                : t('SiteSelector.empty.none')}
-            </div>
-          ) : (
-            filteredSites.map((site) => (
-              <button
-                key={site.id}
-                onClick={() => handleSelect(site.id)}
-                className={cn(
-                  'w-full flex items-center gap-3 px-3 py-2.5 text-left transition-colors',
-                  'hover:bg-muted/50',
-                  selectedSiteId === site.id && 'bg-primary/5'
+      <PopoverContent align="start" className="w-[min(92vw,18rem)] p-0" aria-label={t('SiteSelector.ariaLabel.selector')}>
+        {/* The filter below also knows city and country, so cmdk's own one is off. */}
+        <Command shouldFilter={false} label={t('SiteSelector.ariaLabel.search')}>
+          <CommandInput
+            placeholder={t('SiteSelector.searchPlaceholder')}
+            value={search}
+            onValueChange={setSearch}
+          />
+          <CommandList className="max-h-80">
+            {/* Not a search result, so Enter after typing takes the first site. */}
+            {!search.trim() && (
+              <CommandItem
+                value="all-sites"
+                onSelect={() => handleSelect(null)}
+                className={cn('gap-3 rounded-none border-b border-border px-3 py-2.5', selectedSiteId === null && 'bg-primary/5')}
+              >
+                <Globe className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium">{t('SiteSelector.allSites')}</div>
+                  {sitesData && (
+                    <div className="text-[11px] text-muted-foreground">
+                      {t('SiteSelector.allSitesSummary', {
+                        sites: t('Counted.sites', { count: apiSites.length }),
+                        devices: t('Counted.devices', {
+                          count: apiSites.reduce((sum, s) => sum + s.device_count, 0),
+                        }),
+                      })}
+                    </div>
+                  )}
+                </div>
+                {selectedSiteId === null && (
+                  <Check className="h-4 w-4 text-primary flex-shrink-0" />
                 )}
+              </CommandItem>
+            )}
+
+            {/* Sites list */}
+            {filteredSites.length === 0 && sitesData && (
+              <div className="py-6 text-center text-sm text-muted-foreground">
+                {search
+                  ? t('SiteSelector.empty.noMatch')
+                  : t('SiteSelector.empty.none')}
+              </div>
+            )}
+            {!sitesData && !isError && (
+              <div className="py-6 text-center text-sm text-muted-foreground" role="status">{t('SiteSelector.loading')}</div>
+            )}
+            {filteredSites.map((site) => (
+              <CommandItem
+                key={site.id}
+                value={site.id}
+                onSelect={() => handleSelect(site.id)}
+                className={cn('gap-3 rounded-none px-3 py-2.5', selectedSiteId === site.id && 'bg-primary/5')}
               >
                 <span
                   className={cn(
                     'w-2 h-2 rounded-full flex-shrink-0',
                     healthDotColor(
-                      site.device_count,
+                      deviceCounts(site).known,
                       site.online_device_count,
                       0
                     )
@@ -248,27 +232,30 @@ export function SiteSelector() {
                         : 'SiteSelector.deviceCount_one',
                       { count: site.device_count }
                     )}
-                    {site.online_device_count < site.device_count && (
+                    {deviceCounts(site).notOnline > 0 && (
                       <span className="text-warning">
                         {' '}
                         &middot;{' '}
-                        {t('SiteSelector.offline', {
-                          count:
-                            site.device_count - site.online_device_count,
-                        })}
+                        {t('SiteSelector.notOnline', { count: deviceCounts(site).notOnline })}
                       </span>
+                    )}
+                    {deviceCounts(site).unknown > 0 && (
+                      <span> &middot; {t('SiteSelector.unknown', { count: deviceCounts(site).unknown })}</span>
                     )}
                   </div>
                 </div>
                 {selectedSiteId === site.id && (
                   <Check className="h-4 w-4 text-primary flex-shrink-0" />
                 )}
-              </button>
-            ))
-          )}
-        </div>
+              </CommandItem>
+            ))}
+          </CommandList>
+        </Command>
+        {!sitesData && isError && (
+          <ErrorState variant="compact" error={error} onRetry={() => void refetch()} />
+        )}
 
-        {/* Add Site footer */}
+        {/* Add Site footer. Outside the list above, which takes Enter for its marked row. */}
         <div className="border-t border-border">
           <button
             onClick={() => {
@@ -281,7 +268,7 @@ export function SiteSelector() {
             {t('SiteSelector.manageSites')}
           </button>
         </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PopoverContent>
+    </Popover>
   );
 }

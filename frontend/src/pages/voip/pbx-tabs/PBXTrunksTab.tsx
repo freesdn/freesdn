@@ -8,6 +8,7 @@
  */
 import { useTranslation } from 'react-i18next';
 import { GitBranch, RefreshCw, Plus } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/ui/empty-state';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -37,6 +38,8 @@ export function PBXTrunksTab({
   onSelectTrunk,
 }: PBXTrunksTabProps) {
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -49,7 +52,7 @@ export function PBXTrunksTab({
             <RefreshCw className="h-4 w-4 mr-2" /> {t('PBXTrunksTab.actions.refresh')}
           </Button>
           {onCreate && (
-            <Button size="sm" onClick={onCreate}>
+            <Button disabled={!mayWrite} size="sm" onClick={onCreate}>
               <Plus className="h-4 w-4 mr-2" /> {t('PBXTrunksTab.actions.createTrunk')}
             </Button>
           )}

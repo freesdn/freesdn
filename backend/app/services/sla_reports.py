@@ -39,6 +39,7 @@ from app.services.sla_report_delivery import (
     authorize_delivery_epoch,
     capture_delivery_approval,
     enqueue_notices,
+    require_report_provider,
 )
 from app.services.sla_report_pdf import write_sla_pdf
 from app.services.sla_schedule_authorization import (
@@ -484,6 +485,8 @@ class SLAReportGenerator:
         created_by: UUID | None = None,
         current_user: CurrentUser | None = None,
     ) -> SLAReportSchedule:
+        if (provider_id := data.get("delivery_provider_id")) is not None:
+            await require_report_provider(self.db, org_id, provider_id)
         schedule = SLAReportSchedule(
             organization_id=org_id,
             name=data["name"],
@@ -535,6 +538,13 @@ class SLAReportGenerator:
         schedule = await self.get_schedule(schedule_id, org_id=org_id)
         if not schedule:
             return None
+
+        # The page sends the whole form: a stored provider that was switched off since must
+        # not stand in the way of turning the mail off. With the mail on, the approval below
+        # looks at it again.
+        provider_id = data.get("delivery_provider_id")
+        if provider_id is not None and provider_id != schedule.delivery_provider_id:
+            await require_report_provider(self.db, schedule.organization_id, provider_id)
 
         allowed_fields = {
             "name",
@@ -658,7 +668,7 @@ class SLAReportGenerator:
                 # error. Pause until an authorized operator reviews and enables.
                 await self.db.refresh(schedule)
                 schedule.enabled = False
-                schedule.execution_error = reply_text(str(exc))
+                schedule.execution_error = reply_text(exc)
                 await self.db.flush()
                 logger.warning("SLA schedule %s paused: %s", schedule_id, exc)
             except Exception:

@@ -196,6 +196,11 @@ async def test_gateway_reads_require_current_active_parents(parent_gateway, surf
     f.calls.clear()
     await invalidate(f, kind)
     before = await snapshot(f)
+    if kind in ("site-deleted", "site-disabled") and surface in ("list", "summary", "detail"):
+        # An account that is not limited to sites still reaches the record, to move or
+        # delete the gateway (E488).
+        assert_allowed(await request(f, surface), surface)
+        f.grants = {f.sites[0].id}
     response = await request(f, surface)
     assert_denied(response, surface)
     assert not f.calls and await snapshot(f) == before

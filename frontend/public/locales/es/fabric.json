@@ -6,7 +6,8 @@
       "create": "Crear conexión"
     },
     "errors": {
-      "loadFailed": "No se pudieron cargar las conexiones de Fabric."
+      "loadFailed": "No se pudieron cargar las conexiones de Fabric.",
+      "catalogFailed": "No se pudo leer el catálogo de eventos y operaciones, así que no se puede crear ni editar ninguna conexión."
     },
     "tabs": {
       "connections": "Conexiones",
@@ -45,30 +46,41 @@
       "opsTitle": "Operaciones",
       "opsSubtitle": "Cosas que puedes hacer; úsalas como pasos de una conexión.",
       "writesStaged": "escribe (en espera)",
-      "loading": "Cargando…"
+      "loading": "Cargando…",
+      "notRead": "No se pudo leer.",
+      "noMatch": "Nada coincide con esta búsqueda.",
+      "none": "Ninguno: los módulos activados no ofrecen ninguno."
     },
     "toast": {
       "created": "Conexión creada",
-      "createdDescription": "Ya está activa en el bus de eventos.",
+      "createdDescription": "Se ejecuta con el próximo evento que coincida.",
       "createFailed": "No se pudo crear la conexión",
       "updated": "Conexión actualizada",
-      "updatedDescription": "El cableado activo se actualizó.",
+      "updatedDescription": "El próximo evento que coincida usa la nueva versión.",
       "updateFailed": "No se pudo actualizar la conexión",
       "toggleFailed": "Error al actualizar",
       "deleted": "Conexión eliminada",
       "deleteFailed": "Error al eliminar",
       "testSucceeded": "La prueba se completó correctamente",
       "testWithErrors": "La prueba terminó con errores",
-      "testSteps_one": "Se ejecutó {{count}} paso. Las escrituras quedan en espera de aprobación; no se aplican automáticamente.",
-      "testSteps_other": "Se ejecutaron {{count}} pasos. Las escrituras quedan en espera de aprobación; no se aplican automáticamente.",
+      "testSteps_one": "Se ejecutó {{count}} paso.",
+      "testSteps_other": "Se ejecutaron {{count}} pasos.",
       "testFailed": "La prueba falló",
       "nameRequired": "El nombre es obligatorio",
       "pickSource": "Elige un evento de origen",
       "stepPickOperation": "Paso {{n}}: elige una operación",
       "stepParamsJson": "Paso {{n}}: los parámetros deben ser un objeto JSON válido",
-      "conditionsJson": "Las condiciones deben ser un objeto JSON válido"
+      "conditionsJson": "Las condiciones deben ser un objeto JSON válido",
+      "conditionsShape": "Estas condiciones no están completas",
+      "conditionsShapeHint": "El servidor dejaría pasar todos los eventos. Cada condición necesita field, operator y value, dentro de una lista \"conditions\".",
+      "savedDisabled": "Está desactivada: actívala para que los eventos la ejecuten.",
+      "testStaged_one": "{{count}} cambio espera aprobación en Cambios pendientes.",
+      "testStaged_other": "{{count}} cambios esperan aprobación en Cambios pendientes."
     },
     "dialog": {
+      "rightsYours": "Se ejecuta con tus permisos.",
+      "rightsOther": "Se ejecuta con los permisos de la última persona que la activó. Cuando la guardes activada, se ejecutará con los tuyos.",
+      "noFile": "Este paso necesita un archivo y ningún paso anterior lo crea, así que fallará. Añade antes uno que lo haga, como la captura de una cámara.",
       "createTitle": "Crear conexión",
       "editTitle": "Editar conexión",
       "description": "Cuando se dispara el evento de origen, los pasos se ejecutan en orden. Los pasos que escriben en dispositivos dejan un cambio en espera de aprobación del operador; nunca se aplican automáticamente.",
@@ -136,7 +148,17 @@
       "needsPlain": "requiere {{permission}}",
       "requires": "Esta conexión requiere",
       "writesStage": "las escrituras en dispositivos esperan aprobación",
-      "blocked": "Algunos pasos requieren un permiso que no tienes. No puedes guardar esta conexión hasta que se reemplacen o se te conceda acceso."
+      "blocked": "Algunos pasos requieren un permiso que no tienes. No puedes guardar esta conexión hasta que se reemplacen o se te conceda acceso.",
+      "actsAtOnce": "actúa al instante"
+    },
+    "testDialog": {
+      "title": "Probar: {{name}}",
+      "description": "Esto ejecuta los pasos ahora, de verdad. No se comprueban las condiciones ni el enfriamiento. Los cambios en dispositivos quedan en espera de aprobación.",
+      "live": "Estos pasos actúan al instante, sin aprobación:",
+      "data": "Datos del disparador (JSON)",
+      "dataHelp": "Los campos que lleva este evento. Rellena los que usan los pasos.",
+      "invalid": "Debe ser un objeto JSON válido.",
+      "run": "Ejecutar los pasos ahora"
     }
   }
 }

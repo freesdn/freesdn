@@ -11,6 +11,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, Loader2, Route, Search, Terminal } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -27,8 +28,9 @@ export interface DiagnosticMutation {
 
 export interface GatewayDiagnosticsTabProps {
   ping: DiagnosticMutation;
-  traceroute: DiagnosticMutation;
-  dnsLookup: DiagnosticMutation;
+  /** Left out where the gateway has no such probe (pfSense): no button. */
+  traceroute?: DiagnosticMutation;
+  dnsLookup?: DiagnosticMutation;
   connectionsData?: any;
   connectionsLoading?: boolean;
   /** False where the adapter has no connection-table read (MikroTik): only the probes show. */
@@ -44,6 +46,8 @@ export function GatewayDiagnosticsTab({
   showConnections = true,
 }: GatewayDiagnosticsTabProps) {
   const { t } = useTranslation('firewall');
+  // The server asks for "write" at the gateway's site: the gateway sends the packets.
+  const mayTest = useMayWrite('firewall.view', undefined, 'write');
   const tableEmpty = useGatewayTableEmpty();
   const [diagHost, setDiagHost] = useState('');
 
@@ -52,29 +56,34 @@ export function GatewayDiagnosticsTab({
       <Card className="border-border/50">
         <CardHeader className="pb-4">
           <CardTitle className="flex items-center gap-2"><Terminal className="h-4 w-4" /> {t('GatewayDiagnosticsTab.diagnostics.title')}</CardTitle>
-          <CardDescription>{t('GatewayDiagnosticsTab.diagnostics.description')}</CardDescription>
+          <CardDescription>{traceroute && dnsLookup ? t('GatewayDiagnosticsTab.diagnostics.description') : t('GatewayDiagnosticsTab.diagnostics.descriptionPing')}</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex items-center gap-3 mb-4">
+          {/* Wraps: at 390 px the host box was a 26 px stub and DNS lookup ran past the card. */}
+          <div className="flex flex-wrap items-center gap-3 mb-4">
             <Input
               aria-label={t('GatewayDiagnosticsTab.diagnostics.hostPlaceholder')}
               placeholder={t('GatewayDiagnosticsTab.diagnostics.hostPlaceholder')}
               value={diagHost}
               onChange={(e) => setDiagHost(e.target.value)}
-              className="flex-1"
+              className="basis-full sm:flex-1 sm:basis-0"
             />
-            <Button size="sm" onClick={() => ping.mutate(diagHost)} disabled={!diagHost || ping.isPending}>
+            <Button size="sm" onClick={() => ping.mutate(diagHost)} disabled={!mayTest || !diagHost || ping.isPending}>
               {ping.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Activity className="h-4 w-4 mr-1" />}
               {t('GatewayDiagnosticsTab.actions.ping')}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => traceroute.mutate(diagHost)} disabled={!diagHost || traceroute.isPending}>
-              {traceroute.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Route className="h-4 w-4 mr-1" />}
-              {t('GatewayDiagnosticsTab.actions.traceroute')}
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => dnsLookup.mutate(diagHost)} disabled={!diagHost || dnsLookup.isPending}>
-              {dnsLookup.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Search className="h-4 w-4 mr-1" />}
-              {t('GatewayDiagnosticsTab.actions.dnsLookup')}
-            </Button>
+            {traceroute && (
+              <Button size="sm" variant="outline" onClick={() => traceroute.mutate(diagHost)} disabled={!mayTest || !diagHost || traceroute.isPending}>
+                {traceroute.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Route className="h-4 w-4 mr-1" />}
+                {t('GatewayDiagnosticsTab.actions.traceroute')}
+              </Button>
+            )}
+            {dnsLookup && (
+              <Button size="sm" variant="outline" onClick={() => dnsLookup.mutate(diagHost)} disabled={!mayTest || !diagHost || dnsLookup.isPending}>
+                {dnsLookup.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Search className="h-4 w-4 mr-1" />}
+                {t('GatewayDiagnosticsTab.actions.dnsLookup')}
+              </Button>
+            )}
           </div>
 
           {/* Ping Result */}
@@ -86,7 +95,7 @@ export function GatewayDiagnosticsTab({
           )}
 
           {/* Traceroute Result */}
-          {traceroute.data && (
+          {traceroute?.data && (
             <div className="mb-3">
               <p className="text-xs font-medium text-muted-foreground mb-1">{t('GatewayDiagnosticsTab.results.traceroute')}</p>
               <DiagnosticResult value={traceroute.data.data?.result ?? traceroute.data.data} />
@@ -94,7 +103,7 @@ export function GatewayDiagnosticsTab({
           )}
 
           {/* DNS Lookup Result */}
-          {dnsLookup.data && (
+          {dnsLookup?.data && (
             <div>
               <p className="text-xs font-medium text-muted-foreground mb-1">{t('GatewayDiagnosticsTab.results.dnsLookup')}</p>
               <DiagnosticResult value={dnsLookup.data.data?.result ?? dnsLookup.data.data} />

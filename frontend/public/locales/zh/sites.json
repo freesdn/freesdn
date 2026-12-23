@@ -12,7 +12,6 @@
       "clickToCopy": "点击复制"
     },
     "actions": {
-      "sync": "同步",
       "edit": "编辑",
       "retry": "重试",
       "backToSites": "返回站点",
@@ -30,13 +29,14 @@
       "subnetCount_other": "{{count}} 个子网"
     },
     "stats": {
+      "unknown": "未知",
+      "devicesUnknown": "{{count}} 台设备状态未知",
       "controllers": "控制器",
       "devices": "设备",
       "online": "在线",
-      "offline": "离线",
+      "notOnline": "不在线",
       "health": "健康度",
-      "devicesOffline": "{{count}} 台设备离线",
-      "devicesOffline_other": "{{count}} 台设备离线"
+      "devicesNotOnline": "{{count}} 台设备不在线"
     },
     "tabs": {
       "overview": "概览",
@@ -124,7 +124,7 @@
     },
     "deleteDialog": {
       "title": "删除“{{name}}”？",
-      "description": "这将软删除该站点及所有关联的控制器和设备。",
+      "description": "该站点将从 FreeSDN 中消失，且无法在此处恢复。请先删除其控制器和设备：仍在站点上的内容可能随之隐藏，而 FreeSDN 仍会继续联系这些控制器。",
       "deleting": "正在删除…"
     },
     "network": {
@@ -179,7 +179,6 @@
       "addConfigTitle": "添加 VPN 配置",
       "addConfigDesc": "为此站点添加一个额外的 VPN 连接",
       "enabled": "已启用",
-      "autoConnect": "自动连接",
       "createConfig": "创建配置",
       "connection": "VPN 连接",
       "connectionDesc": "配置 VPN 连接以访问此站点的本地网络",
@@ -201,6 +200,7 @@
       "loadFailedTitle": "加载 VPN 配置失败",
       "loadFailedDesc": "请确认 VPN API 可访问，然后尝试刷新。",
       "preflight": {
+        "notChecked": "未检查 VPN",
         "checking": "正在检查 VPN 连接…",
         "directAccess": "直接访问（无 VPN）",
         "skipped": "已跳过",
@@ -212,7 +212,7 @@
       },
       "brain": {
         "title": "经由 Brain（网关）连接",
-        "description": "你的防火墙/网关已配置 VPN 服务器。通过它连接即可访问所有站点子网。",
+        "description": "您的防火墙/网关已配置 VPN 服务器。通过它连接即可访问所有站点子网。",
         "syncSubnets": "同步子网",
         "discoverVpn": "发现 VPN",
         "serversOn": "{{name}} 上的 VPN 服务器",
@@ -240,7 +240,7 @@
       },
       "ovpnDialog": {
         "title": "导入 OpenVPN 配置",
-        "description": "粘贴你的 .ovpn 文件内容。适用于任何 OpenVPN 服务器（OPNsense、pfSense、MikroTik 或独立部署）。",
+        "description": "粘贴您的 .ovpn 文件内容。适用于任何 OpenVPN 服务器（OPNsense、pfSense、MikroTik 或独立部署）。",
         "submit": "导入配置",
         "hint": "支持内嵌证书（<ca>、<cert>、<key>）。出于安全考虑，脚本指令（up/down/plugin）会被拒绝。",
         "profileLabel": "现有的手动 OpenVPN 配置",
@@ -249,20 +249,24 @@
       },
       "methods": {
         "title": "连接方式",
-        "description": "选择适合你基础设施的方式",
+        "description": "选择适合您基础设施的方式",
         "brainTitle": "Brain（网关 VPN）",
         "recommended": "推荐",
-        "brainDesc": "你的 OPNsense / pfSense / MikroTik 已配置 OpenVPN 或 WireGuard。FreeSDN 作为客户端连接 · 站点端无需额外软件。",
+        "brainDesc": "您的 OPNsense / pfSense / MikroTik 已配置 OpenVPN 或 WireGuard。FreeSDN 作为客户端连接 · 站点端无需额外软件。",
         "tailscaleDesc": "零配置网状 VPN。可安装在任意设备上并启用子网路由。最简单的设置方式。",
         "wireguardDesc": "轻量、快速的隧道。使用代理选项卡自动生成 WireGuard 配置，或手动配置。",
         "openvpnDesc": "企业标准。从防火墙导出 .ovpn 并在上方导入。可通过 TCP/443 穿越企业防火墙。"
       },
       "validation": {
-        "pasteConfig": "请粘贴你的 OpenVPN 配置",
+        "pasteConfig": "请粘贴您的 OpenVPN 配置",
         "configTooLarge": "配置过大"
       },
       "toasts": {
+        "testNotChecked": "未检查 VPN",
+        "testNotCheckedDesc": "FreeSDN 无法查看此隧道的状态。请设置健康检查 IP 以便进行测试。",
         "saved": "VPN 配置已保存",
+        "notClearedTitle": "部分字段未清除",
+        "notClearedDesc": "服务器保留了以下字段的旧值：{{fields}}。其他内容均已保存。",
         "saveFailed": "保存 VPN 配置失败",
         "testPassed": "VPN 测试通过",
         "latency": "延迟：{{ms}}ms",
@@ -299,6 +303,8 @@
       "type": "类型",
       "ip": "IP",
       "latency": "延迟",
+      "reachable": "可达",
+      "unreachable": "不可达",
       "noDevices": "在此站点未找到可检查可达性的设备。",
       "instruction": "点击“检查可达性”以测试与此站点每台设备的连通性。"
     },
@@ -313,50 +319,46 @@
       "lastSeen": "最后在线：{{time}}",
       "approve": "批准",
       "agentName": "代理名称",
-      "register": "注册",
       "registerDialog": {
         "title": "注册新代理",
-        "description": "为站点“{{name}}”注册 FreeSDN 代理。代理将需要以下凭据进行连接。",
+        "description": "代理通过在其自身机器上运行一条命令完成注册。此处显示站点“{{name}}”的命令。",
         "generateWireguard": "生成 WireGuard VPN 配置（零接触）",
         "wireguardHint": "生成 WireGuard 密钥对和配置，使代理可自动回连 FreeSDN。",
         "serverPublicKey": "服务器公钥",
         "serverPublicKeyPlaceholder": "FreeSDN 服务器的 WireGuard 公钥",
         "serverEndpoint": "服务器端点",
-        "agentVpnAddress": "代理 VPN 地址"
+        "agentVpnAddress": "代理 VPN 地址",
+        "showCommand": "显示命令"
       },
       "result": {
-        "saveCredentials": "请立即保存这些凭据 · API 密钥将不会再次显示。",
-        "agentId": "代理 ID",
-        "apiKey": "API 密钥（一次性）",
-        "websocketUrl": "WebSocket URL",
         "wgPrivateKeyWarning": "此配置包含代理的 WireGuard 私钥。请立即复制并妥善保存 · 它不会再次显示。",
         "wgAgentConfig": "WireGuard 代理配置",
         "configCopied": "配置已复制",
         "addToServerConf": "添加到服务器 wg0.conf",
-        "peerBlockCopied": "对等体配置块已复制",
-        "copyField": "复制{{label}}"
+        "peerBlockCopied": "对等体配置块已复制"
       },
       "guide": {
         "title": "代理部署指南",
-        "step1": "点击上方的“注册代理”以获取凭据",
+        "step1": "点击上方的“注册代理”以获取此站点的命令",
         "step2Before": "从以下位置下载 FreeSDN 代理：",
         "step2Link": "下载页面",
         "step3": "在站点的任意机器上安装代理（Linux、Windows、macOS）",
-        "step4": "使用凭据进行配置：",
-        "step5": "批准代理，然后从网络选项卡触发子网扫描"
+        "step4": "在该机器上运行命令；它会要求登录 FreeSDN",
+        "step5": "批准并启动代理，然后从“网络”选项卡运行子网扫描"
       },
       "toasts": {
-        "registered": "代理已注册",
-        "registerFailed": "注册代理失败",
         "approved": "代理已批准",
-        "approveFailed": "批准代理失败"
+        "approveFailed": "批准代理失败",
+        "wireguardFailed": "无法生成 WireGuard 配置"
       }
     },
     "settings": {
       "title": "站点配置",
       "siteIsActive": "站点处于活动状态",
+      "formatsHint": "这两种格式会随站点保存，但 FreeSDN 的页面并不使用它们：日期和时间按您的语言显示。",
       "saveChanges": "保存更改",
       "autoAdopt": {
+        "noConfidence": "目前没有扫描器报告置信度，因此暂时不会自动纳管任何设备。",
         "heading": "发现自动纳管",
         "toggleLabel": "自动纳管高置信度发现项",
         "toggleDesc": "对匹配已知厂商驱动（UniFi、MikroTik、Grandstream、Sangoma 等）的已发现主机跳过纳管步骤。未知主机仍需人工审核。默认关闭。",
@@ -366,6 +368,7 @@
     }
   },
   "SitesPage": {
+    "unknownDevices": "{{count}} 台状态未知",
     "header": {
       "title": "站点",
       "description": "管理组织内的物理和逻辑位置。"
@@ -451,7 +454,7 @@
     "dialogs": {
       "create": {
         "title": "创建站点",
-        "description": "添加新的物理或逻辑位置以组织你的基础设施。",
+        "description": "添加新的物理或逻辑位置以组织您的基础设施。",
         "submit": "创建站点"
       },
       "edit": {
@@ -461,11 +464,16 @@
       },
       "delete": {
         "title": "删除“{{name}}”？",
-        "description": "此操作将软删除该站点及其所有关联的控制器和设备。管理员可以撤销此操作。",
+        "description": "该站点将从 FreeSDN 中消失，且无法在此处恢复。请先删除其控制器和设备：仍在站点上的内容可能随之隐藏，而 FreeSDN 仍会继续联系这些控制器。",
         "deleting": "正在删除…",
         "confirm": "删除站点"
+      },
+      "bulkDelete": {
+        "title": "删除 {{count}} 个站点？",
+        "description": "所选站点将从 FreeSDN 中消失，且无法在此处恢复。请先删除其控制器和设备：仍在站点上的内容可能随之隐藏，而 FreeSDN 仍会继续联系这些控制器。"
       }
     },
+    "onlineSplit": "{{online}} 台在线，{{notOnline}} 台不在线",
     "toasts": {
       "createFailed": {
         "title": "创建失败",
@@ -482,10 +490,6 @@
       "export": {
         "title": "导出",
         "description": "批量导出：尚未实现。"
-      },
-      "bulkDelete": {
-        "title": "批量删除",
-        "description": "为安全起见，请逐个删除站点。"
       }
     },
     "errors": {

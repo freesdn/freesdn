@@ -88,7 +88,7 @@ def _role_map(gw):
 
 def _brain_inputs(tag: int):
     gw = SimpleNamespace(id=uuid4(), deleted_at=None, sync_enabled=True)
-    vlan = SimpleNamespace(id=uuid4(), vlan_id=tag)
+    vlan = SimpleNamespace(id=uuid4(), vlan_id=tag, dhcp_enabled=True)
     scope = SimpleNamespace(
         id=uuid4(),
         vlan_id=vlan.id,

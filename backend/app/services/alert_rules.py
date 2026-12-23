@@ -86,7 +86,13 @@ from app.models.alert_rules import (
     AlertStatus,
 )
 from app.models.events import EventRecord
-from app.schemas.alert_rules import PATTERN_WINDOW_MAX_SECONDS, browser_exact, named_targets
+from app.schemas.alert_rules import (
+    METRIC_RULE_TYPES,
+    PATTERN_WINDOW_MAX_SECONDS,
+    browser_exact,
+    named_metric,
+    named_targets,
+)
 
 logger = logging.getLogger("freesdn.enterprise.alert_rules")
 
@@ -189,12 +195,74 @@ def effective_auto_resolve_seconds(rule: Any) -> int | None:
     return max(AUTO_RESOLVE_CHECKS * interval, AUTO_RESOLVE_MIN_SECONDS)
 
 
+def suppressed_now() -> Any:
+    """SQL: the alert is suppressed at this moment (E128). Judged by when the
+    suppression ends, not by the flag alone: the pass that lifts an expired one
+    (:meth:`AlertRuleService.unsuppress_expired`) runs only every five minutes. Never
+    NULL: an alert without an end time is not suppressed."""
+    return func.coalesce(and_(Alert.suppressed, Alert.suppressed_until > func.now()), false())
+
+
+async def lasting_suppression(db: Any, rule_id: Any, fingerprint: str) -> dict[str, Any]:
+    """What a new alert takes over from the last one of its rule and fingerprint, when
+    that one is still suppressed although it was resolved without an operator: the
+    suppression (its columns), else nothing. The condition cleared for a while and came
+    back, and the new alert was announced inside the time an operator had silenced it
+    for (E128). The operator's own resolution ends it: what comes after is news."""
+    last = (
+        await db.execute(
+            select(
+                Alert.suppressed_until,
+                Alert.suppression_reason,
+                and_(suppressed_now(), Alert.resolved_by.is_(None)).label("lasts"),
+            )
+            .where(Alert.rule_id == rule_id, Alert.fingerprint == fingerprint)
+            .order_by(Alert.fired_at.desc(), Alert.id.desc())
+            .limit(1)
+        )
+    ).first()
+    if last is None or last.lasts is not True:
+        return {}
+    return {
+        "suppressed": True,
+        "suppressed_until": last.suppressed_until,
+        "suppression_reason": last.suppression_reason,
+    }
+
+
+def _part_made(kind: _Announcement, part: str) -> Any:
+    """SQL: this part of the alert's ``kind`` announcement is recorded as made."""
+    return func.coalesce(
+        Alert.extra_metadata[kind.announced].contains(literal([part], PG_JSONB)), false()
+    )
+
+
+def _part_waits(kind: _Announcement, part: str) -> Any:
+    """SQL: this part, not made yet, waits for the end of the alert's suppression. A
+    resolution's event never does: it notifies nobody, and an incident opened elsewhere
+    by ``alert.fired`` stayed open, and automations ran late, by as long as the alert was
+    suppressed, up to 30 days (E128)."""
+    if kind is RESOLVED and part == "event":
+        return false()
+    return and_(suppressed_now(), ~_part_made(kind, part))
+
+
+def _announce_day_from(at: Any) -> Any:
+    """SQL: when the time to announce what happened ``at`` begins: once the alert's
+    suppression ends, when that is later (GREATEST passes over a NULL). Counted from
+    ``at``, an alert suppressed for longer than :data:`ANNOUNCE_GIVE_UP_SECONDS` had its
+    announcement given up before it could be made (E128)."""
+    return func.greatest(at, Alert.suppressed_until)
+
+
 def _announce_claimable(kind: _Announcement = RESOLVED) -> Any:
     """An alert whose ``kind`` announcement may be claimed now: pending, its last claim
     lapsed, and resolved (a new alert's: fired) less than
-    :data:`ANNOUNCE_GIVE_UP_SECONDS` ago. A resolution's waits until the alert's
-    ``alert.fired`` event is published, so its ``alert.resolved`` never comes first; a
-    firing notification still owed to a recipient holds that recipient's resolve
+    :data:`ANNOUNCE_GIVE_UP_SECONDS` ago. A suppressed alert's waits until the
+    suppression ends, then has its day, but for its resolution's event, which is made at
+    once (:func:`_part_waits`; E128). A resolution's waits until the
+    alert's ``alert.fired`` event is published, so its ``alert.resolved`` never comes
+    first; a firing notification still owed to a recipient holds that recipient's resolve
     notification only (:meth:`AlertRuleService._notify_announced`), never the
     resolution's event or another recipient's notification. The
     order is that of the sends and of their hand-over to the retry queue: a firing
@@ -205,13 +273,17 @@ def _announce_claimable(kind: _Announcement = RESOLVED) -> Any:
             Alert.extra_metadata.has_key(FIRED.announce),
             cast(Alert.extra_metadata[FIRED.announce].astext, Float)
             <= func.extract("epoch", func.now()),
-            Alert.fired_at > func.now() - timedelta(seconds=ANNOUNCE_GIVE_UP_SECONDS),
+            _announce_day_from(Alert.fired_at)
+            > func.now() - timedelta(seconds=ANNOUNCE_GIVE_UP_SECONDS),
+            ~suppressed_now(),
         )
     return and_(
         Alert.extra_metadata.has_key(RESOLUTION_ANNOUNCE_KEY),
         cast(Alert.extra_metadata[RESOLUTION_ANNOUNCE_KEY].astext, Float)
         <= func.extract("epoch", func.now()),
-        Alert.resolved_at > func.now() - timedelta(seconds=ANNOUNCE_GIVE_UP_SECONDS),
+        _announce_day_from(Alert.resolved_at)
+        > func.now() - timedelta(seconds=ANNOUNCE_GIVE_UP_SECONDS),
+        or_(~suppressed_now(), ~_part_made(RESOLVED, "event")),
         or_(
             ~Alert.extra_metadata.has_key(FIRED.announce),
             Alert.extra_metadata[FIRED.announced].contains(literal(["event"], PG_JSONB)),
@@ -397,21 +469,75 @@ def _judge_reading(raw: Any, operator: str, threshold: Any) -> tuple[float, bool
     return value, AlertRuleService._compare(value, operator, threshold)
 
 
+#: The code of a rule whose conditions name nothing to check.
+CONDITIONS_UNREADABLE = "conditions_unreadable"
+
+
+def recorded_event_types() -> tuple[str, ...]:
+    """The event types the event history keeps, the only ones a pattern rule can count
+    (E548). Every other event goes to the bus and is gone: a device's status change is
+    stored by ``core/events.publish_device_event``, a camera's alert by ``tasks/cameras``
+    before it is published, and nothing else is."""
+    from app.modules.cameras.event_types import PUSH_ALERT_TYPES
+
+    return ("device.status.changed", *sorted(f"camera.alert.{k}" for k in PUSH_ALERT_TYPES))
+
+
+def _names_event(event_type: Any, name: str) -> bool:
+    """Whether a rule's ``event_type`` matches ``name`` as the ``LIKE`` pattern the worker
+    makes of it does (:func:`_event_key` describes it). One pass over the pattern."""
+    if not isinstance(event_type, str):
+        return False
+    at = {0}  # how much of the name the pattern read so far may have matched
+    chars = iter(event_type.replace("_", r"\_").replace("*", "%"))
+    for char in chars:
+        if char == "%":
+            at = set(range(min(at), len(name) + 1))
+            continue
+        any_one = char == "_"
+        if char == "\\":
+            char = next(chars, "")
+        at = {i + 1 for i in at if i < len(name) and (any_one or name[i] == char)}
+        if not at:
+            return False
+    return len(name) in at
+
+
+def never_counted(conditions: Any) -> str | None:
+    """Why a pattern rule with ``conditions`` can never fire: no event it counts is ever
+    recorded (E548). None when one may be."""
+    named = conditions.get("event_type") if isinstance(conditions, dict) else None
+    recorded = recorded_event_types()
+    if any(_names_event(named, name) for name in recorded):
+        return None
+    what = f'no event of the type "{named}" is recorded' if named else "it names no event type"
+    return f"{what}, so it can never fire; a pattern rule can count {', '.join(recorded)}"
+
+
 class PausedRule(NamedTuple):
     """Why the worker leaves a rule alone (G05-4): ``code`` for the UI to translate,
     ``site_name`` the site or sites the author can no longer change (a read grant sees
     a site and changes nothing there; ``author_lacks_site`` only), ``text`` the same
-    in English."""
+    in English. A pattern rule that can never fire (:func:`never_counted`) has ``why``
+    and no code."""
 
-    code: str
+    code: str | None
     site_name: str | None
+    why: str | None = None
 
     @property
     def text(self) -> str:
+        if self.why is not None:
+            return self.why
         if self.code == "author_cannot_edit":
             return "its author can no longer edit alert rules"
         if self.code == "author_lacks_all_sites":
             return "its author can no longer edit rules for every site"
+        if self.code == CONDITIONS_UNREADABLE:
+            return (
+                "its conditions cannot be read, so it raises no alert: a threshold or "
+                "anomaly rule needs a metric. Enter one and save the rule"
+            )
         return f"its author can no longer edit rules for site {self.site_name}"
 
 
@@ -1936,7 +2062,7 @@ class AlertRuleService:
             .where(
                 *held,
                 Alert.extra_metadata.has_key(kind.announce),
-                at <= func.now() - timedelta(seconds=ANNOUNCE_GIVE_UP_SECONDS),
+                _announce_day_from(at) <= func.now() - timedelta(seconds=ANNOUNCE_GIVE_UP_SECONDS),
             )
             .order_by(at)
             .limit(limit)
@@ -1962,6 +2088,8 @@ class AlertRuleService:
             # Their resolutions no longer wait for them (made below, in this sweep).
             await self.db.commit()
             await self._wake_resolutions(abandoned)
+        if kind is FIRED:
+            await self._drop_unheard(limit)
         ids = list(
             (
                 await self.db.execute(
@@ -1979,6 +2107,39 @@ class AlertRuleService:
         for alert_id in ids:
             made += await self._deliver(alert_id, kind)
         return made
+
+    async def _drop_unheard(self, limit: int) -> None:
+        """An alert that was over before its suppression ended, and whose firing nobody
+        had been told of by then, is not announced afterwards: it owes neither its firing
+        nor its resolution. A condition that came and went all through a maintenance
+        window sent a firing and a resolve notification for each time once the window
+        was over (E128)."""
+        remaining: Any = Alert.extra_metadata
+        for key in (*FIRED.marks, *RESOLVED.marks):
+            remaining = remaining.op("-", return_type=PG_JSONB)(literal(key, Text))
+        unheard = (
+            select(Alert.id)
+            .where(
+                Alert.status == AlertStatus.RESOLVED,
+                Alert.extra_metadata.has_key(FIRED.announce),
+                # Not one a delivery may be announcing at this moment.
+                ~Alert.extra_metadata.has_key(FIRED.claim),
+                ~_part_made(FIRED, "event"),
+                Alert.resolved_at < Alert.suppressed_until,
+            )
+            .limit(limit)
+        )
+        dropped = (
+            await self.db.execute(
+                update(Alert)
+                .where(Alert.id.in_(unheard.scalar_subquery()))
+                .values(extra_metadata=remaining)
+                .returning(Alert.id)
+                .execution_options(synchronize_session=False)
+            )
+        ).scalars()
+        for alert_id in dropped:
+            logger.info("Alert %s: fired and resolved while suppressed; not announced", alert_id)
 
     async def _deliver(self, alert_id: UUID, kind: _Announcement = RESOLVED) -> bool:
         """Claim the alert's ``kind`` announcement, its resolution's unless told (one
@@ -2042,11 +2203,17 @@ class AlertRuleService:
         for part in ANNOUNCE_PARTS:
             try:
                 # Renewed for as long as it held at first (a slow delivery keeps it);
-                # a claim another delivery took meanwhile ends this one here.
+                # a claim another delivery took meanwhile ends this one here. So does a
+                # suppression, for a part that waits for its end: what is left is the
+                # sweep's then (E128).
                 renewed = (
                     await self.db.execute(
                         update(Alert)
-                        .where(Alert.id == alert_id, _holds_claim(claim, kind))
+                        .where(
+                            Alert.id == alert_id,
+                            _holds_claim(claim, kind),
+                            ~_part_waits(kind, part),
+                        )
                         .values(
                             extra_metadata=_with_metadata(
                                 func.jsonb_build_object(
@@ -2317,9 +2484,13 @@ class AlertRuleService:
                 "deleted" if rule is None else "set to send none",
             )
             return [], True, False
-        from app.services.notification_helpers import dispatch_notifications
+        from app.services.notification_helpers import SeveralSites, dispatch_notifications
 
         title = alert.title
+        shown = f"[RESOLVED] {title}" if kind is RESOLVED else title
+        body = f"Alert has been resolved: {title}" if kind is RESOLVED else alert.message
+        # An alert of no site is on the Alerts page of those who see every site.
+        unlimited = SeveralSites(frozenset(), shown, body)
         outcomes: dict[str, str] = {}
         # While the alert's firing notification is still owed to some recipient, the
         # resolve notification goes only to those its firing reached (sent, or handed
@@ -2338,15 +2509,17 @@ class AlertRuleService:
             results = await dispatch_notifications(
                 db=self.db,
                 channels_config=rule.notification_channels,
-                title=f"[RESOLVED] {title}" if kind is RESOLVED else title,
-                body=f"Alert has been resolved: {title}" if kind is RESOLVED else alert.message,
+                title=shown,
+                body=body,
                 organization_id=alert.organization_id,
                 site_id=alert.site_id,
+                several_sites=None if alert.site_id else unlimited,
                 skip=frozenset(sent),
                 outcomes=outcomes,
                 # A firing notification's retry is dropped once the alert resolves
                 # (G05-8 M4); a resolve notification names none.
                 alert_id=None if kind is RESOLVED else alert.id,
+                severity=alert.severity,
                 **held_back,
             )
         try:
@@ -2358,12 +2531,15 @@ class AlertRuleService:
             logger.exception(
                 "Alert %s: its %s notifications were sent, not counted", alert_id, what
             )
-        # Settled only when made or handed to a recorded retry. A channel with no
+        # Settled only when made or handed to a recorded retry, or when nobody the bell is
+        # for may see the alert's site (said by the dispatch). A channel with no
         # destination, and a recipient refused (no provider to send it, an address the
         # provider will not take), stay outstanding: sent again, and given up after a
         # day with an error, never made by reaching nobody
         # (High 6).
-        settled = sorted(key for key, outcome in outcomes.items() if outcome in ("made", "handed"))
+        settled = sorted(
+            key for key, outcome in outcomes.items() if outcome in ("made", "handed", "unseen")
+        )
         failed = [key for key, outcome in outcomes.items() if outcome in ("failed", "refused")]
         nowhere = sorted(
             {
@@ -2397,6 +2573,17 @@ class AlertRuleService:
         suppress_minutes: int,
         reason: str | None = None,
     ) -> Alert | None:
+        """Suppress an alert for ``suppress_minutes`` (E128).
+
+        Meanwhile it notifies nobody: what it owes (its firing, its resolve
+        notification) waits until the suppression ends (:func:`_part_waits`), a retry of
+        its firing notification too, and while it stays open the condition seen again is
+        counted on it, whatever the rule's dedupe window, instead of firing a new alert.
+        One that fires after it resolved by itself takes the suppression over
+        (:func:`lasting_suppression`). Its resolution's event goes out at once, for the
+        incident opened elsewhere by its firing's. Afterwards it is an alert like any
+        other.
+        """
         alert = await self.get_alert(alert_id)
         if not alert:
             return None
@@ -2597,14 +2784,17 @@ class AlertRuleService:
                     Alert.status.in_([AlertStatus.FIRING, AlertStatus.ACKNOWLEDGED]),
                 )
                 .values(last_occurrence_at=now)
-                .returning(Alert.id, Alert.fired_at)
+                .returning(Alert.id, Alert.fired_at, suppressed_now().label("suppressed"))
                 .execution_options(synchronize_session=False)
             )
         ).all()
         if context.get("judged_at"):
             await self._record_judged([row.id for row in seen], context["judged_at"])
         cutoff = now - timedelta(seconds=rule.dedupe_window_seconds)
-        recent = [row for row in seen if row.fired_at >= cutoff]
+        # An open alert an operator suppressed takes the condition as long as it is
+        # suppressed: a new one an hour later (the default window) sent the notification
+        # the operator had turned off (E128).
+        recent = [row for row in seen if row.fired_at >= cutoff or row.suppressed]
         if recent:
             # Deduplicate: counted on the newest within the window (its row is locked
             # by the update above until the caller commits); of two fired at the same
@@ -2633,6 +2823,7 @@ class AlertRuleService:
                 logger.debug("Rule %s in cooldown until %s", rule.id, cooldown_until)
                 # Return a suppressed placeholder — don't actually fire
                 return None
+        silenced = await lasting_suppression(self.db, rule.id, fingerprint) if last_fired else {}
 
         # Fire new alert
         alert = Alert(
@@ -2653,6 +2844,7 @@ class AlertRuleService:
             # pass was 45 s old at once, and a second one came 45 s early).
             fired_at=now,
             last_occurrence_at=now,
+            **silenced,
             # The series that fired it (a metric or anomaly alert): only an alert born
             # with them is judged by series. One without (fired before 27.01, or by
             # events) never has them added later: a breach seen since is part of its
@@ -2840,7 +3032,16 @@ class AlertRuleService:
         2026-12-16, option (a): nothing fires beyond what a current user may see, and
         nothing stops silently). A rule no one authored (sample data, an import) is not
         paused. ``authors`` caches each author's answer within one pass or reply.
+
+        A pattern rule over events nobody records is paused whoever wrote it: it looked
+        active and could never fire (E548).
         """
+        if getattr(rule, "rule_type", None) == "pattern":
+            why = never_counted(rule.conditions)
+            if why is not None:
+                return PausedRule(None, None, why)
+        if str(rule.rule_type) in METRIC_RULE_TYPES and named_metric(rule.conditions) is None:
+            return PausedRule(CONDITIONS_UNREADABLE, None)
         author = getattr(rule, "updated_by", None) or getattr(rule, "created_by", None)
         if author is None:
             return None
@@ -5619,7 +5820,7 @@ class AlertRuleService:
                 await self._commit_turn(rule_id)
                 continue
             if paused is not None:
-                logger.info("Alert rule %s is paused: %s", rule_id, paused.code)
+                logger.info("Alert rule %s is paused: %s", rule_id, paused.code or paused.text)
                 await self._commit_turn(rule_id)
                 continue
             fired: list[Alert] | None = None
@@ -5830,15 +6031,23 @@ class AlertRuleService:
         return True
 
     async def unsuppress_expired(self) -> int:
-        """Remove suppression from alerts whose suppression window expired."""
+        """Remove suppression from alerts whose suppression window expired.
+
+        One that still owes an announcement keeps the time its suppression ended: its
+        day to be announced is counted from there (:func:`_announce_day_from`)."""
         now = datetime.now(UTC)
+        owes = or_(
+            Alert.extra_metadata.has_key(FIRED.announce),
+            Alert.extra_metadata.has_key(RESOLVED.announce),
+        )
         result = await self.db.execute(
             update(Alert)
             .where(
                 Alert.suppressed.is_(True),
                 Alert.suppressed_until <= now,
             )
-            .values(suppressed=False, suppressed_until=None)
+            .values(suppressed=False, suppressed_until=case((owes, Alert.suppressed_until)))
+            .execution_options(synchronize_session=False)
         )
         count: int = result.rowcount  # type: ignore[attr-defined]
         if count:

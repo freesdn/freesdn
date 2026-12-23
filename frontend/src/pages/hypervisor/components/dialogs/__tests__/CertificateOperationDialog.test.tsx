@@ -9,6 +9,8 @@ import { hypervisorApi } from '@/lib/api';
 import { useUIStore } from '@/stores';
 import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 
+// Typing into the form takes more than the default 5 s on a loaded machine.
+vi.setConfig({ testTimeout: 20_000 });
 vi.mock('@/lib/api', () => ({ hypervisorApi: { reviewCertificate: vi.fn(), uploadCustomCertificate: vi.fn(), deleteCustomCertificate: vi.fn(), renewAcmeCertificate: vi.fn() } }));
 const ok = <T,>(data: T) => ({ data, status: 202, statusText: 'Accepted', headers: {}, config: { headers: new AxiosHeaders() } });
 type Action = 'upload' | 'delete' | 'renew';

@@ -58,6 +58,23 @@ it('turns Run now off for a paused rule', async () => {
   expect(run).toHaveAttribute('title', expect.stringMatching(/paused rule cannot run/));
 });
 
+it('a rule whose conditions cannot be read is not sent to a save that would not help, and still runs by hand', async () => {
+  const before = paused;
+  paused = { paused_reason: 'its conditions cannot be read, so it matches no event. Unknown operator "~"', paused_reason_code: 'conditions_unreadable' };
+  try {
+    const user = userEvent.setup();
+    renderWithProviders(<AutomationPage />, { initialPath: '/automation' });
+    const c = await card();
+    expect(within(c).getByText('Paused')).toBeInTheDocument();
+    expect(within(c).getByText(/no event starts it\. Saving it on this page does not help/)).toBeInTheDocument();
+    expect(within(c).queryByText(/until someone/)).toBeNull();
+    await user.click(within(c).getByRole('button', { name: 'More actions' }));
+    expect(await screen.findByRole('menuitem', { name: /Run now/ })).not.toHaveAttribute('data-disabled');
+  } finally {
+    paused = before;
+  }
+});
+
 it('falls back to the backend text for an unknown code', () => {
   const t = (k: string) => k;
   expect(automationPausedReason(t, { paused_reason: 'some new reason', paused_reason_code: 'new_code' })).toBe('some new reason');

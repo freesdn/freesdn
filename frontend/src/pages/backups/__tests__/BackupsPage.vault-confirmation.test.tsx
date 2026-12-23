@@ -39,6 +39,21 @@ function assertBoundOnce() {
 }
 
 describe('actual vault page confirmation workflow', () => {
+  it('shows why the server did not start a Full backup', async () => {
+    const reason = 'Full vault collection failed; no archive was stored. The active account owned-second has no password.';
+    fixture.state.customAnswer = config => {
+      if (!isCreate(config)) return undefined;
+      throw new AxiosError('refused', 'ERR_BAD_REQUEST', config, undefined,
+        fixture.reply(config, { error: { code: 409, type: 'conflict', message: reason, request_id: 'r-1' } }, 409));
+    };
+    fixture.mount(); await submitCreate(); await confirm('create');
+    const alert = await ended();
+    expect(alert).toHaveTextContent(reason); expect(creations()).toHaveLength(1);
+    // A 409 can also come after the write, so the page does not say that no backup was made.
+    expect(alert).toHaveTextContent('Check the backup list before you start another backup.');
+    expect(alert).not.toHaveTextContent(/did not make|outcome is unconfirmed/);
+  });
+
   it.each(['local', 'ldap'] as const)('creates through %s confirmation without caching account or archive secrets', async method => {
     fixture.state.method = method; fixture.state.mfaRequired = true;
     const { client } = fixture.mount();
@@ -59,6 +74,20 @@ describe('actual vault page confirmation workflow', () => {
     const factor = requests().find(request => request.url?.includes('/authorize/'))!;
     expect(JSON.parse(factor.data).mfa_code).toBe(mfaCode);
     expect(fixture.state.created).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ status: 'completed', error_message: null }, 'Backup complete'],
+    [{ status: 'completed', error_message: 'Omitted: cameras' }, 'Backup is incomplete'],
+    [{ status: 'failed', error_message: 'Disk full' }, 'Backup failed'],
+  ])('after a vault that answers %o it says "%s"', async (answer, title) => {
+    fixture.state.customAnswer = config => (isCreate(config)
+      ? fixture.reply(config, { id: backupId, include_secrets: true, ...answer }, 201) : undefined);
+    fixture.mount(); await submitCreate(); await confirm('create');
+    await waitFor(() => expect(notification.toast).toHaveBeenCalledWith(expect.objectContaining({ title })));
+    expect(notification.toast).toHaveBeenCalledTimes(1);
+    if (title === 'Backup complete') return;
+    expect(notification.toast).toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive', description: 'Its entry in the list says why.' }));
   });
 
   it.each(['list', 'details', 'history'] as const)('downloads a recorded vault through the %s control after confirmation', async surface => {

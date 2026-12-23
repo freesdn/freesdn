@@ -64,6 +64,9 @@ export interface SSOAuthorizeResponse {
 }
 
 export interface SSOCallbackResponse {
+  /** The account has MFA: no session yet, finish with the code and `mfa_token`. */
+  require_mfa?: boolean;
+  mfa_token?: string;
   access_token: string;
   refresh_token: string;
   token_type: string;

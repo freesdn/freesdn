@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import CursorResult
 
 from app.modules.backup.models import DeviceConfigBackupTarget, DeviceConfigSnapshot
-from app.modules.poll_gate import module_not_disabled
+from app.modules.poll_gate import module_not_disabled, site_not_deleted
 from app.services.device_config_render import (
     MAX_EXPORT_BYTES,
     OPENWRT_SYSUPGRADE,
@@ -283,6 +283,7 @@ class DeviceConfigBackupService:
                     # Disabling the Firewall module stops the scheduled exports
                     # of that organization's gateways along with its polling.
                     module_not_disabled(DeviceConfigBackupTarget.organization_id, "firewall"),
+                    site_not_deleted(DeviceConfigBackupTarget.site_id),
                     or_(
                         DeviceConfigBackupTarget.lease_until.is_(None),
                         DeviceConfigBackupTarget.lease_until < now,

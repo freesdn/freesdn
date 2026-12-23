@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import CurrentUser, get_current_active_user
 from app.db import get_session
 from app.models.api_keys import APIKey, generate_api_key
+from app.services.audit import ResourceType, log_request_change
 
 router = APIRouter()
 
@@ -80,18 +81,28 @@ class APIKeyCreated(APIKeyResponse):
 # ===========================================
 
 
+def _calling_key_id(current_user: CurrentUser) -> UUID | None:
+    """The API key this request was made with, or None for a signed-in session."""
+    claims = current_user.token_claims
+    if claims.get("auth_method") != "api_key":
+        return None
+    try:
+        return UUID(claims["key_id"])
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(status_code=401, detail="Invalid API key authentication") from None
+
+
 @router.get("/", response_model=list[APIKeyResponse])
 async def list_api_keys(
     current_user: Annotated[CurrentUser, Depends(get_current_active_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
-    """List all API keys for the current user."""
-    result = await session.execute(
-        select(APIKey)
-        .where(APIKey.user_id == current_user.id)
-        .order_by(APIKey.created_at.desc())
-        .limit(100)
-    )
+    """List all API keys for the current user; an API key sees only itself."""
+    query = select(APIKey).where(APIKey.user_id == current_user.id)
+    calling_key = _calling_key_id(current_user)
+    if calling_key is not None:
+        query = query.where(APIKey.id == calling_key)
+    result = await session.execute(query.order_by(APIKey.created_at.desc()).limit(100))
     return result.scalars().all()
 
 
@@ -100,9 +111,11 @@ async def create_api_key(
     key_data: APIKeyCreate,
     current_user: Annotated[CurrentUser, Depends(get_current_active_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """
-    Create a new API key.
+    Create a new API key. This needs a signed-in session: an API key cannot create
+    another one.
 
     **Important:** The full API key is only returned once. Store it securely.
     """
@@ -148,11 +161,8 @@ async def create_api_key(
         )
 
     claims = current_user.token_claims
-    if claims.get("auth_method") == "api_key":
-        try:
-            parent_id = UUID(claims["key_id"])
-        except (ValueError, TypeError, KeyError):
-            raise HTTPException(status_code=401, detail="Invalid API key authentication") from None
+    parent_id = _calling_key_id(current_user)
+    if parent_id is not None:
         # A fresh scalar read sees committed revocation without acquiring an
         # additional key-row lock in a different order from auth mutations.
         parent = (
@@ -168,6 +178,12 @@ async def create_api_key(
             or (parent.expires_at is not None and parent.expires_at <= datetime.now(UTC))
         ):
             raise HTTPException(status_code=401, detail="API key was revoked or expired")
+        # A key that expires tomorrow made one that never does, and a key about to be
+        # revoked left others behind (E504).
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign in to create an API key; an API key cannot create another",
+        )
     else:
         from app.core.session_revocation import is_session_revoked_for_access_jti
         from app.core.token_blacklist import is_token_blacklisted
@@ -252,6 +268,19 @@ async def create_api_key(
     )
 
     session.add(api_key)
+    await log_request_change(
+        session,
+        request,
+        actor=current_user,
+        action="api_key.create",
+        resource_type=ResourceType.API_KEY,
+        resource=api_key,
+        organization_id=current_user.organization_id,
+        changes={
+            "scopes": requested_scopes,
+            "expires_at": expires_at.isoformat() if expires_at else None,
+        },
+    )
     await session.commit()
     await session.refresh(api_key)
 
@@ -274,20 +303,30 @@ async def revoke_api_key(
     key_id: UUID,
     current_user: Annotated[CurrentUser, Depends(get_current_active_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> None:
-    """Revoke (delete) an API key."""
+    """Revoke (delete) an API key. An API key can end only itself."""
     result = await session.execute(
         select(APIKey).where(APIKey.id == key_id, APIKey.user_id == current_user.id)
     )
     api_key = result.scalar_one_or_none()
 
-    if not api_key:
+    if not api_key or _calling_key_id(current_user) not in (None, api_key.id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="API key not found",
         )
 
     await session.delete(api_key)
+    await log_request_change(
+        session,
+        request,
+        actor=current_user,
+        action="api_key.delete",
+        resource_type=ResourceType.API_KEY,
+        resource=api_key,
+        organization_id=current_user.organization_id,
+    )
     await session.commit()
 
     return None

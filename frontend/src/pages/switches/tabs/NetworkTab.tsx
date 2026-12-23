@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { useConfigValueFormatter } from '@/lib/format-value';
 import { Badge } from '@/components/ui/badge';
 import { keyLabel } from '@/lib/statusText';
+import { ReadState, wasRead, type CardRead } from './ReadState';
 import {
   Card,
   CardContent,
@@ -34,14 +35,18 @@ import type {
 } from '@/lib/api';
 
 export interface NetworkTabProps {
-  lldpNeighbors: LLDPNeighbor[] | undefined;
-  staticRoutes: StaticRoute[] | undefined;
-  dhcpConfig: unknown;
-  macTable: MACTableEntry[] | undefined;
+  lldp: CardRead;
+  routes: CardRead;
+  dhcp: CardRead;
+  mac: CardRead;
 }
 
-export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }: NetworkTabProps) {
+export function NetworkTab({ lldp, routes, dhcp, mac }: NetworkTabProps) {
   const { t } = useTranslation('switches');
+  const lldpNeighbors = lldp.data as LLDPNeighbor[] | undefined;
+  const staticRoutes = routes.data as StaticRoute[] | undefined;
+  const dhcpConfig = dhcp.data;
+  const macTable = mac.data as MACTableEntry[] | undefined;
   const formatValue = useConfigValueFormatter();
   return (
     <>
@@ -53,9 +58,10 @@ export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }
               <Router className="h-4 w-4" />
               {t('NetworkTab.lldp.title')}
             </CardTitle>
-            <CardDescription>{t('NetworkTab.lldp.discovered', { count: lldpNeighbors?.length || 0 })}</CardDescription>
+            {wasRead(lldp) && <CardDescription>{t('NetworkTab.lldp.discovered', { count: lldpNeighbors?.length || 0 })}</CardDescription>}
           </CardHeader>
           <CardContent>
+            <ReadState read={lldp}>
             {lldpNeighbors?.length ? (
               <Table>
                 <TableHeader>
@@ -80,6 +86,7 @@ export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }
             ) : (
               <p className="text-sm text-muted-foreground py-4 text-center">{t('NetworkTab.lldp.empty')}</p>
             )}
+            </ReadState>
           </CardContent>
         </Card>
 
@@ -90,9 +97,10 @@ export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }
               <Globe className="h-4 w-4" />
               {t('NetworkTab.routes.title')}
             </CardTitle>
-            <CardDescription>{t('NetworkTab.routes.configured', { count: staticRoutes?.length || 0 })}</CardDescription>
+            {wasRead(routes) && <CardDescription>{t('NetworkTab.routes.configured', { count: staticRoutes?.length || 0 })}</CardDescription>}
           </CardHeader>
           <CardContent>
+            <ReadState read={routes}>
             {staticRoutes?.length ? (
               <Table>
                 <TableHeader>
@@ -123,6 +131,7 @@ export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }
             ) : (
               <p className="text-sm text-muted-foreground py-4 text-center">{t('NetworkTab.routes.empty')}</p>
             )}
+            </ReadState>
           </CardContent>
         </Card>
       </div>
@@ -137,6 +146,7 @@ export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }
             </CardTitle>
           </CardHeader>
           <CardContent>
+            <ReadState read={dhcp}>
             {dhcpConfig ? (
               <div className="space-y-2 text-sm">
                 {Object.entries(dhcpConfig as Record<string, unknown>).slice(0, 10).map(([key, val]) => (
@@ -152,6 +162,7 @@ export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }
             ) : (
               <p className="text-sm text-muted-foreground py-4 text-center">{t('NetworkTab.dhcp.empty')}</p>
             )}
+            </ReadState>
           </CardContent>
         </Card>
 
@@ -162,9 +173,10 @@ export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }
               <Monitor className="h-4 w-4" />
               {t('NetworkTab.mac.title')}
             </CardTitle>
-            <CardDescription>{t('NetworkTab.mac.entries', { count: macTable?.length || 0 })}</CardDescription>
+            {wasRead(mac) && <CardDescription>{t('NetworkTab.mac.entries', { count: macTable?.length || 0 })}</CardDescription>}
           </CardHeader>
           <CardContent>
+            <ReadState read={mac}>
             {macTable?.length ? (
               <div className="max-h-[300px] overflow-y-auto">
                 <Table>
@@ -195,6 +207,7 @@ export function NetworkTab({ lldpNeighbors, staticRoutes, dhcpConfig, macTable }
             ) : (
               <p className="text-sm text-muted-foreground py-4 text-center">{t('NetworkTab.mac.empty')}</p>
             )}
+            </ReadState>
           </CardContent>
         </Card>
       </div>

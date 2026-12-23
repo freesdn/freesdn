@@ -8,9 +8,11 @@
       "loadFailed": "加载分析数据失败"
     },
     "subtitle": {
-      "updated": "更新于 {{timestamp}} · {{window}} 时间窗口",
+      "updated": "更新于 {{timestamp}}",
       "default": "实时的设备群、安全、客户端和流量洞察"
     },
+    "timeRange": "登录、安全事件和审计事件的时间范围。其他数据均为当前值。",
+    "allSitesShort": "所有站点，不仅限于所选站点",
     "tabs": {
       "overview": "概览",
       "insights": "洞察",
@@ -51,8 +53,8 @@
         "devicesDesc": "{{online}} 在线 · {{offline}} 离线",
         "networkClients": "网络客户端",
         "networkClientsDesc": "{{online}} 在线",
-        "activeAlerts": "活动告警",
-        "activeAlertsDesc": "共 {{total}} 起事件",
+        "activeIncidents": "活动事件",
+        "activeIncidentsDesc": "共 {{total}} 起事件",
         "avgCpu": "平均 CPU",
         "avgMemory": "平均内存",
         "avgTemperature": "平均温度",
@@ -65,6 +67,7 @@
         "critical": "严重"
       },
       "siteHealth": {
+        "noData": "无数据（没有设备）：{{sites}}",
         "title": "站点健康度",
         "description": "组织内各站点的健康评分",
         "empty": "未配置站点",
@@ -88,17 +91,19 @@
       },
       "topCpu": {
         "title": "CPU 占用最高",
-        "description": "时间窗口内 CPU 使用率最高的设备",
+        "description": "当前 CPU 使用率最高的设备",
         "empty": "无 CPU 遥测数据"
       },
       "topMemory": {
         "title": "内存占用最高",
-        "description": "时间窗口内内存使用率最高的设备",
+        "description": "当前内存使用率最高的设备",
         "empty": "无内存遥测数据"
       }
     },
     "insights": {
+      "allSitesSecurity": "安全数据按所有站点统计，不仅限于所选站点。",
       "securityPosture": "安全态势",
+      "allSites": "安全、审计和事件按所有站点统计，不仅限于所选站点。",
       "eventsLabel": "事件",
       "totalLabel": "合计",
       "stats": {
@@ -110,6 +115,7 @@
         "avgClientSignal": "客户端平均信号"
       },
       "security": {
+        "platformOnly": "仅平台管理员可见",
         "failedLogins": "登录失败次数",
         "activeIpBlocks": "活动 IP 封禁",
         "unresolvedAnomalies": "未解决异常",
@@ -122,9 +128,9 @@
         "resolved": "已解决",
         "other": "其他"
       },
-      "auditByLevel": {
-        "title": "按级别分布的审计事件",
-        "description": "共 {{count}} 个事件",
+      "auditByResult": {
+        "title": "按结果分布的审计事件",
+        "description": "最近 {{hours}} 小时共 {{count}} 个事件",
         "empty": "无审计数据"
       },
       "auditBySource": {
@@ -168,7 +174,8 @@
       },
       "healthProfile": {
         "title": "Wi-Fi 健康画像",
-        "description": "信号、质量、多样性和在线时长的综合评分",
+        "description": "信号、质量、频段和在线客户端的评分",
+        "empty": "没有带信号读数的无线客户端",
         "radarName": "健康度"
       }
     },
@@ -258,13 +265,13 @@
         "empty": "未记录流量"
       },
       "poeBudget": {
-        "title": "PoE 功率预算",
+        "title": "PoE 功率",
         "description": "{{count}} 个启用 PoE 的端口",
         "wattsConsumed": "消耗瓦数"
       },
       "portErrors": {
         "title": "端口错误",
-        "recentDetected": "检测到近期错误",
+        "recentDetected": "端口自上次重置以来的计数",
         "healthy": "健康 · 无错误",
         "totalErrors": "端口错误总数",
         "noErrorsDetected": "未检测到端口错误"
@@ -335,7 +342,7 @@
       "prefix": "您的组织中没有站点。",
       "createOne": "创建一个",
       "suffix": "以开始对比。",
-      "before": "你的组织中没有站点。",
+      "before": "您的组织中没有站点。",
       "after": "即可开始对比。"
     },
     "errors": {

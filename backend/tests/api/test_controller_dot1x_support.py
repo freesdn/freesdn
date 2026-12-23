@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 from app.adapters.base import BaseAdapter
 from app.adapters.omada.adapter import OmadaAdapter
@@ -66,6 +66,8 @@ async def test_a_type_without_dot1x_is_501_before_the_device(
         kwargs["config"] = {"enabled": False}
     if route == "update_radius_servers":
         kwargs["config"] = MagicMock()
+    if route in ("get_dot1x_config", "get_radius_servers"):
+        kwargs["response"] = Response()
     if route in ("get_dot1x_auth_events", "get_dot1x_stats"):
         kwargs["limit"] = 10
     with pytest.raises(HTTPException) as exc:

@@ -71,15 +71,25 @@
     "empty": {
       "title": "No se encontraron registros",
       "description": "No se encontraron registros para los filtros seleccionados. Intenta ajustar el rango de tiempo o quitar filtros."
+    },
+    "export": {
+      "failed": "La exportación falló",
+      "cutTitle": "La exportación no está completa",
+      "cut": "El archivo contiene los {{shown}} resultados más recientes de {{total}}. Reduce el intervalo de tiempo o los filtros para exportar el resto."
     }
   },
   "CollectorPage": {
     "status": {
       "running": "En ejecución",
-      "stopped": "Detenido"
+      "stopped": "Detenido",
+      "unknown": "Desconocido",
+      "notListening": "Activado, pero no escucha",
+      "refused": "{{n}} paquetes rechazados",
+      "refused_one": "{{n}} paquete rechazado"
     },
     "toast": {
-      "operationFailed": "La operación falló"
+      "operationFailed": "La operación falló",
+      "saved": "Configuración del recolector guardada"
     },
     "header": {
       "title": "Recolector de red",
@@ -92,23 +102,33 @@
       "close": "Cerrar"
     },
     "errors": {
-      "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
+      "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos.",
+      "nothingAllowed": "Hay un receptor activado, pero aún no se permite ningún origen, así que se rechaza cada paquete. Añade tus dispositivos en Configurar, Orígenes permitidos.",
+      "noPermission": "Necesitas permiso para administrar el recolector para ver sus receptores y su configuración."
     },
     "services": {
       "snmpTrap": "Receptor de traps SNMP",
       "syslog": "Receptor de Syslog",
-      "netflow": "Receptor de NetFlow"
+      "netflow": "Receptor de NetFlow",
+      "hint": "Los mensajes de otros equipos solo llegan si el despliegue ejecuta el servicio recolector (perfil de Compose \"collector\")."
     },
     "config": {
+      "communityStored": "Guardada",
+      "communityNone": "Ninguna",
+      "communityNoneHelp": "No hay ninguna comunidad guardada: se aceptan traps con cualquier comunidad.",
       "title": "Configuración del recolector",
-      "description": "Números de puerto y ajustes de retención",
+      "description": "Puertos, retención y los dispositivos que pueden enviar",
       "snmpTrap": "Trap SNMP",
       "syslog": "Syslog",
       "netflow": "NetFlow",
       "port": "Puerto",
       "community": "Comunidad",
       "logRetention": "Retención de registros (días)",
-      "flowRetention": "Retención de flujos (días)"
+      "flowRetention": "Retención de flujos (días)",
+      "communityHelp": "La comunidad guardada no se muestra. Déjala en blanco para conservarla.",
+      "portHelp": "Un puerto cambiado aquí también debe publicarse en el despliegue: pon el mismo número en COLLECTOR_SNMP_PORT, COLLECTOR_SYSLOG_PORT o COLLECTOR_NETFLOW_PORT.",
+      "allowedSources": "Orígenes permitidos",
+      "allowedSourcesHelp": "Una dirección o un rango (CIDR) por línea. Solo se aceptan estas direcciones. Vacío: no se acepta nada."
     },
     "stats": {
       "events24h": "Eventos (24 h)",
@@ -127,8 +147,8 @@
       "message": "Mensaje"
     },
     "empty": {
-      "title": "Aún no se han recopilado eventos",
-      "description": "Habilita un servicio de recolección arriba y configura tus dispositivos para que envíen traps SNMP, mensajes syslog o datos NetFlow."
+      "title": "Sin eventos en la última hora",
+      "description": "Si no llega nada: activa un receptor arriba, añade el dispositivo a los orígenes permitidos y configura el dispositivo para que envíe a FreeSDN."
     },
     "sourceTypes": {
       "syslog": "Syslog",

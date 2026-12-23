@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation, Trans } from 'react-i18next';
-import { api } from '../../lib/api';
+import { api, getApiErrorMessage } from '../../lib/api';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -27,10 +27,12 @@ export function ForgotPasswordPage() {
     
     try {
       await api.post('/auth/password/reset-request', { email });
+      // The server gives the same answer whether the account exists or not.
       setSuccess(true);
-    } catch (_err: unknown) {
-      // Don't reveal if email exists or not
-      setSuccess(true);
+    } catch (err: unknown) {
+      // It counts and refuses requests before it looks the account up, so an
+      // error says nothing about the address either.
+      setError(getApiErrorMessage(err, t('ForgotPasswordPage.errors.notSent')));
     } finally {
       setIsLoading(false);
     }
@@ -102,7 +104,7 @@ export function ForgotPasswordPage() {
               </div>
               
               {error && (
-                <div className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
+                <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
                   <span>{error}</span>
                 </div>

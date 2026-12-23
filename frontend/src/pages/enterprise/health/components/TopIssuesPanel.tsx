@@ -10,6 +10,17 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { enterpriseApi } from '@/lib/api';
 import { HealthStatusBadge } from './HealthStatusBadge';
+import { keyLabel } from '@/lib/statusText';
+
+/** The score components the API names (services/enterprise.py HEALTH_WEIGHTS) and their labels. */
+const COMPONENT_KEYS: Record<string, string> = {
+  reachability: 'reachability',
+  latency: 'latency',
+  drift: 'configDrift',
+  error: 'errorRate',
+  utilization: 'utilization',
+  firmware: 'firmware',
+};
 
 interface TopIssuesPanelProps {
   siteId?: string;
@@ -38,6 +49,9 @@ export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
     refetchInterval: 60_000,
   });
 
+  // The server lists the ten lowest scores, also when every device is healthy (90 and up).
+  const issues = (data?.issues ?? []).filter((issue) => issue.health_score < 90);
+
   return (
     <Card className="min-w-0">
       <CardHeader>
@@ -57,14 +71,14 @@ export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
           <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
             {t('TopIssuesPanel.error')}
           </div>
-        ) : !data?.issues.length ? (
+        ) : !issues.length ? (
           <div className="flex flex-col items-center py-8 text-muted-foreground text-sm">
             <AlertTriangle className="h-8 w-8 mb-2 opacity-30" />
             {t('TopIssuesPanel.empty')}
           </div>
         ) : (
           <div className="space-y-2">
-            {data.issues.map((issue) => (
+            {issues.map((issue) => (
               <div
                 key={issue.device_id}
                 className="flex min-w-0 flex-col items-stretch gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between"
@@ -87,7 +101,12 @@ export function TopIssuesPanel({ siteId }: TopIssuesPanelProps) {
                   <Badge variant="outline" className={componentBadgeColor(issue.worst_component_score, issue.worst_component)}>
                     {issue.worst_component == null || issue.worst_component_score == null
                       ? t('common:Value.notAvailable')
-                      : `${issue.worst_component}: ${issue.worst_component_score}`}
+                      : t('TopIssuesPanel.componentScore', {
+                          name: COMPONENT_KEYS[issue.worst_component]
+                            ? t(`DeviceHealthDrawer.scores.${COMPONENT_KEYS[issue.worst_component]}`)
+                            : keyLabel(issue.worst_component),
+                          score: issue.worst_component_score,
+                        })}
                   </Badge>
                   <span className={cn('text-lg font-bold tabular-nums', scoreColor(issue.health_score))}>
                     {issue.health_score}

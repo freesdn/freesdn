@@ -42,7 +42,8 @@
       "loadBanner": "Failed to load the backup-age report. The data below may be stale or empty.",
       "loadReport": "Failed to load backup age report",
       "selectNodeStorage": "Select node and storage",
-      "incomplete": "Some backup storage could not be read. Missing or stale backups cannot be confirmed until all storage is reachable. Recent observed backups remain visible."
+      "incomplete": "Some backup storage could not be read. Missing or stale backups cannot be confirmed until all storage is reachable. Recent observed backups remain visible.",
+      "loadStorage": "The storage pools could not be read."
     },
     "actions": {
       "retry": "Retry",
@@ -63,12 +64,15 @@
       "keepYearly": "Keep yearly",
       "vmidFilter": "VMID filter (optional)",
       "allVMs": "All VMs",
-      "keepRange": "Each keep value is a whole number from 1 to 365."
+      "keepRange": "Each keep value is a whole number from 1 to 365.",
+      "loadingStorage": "Loading…",
+      "noStorage": "This node has no storage for backups."
     },
     "dialog": {
       "title": "Prune backups",
-      "description": "This will permanently delete every backup on {{storage}} (node {{node}}) that does not match the retention policy below. Backups that are pruned cannot be recovered.",
-      "confirmLabel": "Prune backups"
+      "description": "This permanently deletes the backups of {{guests}} on {{storage}} (node {{node}}) that these values do not keep: {{keep}}. Deleted backups cannot be recovered. Nothing is deleted until you apply the change in Pending changes.",
+      "confirmLabel": "Prune backups",
+      "allGuests": "all VMs and containers"
     },
     "previewTable": {
       "backup": "Backup",
@@ -91,6 +95,7 @@
   },
   "CephTab": {
     "status": {
+      "unreadParts": "Could not be read: {{parts}}. A missing table does not mean that the cluster has none.",
       "unknown": "Unknown",
       "clusterStatus": "Cluster status",
       "osds": "OSDs",
@@ -113,7 +118,7 @@
       },
       "notAvailable": {
         "title": "Ceph not available",
-        "description": "Ceph does not appear to be configured on this cluster. Install and configure Ceph on your Proxmox nodes to enable distributed storage."
+        "description": "No online node gave a Ceph status: {{reason}}"
       },
       "statusUnavailable": {
         "title": "Ceph status unavailable",
@@ -550,7 +555,8 @@
       "osType": "OS type",
       "haState": "HA state",
       "lock": "Lock",
-      "tags": "Tags"
+      "tags": "Tags",
+      "osOther": "Other"
     },
     "firewall": {
       "heading": "Guest firewall rules",
@@ -724,8 +730,8 @@
         "description": "This node has no PBS or backup-capable storage configured. Add a Proxmox Backup Server storage to enable backup management."
       },
       "notPbs": {
-        "title": "Prune not available for this storage",
-        "description": "does not support prune preview. Only Proxmox Backup Server (PBS) storages support backup pruning.",
+        "title": "Not a Proxmox Backup Server storage",
+        "description": "is not shown here: this tab previews Proxmox Backup Server storage. Prune the backups on other storage in the Backup age tab.",
         "noPbsConfigured": "No PBS storage is configured on this node."
       },
       "noStorageOnNode": "No backup-capable storage found on this node.",
@@ -743,7 +749,8 @@
     },
     "mark": {
       "keep": "Keep",
-      "remove": "Remove"
+      "remove": "Remove",
+      "protected": "Protected"
     },
     "dialog": {
       "title": "Prune backups",
@@ -761,20 +768,25 @@
       "previewNothing_other": "With these values, nothing is removed from {{count}} backups.",
       "previewResult_one": "With these values, {{remove}} of {{count}} backup is removed.",
       "previewResult_other": "With these values, {{remove}} of {{count}} backups are removed.",
-      "keepRange": "Each keep value is a whole number from 1 to 365."
+      "keepRange": "Each keep value is a whole number from 1 to 365.",
+      "allGuests": "This covers all VMs and containers on this storage."
     }
   },
   "ReplicationTab": {
+    "neverSynced": "Never",
     "title": "Replication jobs",
     "jobCount": {
       "one": "{{count}} job",
       "other": "{{count}} jobs"
     },
     "status": {
+      "unknownHint": "FreeSDN could not read the state of this job from the node its guest runs on.",
+      "notRunYet": "Not run yet",
       "disabled": "Disabled",
       "error": "Error",
       "degraded": "Degraded",
-      "ok": "OK"
+      "ok": "OK",
+      "unknown": "Unknown"
     },
     "columns": {
       "id": "ID",
@@ -928,8 +940,7 @@
       "unknown": "Unknown"
     },
     "errors": {
-      "fetchFailed": "Could not fetch subscription data from one or more nodes.",
-      "partialBanner": "One or more subscription queries failed, the counts below may be incomplete. Affected nodes show \"Unknown\" status in the table."
+      "fetchFailed": "Could not fetch subscription data from one or more nodes."
     },
     "table": {
       "title": "Node subscriptions",
@@ -972,7 +983,8 @@
       "name": "Name",
       "targetNode": "Target node",
       "sameNode": "Same node",
-      "fullClone": "Full clone (independent copy)"
+      "fullClone": "Full clone (independent copy)",
+      "waiting": "Not deployed yet: this change waits in Pending changes."
     },
     "toast": {
       "deployStarted": {
@@ -987,8 +999,8 @@
   "UpdatesTab": {
     "toast": {
       "refreshed": {
-        "title": "APT refreshed",
-        "description": "Package index refreshed on {{node}}"
+        "title": "Package refresh started",
+        "description": "{{node}} is reading its package lists. When the task ends (see Tasks), open this tab again to see the result."
       },
       "refreshFailed": {
         "title": "Refresh failed",
@@ -1008,7 +1020,8 @@
       "refreshNode": "Refresh {{node}}"
     },
     "empty": {
-      "upToDate": "All nodes are up to date."
+      "upToDate": "All nodes are up to date.",
+      "answeredUpToDate": "The nodes that answered are up to date."
     },
     "table": {
       "node": "Node",
@@ -1204,6 +1217,17 @@
         "cpuModel": "CPU model",
         "pveVersion": "PVE version",
         "kernel": "Kernel"
+      },
+      "diskHealth": {
+        "passed": "Passed",
+        "failed": "Failed",
+        "unknown": "Unknown"
+      },
+      "smartVerdict": {
+        "passed": "Passed",
+        "failingNow": "Failing now",
+        "failedPast": "Failed in the past",
+        "unknown": "Unknown"
       }
     },
     "vmTable": {
@@ -1236,19 +1260,19 @@
     },
     "vmConfirm": {
       "shutdown": {
-        "title": "Shut down VM {{vmid}}",
-        "description": "Sends a graceful shutdown signal to {{name}} ({{kind}} {{vmid}}) on node {{node}}. The guest OS gets a chance to flush and exit cleanly. If it ignores the signal the VM stays running."
+        "title": "Shut down {{kind}} {{vmid}}",
+        "description": "Sends a graceful shutdown signal to {{name}} ({{kind}} {{vmid}}) on node {{node}}. The guest OS gets a chance to flush and exit cleanly. If it ignores the signal, {{kind}} {{vmid}} keeps running."
       },
       "reboot": {
-        "title": "Reboot VM {{vmid}}",
+        "title": "Reboot {{kind}} {{vmid}}",
         "description": "Reboots {{name}} ({{kind}} {{vmid}}) on node {{node}}. The guest OS does its normal restart cycle."
       },
       "suspend": {
-        "title": "Suspend VM {{vmid}}",
+        "title": "Suspend {{kind}} {{vmid}}",
         "description": "Pauses {{name}} ({{kind}} {{vmid}}) on node {{node}}. Network connections drop; the guest is frozen in memory until resumed."
       },
       "forceStop": {
-        "title": "Force-stop VM {{vmid}}",
+        "title": "Force-stop {{kind}} {{vmid}}",
         "description": "Immediately KILLS the qemu/lxc process for {{name}} ({{kind}} {{vmid}}) on node {{node}}. Equivalent to yanking the power cord, unflushed disk writes are lost; databases inside the guest may corrupt. Prefer Shutdown unless the guest is hung."
       }
     },
@@ -1271,7 +1295,9 @@
         "backups": "Backups",
         "diskImages": "Disk images",
         "snippets": "Snippets"
-      }
+      },
+      "noUploadTarget": "No active storage on {{node}} takes ISO images or container templates.",
+      "restoreNamed": "Restore {{name}}"
     },
     "tasks": {
       "loadError": "Failed to load tasks",
@@ -1372,7 +1398,8 @@
       "nodeAffinities": {
         "positive": "Run on these nodes",
         "negative": "Keep off these nodes"
-      }
+      },
+      "managerStatus": "Manager status"
     },
     "pools": {
       "loadError": "Failed to load pools",
@@ -1397,7 +1424,6 @@
       "haGroupCreationFailed": "HA group creation failed",
       "haGroupDeleted": "HA group deleted",
       "haGroupDeleteFailed": "Failed to delete HA group",
-      "actionSent": "{{action}} sent",
       "vmOnNode": "VM {{vmid}} on {{node}}",
       "actionFailed": "Action failed",
       "shutdownInitiated": "Shutdown initiated",
@@ -1432,7 +1458,7 @@
       "consoleNoTicket": "Proxmox did not return a console ticket for this guest.",
       "restoreStaged": {
         "title": "Restore staged",
-        "description": "Review and apply it from Pending Changes. A restore overwrites the target guest."
+        "description": "Review and apply it in Pending changes. FreeSDN does not ask Proxmox to overwrite: a VMID in use is refused."
       },
       "actionNeedsReview": "Action needs review",
       "powerTracked": "Operation {{id}} is saved. Check Pending Changes for completion.",
@@ -1444,19 +1470,27 @@
       "guestChangeVerified": "Guest state verified",
       "pendingRestart": "Configuration saved; restart is still required",
       "reviewUnavailable": "A verified configuration and disk size are required. Close and reopen to reload.",
-      "intentChanged": "This request has already been submitted. Review its result before changing the request."
+      "intentChanged": "This request has already been submitted. Review its result before changing the request.",
+      "powerSent": {
+        "start": "Start sent to {{kind}} {{vmid}}",
+        "shutdown": "Shutdown sent to {{kind}} {{vmid}}",
+        "reboot": "Reboot sent to {{kind}} {{vmid}}",
+        "suspend": "Suspend sent to {{kind}} {{vmid}}",
+        "resume": "Resume sent to {{kind}} {{vmid}}",
+        "stop": "Force stop sent to {{kind}} {{vmid}}"
+      }
     },
     "snapshotDialog": {
       "title": "Create snapshot",
-      "description": "Create a point-in-time snapshot for VM {{vmid}} on {{node}}",
+      "description": "Create a point-in-time snapshot for {{kind}} {{vmid}} on {{node}}",
       "nameLabel": "Snapshot name",
       "descLabel": "Description (optional)",
       "descPlaceholder": "Before upgrade…",
       "nameRule": "Starts with a letter, then letters, digits, \"-\" or \"_\" (at least 2 characters)."
     },
     "snapshotListDialog": {
-      "title": "Snapshots · VM {{vmid}}",
-      "description": "Manage snapshots for VM {{vmid}} on {{node}}",
+      "title": "Snapshots · {{kind}} {{vmid}}",
+      "description": "Manage snapshots for {{kind}} {{vmid}} on {{node}}",
       "empty": "No snapshots found.",
       "created": "Created",
       "rollbackConfirm": {
@@ -1470,7 +1504,7 @@
       }
     },
     "cloneDialog": {
-      "title": "Clone VM {{vmid}}",
+      "title": "Clone {{kind}} {{vmid}}",
       "description": "Clone \"{{name}}\" from {{node}}",
       "newVmid": "New VMID",
       "vmidPlaceholder": "e.g. 200",
@@ -1478,7 +1512,7 @@
       "cloning": "Cloning…"
     },
     "migrateDialog": {
-      "title": "Migrate VM {{vmid}}",
+      "title": "Migrate {{kind}} {{vmid}}",
       "description": "Migrate from {{node}} to another node",
       "targetNode": "Target node",
       "selectTargetNode": "Select target node",
@@ -1488,15 +1522,17 @@
       "restartWarning": "Container migration is not live. Enable restart migration to allow downtime for running containers; otherwise only stopped containers can migrate."
     },
     "resizeDialog": {
-      "title": "Resize disk · VM {{vmid}}",
+      "title": "Resize disk · {{kind}} {{vmid}}",
       "description": "Extend disk size on {{node}}",
       "sizeHint": "Use +10G to add 10GB, or 50G for absolute size",
       "resizing": "Resizing…",
       "resize": "Resize",
-      "reviewedSize": "Reviewed disk size: {{size}} GiB. The guest filesystem may need a separate expansion."
+      "reviewedSize": "Current size: {{size}}. The guest filesystem may need a separate expansion.",
+      "readingDisks": "Reading the guest's disks…",
+      "noDisks": "This guest has no disk that can be resized here."
     },
     "backupDialog": {
-      "title": "Back up VM {{vmid}}",
+      "title": "Back up {{kind}} {{vmid}}",
       "description": "Run a manual backup on {{node}}",
       "compression": "Compression",
       "modeSnapshot": "Snapshot",
@@ -1571,7 +1607,10 @@
       "vmidRequired": "VMID (required)",
       "targetStorage": "Target storage",
       "startAfterRestore": "Start after restore",
-      "uniqueMac": "Unique MAC addresses"
+      "uniqueMac": "Unique MAC addresses",
+      "noOverwrite": "FreeSDN does not ask Proxmox to overwrite: a VMID in use is refused.",
+      "asInBackup": "Same as in the backup",
+      "chooseStorage": "Choose a storage"
     },
     "haRuleDialog": {
       "createTitle": "Add HA rule",
@@ -1604,40 +1643,43 @@
     "accepted": "Requests recorded. Check Pending Changes for provider completion; accepted does not mean deleted.",
     "notAccepted": "Request not accepted",
     "type": "Type DELETE to confirm these reviewed targets",
-    "submit": "Submit deletion"
+    "submit": "Submit deletion",
+    "sent": "Accepted by Proxmox; the deletion runs there.",
+    "waiting": "Waits in Pending changes; nothing is deleted yet.",
+    "unclear": "The outcome is not known. Check it in Pending changes."
   },
   "CreateGuestDialog": {
     "title": "Review guest creation",
-    "warning": "Choose an explicit VMID. A suggested ID is not reserved; an allocation conflict stops this request.",
+    "warning": "Choose a VMID. A suggested one is not reserved: if something else takes it first, this request stops.",
     "vmid": "VMID",
     "suggest": "Suggest available ID",
     "review": "Review creation",
     "submit": "Submit creation",
-    "frozen": "This review is fixed. After a lost response, resubmit this same intent; do not open a new creation request until Pending Changes has been checked.",
-    "receipt": "Creation receipt recorded. Accepted does not mean the guest or its applications are ready. Follow this operation in Pending Changes.",
+    "frozen": "These settings can no longer be changed. If no answer comes, send this same request again. Check Pending Changes before you start a new one.",
+    "receipt": "The request is recorded. That does not mean that the guest or its applications are ready. Follow it in Pending Changes.",
     "invalid": "Enter a valid VMID, node, name, disk size and (for containers) template before review. A virtual machine takes 1 to 512 CPU cores, a container 1 to 128. A name uses letters, digits and hyphens, with dots between parts.",
-    "suggestFailed": "Could not suggest an ID. Enter and review an explicit ID.",
+    "suggestFailed": "Could not suggest an ID. Enter one yourself.",
     "changed": "Controller changed. Close and review on the intended controller.",
     "password": "Container root password (optional)",
-    "passwordHint": "The password is encrypted in the operation record and is never shown in its receipt."
+    "passwordHint": "The password is stored encrypted and is never shown in Pending Changes."
   },
   "ClusterOperationDialog": {
     "title": "Review cluster operation",
     "review": "Review impact",
     "warning": "Node power can interrupt every guest and cluster access. HA changes can start, stop or move workloads. Verify maintenance, backups and recovery access before proceeding.",
     "limits": "This review does not prove remaining quorum, storage availability, fencing safety or complete guest visibility under every ACL. External changes can race the final check.",
-    "manual": "FreeSDN watches the node from the cluster for up to 15 minutes: a reboot counts as done when the node answers with a new boot time, a shutdown when the cluster reports the node offline. A single node, or the node FreeSDN talks to, cannot be watched that way: verify it through an independent management path and resolve the receipt in Pending Changes. Until the change is confirmed or resolved, FreeSDN refuses further writes to this Proxmox controller.",
+    "manual": "FreeSDN watches the node from the cluster for up to 15 minutes: a reboot counts as done when the node answers with a new boot time, a shutdown when the cluster reports the node offline. It cannot watch a single node, or the node it talks to: check that one another way, such as its console, and mark the change as resolved in Pending Changes. Until the change is confirmed or resolved, FreeSDN refuses further changes to this Proxmox controller.",
     "ha": "HA readback verifies configuration only, not workload health or successful failover. Group operations require the legacy group API. Resource removal never purges HA rules.",
     "failed": "Impact review unavailable. No command was sent. Close this dialog and review again.",
     "loading": "Reading cluster impact…",
     "confirm": "Type the exact target to confirm: {{target}}",
     "submit": "Submit reviewed operation",
     "changed": "The selected controller or action changed. Close and review again.",
-    "receipt": "Request recorded. Acceptance is not completion; inspect this receipt in Pending Changes.",
+    "receipt": "Request recorded. That does not mean that it is done: follow it in Pending Changes.",
     "guests": "Visible guests (cluster-wide)",
     "nodes": "Cluster members",
     "resources": "HA configuration",
-    "options": "Frozen operation parameters",
+    "options": "Settings of this request, no longer changeable",
     "quorum": "Current quorum",
     "retry": "The response was lost or rejected. Inspect Pending Changes. A manual retry here reuses the same request ID and reviewed parameters.",
     "ruleMoves": "An enabled rule takes effect at once: Proxmox can move running guests to follow it.",
@@ -1682,7 +1724,7 @@
     "domains": "Reviewed ACME domains",
     "confirm": "Type the exact node to confirm: {{node}}",
     "changed": "The selected target changed. Close and review again.",
-    "retry": "The response was not received. Inspect Pending Changes first. Retrying here uses the same request ID and frozen intent; do not start a new operation blindly.",
+    "retry": "No answer came back. Check Pending Changes first. Trying again here sends the same request again; do not start a new one before you have checked.",
     "receipt": "Request recorded. Acceptance does not prove activation. Follow the operation in Pending Changes; unresolved results require independent verification.",
     "submit": "Submit reviewed certificate change",
     "remove": "Remove custom certificate",
@@ -1699,7 +1741,7 @@
     "reviewFailed": "Storage review unavailable or unsafe. Check storage health, permissions and references before trying again.",
     "confirm": "Type the full volume ID: {{volume}}",
     "changed": "The target changed. Close this dialog and review again.",
-    "failed": "No verified receipt was received. Inspect Pending Changes before starting another request. Retrying here keeps the same request ID and file.",
+    "failed": "The request could not be confirmed. Check Pending Changes before you start another one. Trying again here sends the same request with the same file.",
     "cancel": "Cancel",
     "submit": "Submit reviewed operation",
     "sizeLine": "{{size}} ({{bytes}} bytes) · {{type}}"
@@ -1708,8 +1750,8 @@
     "create": "Create reviewed backup schedule",
     "update": "Update reviewed backup schedule",
     "delete": "Delete reviewed backup schedule",
-    "warning": "Saving a schedule does not prove that a backup ran or can be restored. Deleting a schedule does not delete archives or stop an existing run.",
-    "limits": "Select 1 to 64 explicit guest IDs on one node. Use HH:MM or weekdays followed by HH:MM in the node’s local time. New jobs keep all backups; monitor storage capacity. Existing retention and notifications are preserved. Stop/suspend mode can interrupt guests. An enabled job may run before readback completes.",
+    "warning": "Saving a schedule does not prove that a backup ran or can be restored.",
+    "limits": "Select 1 to 64 guests on one node. Enter HH:MM, or weekdays followed by HH:MM, in the node’s local time. New jobs keep every backup, so watch the storage space. Existing retention and notification settings stay as they are. Stop and suspend mode can interrupt guests. An enabled job may run before FreeSDN has checked it.",
     "node": "Node",
     "storage": "Backup storage",
     "schedule": "Schedule",
@@ -1720,7 +1762,8 @@
     "review": "Review backup schedule",
     "submit": "Submit reviewed schedule",
     "inherited": "Inherited",
-    "nativeSelection": "Native selection"
+    "nativeSelection": "Native selection",
+    "deleteWarning": "Deleting a schedule does not delete its backups or stop a run already in progress. The guests it covers get no more scheduled backups from it."
   },
   "TaskStop": {
     "title": "Review task termination",
@@ -1758,23 +1801,27 @@
       "dest": "Destination",
       "dport": "Destination port",
       "proto": "Protocol",
-      "comment": "Comment"
+      "comment": "Comment",
+      "macro": "Service (macro)",
+      "sport": "Source port",
+      "iface": "Interface",
+      "log": "Log"
     },
     "toggle": "Review toggle",
     "first": "Review move to first"
   },
   "SdnInspection": {
     "title": "SDN configuration inspection",
-    "refresh": "Refresh observations",
-    "writeBoundary": "SDN changes and apply are unavailable in FreeSDN until the reviewed native-lock workflow is qualified.",
-    "visibility": "These are permission-filtered observations, not an atomic or complete snapshot. Running configuration does not prove node reloads or connectivity.",
-    "recovery": "Use native Proxmox management for changes, with independent recovery access. Do not apply a management-network change based only on this inspection.",
+    "refresh": "Read again",
+    "writeBoundary": "SDN changes cannot be made or applied from FreeSDN yet. This page only reads.",
+    "visibility": "Only what the FreeSDN account may see, read at slightly different moments, so it may be incomplete. A running configuration does not prove that the nodes reloaded it or that the network works.",
+    "recovery": "Make changes in Proxmox itself, and keep another way to reach the hosts if the network fails. Do not change the management network based only on this page.",
     "pending": {
       "changes_detected": "Visible changes detected",
       "no_visible_changes": "No changes in the visible configuration",
       "unknown": "Pending state is unknown"
     },
-    "observed": "Observed: {{time}}",
+    "observed": "Read: {{time}}",
     "refreshing": "Reading current state…",
     "permissions": "Permission lookup: {{status}} · SDN.Audit: {{audit}} · SDN.Allocate: {{allocate}}. Permissions at /sdn do not prove visibility of every child object.",
     "unknown": "unknown",
@@ -1787,7 +1834,7 @@
     "views": {
       "configured": "Configured (desired)",
       "running": "Running (committed)",
-      "pending": "Native pending changes"
+      "pending": "Changes pending in Proxmox"
     },
     "status": {
       "available": "Read available",
@@ -1796,7 +1843,7 @@
       "unavailable": "Unavailable",
       "invalid": "Invalid provider response"
     },
-    "failed": "SDN observation failed. Previous data must not be treated as current.",
+    "failed": "The SDN configuration could not be read. Do not rely on what was shown before.",
     "empty": "No visible objects. Permissions may hide other objects.",
     "omitted": "Fields withheld or not supported: {{count}}",
     "dryRun": "Node dry-run summary",
@@ -1811,23 +1858,23 @@
   },
   "SdnDependencies": {
     "title": "SDN dependency coverage",
-    "boundary": "Read-only, permission-filtered observations. This is not a complete dependency graph or approval to apply networking changes. Inspection uses at most three concurrent reads and a 20-second read budget. Secrets and unsupported policy fields are withheld.",
+    "boundary": "Only what the FreeSDN account may see. It does not show everything that depends on something else, and it is no approval to change the network. A check makes at most three reads at a time and stops after 20 seconds. Secrets and fields that FreeSDN does not support are left out.",
     "inspect": "Inspect dependencies",
-    "refresh": "Refresh dependency observations",
+    "refresh": "Read dependencies again",
     "reads": "{{used}} of {{limit}} collection reads started (transport retries not counted)",
     "parents": "Selected {{selected}} visible VNet parents (limit {{limit}}); {{omitted}} additional visible parents were omitted by the limit. Hidden or unavailable parents may also exist.",
-    "limited": "The response budget was reached. Some collections were not observed; they must not be treated as empty.",
+    "limited": "The answer became too large. Some lists were not read; do not treat them as empty.",
     "unobserved": "Still unverified: {{resources}}.",
     "resource": "Dependency family",
     "view": "Configuration view",
-    "noCollection": "No collection was observed for this selection. This does not prove that no objects exist.",
+    "noCollection": "Nothing was read for this selection. That does not prove that nothing exists.",
     "parent": "VNet: {{name}}",
-    "notObserved": "Not observed",
-    "identitiesOnly": "Catalogue identities only. Nested rules are not part of this catalogue; select the corresponding policy-entry family for its separate observation.",
+    "notObserved": "Not read",
+    "identitiesOnly": "Names only. The rules inside are not part of this list; select the matching rules or entries to read them.",
     "displayLimit": "Showing the first {{limit}} of {{total}} returned entries.",
     "references": "Visible object references",
     "referenceBoundary": "Not visible can mean absent, hidden by permissions, or changed between reads. A visible target is not proof of a valid configuration. Running references to IPAM/DNS use their configured-only catalogue. Pending-field overlays are not resolved into a dependency graph.",
-    "noReferences": "No supported references were observed for this selection; dependencies may remain unobserved.",
+    "noReferences": "No known references were found for this selection. There may be some that FreeSDN did not read.",
     "resources": {
       "zones": "Zones",
       "vnets": "VNets",
@@ -1849,7 +1896,7 @@
       "parent_inventory_unavailable": "At least one VNet inventory view was unavailable; subnet enumeration is incomplete."
     },
     "referenceStatus": {
-      "visible": "Target visible in this observation",
+      "visible": "Target found",
       "not_visible": "Target not visible; existence is unverified",
       "target_unavailable": "Target collection unavailable"
     },
@@ -1871,10 +1918,10 @@
     "unsupportedFabricProtocol": "This fabric protocol is not supported by this reader. Identities remain visible; protocol-specific details are withheld."
   },
   "SdnAttachments": {
-    "title": "Guest NIC and host-interface observations",
-    "boundary": "Read-only, partial observations. Matching names do not verify connectivity or establish a complete impact graph. SDN apply remains blocked.",
+    "title": "Network interfaces of guests and hosts",
+    "boundary": "Read-only and incomplete. A matching name does not prove that the connection works, and not everything that a change would affect is shown. SDN changes cannot be applied from FreeSDN.",
     "inspect": "Inspect guest and host attachments",
-    "refresh": "Refresh attachment observations",
+    "refresh": "Read interfaces again",
     "guest_inventory": "Visible guest inventory",
     "node_inventory": "Visible node inventory",
     "selection": "Selected {{selected}} of {{total}} visible entries (limit {{limit}}); {{omitted}} omitted by the selection limit.",
@@ -1889,9 +1936,9 @@
       "current": "Current configuration",
       "pending_merged": "Configuration with pending changes"
     },
-    "noGuest": "No guest observations selected",
+    "noGuest": "No guest was read",
     "noNics": "No NIC entries are visible in this configuration view. This does not rule out passthrough devices or hidden dependencies.",
-    "noBridge": "No explicit bridge",
+    "noBridge": "No bridge set",
     "tag": "VLAN tag: {{tag}}",
     "trunks": "VLAN trunks: {{trunks}}",
     "link_down": "Configured link down: {{value}}",
@@ -1906,68 +1953,68 @@
     "match": {
       "visible": "Name visible; connectivity unverified",
       "not_visible": "Name not visible; may be absent, hidden or changed",
-      "target_unavailable": "Target observation unavailable",
-      "not_observed": "Target not observed or not selected",
-      "no_bridge": "No explicit bridge reference"
+      "target_unavailable": "Target could not be read",
+      "not_observed": "Target not read or not selected",
+      "no_bridge": "No bridge set"
     },
     "omittedOptions": "Other NIC options withheld: {{count}}",
     "hostBoundary": "Host reports combine configuration and runtime flags and may include staged settings. Active or existing interfaces do not prove reachability. Host pending diffs and result metadata are not inspected.",
     "node": "Selected host",
-    "noHost": "No host observations selected",
+    "noHost": "No host was read",
     "active": "Native active flag: {{value}}",
     "exists": "Native exists flag: {{value}}",
-    "noMembers": "No explicit members"
+    "noMembers": "No members listed"
   },
   "DashboardObservation": {
     "freshness": {
-      "current": "Recent collection",
-      "stale": "Observation is stale",
-      "unavailable": "Observation freshness is unknown"
+      "current": "Up to date",
+      "stale": "Out of date",
+      "unavailable": "The age of these numbers is unknown"
     },
     "coverage": {
-      "complete_visible": "Visible observations complete",
-      "partial": "Partial observations",
-      "unavailable": "No usable observations"
+      "complete_visible": "Everything the stored account can see was read",
+      "partial": "Some numbers are missing",
+      "unavailable": "No usable numbers"
     },
-    "collected": "Collection started {{time}} · observation age {{age}} seconds",
-    "collected_one": "Collection started {{time}} · observation age {{age}} second",
-    "visibleScope": "Counts include only resources visible to the controller credential. Collection time does not establish the age of native samples; this is not an atomic snapshot.",
-    "storageScope": "Disk capacity describes node filesystems, not datastore capacity or safe workload placement.",
-    "registrationScope": "Fleet totals are by registered controller. Physical clusters are not deduplicated; multiple registrations can count the same infrastructure more than once. Node coverage excludes failed controllers whose node counts are unknown.",
+    "collected": "Read at {{time}}, {{age}} seconds ago",
+    "collected_one": "Read at {{time}}, {{age}} second ago",
+    "visibleScope": "Counts only what the stored Proxmox account may see. The values can come from slightly different moments.",
+    "storageScope": "Disk means the nodes' own file systems, not the storages that hold virtual machines. Do not use it to decide where a virtual machine fits.",
+    "registrationScope": "Totals count every controller added here: a cluster that was added twice is counted twice. Nodes of a controller that could not be read are not counted.",
     "metrics": {
       "cpu": "CPU usage",
       "memory": "Memory usage",
       "node_filesystem": "Node filesystem usage"
     },
     "metricStatus": {
-      "available": "Observed",
-      "partial": "Partially observed",
-      "unavailable": "Unavailable"
+      "available": "Read",
+      "partial": "Partly read",
+      "unavailable": "Not available"
     },
-    "contributors": "{{observed}} of {{expected}} known nodes contributed",
-    "contributors_one": "{{observed}} of {{expected}} known node contributed",
+    "contributors": "{{observed}} of {{expected}} known nodes",
+    "contributors_one": "{{observed}} of {{expected}} known node",
     "reasons": {
-      "missing_statistics": "Missing statistics",
-      "invalid_statistics": "Invalid statistics",
-      "node_not_online": "Node not observed online",
-      "inventory_mismatch": "Membership and resource views differ"
+      "missing_statistics": "numbers missing",
+      "invalid_statistics": "numbers not valid",
+      "node_not_online": "node not online",
+      "inventory_mismatch": "the member list and the resource list differ"
     },
-    "incompleteMetric": "Complete metric unavailable",
-    "refreshRequired": "Current values are hidden until a fresh, valid observation is available.",
+    "incompleteMetric": "Not every node was read",
+    "refreshRequired": "The numbers are hidden until they can be read again.",
     "readSucceeded": "Read succeeded",
     "readFailed": "Read failed",
-    "controllerCoverage": "{{observed}} of {{total}} controllers observed; {{failed}} failed",
-    "controllerCoverage_one": "{{observed}} of {{total}} controller observed; {{failed}} failed",
-    "separateTasks": "Task counts have a separate collection lifecycle and are not qualified by the dashboard observation above.",
-    "loading": "Waiting for a dashboard observation",
+    "controllerCoverage": "{{observed}} of {{total}} controllers read, {{failed}} failed",
+    "controllerCoverage_one": "{{observed}} of {{total}} controller read, {{failed}} failed",
+    "separateTasks": "Task counts are read separately, so they can be from another moment than the numbers above.",
+    "loading": "Loading the dashboard…",
     "exitKiosk": "Exit kiosk mode",
     "nodeStatus": {
       "online": "Online",
       "offline": "Offline",
       "unknown": "Unknown"
     },
-    "haServices": "Visible HA services",
-    "haBoundary": "Visible entries do not establish HA health or failover readiness."
+    "haServices": "HA services",
+    "haBoundary": "This list does not say whether a failover would work."
   },
   "RefusedReceipt": {
     "title": "This change failed.",
@@ -1976,5 +2023,8 @@
   },
   "GuestName": {
     "invalid": "A name uses letters, digits and hyphens, with dots between parts and no spaces, as Proxmox requires."
+  },
+  "NodesWithoutAnswer": {
+    "message": "No answer from {{nodes}}. What is shown here covers only the nodes that answered."
   }
 }

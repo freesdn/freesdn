@@ -161,7 +161,10 @@ CLUSTER_METRICS_SERVER = "/cluster/metrics/server"
 
 # ── Replication ────────────────────────────────────────────────────────────
 CLUSTER_REPLICATION = "/cluster/replication"
-CLUSTER_REPLICATION_LOG = "/cluster/replication/{id}/log"
+# The state and the log of a job are kept by the node its guest is on; under /cluster
+# there is only the job's configuration.
+NODE_REPLICATION = "/nodes/{node}/replication"
+NODE_REPLICATION_LOG = "/nodes/{node}/replication/{id}/log"
 
 # ── PBS (Proxmox Backup Server) ───────────────────────────────────────────
 # Note: PBS uses the same /api2/json base as PVE. The client already sets

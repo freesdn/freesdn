@@ -39,12 +39,19 @@ from app.adapters.omada.event_types import (
     priority_for_level,
 )
 from app.core.celery_app import acquire_solo_lock, celery_app, release_solo_lock
+from app.core.url_secrets import reply_text
 from app.db.session import CelerySessionLocal
 from app.models.core import Controller
 
 logger = logging.getLogger(__name__)
 
 _READ_TIMEOUT = 15.0
+#: What one controller may take of a cycle: its login (and logout), and the reads of its
+#: sites. Many silent sites took the whole run's time from the others. A site has the whole
+#: _READ_TIMEOUT; none is begun after _SITES_READ_TIMEOUT, and the next cycle begins with
+#: the first one left out.
+_CONNECT_TIMEOUT = 30.0
+_SITES_READ_TIMEOUT = 60.0
 #: Cap NEW alerts emitted per controller per cycle so a controller that suddenly
 #: has hundreds of active alerts (or a first-ever poll) can't flood the bus.
 _MAX_NEW_ALERTS = 25
@@ -231,7 +238,8 @@ def _omada_transitions(
                     "alert_id": str(alert.get("id")),
                     "category": canonical,
                     "raw_category": alert.get("category"),
-                    "message": alert.get("message"),
+                    # The controller's own words: hidden when they may hold a credential.
+                    "message": reply_text(alert.get("message")),
                     "level": alert.get("level"),
                     "device_mac": alert.get("device_mac"),
                     "device_name": alert.get("device_name"),
@@ -294,6 +302,12 @@ def _omada_snapshot(
     snap: dict[str, Any] = {"reachable": reachable}
     prev = prev or {}
     alerts = (cur or {}).get("alerts") if reachable else None
+    sites = _sites_read(prev, cur) if alerts is not None else prev.get("alert_sites")
+    if sites is not None:
+        snap["alert_sites"] = sites
+    turn = prev.get("alert_next") if cur is None else cur.get("next_site")
+    if turn is not None:
+        snap["alert_next"] = turn
     if alerts is not None:
         seen = list(dict.fromkeys(str(a["id"]) for a in alerts if a.get("id") is not None))
         # The alerts past the _MAX_NEW_ALERTS a cycle announces wait in the backlog and
@@ -314,12 +328,12 @@ def _omada_snapshot(
         seen += [i for i in announced if i not in seen and i not in held]
         if backlog:
             snap["alert_pending"] = [{k: a.get(k) for k in _PENDING_FIELDS} for a in backlog]
-        if len(alerts) >= _ALERT_READ_LIMIT:
-            # A full page may not be the whole log: an alert known before and not on
-            # this page stays known, or it was announced again when it came back to
-            # the page, and each announcement can run an automation (piece OM
-            # rounds 1-3). The page's alerts first, then the older ones by when this
-            # monitor last saw them, for a month and to a bound.
+        if len(alerts) >= _ALERT_READ_LIMIT or (cur or {}).get("partial"):
+            # A full page may not be the whole log, and a read one of the sites did not
+            # answer is not: an alert known before and not on this page stays known, or
+            # it was announced again when it came back to the page, and each
+            # announcement can run an automation. The page's alerts first, then the older
+            # ones by when this monitor last saw them, for a month and to a bound.
             at = int(time.time()) if now is None else now
             last = _last_seen(prev, at)
             on_page = set(seen)
@@ -344,15 +358,72 @@ def _omada_snapshot(
     return snap
 
 
-async def _read_current(adapter: Any) -> dict[str, Any]:
-    """Guarded read — the controller's active alert log (``None``: not read)."""
+def _sites_read(prev: dict[str, Any], cur: dict[str, Any] | None) -> list[str] | None:
+    """The sites of this read whose alert log was read before or is now, for the next
+    snapshot. A snapshot from before they were kept is of the controller's first site.
+    One that is no longer read is left out: read again, it is new. None without sites."""
+    sites = (cur or {}).get("sites")
+    if not sites:
+        return prev.get("alert_sites")
+    before = prev.get("alert_sites") or list(sites)[:1]
+    return [site for site, ids in sites.items() if ids is not None or site in before]
+
+
+def _with_first_reads(prev: dict[str, Any], cur: dict[str, Any] | None) -> dict[str, Any]:
+    """``prev`` with the alerts of a further site that is read for the first time known,
+    so that they are recorded and not announced: its log goes back a month, and every one
+    of them could run an automation. The controller's own first poll (its first site)
+    announces what there is, as before."""
+    sites = (cur or {}).get("sites") or {}
+    before = prev.get("alert_sites") or list(sites)[:1]
+    ids = [i for site, its in sites.items() if site not in before for i in its or []]
+    return {**prev, "alert_ids": [*(prev.get("alert_ids") or []), *ids]} if ids else prev
+
+
+async def _read_current(adapter: Any, ctrl: Any = None, first: str | None = None) -> dict[str, Any]:
+    """Guarded read of the controller's active alert log (``None``: not read).
+
+    Omada keeps one log per site, so each of the controller's sites is read
+    (``upstream_sites``): the first site's alerts were the only ones announced. When
+    one of them does not answer the others' alerts go on, marked ``partial``. ``sites``
+    has the alert ids of each site, None for one that did not answer or was not asked.
+    The sites are asked in turns, from ``first`` on: ``next_site`` is the one the time did
+    not reach (a share of the time for each was too short for all of many sites)."""
+    from app.services.adapter_factory import upstream_sites
+
     cur: dict[str, Any] = {"alerts": None}
-    if hasattr(adapter, "get_alerts"):
-        with contextlib.suppress(Exception):
+    if not hasattr(adapter, "get_alerts"):
+        return cur
+    sites: list[str | None] = [None]
+    try:
+        mapped = await asyncio.wait_for(upstream_sites(adapter, ctrl), timeout=_READ_TIMEOUT)
+        sites = [site_id for site_id, _ in mapped] or [None]
+    except Exception:  # noqa: BLE001 - the first site is read, as without a mapping
+        cur["partial"] = True
+    read: dict[str, list[str] | None] = {site_id: None for site_id in sites if site_id is not None}
+    turn = sites.index(first) if first in sites else 0
+    until = time.monotonic() + _SITES_READ_TIMEOUT
+    for site_id in [*sites[turn:], *sites[:turn]]:
+        if time.monotonic() >= until:
+            cur["partial"] = True
+            cur["next_site"] = site_id
+            break
+        try:
+            if site_id is not None:
+                adapter.set_active_site(site_id)
             rows = await asyncio.wait_for(
-                adapter.get_alerts(limit=_ALERT_READ_LIMIT, strict=True), timeout=_READ_TIMEOUT
+                adapter.get_alerts(limit=_ALERT_READ_LIMIT, strict=True),
+                timeout=_READ_TIMEOUT,
             )
-            cur["alerts"] = [r for r in (rows or []) if isinstance(r, dict)]
+        except Exception:  # noqa: BLE001 - the other sites are read
+            cur["partial"] = True
+            continue
+        alerts = [r for r in (rows or []) if isinstance(r, dict)]
+        cur["alerts"] = [*(cur["alerts"] or []), *alerts]
+        if site_id is not None:
+            read[site_id] = [str(a["id"]) for a in alerts if a.get("id") is not None]
+    if read:
+        cur["sites"] = read
     return cur
 
 
@@ -465,10 +536,19 @@ async def _poll_omada_health() -> dict[str, Any]:
     from app.core.device_breaker import controller_breaker, controller_key
     from app.core.device_poll import device_poll
     from app.core.device_slot import controller_slot_key
-    from app.modules.poll_gate import orgs_with_module_disabled
+    from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
 
-    polled = skipped = unsaved = 0
-    pending: list[tuple[str, dict[str, Any], list[Any]]] = []
+    polled = skipped = unsaved = emitted = 0
+
+    async def _settle(cid: str, snapshot: dict[str, Any], events: list[Any]) -> None:
+        """Save and announce one controller's cycle at once: kept until every controller
+        had been read, a run that was stopped for its time lost all of them."""
+        nonlocal unsaved, emitted
+        sent = await _deliver(cid, snapshot, events)
+        if sent is None:
+            unsaved += 1
+        else:
+            emitted += sent
 
     async with CelerySessionLocal() as session:
         controllers = list(
@@ -481,6 +561,7 @@ async def _poll_omada_health() -> dict[str, Any]:
                         Controller.deleted_at.is_(None),
                         Controller.is_active.is_(True),
                         Controller.sync_enabled.is_(True),
+                        site_not_deleted(Controller.site_id),
                     )
                 )
             )
@@ -539,13 +620,13 @@ async def _poll_omada_health() -> dict[str, Any]:
                     # (OM-4), and those past _RESEND_FOR are dropped
                     # from the state, not read again on every skipped poll.
                     if prev.get("event_pending"):
-                        pending.append((str(ctrl.id), prev, _queued_events(prev)))
+                        await _settle(str(ctrl.id), prev, _queued_events(prev))
                     continue
                 polled += 1
                 try:
                     adapter = _build_omada_adapter(ctrl)
-                    await adapter.connect()
-                    cur = await _read_current(adapter)
+                    await asyncio.wait_for(adapter.connect(), timeout=_CONNECT_TIMEOUT)
+                    cur = await _read_current(adapter, ctrl, prev.get("alert_next"))
                 except Exception as exc:  # noqa: BLE001 — one bad controller must not abort the rest
                     reachable = False
                     turn.failed(exc)
@@ -553,22 +634,15 @@ async def _poll_omada_health() -> dict[str, Any]:
                 finally:
                     if adapter is not None:
                         with contextlib.suppress(Exception):
-                            await adapter.disconnect()
+                            await asyncio.wait_for(adapter.disconnect(), timeout=_READ_TIMEOUT)
 
+            prev = _with_first_reads(prev, cur)
             # What the last cycles did not deliver goes first, then this cycle's.
             events = [
                 *_queued_events(prev),
                 *_omada_transitions(prev, cur, reachable, ctrl, org_id),
             ]
-            pending.append((str(ctrl.id), _omada_snapshot(reachable, cur, prev), events))
-
-    emitted = 0
-    for cid, snapshot, events in pending:
-        sent = await _deliver(cid, snapshot, events)
-        if sent is None:
-            unsaved += 1
-        else:
-            emitted += sent
+            await _settle(str(ctrl.id), _omada_snapshot(reachable, cur, prev), events)
 
     # A controller whose state could not be saved had its cycle undone (OM-4):
     # not a success.

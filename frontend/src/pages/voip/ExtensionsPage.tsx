@@ -10,7 +10,7 @@
 import { useState, useMemo } from 'react';
 import { summariseBulkDelete } from '@/lib/bulk-result';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
 import {
@@ -19,11 +19,11 @@ import {
   Phone,
   AlertTriangle,
   Trash2,
-  Power,
   PowerOff,
   Download,
   Plus,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -31,7 +31,7 @@ import { Input } from '@/components/ui/input';
 import { CheckedInput } from '@/components/ui/checked-input';
 import { netProblem } from '@/lib/netInput';
 import { IntegerInput } from '@/components/ui/integer-input';
-import { Label } from '@/components/ui/label';
+import { Label, RequiredMark } from '@/components/ui/label';
 import {
   Dialog,
   DialogContent,
@@ -59,7 +59,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import type { Extension, RingGroup, PBXSystem } from './types';
-import { ringStrategyLabel } from './ringStrategy';
+import { FREEPBX_RING_GROUP_STRATEGIES, ringStrategyLabel } from './ringStrategy';
 import { localDate } from '@/lib/localInput';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
@@ -75,10 +75,15 @@ function RingStrategyBadge({ strategy }: { strategy?: string }) {
 
 export default function ExtensionsPage() {
   const { t } = useTranslation('voip');
+  // The server's own rules (modules/voip/api.py): ring groups take another permission than extensions.
+  const mayWrite = useMayWrite('voip.manage_phones');
+  const mayWriteGroups = useMayWrite('voip.manage_extensions');
   const { toast } = useToast();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
+  // The tabs live in the address (PageTabs); no name means the first one, the extensions.
+  const showsRingGroups = useParams<{ tab?: string }>().tab === 'ringgroups';
   const defaultPBX = searchParams.get('pbx') || 'all';
   const [filterPBX, setFilterPBX] = useState(defaultPBX);
   const [searchQuery, setSearchQuery] = useState('');
@@ -104,7 +109,7 @@ export default function ExtensionsPage() {
     ...pbxListQuery(selectedSiteId),
     staleTime: 60_000,
   });
-  const pbxSystems: PBXSystem[] = pbxRes?.data?.items ?? pbxRes?.data ?? [];
+  const pbxSystems: PBXSystem[] = pbxRes?.data.items ?? [];
 
   const {
     data: extRes,
@@ -128,11 +133,11 @@ export default function ExtensionsPage() {
   });
 
   const allExtensions: Extension[] = useMemo(
-    () => extRes?.data?.items ?? extRes?.data ?? [],
+    () => extRes?.data.items ?? [],
     [extRes],
   );
   const allRingGroups: RingGroup[] = useMemo(
-    () => rgRes?.data?.items ?? rgRes?.data ?? [],
+    () => rgRes?.data.items ?? [],
     [rgRes],
   );
 
@@ -207,38 +212,41 @@ export default function ExtensionsPage() {
       }),
     );
     const summary = summariseBulkDelete(results, t);
+    // The server says it in the reply (an older one's reply is empty): FreePBX's API deletes the
+    // extension and leaves the User Manager account it made for it.
+    const accountsStay = results.some((r) => r.status === 'fulfilled' && /User Manager/.test(String(r.value?.data?.message ?? '')));
     queryClient.invalidateQueries({ queryKey: ['voip-all-extensions'] });
     setSelectedExt([]);
     toast({
       title: t('ExtensionsPage.toasts.bulkDelete'),
-      description: summary.description,
+      description: [summary.description, accountsStay && t('ExtensionsPage.toasts.accountsStay')].filter(Boolean).join(' '),
       variant: summary.failed > 0 ? 'destructive' : undefined,
+      duration: accountsStay ? 15_000 : undefined,
     });
   }
 
-  // ── Bulk voicemail toggle · per-extension PATCH with a summary toast.
-  // Each extension's voicemail_enabled is flipped via
-  // /voip/pbx/{pbxId}/extensions/{number} (ExtensionUpdate.voicemail_enabled).
-  async function handleBulkVoicemail(enabled: boolean) {
+  // ── Bulk voicemail off · per-extension PATCH with a summary toast.
+  // There is no bulk "on": FreePBX turns voicemail on only with a PIN, and one PIN for every mailbox is no PIN.
+  async function handleBulkDisableVoicemail() {
     if (selectedExt.length === 0) return;
     const results = await Promise.allSettled(
       selectedExt.map((e) => {
         const pbxId = e.pbx_id ?? e.pbx_system_id;
         if (!pbxId) return Promise.reject(new Error('no pbx'));
-        return voipApi.updatePBXExtension(pbxId, e.extension_number, { voicemail_enabled: enabled });
+        return voipApi.updatePBXExtension(pbxId, e.extension_number, { voicemail_enabled: false });
       }),
     );
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.length - ok;
+    const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    const ok = results.length - failures.length;
     queryClient.invalidateQueries({ queryKey: ['voip-all-extensions'] });
     setSelectedExt([]);
     toast({
       title: t('ExtensionsPage.toasts.bulkAction'),
-      description: t(
-        enabled ? 'ExtensionsPage.toasts.enableVoicemail' : 'ExtensionsPage.toasts.disableVoicemail',
-        { count: ok },
-      ) + (failed > 0 ? ` (${failed} failed)` : ''),
-      variant: failed > 0 ? 'destructive' : undefined,
+      description: [
+        ok > 0 && t('ExtensionsPage.toasts.disableVoicemail', { count: ok }),
+        failures.length > 0 && t('ExtensionsPage.toasts.someFailed', { count: failures.length, reason: getApiErrorMessage(failures[0].reason) }),
+      ].filter(Boolean).join(' '),
+      variant: failures.length > 0 ? 'destructive' : undefined,
     });
   }
 
@@ -252,7 +260,7 @@ export default function ExtensionsPage() {
       return voipApi.createRingGroup({
         pbx_id: rgForm.pbx_id,
         group_number: rgForm.group_number.trim(),
-        name: rgForm.name,
+        name: rgForm.name.trim(),
         description: rgForm.description || undefined,
         ring_strategy: rgForm.ring_strategy,
         ring_time: Number(rgForm.ring_time) || 20,
@@ -260,14 +268,15 @@ export default function ExtensionsPage() {
       });
     },
     onSuccess: () => {
-      toast({ title: t('ExtensionsPage.tabs.ringGroups') + ' · ' + t('common:create') });
+      toast({ title: t('ExtensionsPage.toasts.ringGroupCreated') });
       setShowRgDialog(false);
       setRgForm(emptyRgForm);
       refetchRG();
     },
     onError: (err: unknown) =>
       toast({
-        title: getApiErrorMessage(err, t('ExtensionsPage.errors.partialLoad')),
+        title: t('ExtensionsPage.toasts.ringGroupCreateFailed'),
+        description: getApiErrorMessage(err),
         variant: 'destructive',
       }),
   });
@@ -418,7 +427,7 @@ export default function ExtensionsPage() {
         }}
         refreshing={extLoading || rgLoading}
         primaryAction={{
-          label: t('ExtensionsPage.tabs.ringGroups'),
+          label: t('VoIPPage.ringGroupsTab.addRingGroup'),
           icon: Plus,
           onClick: () => {
             // Default the PBX selector to the active filter (or the only PBX).
@@ -427,12 +436,14 @@ export default function ExtensionsPage() {
             setRgForm({ ...emptyRgForm, pbx_id: defaultPbx });
             setShowRgDialog(true);
           },
-          disabled: pbxSystems.length === 0,
+          disabled: !mayWriteGroups || pbxSystems.length === 0,
         }}
         secondaryActions={[
           { label: t('ExtensionsPage.actions.export'), icon: Download, onClick: exportExtensionsCsv, disabled: extensions.length === 0 },
         ]}
       />
+
+      <ViewOnlyNote show={!mayWrite && !mayWriteGroups} />
 
       {(pbxError || extError || rgError) && (
         <Card className="border-destructive">
@@ -467,7 +478,7 @@ export default function ExtensionsPage() {
       <PageToolbar>
         <SearchBar
           value={searchQuery}
-          resultCount={extensions.length}
+          resultCount={showsRingGroups ? filteredGroups.length : extensions.length}
           onChange={setSearchQuery}
           placeholder={t('ExtensionsPage.toolbar.searchPlaceholder')}
           className="w-full sm:w-auto"
@@ -514,7 +525,7 @@ export default function ExtensionsPage() {
                   isLoading={extLoading}
                   error={extError ? extLoadError : undefined}
                   onRetry={() => void refetchExt()}
-                  selectable
+                  selectable={mayWrite}
                   onSelectionChange={setSelectedExt}
                   getRowLabel={(row) =>
                     [row.extension_number, row.display_name || row.caller_id_name].filter(Boolean).join(' ')
@@ -537,14 +548,9 @@ export default function ExtensionsPage() {
                   onClear={() => setSelectedExt([])}
                   actions={[
                     {
-                      label: t('ExtensionsPage.bulk.enableVm'),
-                      icon: Power,
-                      onClick: () => handleBulkVoicemail(true),
-                    },
-                    {
                       label: t('ExtensionsPage.bulk.disableVm'),
                       icon: PowerOff,
-                      onClick: () => handleBulkVoicemail(false),
+                      onClick: handleBulkDisableVoicemail,
                     },
                     {
                       label: t('ExtensionsPage.bulk.delete'),
@@ -570,7 +576,7 @@ export default function ExtensionsPage() {
                   isLoading={rgLoading}
                   error={rgError ? rgLoadError : undefined}
                   onRetry={() => void refetchRG()}
-                  selectable
+                  selectable={mayWriteGroups}
                   onSelectionChange={setSelectedRG}
                   getRowLabel={(row) => row.name || String(row.group_number ?? row.extension_number ?? '')}
                   searchable={false}
@@ -606,22 +612,22 @@ export default function ExtensionsPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Users className="h-5 w-5" />
-              {t('ExtensionsPage.tabs.ringGroups')}
+              {t('VoIPPage.ringGroupsTab.addRingGroup')}
             </DialogTitle>
             <DialogDescription>
-              {t('ExtensionsPage.stats.ringGroups.description')}
+              {t('VoIPPage.ringGroupsTab.cardDescription')}
             </DialogDescription>
           </DialogHeader>
           <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); createRgMutation.mutate(); }}>
           <div className="space-y-4 py-2">
             <div className="space-y-2">
-              <Label>{t('ExtensionsPage.columns.pbx')}</Label>
+              <Label>{t('ExtensionsPage.columns.pbx')}<RequiredMark /></Label>
               <Select
                 value={rgForm.pbx_id}
                 onValueChange={(v) => setRgForm((f) => ({ ...f, pbx_id: v }))}
               >
-                <SelectTrigger aria-label={t('ExtensionsPage.columns.pbx')}>
-                  <SelectValue placeholder={t('ExtensionsPage.toolbar.allPbxSystems')} />
+                <SelectTrigger aria-required="true" aria-label={t('ExtensionsPage.columns.pbx')}>
+                  <SelectValue placeholder={t('ExtensionsPage.ringGroupDialog.choosePbx')} />
                 </SelectTrigger>
                 <SelectContent>
                   {pbxSystems.map((p) => (
@@ -634,8 +640,8 @@ export default function ExtensionsPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
-                <Label>{t('ExtensionsPage.columns.ringGroup')}</Label>
-                <CheckedInput check="dialNumber" inputMode="numeric" aria-label={t('ExtensionsPage.columns.ringGroup')}
+                <Label>{t('VoIPPage.ringGroupDialog.groupNumber')}<RequiredMark /></Label>
+                <CheckedInput check="dialNumber" required inputMode="numeric" aria-label={t('VoIPPage.ringGroupDialog.groupNumber')}
                   placeholder="600"
                   value={rgForm.group_number}
                   onChange={(e) => setRgForm((f) => ({ ...f, group_number: e.target.value }))}
@@ -652,8 +658,8 @@ export default function ExtensionsPage() {
               </div>
             </div>
             <div className="space-y-2">
-              <Label>{t('ExtensionsPage.columns.ringGroup')}</Label>
-              <Input aria-label={t('ExtensionsPage.columns.ringGroup')}
+              <Label>{t('VoIPPage.ringGroupDialog.name')}<RequiredMark /></Label>
+              <Input required aria-label={t('VoIPPage.ringGroupDialog.name')}
                 value={rgForm.name}
                 onChange={(e) => setRgForm((f) => ({ ...f, name: e.target.value }))}
               />
@@ -668,11 +674,9 @@ export default function ExtensionsPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="ringall">{t('ExtensionsPage.ringStrategy.ringAll')}</SelectItem>
-                  <SelectItem value="hunt">hunt</SelectItem>
-                  <SelectItem value="memoryhunt">memoryhunt</SelectItem>
-                  <SelectItem value="firstavail">firstavail</SelectItem>
-                  <SelectItem value="random">random</SelectItem>
+                  {FREEPBX_RING_GROUP_STRATEGIES.map((s) => (
+                    <SelectItem key={s} value={s}>{ringStrategyLabel(t, s)}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -695,7 +699,7 @@ export default function ExtensionsPage() {
                 !rgForm.pbx_id ||
                 !rgForm.group_number.trim() ||
                 netProblem('dialNumber', rgForm.group_number) ||
-                !rgForm.name ||
+                !rgForm.name.trim() ||
                 createRgMutation.isPending
               }
             >

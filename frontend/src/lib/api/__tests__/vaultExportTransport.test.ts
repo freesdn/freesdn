@@ -157,6 +157,23 @@ describe('vault workflow transport', () => {
     expect(adapter).toHaveBeenCalledTimes(1); expect(refresh).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['its reason for not starting', 409, { error: { code: 409, type: 'conflict', message: 'The active account owned has no password.', request_id: 'r-1' } }, 'The active account owned has no password.'],
+    ['no answer that repeats the passphrase', 409, { error: { code: 409, message: 'bad: synthetic-passphrase-only', request_id: 'r-1' } }, undefined],
+    ['no 409 of a proxy', 409, { error: { code: 409, message: 'not ours' } }, undefined],
+    ['no other status', 500, { error: { code: 500, message: 'not passed on', request_id: 'r-1' } }, undefined],
+  ])('passes on from a refused create %s', async (_name, status, data, refusal) => {
+    api.defaults.adapter = async config => {
+      if (config.url?.includes('/authorize/')) return answer(config);
+      throw new AxiosError('refused', 'ERR_BAD_REQUEST', config, undefined, response(config, data, status));
+    };
+    const a = scope(); await a.authorizeLocal('synthetic-password');
+    const error = await a.create().catch(e => e);
+    expect(error).toMatchObject({ outcome: 'unconfirmed', status }); expect(error.refusal).toBe(refusal);
+    expect(JSON.stringify(error)).not.toContain('synthetic');
+    await expect(a.create()).rejects.toMatchObject({ outcome: 'not-issued' });
+  });
+
   it.each([{}, { proof: '' }, { proof: 'x\r\nHeader: bad' }, { proof: 'x', extra: 'private' }, { proof: 'x'.repeat(8193) }])(
     'refuses malformed proof response %# without retaining input', async data => {
       api.defaults.adapter = async config => response(config, data);

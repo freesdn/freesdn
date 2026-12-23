@@ -10,6 +10,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 import { DeviceDetailPanel } from '../TopologyPage';
+import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 import type { TopologyGraph, TopologyNode } from '@/lib/api';
 
@@ -55,4 +56,16 @@ describe('DeviceDetailPanel', () => {
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Reboot device' }));
     expect(await screen.findByText('Unknown error')).toBeInTheDocument();
   });
+});
+
+it('offers no reboot to an account that may not reboot', () => {
+  const before = useAuthStore.getState().user;
+  useAuthStore.setState({ user: { id: 'u-1', email: 'viewer@example.com', is_superuser: false, permissions: ['device:read'] } as unknown as User });
+  try {
+    renderWithProviders(<DeviceDetailPanel node={node} graph={graph} onSelectNode={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Reboot' })).toBeDisabled();
+    expect(screen.getByRole('link', { name: 'View device' })).toBeInTheDocument();
+  } finally {
+    useAuthStore.setState({ user: before });
+  }
 });

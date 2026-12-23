@@ -1,0 +1,210 @@
+{
+  "about": "What the setup wizard sends when a controller is tested, its sites are read and it is added. ControllersStep.requests.test.tsx clicks through the page and compares; the backend sends the same bodies to the real setup routes. wizard_site_id is the site made by the wizard.",
+  "wizard_site_id": "22222222-2222-4222-8222-222222222222",
+  "second_site_id": "33333333-3333-4333-8333-333333333333",
+  "cases": {
+    "omada_local": {
+      "test": {
+        "path": "/setup/controllers/test",
+        "body": {
+          "adapter_id": "omada",
+          "name": "Main office",
+          "host": "192.0.2.10",
+          "port": 8043,
+          "username": "wizard",
+          "password": "made-up",
+          "verify_ssl": true,
+          "connection_mode": "local",
+          "client_id": "",
+          "client_secret": "",
+          "omada_id": "",
+          "cloud_region": "",
+          "site_mappings": {}
+        }
+      },
+      "probe": {
+        "path": "/controllers/probe-remote-sites",
+        "body": {
+          "controller_type": "omada",
+          "host": "192.0.2.10",
+          "port": 8043,
+          "username": "wizard",
+          "password": "made-up",
+          "verify_ssl": true,
+          "connection_mode": "local",
+          "client_id": "",
+          "client_secret": "",
+          "omada_id": "",
+          "cloud_region": ""
+        }
+      },
+      "add": {
+        "path": "/setup/controllers",
+        "body": {
+          "adapter_id": "omada",
+          "name": "Main office",
+          "host": "192.0.2.10",
+          "port": 8043,
+          "username": "wizard",
+          "password": "made-up",
+          "verify_ssl": true,
+          "connection_mode": "local",
+          "client_id": "",
+          "client_secret": "",
+          "omada_id": "",
+          "cloud_region": "",
+          "site_mappings": {
+            "remote-b": "33333333-3333-4333-8333-333333333333"
+          },
+          "site_id": "33333333-3333-4333-8333-333333333333"
+        }
+      }
+    },
+    "omada_local_no_binding": {
+      "test": {
+        "path": "/setup/controllers/test",
+        "body": {
+          "adapter_id": "omada",
+          "name": "Main office",
+          "host": "192.0.2.10",
+          "port": 29443,
+          "username": "wizard",
+          "password": "made-up",
+          "verify_ssl": false,
+          "connection_mode": "local",
+          "client_id": "",
+          "client_secret": "",
+          "omada_id": "",
+          "cloud_region": "",
+          "site_mappings": {}
+        }
+      },
+      "probe": {
+        "path": "/controllers/probe-remote-sites",
+        "body": {
+          "controller_type": "omada",
+          "host": "192.0.2.10",
+          "port": 29443,
+          "username": "wizard",
+          "password": "made-up",
+          "verify_ssl": false,
+          "connection_mode": "local",
+          "client_id": "",
+          "client_secret": "",
+          "omada_id": "",
+          "cloud_region": ""
+        }
+      },
+      "add": {
+        "path": "/setup/controllers",
+        "body": {
+          "adapter_id": "omada",
+          "name": "Main office",
+          "host": "192.0.2.10",
+          "port": 29443,
+          "username": "wizard",
+          "password": "made-up",
+          "verify_ssl": false,
+          "connection_mode": "local",
+          "client_id": "",
+          "client_secret": "",
+          "omada_id": "",
+          "cloud_region": "",
+          "site_mappings": {},
+          "site_id": "22222222-2222-4222-8222-222222222222"
+        }
+      }
+    },
+    "omada_cloud": {
+      "test": {
+        "path": "/setup/controllers/test",
+        "body": {
+          "adapter_id": "omada",
+          "name": "Cloud office",
+          "host": "cloud",
+          "username": "",
+          "password": "",
+          "verify_ssl": true,
+          "connection_mode": "cloud",
+          "client_id": "made-up-id",
+          "client_secret": "made-up-secret",
+          "omada_id": "0123456789abcdef0123456789abcdef",
+          "cloud_region": "euw1",
+          "site_mappings": {}
+        }
+      },
+      "probe": {
+        "path": "/controllers/probe-remote-sites",
+        "body": {
+          "controller_type": "omada",
+          "host": "cloud",
+          "username": "",
+          "password": "",
+          "verify_ssl": true,
+          "connection_mode": "cloud",
+          "client_id": "made-up-id",
+          "client_secret": "made-up-secret",
+          "omada_id": "0123456789abcdef0123456789abcdef",
+          "cloud_region": "euw1"
+        }
+      },
+      "add": {
+        "path": "/setup/controllers",
+        "body": {
+          "adapter_id": "omada",
+          "name": "Cloud office",
+          "host": "cloud",
+          "username": "",
+          "password": "",
+          "verify_ssl": true,
+          "connection_mode": "cloud",
+          "client_id": "made-up-id",
+          "client_secret": "made-up-secret",
+          "omada_id": "0123456789abcdef0123456789abcdef",
+          "cloud_region": "euw1",
+          "site_mappings": {
+            "remote-a": "22222222-2222-4222-8222-222222222222"
+          },
+          "site_id": "22222222-2222-4222-8222-222222222222"
+        }
+      }
+    },
+    "opnsense": {
+      "test": {
+        "path": "/setup/controllers/test",
+        "body": {
+          "adapter_id": "opnsense",
+          "name": "Edge firewall",
+          "host": "192.0.2.1",
+          "username": "wizard",
+          "password": "made-up",
+          "verify_ssl": true,
+          "connection_mode": "local",
+          "client_id": "",
+          "client_secret": "",
+          "omada_id": "",
+          "cloud_region": "",
+          "site_mappings": {}
+        }
+      },
+      "add": {
+        "path": "/setup/controllers",
+        "body": {
+          "adapter_id": "opnsense",
+          "name": "Edge firewall",
+          "host": "192.0.2.1",
+          "username": "wizard",
+          "password": "made-up",
+          "verify_ssl": true,
+          "connection_mode": "local",
+          "client_id": "",
+          "client_secret": "",
+          "omada_id": "",
+          "cloud_region": "",
+          "site_mappings": {},
+          "site_id": "22222222-2222-4222-8222-222222222222"
+        }
+      }
+    }
+  }
+}

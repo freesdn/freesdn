@@ -24,13 +24,19 @@ logger = logging.getLogger(__name__)
 
 
 async def _execute_distribution(
-    vlan_id: str, site_id: str, triggered_by: str, operation_key: str | None = None
+    vlan_id: str,
+    site_id: str,
+    triggered_by: str,
+    operation_key: str | None = None,
+    confirmed: bool = False,
 ) -> dict[str, Any]:
     from sqlalchemy import select
 
     from app.models.staging import AdapterChangeGroup
     from app.modules.gateway.services.canonical_service import CanonicalService
     from app.modules.gateway.services.distribution_service import (
+        DistributionError,
+        DistributionLockError,
         DistributionService,
         RepeatedDistributionError,
     )
@@ -66,11 +72,10 @@ async def _execute_distribution(
         # chokepoint refuses a second change group for it: the writes the first run
         # made are never made again.
         svc.operation_key = operation_key
+        by = UUID(triggered_by) if triggered_by else None
         try:
             record = await svc.distribute_vlan(
-                vlan=vlan,
-                role_map=role_map,
-                triggered_by=UUID(triggered_by) if triggered_by else None,
+                vlan=vlan, role_map=role_map, triggered_by=by, confirmed=confirmed
             )
         except RepeatedDistributionError as exc:
             # The first run made its change group meanwhile: this run records nothing.
@@ -80,6 +85,11 @@ async def _execute_distribution(
                 await svc.discard_unrun(exc.record_id)
                 await session.commit()
             return {"status": "already_ran", "message": reply_text(exc)}
+        except DistributionLockError:
+            raise  # another distribution of the site runs: tried once more
+        except DistributionError as exc:
+            # Refused before anything was recorded, and no second try changes that.
+            record = await svc.record_refused(vlan, str(exc), triggered_by=by)
         await session.commit()
         return {
             "id": str(record.id),
@@ -114,14 +124,19 @@ async def _cleanup_locks() -> dict[str, Any]:
     max_retries=1,
     name="gateway.execute_distribution",
     soft_time_limit=300,
-    time_limit=360,
+    # Room for an OPNsense load that began right before the soft limit, which waits for it:
+    # the load, the look whether FreeSDN still gets in, and the put-back.
+    time_limit=660,
 )
-def execute_distribution(self, vlan_id: str, site_id: str, triggered_by: str) -> dict[str, Any]:
-    """Execute a VLAN distribution asynchronously."""
+def execute_distribution(
+    self, vlan_id: str, site_id: str, triggered_by: str, confirmed: bool = False
+) -> dict[str, Any]:
+    """Execute a VLAN distribution asynchronously. ``confirmed``: the operator's answer
+    where it may cut FreeSDN off from a router."""
     task_id = getattr(self.request, "id", None)
     key = f"gateway.execute_distribution:{task_id}" if task_id else None
     try:
-        return asyncio.run(_execute_distribution(vlan_id, site_id, triggered_by, key))
+        return asyncio.run(_execute_distribution(vlan_id, site_id, triggered_by, key, confirmed))
     except Exception as exc:
         logger.exception("execute_distribution failed")
         self.retry(exc=exc, countdown=60)

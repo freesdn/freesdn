@@ -520,7 +520,7 @@ class TestBackupDispatch:
                 "vmid": 100,
                 "archive": "local:backup/vzdump-qemu-100-2026_05_24-04_00_00.vma.zst",
                 "vm_type": "qemu",
-                # restore is CATASTROPHIC (overwrites the guest) → confirm required
+                # restore is CATASTROPHIC (writes a whole guest) → confirm required
                 "confirmed": True,
             },
         )

@@ -22,3 +22,11 @@ export function pausedReasonText(
   }
   return rule.paused_reason ?? null;
 }
+
+/**
+ * Whether the rule itself is the reason, not its author: a reason without a code, for a pattern rule that counts an
+ * event nobody records. Saving it unchanged does not make it run.
+ */
+export function pausedByItsConditions(rule: Pick<AlertRule, 'paused_reason' | 'paused_reason_code'>): boolean {
+  return !!rule.paused_reason && !rule.paused_reason_code;
+}

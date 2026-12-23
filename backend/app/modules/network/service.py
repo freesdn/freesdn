@@ -50,6 +50,17 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+def _kept(model: Any, organization_id: UUID) -> tuple[Any, ...]:
+    """An organization's VLANs or WiFi networks as the pages list them: not those of a
+    deleted controller, which showed twice once it was added again (E399)."""
+    from app.services.controller_records import of_live_controller  # it imports this package
+
+    return (
+        model.site_id.in_(_sites_for_org(organization_id)),
+        of_live_controller(model.controller_id),
+    )
+
+
 def _sites_for_org(organization_id: UUID):
     """Subquery returning site IDs belonging to an organization (∩ per-user
     site grants when the request's caller is site-limited)."""
@@ -234,7 +245,7 @@ class VlanService:
         user's granted sites — applied at the query level so the count
         stays accurate. None = no site-limit (org scope only).
         """
-        query = select(Vlan).where(Vlan.site_id.in_(_sites_for_org(organization_id)))
+        query = select(Vlan).where(Vlan.alive(), *_kept(Vlan, organization_id))
         if site_ids is not None:
             query = query.where(Vlan.site_id.in_(site_ids))
         if site_id:
@@ -252,7 +263,8 @@ class VlanService:
         result = await self.db.execute(
             select(Vlan).where(
                 Vlan.id == vlan_uuid,
-                Vlan.site_id.in_(_sites_for_org(organization_id)),
+                Vlan.alive(),
+                *_kept(Vlan, organization_id),
             )
         )
         vlan = result.scalar_one_or_none()
@@ -269,7 +281,8 @@ class VlanService:
         """Get a VLAN by VLAN ID number."""
         query = select(Vlan).where(
             Vlan.vlan_id == vlan_id,
-            Vlan.site_id.in_(_sites_for_org(organization_id)),
+            Vlan.alive(),
+            *_kept(Vlan, organization_id),
         )
         if site_id:
             query = query.where(Vlan.site_id == site_id)
@@ -389,7 +402,7 @@ class WifiNetworkService:
         user's granted sites — applied at the query level so the count
         stays accurate. None = no site-limit (org scope only).
         """
-        query = select(WifiNetwork).where(WifiNetwork.site_id.in_(_sites_for_org(organization_id)))
+        query = select(WifiNetwork).where(WifiNetwork.alive(), *_kept(WifiNetwork, organization_id))
         if site_ids is not None:
             query = query.where(WifiNetwork.site_id.in_(site_ids))
         if site_id:
@@ -409,7 +422,8 @@ class WifiNetworkService:
         result = await self.db.execute(
             select(WifiNetwork).where(
                 WifiNetwork.id == wifi_id,
-                WifiNetwork.site_id.in_(_sites_for_org(organization_id)),
+                WifiNetwork.alive(),
+                *_kept(WifiNetwork, organization_id),
             )
         )
         network = result.scalar_one_or_none()
@@ -426,7 +440,8 @@ class WifiNetworkService:
         result = await self.db.execute(
             select(WifiNetwork).where(
                 WifiNetwork.ssid == ssid,
-                WifiNetwork.site_id.in_(_sites_for_org(organization_id)),
+                WifiNetwork.alive(),
+                *_kept(WifiNetwork, organization_id),
             )
         )
         return result.scalar_one_or_none()

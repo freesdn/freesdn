@@ -20,6 +20,7 @@ from app.core.site_access import reachable_site_ids
 from app.db import session as sessions
 from app.modules.firewall.gateway_service import GatewayNotFoundError, GatewayService
 from app.modules.firewall.models import GatewayConnection
+from app.services.device_live_read import DeviceBusyError
 
 
 class GatewayLogStream:
@@ -124,8 +125,19 @@ class GatewayLogStream:
             while not await self.request.is_disconnected():
                 try:
                     logs = await self.poll(limit)
-                except (HTTPException, GatewayNotFoundError):
-                    yield 'event: close\ndata: {"error":"Stream authorization ended"}\n\n'
+                except DeviceBusyError:
+                    # A sync or another page has the gateway for a moment: nothing was
+                    # read, and the next poll authorizes and asks again. This ended the
+                    # stream, as a lost authorization (E121).
+                    logs = []
+                except (HTTPException, GatewayNotFoundError) as exc:
+                    refused = isinstance(exc, GatewayNotFoundError) or exc.status_code in (
+                        401,
+                        403,
+                        404,
+                    )
+                    reason = "Stream authorization ended" if refused else "Log stream unavailable"
+                    yield f'event: close\ndata: {{"error":"{reason}"}}\n\n'
                     return
                 except Exception:
                     # Do not leak vendor/auth/storage exception text or keep

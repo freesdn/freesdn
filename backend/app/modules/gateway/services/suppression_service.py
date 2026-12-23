@@ -68,6 +68,7 @@ class SuppressionService:
             cq = cq.where(SuppressionRule.site_id.in_(_granted))
 
         total = (await self.db.execute(cq)).scalar() or 0
+        q = q.order_by(SuppressionRule.created_at.desc(), SuppressionRule.id)
         items = list((await self.db.execute(q.limit(limit).offset(offset))).scalars().all())
         return items, total
 

@@ -32,7 +32,8 @@
       "failedCount": "{{n}} fallidas",
       "allSucceeded": "Todas correctas",
       "discoveries": "Descubrimientos",
-      "adoptedCount": "{{n}} adoptados"
+      "adoptedCount": "{{n}} adoptados",
+      "noRuns": "Sin ejecuciones en 24 h"
     },
     "tabs": {
       "overview": "Resumen",
@@ -234,12 +235,12 @@
       "menuAria": "Acciones para {{name}}",
       "approveAgent": "Aprobar agente",
       "runScan": "Ejecutar escaneo",
-      "disconnect": "Desconectar",
-      "disconnectConfirm": "¿Seguro que deseas eliminar este agente?",
       "menuLabel": "Acciones para {{name}}",
       "disconnectTitle": "¿Eliminar el agente \"{{name}}\"?",
       "disconnectBody": "Su clave deja de funcionar, por lo que ya no puede conectarse, y se elimina su historial de latidos. FreeSDN también revoca cualquier configuración de VPN WireGuard de su sitio. Los descubrimientos y las ejecuciones se conservan.",
-      "disconnectAction": "Eliminar agente"
+      "disconnectAction": "Eliminar agente",
+      "enableAgent": "Habilitar agente",
+      "disableAgent": "Deshabilitar agente"
     },
     "stats": {
       "total": {
@@ -271,7 +272,8 @@
       "runs24h": {
         "title": "Ejecuciones (24 h)",
         "failed": "{{count}} fallidas",
-        "allSucceeded": "Todas correctas"
+        "allSucceeded": "Todas correctas",
+        "none": "Sin ejecuciones en 24 h"
       },
       "discoveredHosts": {
         "title": "Hosts descubiertos",
@@ -291,55 +293,56 @@
         "description": "No se pudo aprobar el agente."
       },
       "disconnectFailed": {
-        "title": "Error al desconectar",
-        "description": "No se pudo desconectar el agente."
+        "title": "Agente no eliminado",
+        "description": "No se pudo eliminar el agente."
       }
     },
     "bulk": {
       "approve": {
         "label": "Aprobar",
-        "title": "Aprobación masiva completada",
         "result": "{{ok}} aprobados",
         "resultWithFailures": "{{ok}} aprobados, {{fail}} fallidos",
-        "toastTitle": "Aprobación masiva completada"
+        "toastTitle": "Agentes aprobados",
+        "failedTitle": "No se aprobaron todos los agentes"
       },
       "disable": {
         "label": "Deshabilitar",
-        "title": "Deshabilitación masiva completada",
-        "result": "{{ok}}/{{total}} deshabilitados",
-        "toastTitle": "Deshabilitación masiva completada"
+        "result": "{{ok}} deshabilitados",
+        "toastTitle": "Agentes deshabilitados",
+        "failedTitle": "No se deshabilitaron todos los agentes",
+        "resultWithFailures": "{{ok}} deshabilitados, {{fail}} fallidos",
+        "confirmTitle_one": "¿Deshabilitar {{count}} agente?",
+        "confirmTitle_other": "¿Deshabilitar {{count}} agentes?",
+        "confirmBody": "Un agente deshabilitado se desconecta y no puede volver a conectarse hasta que lo habilites de nuevo. Sus escaneos y tareas se detienen.",
+        "confirmAction_one": "Deshabilitar agente",
+        "confirmAction_other": "Deshabilitar agentes"
       },
       "delete": {
         "label": "Eliminar",
-        "title": "Eliminación masiva completada",
-        "confirm_one": "¿Eliminar {{count}} agente? Esto elimina el registro de forma reversible; los descubrimientos y las ejecuciones existentes se conservan.",
-        "confirm_other": "¿Eliminar {{count}} agentes? Esto elimina el registro de forma reversible; los descubrimientos y las ejecuciones existentes se conservan.",
         "result": "{{ok}} eliminados",
         "resultWithFailures": "{{ok}} eliminados, {{fail}} fallidos",
-        "toastTitle": "Eliminación masiva completada",
+        "toastTitle": "Agentes eliminados",
         "confirmTitle_one": "¿Eliminar {{count}} agente?",
         "confirmTitle_other": "¿Eliminar {{count}} agentes?",
         "confirmBody": "La clave de cada agente deja de funcionar y se elimina su historial de latidos. FreeSDN también revoca cualquier configuración de VPN WireGuard de sus sitios. Los descubrimientos y las ejecuciones se conservan.",
         "confirmAction_one": "Eliminar agente",
-        "confirmAction_other": "Eliminar agentes"
+        "confirmAction_other": "Eliminar agentes",
+        "failedTitle": "No se eliminaron todos los agentes"
+      },
+      "enable": {
+        "label": "Habilitar",
+        "toastTitle": "Agentes habilitados",
+        "failedTitle": "No se habilitaron todos los agentes",
+        "result": "{{ok}} habilitados",
+        "resultWithFailures": "{{ok}} habilitados, {{fail}} fallidos"
       }
     },
     "register": {
       "title": "Registrar nuevo agente",
-      "description": "Genera credenciales para que un agente de sitio remoto se conecte a esta instancia de FreeSDN.",
-      "submit": "Registrar agente",
-      "submitting": "Registrando…",
-      "copyAll": "Copiar todo",
+      "description": "Un agente se registra solo con un comando en su propio equipo. Rellena esto para obtener ese comando.",
+      "submit": "Mostrar el comando",
       "done": "Listo",
-      "success": {
-        "title": "Agente registrado correctamente",
-        "description": "Guarda estas credenciales de forma segura. La clave del agente no se volverá a mostrar."
-      },
       "fields": {
-        "agentId": "ID del agente",
-        "agentKey": "Clave del agente",
-        "websocketUrl": "URL de WebSocket",
-        "envVars": "Variables de entorno",
         "site": "Sitio",
         "sitePlaceholder": "Selecciona un sitio para este agente",
         "name": "Nombre del agente",
@@ -356,7 +359,7 @@
         "siteRequired": "Selecciona un sitio",
         "nameRequired": "El nombre del agente es obligatorio"
       },
-      "copyField": "Copiar {{label}}"
+      "commandDescription": "Todavía no se ha creado nada: el agente aparece en la lista cuando este comando se ha ejecutado en su equipo."
     },
     "pageHeader": {
       "title": "Agentes remotos",
@@ -373,7 +376,8 @@
       "connecting": "Conectando",
       "error": "Error",
       "maintenance": "Mantenimiento",
-      "pendingApproval": "Aprobación pendiente"
+      "pendingApproval": "Aprobación pendiente",
+      "disabled": "Deshabilitado"
     },
     "toolbar": {
       "searchPlaceholder": "Buscar agentes por nombre, sitio o IP…",
@@ -432,7 +436,7 @@
         },
         "register": {
           "title": "Registrar",
-          "desc": "Ejecuta freesdn-agent register --server <URL>"
+          "desc": "Ejecuta el comando de registro de las instrucciones de instalación de arriba; pide un inicio de sesión de FreeSDN"
         },
         "approve": {
           "title": "Aprobar",
@@ -440,7 +444,7 @@
         },
         "connect": {
           "title": "Conectar",
-          "desc": "Ejecuta freesdn-agent daemon · el agente se conecta automáticamente"
+          "desc": "Inicia el agente como indican las instrucciones de instalación · se conecta automáticamente"
         }
       },
       "subtitle": "Conecta un agente en 4 pasos"
@@ -465,7 +469,14 @@
       "comingSoon": "Próximamente"
     },
     "installInstructions": "Instrucciones de instalación",
-    "copyChecksum": "Copiar suma SHA-256"
+    "copyChecksum": "Copiar suma SHA-256",
+    "site": {
+      "label": "Sitio del agente",
+      "placeholder": "Selecciona un sitio",
+      "help": "Un agente se registra para un solo sitio. Los comandos de instalación de abajo usan el que selecciones aquí.",
+      "unavailable": "No se pudieron leer los sitios. Sustituye SITE_ID en los comandos por el id. del sitio.",
+      "placeholderId": "SITE_ID"
+    }
   },
   "ReleaseCataloguePanel": {
     "title": "Catálogo de versiones del agente",
@@ -491,7 +502,7 @@
     "downloads": "Recuento de descargas registrado",
     "notes": "Notas de la versión",
     "next": "Cargar página siguiente",
-    "pagination": "Más recientes primero. Cada página es una observación independiente; las versiones pueden cambiar entre páginas. Cargue la primera página para empezar de nuevo. No es un inventario completo ni una instantánea estable.",
+    "pagination": "Más recientes primero. Cada página es una observación independiente; las versiones pueden cambiar entre páginas. Carga la primera página para empezar de nuevo. No es un inventario completo ni una instantánea estable.",
     "columns": {
       "identity": "UUID de la versión",
       "version": "Versión",
@@ -505,27 +516,27 @@
       "download": "Descarga"
     },
     "notices": {
-      "initial": "Elija filtros y cargue una página. No se ha enviado ninguna solicitud.",
+      "initial": "Elige filtros y carga una página. No se ha enviado ninguna solicitud.",
       "loading": "Cargando una página del catálogo con límites…",
-      "failed": "No se pudo confirmar el catálogo. No se muestran filas. Compruebe la cuenta actual y vuelva a cargar explícitamente; no hubo reintentos automáticos.",
+      "failed": "No se pudo confirmar el catálogo. No se muestran filas. Comprueba la cuenta actual y vuelve a cargar explícitamente; no hubo reintentos automáticos.",
       "cancelled": "Carga del catálogo cancelada localmente. No se conservaron filas. La cancelación no demuestra que el servidor haya dejado de procesar.",
-      "contextChanged": "Cambió el contexto de la cuenta. Se borraron las filas y los filtros anteriores. Cargue una nueva página explícitamente.",
-      "filterChanged": "Los filtros cambiaron. Se borraron las filas anteriores; cargue una página para aplicar estos filtros.",
+      "contextChanged": "Cambió el contexto de la cuenta. Se borraron las filas y los filtros anteriores. Carga una nueva página explícitamente.",
+      "filterChanged": "Los filtros cambiaron. Se borraron las filas anteriores; carga una página para aplicar estos filtros.",
       "loaded": "Observación del catálogo validada. El servidor vuelve a comprobar la autorización para cualquier operación posterior."
     },
     "download": "Solicitar descarga del binario",
     "downloadNotices": {
       "requested": "Se solicitó la descarga al servidor autenticado. El navegador controla la transferencia y el guardado; esta página no puede confirmar que hayan finalizado ni cancelar una descarga ya solicitada. Los artefactos desconocidos o disponibles solo externamente pueden ser rechazados.",
-      "unconfirmed": "No se pudo confirmar la descarga. Revise la cuenta actual y la respuesta del servidor antes de volver a intentarlo explícitamente; no hubo ningún reintento automático."
+      "unconfirmed": "No se pudo confirmar la descarga. Revisa la cuenta actual y la respuesta del servidor antes de volver a intentarlo explícitamente; no hubo ningún reintento automático."
     }
   },
   "ReleasePromotionWorkflow": {
     "title": "Marcar una versión del agente como la más reciente",
-    "scope": "Seleccione el UUID de una versión en un catálogo recién cargado. El servidor verifica su firma y la autorización actuales antes de cambiar la versión más reciente de su organización, plataforma y tipo de agente. Esta acción no publica, elimina ni descarga una versión.",
+    "scope": "Selecciona el UUID de una versión en un catálogo recién cargado. El servidor verifica su firma y la autorización actuales antes de cambiar la versión más reciente de su organización, plataforma y tipo de agente. Esta acción no publica, elimina ni descarga una versión.",
     "releaseId": "UUID de la versión que se va a promover",
     "prepare": "Preparar la promoción localmente",
     "selected": "Versión seleccionada:",
-    "confirmation": "Escriba el UUID completo seleccionado para confirmar",
+    "confirmation": "Escribe el UUID completo seleccionado para confirmar",
     "promote": "Promover una vez",
     "stopWaiting": "Dejar de esperar la respuesta",
     "observedVersion": "Versión indicada en la respuesta",
@@ -534,14 +545,14 @@
     "close": "Cerrar el flujo local de promoción",
     "notices": {
       "initial": "No se ha preparado ni solicitado ninguna promoción.",
-      "prepared": "Preparado localmente. No se ha enviado ninguna solicitud. Confirme el UUID para realizar un solo intento de promoción.",
-      "invalid": "Se rechazó la preparación. Compruebe el UUID y los permisos de la cuenta actual. No se envió ninguna solicitud.",
+      "prepared": "Preparado localmente. No se ha enviado ninguna solicitud. Confirma el UUID para realizar un solo intento de promoción.",
+      "invalid": "Se rechazó la preparación. Comprueba el UUID y los permisos de la cuenta actual. No se envió ninguna solicitud.",
       "working": "Hay un intento de promoción en curso. No se reintentará automáticamente.",
-      "notIssued": "Se rechazó la solicitud antes de enviarla. Cierre este flujo local y revise la cuenta actual antes de preparar una nueva acción de forma deliberada.",
-      "unconfirmed": "No se ha confirmado el resultado de la promoción. Conserve el UUID seleccionado y consulte el catálogo actual. No suponga que se revirtió el cambio ni reintente automáticamente.",
-      "confirmed": "Se recibió una respuesta válida de promoción para este UUID. Es una observación, no una verificación independiente de la firma ni una garantía de que siga siendo la versión más reciente. Vuelva a cargar el catálogo para consultar el estado actual.",
-      "cancelled": "Se dejó de esperar localmente. Una solicitud ya enviada podría haberse confirmado en el servidor. Conserve el UUID y consulte el catálogo actual antes de realizar otra acción.",
-      "contextChanged": "Cambió el contexto de la cuenta y se borraron los datos locales. Una solicitud anterior podría haberse confirmado en el servidor. Consulte los datos solo con su autorización actual.",
+      "notIssued": "Se rechazó la solicitud antes de enviarla. Cierra este flujo local y revisa la cuenta actual antes de preparar una nueva acción de forma deliberada.",
+      "unconfirmed": "No se ha confirmado el resultado de la promoción. Conserva el UUID seleccionado y consulta el catálogo actual. No supongas que se revirtió el cambio ni reintentes automáticamente.",
+      "confirmed": "Se recibió una respuesta válida de promoción para este UUID. Es una observación, no una verificación independiente de la firma ni una garantía de que siga siendo la versión más reciente. Vuelve a cargar el catálogo para consultar el estado actual.",
+      "cancelled": "Se dejó de esperar localmente. Una solicitud ya enviada podría haberse confirmado en el servidor. Conserva el UUID y consulta el catálogo actual antes de realizar otra acción.",
+      "contextChanged": "Cambió el contexto de la cuenta y se borraron los datos locales. Una solicitud anterior podría haberse confirmado en el servidor. Consulta los datos solo con tu autorización actual.",
       "closed": "Se cerró el flujo local. Las acciones anteriores del servidor y los resultados inciertos no han cambiado."
     }
   },
@@ -565,51 +576,51 @@
     "signingHelp": "Publicar como última requiere una identidad de firma de confianza. La preparación no comprueba ni cambia la configuración de firma.",
     "binary": "Archivo binario que se preparará",
     "fileSelected": "{{name}} ({{bytes}} bytes)",
-    "chooseFile": "Seleccione un archivo binario de hasta 500 MiB.",
+    "chooseFile": "Selecciona un archivo binario de hasta 500 MiB.",
     "verifyBytes": "El servidor verifica de forma independiente los bytes cargados.",
     "url": "URL externa de descarga",
     "checksum": "SHA-256 externo",
-    "checksumHelp": "Introduzca los 64 caracteres hexadecimales en minúsculas del artefacto de publicación. No se accede a la URL.",
+    "checksumHelp": "Introduce los 64 caracteres hexadecimales en minúsculas del artefacto de publicación. No se accede a la URL.",
     "size": "Tamaño externo en bytes",
     "sizeHelp": "Número entero exacto de bytes, hasta 10 GiB.",
     "prepare": "Preparar intención de publicación",
     "progress": "Progreso de la suma de comprobación local",
     "cancel": "Cancelar preparación local",
-    "locked": "El formulario está bloqueado para separarlo de la operación conservada abajo. Cierre explícitamente el flujo local antes de preparar otra versión.",
+    "locked": "El formulario está bloqueado para separarlo de la operación conservada abajo. Cierra explícitamente el flujo local antes de preparar otra versión.",
     "acknowledgement": "He conservado la intención original necesaria para la recuperación y entiendo que cerrar esta vista no cancela ni revierte una operación del servidor.",
     "close": "Cerrar flujo local",
     "notices": {
-      "contextChanged": "Cambió el contexto de la cuenta. Se borraron los datos locales. Una solicitud anterior puede haberse confirmado en el servidor; conserve y vuelva a abrir su intención original.",
-      "prepared": "Intención preparada localmente. Úsela abajo, guarde y verifique el documento original y revíselo con el servidor. No se ha enviado ninguna solicitud de publicación.",
-      "failed": "La preparación no se completó. Compruebe los campos, el archivo y el contexto de la cuenta. La preparación no envió ninguna solicitud de publicación.",
-      "closed": "Flujo local cerrado. Las operaciones conservadas del servidor y los resultados inciertos no han cambiado. Vuelva a abrir la intención original para consultarlos."
+      "contextChanged": "Cambió el contexto de la cuenta. Se borraron los datos locales. Una solicitud anterior puede haberse confirmado en el servidor; conserva y vuelve a abrir su intención original.",
+      "prepared": "Intención preparada localmente. Úsala abajo, guarda y verifica el documento original y revísalo con el servidor. No se ha enviado ninguna solicitud de publicación.",
+      "failed": "La preparación no se completó. Comprueba los campos, el archivo y el contexto de la cuenta. La preparación no envió ninguna solicitud de publicación.",
+      "closed": "Flujo local cerrado. Las operaciones conservadas del servidor y los resultados inciertos no han cambiado. Vuelve a abrir la intención original para consultarlos."
     }
   },
   "ReleaseDeletionWorkflow": {
     "section": "Preparación de eliminación de una versión",
     "title": "Preparar eliminación de una versión del agente",
-    "scope": "Introduzca el UUID de la versión del catálogo. La preparación lee el destino actual; no reserva una operación, elimina una versión ni borra bytes. La intención conservada debe revisarse de nuevo antes de una acción explícita.",
+    "scope": "Introduce el UUID de la versión del catálogo. La preparación lee el destino actual; no reserva una operación, elimina una versión ni borra bytes. La intención conservada debe revisarse de nuevo antes de una acción explícita.",
     "releaseId": "UUID de la versión que se eliminará",
     "prepare": "Preparar intención de eliminación",
     "cancel": "Cancelar preparación de eliminación",
-    "locked": "El destino está vinculado a la operación conservada abajo. Cierre explícitamente el estado local antes de seleccionar otra versión. También puede volver a abrir intenciones guardadas abajo.",
+    "locked": "El destino está vinculado a la operación conservada abajo. Cierra explícitamente el estado local antes de seleccionar otra versión. También puedes volver a abrir intenciones guardadas abajo.",
     "acknowledgement": "He conservado la intención original necesaria para la recuperación y entiendo que cerrar esta vista no cancela ni revierte una operación del servidor.",
     "close": "Cerrar flujo local de eliminación",
     "notices": {
-      "contextChanged": "Cambió el contexto de la cuenta. Se borraron los datos locales. Las operaciones anteriores del servidor pueden haberse confirmado; vuelva a abrir sus intenciones originales guardadas.",
-      "prepared": "Intención de eliminación preparada a partir de una consulta de solo lectura al servidor. No se ha reservado, eliminado ni limpiado nada. Guarde y verifique la intención original abajo y revísela de nuevo antes de elegir una acción.",
-      "failed": "La preparación de eliminación no se completó. Compruebe la versión seleccionada y la cuenta actual. La preparación no envió cambios y no reintentará automáticamente.",
-      "closed": "Flujo local de eliminación cerrado. Las operaciones del servidor y los resultados inciertos no han cambiado. Vuelva a abrir la intención original guardada para consultarlos."
+      "contextChanged": "Cambió el contexto de la cuenta. Se borraron los datos locales. Las operaciones anteriores del servidor pueden haberse confirmado; vuelve a abrir sus intenciones originales guardadas.",
+      "prepared": "Intención de eliminación preparada a partir de una consulta de solo lectura al servidor. No se ha reservado, eliminado ni limpiado nada. Guarda y verifica la intención original abajo y revísala de nuevo antes de elegir una acción.",
+      "failed": "La preparación de eliminación no se completó. Comprueba la versión seleccionada y la cuenta actual. La preparación no envió cambios y no reintentará automáticamente.",
+      "closed": "Flujo local de eliminación cerrado. Las operaciones del servidor y los resultados inciertos no han cambiado. Vuelve a abrir la intención original guardada para consultarlos."
     }
   },
   "ReleaseIntentRecoveryPanel": {
     "section": "Recuperación de intención de publicación",
     "title": "Intención de publicación y recuperación",
-    "retentionHelp": "Conserve el archivo de intención original en un lugar seguro. Puede contener metadatos privados. Volver a leerlo confirma su contenido actual; no es una copia de seguridad ni garantiza que el disco sobreviva.",
+    "retentionHelp": "Conserva el archivo de intención original en un lugar seguro. Puede contener metadatos privados. Volver a leerlo confirma su contenido actual; no es una copia de seguridad ni garantiza que el disco sobreviva.",
     "authorityHelp": "Las solicitudes se ejecutan solo al seleccionar una acción. Cancelarlas no deshace una confirmación del servidor. Los resultados históricos nunca conceden autorización futura.",
     "usePrepared": "Usar intención preparada",
     "import": "Importar intención guardada",
-    "expired": "Cambió el contexto de la cuenta o expiró esta sesión. Vuelva a abrir la intención guardada y revísela de nuevo. No suponga que una solicitud anterior se revirtió.",
+    "expired": "Cambió el contexto de la cuenta o expiró esta sesión. Vuelve a abrir la intención guardada y revísala de nuevo. No supongas que una solicitud anterior se revirtió.",
     "operation": "Operación",
     "release": "Versión",
     "organization": "Organización de destino",
@@ -619,28 +630,28 @@
     "bytes": "Bytes del archivo",
     "checksum": "SHA-256 del archivo",
     "downloadIntent": "Descargar intención original",
-    "verified": "Archivo de intención coincidente leído y verificado. Conserve su copia guardada.",
-    "downloadIssued": "Descarga iniciada. Seleccione el archivo guardado abajo para verificarlo; iniciar la descarga no confirma que se haya guardado.",
-    "saveRequired": "Guarde la intención original y seleccione el archivo guardado para verificarlo antes de modificar nada.",
+    "verified": "Archivo de intención coincidente leído y verificado. Conserva tu copia guardada.",
+    "downloadIssued": "Descarga iniciada. Selecciona el archivo guardado abajo para verificarlo; iniciar la descarga no confirma que se haya guardado.",
+    "saveRequired": "Guarda la intención original y selecciona el archivo guardado para verificarlo antes de modificar nada.",
     "verifyFile": "Verificar archivo de intención guardado",
     "review": "Revisar intención exacta",
     "inspect": "Consultar operación",
-    "reviewRequired": "Revise la intención exacta conservada con el servidor antes de elegir una modificación.",
+    "reviewRequired": "Revisa la intención exacta conservada con el servidor antes de elegir una modificación.",
     "noHistory": "No se observó historial de la operación. Esto no demuestra una reversión ni autoriza la limpieza. Solo está disponible una solicitud explícita de reserva, sujeta a nuevas comprobaciones del servidor.",
-    "uncertain": "El resultado de una modificación no está confirmado. Consulte el historial conservado antes de otra modificación. Si falta el historial, investigue la recuperación.",
+    "uncertain": "El resultado de una modificación no está confirmado. Consulta el historial conservado antes de otra modificación. Si falta el historial, investiga la recuperación.",
     "action": "Acción de publicación",
     "originalBinary": "Archivo binario original",
     "binarySelected": "Se ha seleccionado una instantánea del archivo binario. ",
     "binaryHelp": "El servidor debe verificar el tamaño exacto y la suma de comprobación del archivo. Seleccionarlo no equivale a verificarlo.",
-    "confirmation": "Escriba el ID completo de la operación para confirmar esta acción",
+    "confirmation": "Escribe el ID completo de la operación para confirmar esta acción",
     "execute": "Ejecutar {{action}}",
     "cancelWait": "Dejar de esperar",
     "observation": "Observación histórica validada",
     "observationHelp": "Esto no es una autorización actual ni una instrucción para reintentar.",
     "errors": {
-      "generic": "No se pudo confirmar la operación. Conserve la intención original y consulte el estado antes de otra modificación.",
-      "notIssued": "No se envió la solicitud de publicación. Revise la cuenta actual y la intención original.",
-      "unconfirmed": "El resultado de la publicación no está confirmado. Conserve la intención original y consulte la misma operación antes de decidir qué hacer.",
+      "generic": "No se pudo confirmar la operación. Conserva la intención original y consulta el estado antes de otra modificación.",
+      "notIssued": "No se envió la solicitud de publicación. Revisa la cuenta actual y la intención original.",
+      "unconfirmed": "El resultado de la publicación no está confirmado. Conserva la intención original y consulta la misma operación antes de decidir qué hacer.",
       "file": "No se pudo verificar el archivo de intención. Esta acción sobre el archivo no envió ninguna solicitud de publicación."
     },
     "actions": {
@@ -655,10 +666,22 @@
   },
   "AgentReleasesWorkspace": {
     "title": "Versiones del agente",
-    "description": "Consulte el estado actual de las versiones y después prepare, recupere o promocione una versión de forma explícita.",
-    "retention": "Contraer una sección conserva su flujo local. Salir de esta página o cambiar de cuenta borra la vista local; no cancela las operaciones del servidor. Conserve todas las intenciones originales necesarias para la recuperación.",
+    "description": "Consulta el estado actual de las versiones y después prepara, recupera o promociona una versión de forma explícita.",
+    "retention": "Contraer una sección conserva su flujo local. Salir de esta página o cambiar de cuenta borra la vista local; no cancela las operaciones del servidor. Conserva todas las intenciones originales necesarias para la recuperación.",
     "publication": "Preparar, publicar o recuperar una versión",
     "promotion": "Marcar una versión como última",
     "deletion": "Preparar o recuperar una eliminación"
+  },
+  "RegisterCommands": {
+    "macForegroundNote": "Se ejecuta hasta que se cierra la terminal. Todavía no hay un servicio para macOS.",
+    "intro": "Instala el agente en su equipo y luego ejecuta allí el comando que corresponda a ese equipo.",
+    "downloadLink": "Descargas del agente",
+    "copy": "Copiar el comando de {{platform}}",
+    "after": "El comando pide un inicio de sesión de FreeSDN. Después el agente aparece en FreeSDN: apruébalo e inícialo en su equipo como indican las instrucciones de instalación.",
+    "httpNote": "Esta página está abierta por http://. Un agente se niega a registrarse sin https://, porque el inicio de sesión viajaría sin cifrar. En un laboratorio o una red de confianza, añade --allow-http al comando.",
+    "approveNote": "Aprueba el agente en FreeSDN, en Agentes, y luego:",
+    "windowsNote": "Descarga win64-freesdn-agent.exe, abre una terminal como administrador en su carpeta y luego:",
+    "macNote": "Descarga macos-freesdn-agent y abre una terminal en su carpeta. Si macOS bloquea el archivo, permítelo en Ajustes del Sistema, en Privacidad y seguridad.",
+    "foregroundNote": "Funciona hasta que se cierra la terminal. La documentación explica cómo ejecutarlo como servicio."
   }
 }

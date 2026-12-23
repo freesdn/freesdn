@@ -43,7 +43,7 @@ from fastapi import HTTPException
 from app.adapters.opnsense.client import NotInEffectError
 from app.core.url_secrets import reply_text
 from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_opnsense_firewall import search_rows
+from app.services.adapter_opnsense_firewall import refuse_while_rules_wait, search_rows
 
 # (feature, operation) → bound client method name. The applier
 # uses this to dispatch — same pattern Omada services use.
@@ -176,10 +176,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            servers = await client.get_wireguard_servers()
-        finally:
-            await client.close()
+        servers = await client.get_wireguard_servers()
         # OPNsense ships server-side ``privkey`` and ``psk`` on every
         # row. Strip them before they cross the API boundary.
         return {
@@ -193,10 +190,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            peers = await client.get_wireguard_peers()
-        finally:
-            await client.close()
+        peers = await client.get_wireguard_peers()
         # OPNsense peer rows carry ``psk`` and (rarely) embed key
         # material. Redact before returning to ``firewall:read``.
         return {
@@ -212,10 +206,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            instances = await client.get_openvpn_instances()
-        finally:
-            await client.close()
+        instances = await client.get_openvpn_instances()
         # OPNsense instance rows leak ``tls_key``/``tls_auth``/``cert``/
         # ``key``/``auth_user_pass`` — strip before they reach the API.
         return {
@@ -229,11 +220,8 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            # The client exposes session search as the active-status view.
-            sessions = await client.get_openvpn_sessions()
-        finally:
-            await client.close()
+        # The client exposes session search as the active-status view.
+        sessions = await client.get_openvpn_sessions()
         return {
             "controller_id": controller_id,
             "sessions": search_rows(sessions),
@@ -247,10 +235,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            tunnels = await client.get_ipsec_tunnels()
-        finally:
-            await client.close()
+        tunnels = await client.get_ipsec_tunnels()
         # IPsec rows can carry ``psk`` / pre-shared keys.
         return {
             "controller_id": controller_id,
@@ -261,10 +246,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
     async def get_ipsec_status(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            sad = await client.get_ipsec_status()
-        finally:
-            await client.close()
+        sad = await client.get_ipsec_status()
         return {
             "controller_id": controller_id,
             "sad": search_rows(sad),
@@ -332,6 +314,7 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
                 # operator already passed force=true at the apply
                 # endpoint, which is the high-level dual-gate.
                 if c.feature in _APPLY_ONLY_FEATURES:
+                    await refuse_while_rules_wait(self.db, c.controller_id, c.feature, client)
                     # No payload, no target — just commit.
                     return await method(force=True)
                 if c.feature in _IPSEC_SESSION_FEATURES:
@@ -390,8 +373,6 @@ class GatewayOpnsenseVpnService(GatewayServiceBase):
                 )
             except NotInEffectError as exc:
                 # WireGuard is switched off: nothing was written, say why.
-                raise HTTPException(409, detail=reply_text(str(exc))) from exc
-            finally:
-                await client.close()  # Item 14
+                raise HTTPException(409, detail=reply_text(exc)) from exc
 
         return _apply

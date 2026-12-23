@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from typing import Any
 from uuid import UUID
 
@@ -100,9 +101,15 @@ def _transitions(
     summary = summary or {}
     prev_degraded = set(prev.get("degraded_pools") or [])
     now_degraded = set(summary.get("degraded_pools") or [])
+    word_by_pool = {p.get("name"): p.get("status") for p in summary.get("pools") or []}
     for pool in sorted(now_degraded - prev_degraded):
         events.append(
-            _mk_event("storage.pool.degraded", EventPriority.HIGH, {**base, "pool": pool}, org_id)
+            _mk_event(
+                "storage.pool.degraded",
+                EventPriority.HIGH,
+                {**base, "pool": pool, "pool_status": word_by_pool.get(pool)},
+                org_id,
+            )
         )
     for pool in sorted(prev_degraded - now_degraded):
         events.append(
@@ -124,20 +131,66 @@ def _transitions(
 
     prev_crit = int(prev.get("critical_alerts") or 0)
     now_crit = int(summary.get("critical_alerts") or 0)
-    if now_crit > prev_crit:
+    new_alerts = now_crit - prev_crit
+    if "critical_alert_ids" in prev and "critical_alert_ids" in summary:
+        # Which alerts, not how many: one that cleared as another was raised left the
+        # count as it was, and the new one was never announced (E279).
+        raised = Counter(summary["critical_alert_ids"]) - Counter(prev["critical_alert_ids"])
+        new_alerts = raised.total()
+    if new_alerts > 0:
         events.append(
             _mk_event(
                 "storage.alert.critical",
                 EventPriority.HIGH,
-                {**base, "critical_alerts": now_crit, "new_alerts": now_crit - prev_crit},
+                {**base, "critical_alerts": now_crit, "new_alerts": new_alerts},
                 org_id,
             )
         )
     return events
 
 
-def _snapshot(reachable: bool, summary: dict[str, Any] | None) -> dict[str, Any]:
-    snap: dict[str, Any] = {"reachable": reachable}
+def _pool_was_read(pool: str, read: set[str]) -> bool:
+    """Whether this reading says anything about ``pool``. ``node/*`` stands for a Proxmox
+    node whose storage was not listed: any storage of that node answers for it."""
+    if pool.endswith("/*"):
+        return any(name.startswith(pool[:-1]) and name != pool for name in read)
+    return pool in read
+
+
+def _with_what_was_known(prev: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
+    """The reading, completed with the previous one where it says nothing.
+
+    A degraded pool that was only missing from the answer was announced as healthy again
+    (E266), and an alert read that failed counted as no alerts, so every alert still
+    active was announced as new at the next good read (E279). A pool that is unhealthy
+    only while it is rebuilt is not announced as degraded; one that was before still is."""
+    read = {str(p.get("name")) for p in summary.get("pools") or [] if p.get("status")}
+    known = prev.get("degraded_pools") or []
+    rebuilding = set(summary.get("rebuilding_pools") or []) - set(known)
+    full = {
+        **summary,
+        "degraded_pools": [p for p in summary.get("degraded_pools") or [] if p not in rebuilding],
+    }
+    for key in ("degraded_pools", "over_capacity_pools"):
+        now = list(full.get(key) or [])
+        full[key] = now + [
+            pool
+            for pool in prev.get(key) or []
+            if pool not in now and not _pool_was_read(pool, read)
+        ]
+    if "critical_alert_ids" not in summary:
+        full["critical_alerts"] = int(prev.get("critical_alerts") or 0)
+        if "critical_alert_ids" in prev:
+            full["critical_alert_ids"] = prev["critical_alert_ids"]
+    return full
+
+
+def _snapshot(
+    prev: dict[str, Any], reachable: bool, summary: dict[str, Any] | None
+) -> dict[str, Any]:
+    """What the next poll compares with; an appliance that does not answer keeps what
+    was last known of its pools and alerts."""
+    snap: dict[str, Any] = {**({} if reachable else prev), "reachable": reachable}
     if reachable and summary:
         snap.update(
             {
@@ -147,6 +200,8 @@ def _snapshot(reachable: bool, summary: dict[str, Any] | None) -> dict[str, Any]
                 "critical_alerts": int(summary.get("critical_alerts") or 0),
             }
         )
+        if "critical_alert_ids" in summary:
+            snap["critical_alert_ids"] = summary["critical_alert_ids"]
     return snap
 
 
@@ -168,7 +223,7 @@ async def _poll_storage_health() -> dict[str, Any]:
     from app.core.device_breaker import controller_breaker, controller_key
     from app.core.device_poll import device_poll
     from app.core.device_slot import controller_slot_key
-    from app.modules.poll_gate import orgs_with_module_disabled
+    from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
     from app.modules.storage.providers import (
         read_controller_storage,
         storage_controller_types,
@@ -187,6 +242,7 @@ async def _poll_storage_health() -> dict[str, Any]:
                         Controller.deleted_at.is_(None),
                         Controller.is_active.is_(True),
                         Controller.sync_enabled.is_(True),
+                        site_not_deleted(Controller.site_id),
                     )
                 )
             )
@@ -237,11 +293,14 @@ async def _poll_storage_health() -> dict[str, Any]:
                 turn.unreachable("no storage reading")
         reachable = reading is not None
         if reading is not None:
-            summary = summarize_health(
-                reading.pools,
-                reading.alerts,
-                reading.disk_temps,
-                capacity_warn_pct=warn_pct,
+            summary = _with_what_was_known(
+                prev,
+                summarize_health(
+                    reading.pools,
+                    reading.alerts,
+                    reading.disk_temps,
+                    capacity_warn_pct=warn_pct,
+                ),
             )
         else:
             logger.warning("Storage poll: %s (%s) unreachable or unclaimed", ctrl.name, ctrl.host)
@@ -250,7 +309,7 @@ async def _poll_storage_health() -> dict[str, Any]:
         # state never re-fires, and a publish failure can't roll back).
         pending_events.extend(_transitions(prev, summary, reachable, ctrl, org_id))
 
-        snapshots[ctrl.id] = _snapshot(reachable, summary)
+        snapshots[ctrl.id] = _snapshot(prev, reachable, summary)
 
     # One short transaction for the new snapshots, merged into each row's
     # CURRENT config, so a setting an operator saved during the poll is kept.

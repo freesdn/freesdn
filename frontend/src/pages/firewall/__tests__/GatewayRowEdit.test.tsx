@@ -91,7 +91,7 @@ describe('edit dialogs', () => {
     fireEvent.click(screen.getByRole('switch'));
     fireEvent.click(screen.getByRole('button', { name: 'Update' }));
     await waitFor(() => expect(api.updateStaticRoute).toHaveBeenCalledTimes(1));
-    expect(api.updateStaticRoute).toHaveBeenCalledWith(GW, opnRoute.uuid, { network: '10.20.0.0/16', gateway: 'WG_DC_TUNNEL', enabled: false });
+    expect(api.updateStaticRoute).toHaveBeenCalledWith(GW, opnRoute.uuid, { network: '10.20.0.0/16', gateway: 'WG_DC_TUNNEL', enabled: false }, false);
   });
 
   it('still creates a route when opened without a row', async () => {
@@ -100,7 +100,7 @@ describe('edit dialogs', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Gateway' }), { target: { value: '192.0.2.1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(api.createStaticRoute).toHaveBeenCalledTimes(1));
-    expect(api.createStaticRoute).toHaveBeenCalledWith(GW, { network: '10.40.0.0/16', gateway: '192.0.2.1', description: '', enabled: true });
+    expect(api.createStaticRoute).toHaveBeenCalledWith(GW, { network: '10.40.0.0/16', gateway: '192.0.2.1', description: '', enabled: true }, false);
   });
 });
 

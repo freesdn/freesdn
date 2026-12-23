@@ -27,10 +27,11 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { api, getApiErrorMessage } from '@/lib/api';
+import { parseApiError } from '@/lib/api/errors';
+import { useAuthStore } from '@/stores/authStore';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Select,
   SelectContent,
@@ -58,6 +59,9 @@ import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
+
+/** The providers a conversation can use, by id; Ollama's name is translated. */
+const PROVIDER_NAMES: Record<string, string> = { openai: 'OpenAI', anthropic: 'Anthropic', ollama: 'Ollama' };
 
 interface ConversationSummary {
   id: string;
@@ -290,19 +294,33 @@ export default function AIAssistantPage() {
   const queryClient = useQueryClient();
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [inputValue, setInputValue] = useState('');
-  const [provider, setProvider] = useState('openai');
+  const [chosenProvider, setChosenProvider] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   // Below md the conversation list and the chat take turns at full width; a
   // fixed 16rem list beside the chat left the chat about 120px on a phone.
   const [showList, setShowList] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // The server refuses a question, and the list, without this permission.
+  const canChat = useAuthStore((s) => s.hasPermission('ai.chat'));
+  const maySeeSettings = useAuthStore((s) => s.hasPermission('settings:read'));
+  const canReadProviders = useAuthStore((s) => Boolean(s.user?.is_org_admin) || s.hasPermission('ai.admin'));
 
   // Load conversations list
   const { data: conversations = [], isLoading: isLoadingConversations, isError: conversationsFailed } = useQuery<ConversationSummary[]>({
     queryKey: ['ai-conversations'],
     queryFn: () => api.get('/ai/conversations').then((r) => r.data),
+    enabled: canChat,
   });
+
+  // Only an administrator may read which providers are enabled; for anyone else this stays undefined (not known).
+  const { data: enabledProviders } = useQuery<{ provider: string; is_enabled: boolean }[], Error, string[]>({
+    queryKey: ['ai-providers'],
+    queryFn: () => api.get('/ai/providers').then((r) => r.data),
+    enabled: canChat && canReadProviders,
+    select: (rows) => rows.filter((row) => row.is_enabled).map((row) => row.provider),
+  });
+  const noProvider = enabledProviders?.length === 0;
 
   // Load active conversation messages
   const {
@@ -317,18 +335,44 @@ export default function AIAssistantPage() {
     enabled: !!activeConvId,
   });
 
+  // The provider picked, else for a new conversation one that is enabled, or
+  // the one last used when that list may not be read.
+  const pickedIsUsable = activeConvId !== null || !enabledProviders || enabledProviders.includes(chosenProvider ?? '');
+  const provider =
+    (pickedIsUsable ? chosenProvider : null) ?? enabledProviders?.[0] ?? conversations[0]?.provider ?? 'openai';
+  const providerOptions = Object.keys(PROVIDER_NAMES).filter(
+    (id) => !enabledProviders || enabledProviders.includes(id) || id === provider,
+  );
+
+  // The conversation on show now, for an answer that arrives after another one was opened.
+  const shownConvRef = useRef(activeConvId);
+  useEffect(() => {
+    shownConvRef.current = activeConvId;
+  }, [activeConvId]);
+
   // Send message mutation
-  const sendMutation = useMutation<ChatResponse, Error, string>({
-    mutationFn: (message: string) =>
+  const sendMutation = useMutation<ChatResponse, Error, { message: string; conversationId: string | null }>({
+    mutationFn: ({ message, conversationId }) =>
       api
         .post('/ai/chat', {
           message,
-          conversation_id: activeConvId,
+          conversation_id: conversationId,
           provider,
         })
         .then((r) => r.data),
-    onSuccess: (data) => {
-      setActiveConvId(data.conversation_id);
+    onError: (err, { message, conversationId }) => {
+      // The server keeps nothing of a failed question: give it back.
+      setInputValue((current) => current || message);
+      if (shownConvRef.current !== conversationId) {
+        toast({
+          title: t('AIAssistantPage.status.sendFailed'),
+          description: getApiErrorMessage(err),
+          variant: 'destructive',
+        });
+      }
+    },
+    onSuccess: (data, { conversationId }) => {
+      if (shownConvRef.current === conversationId) setActiveConvId(data.conversation_id);
       queryClient.invalidateQueries({ queryKey: ['ai-conversations'] });
       queryClient.invalidateQueries({ queryKey: ['ai-conversation', data.conversation_id] });
     },
@@ -365,16 +409,16 @@ export default function AIAssistantPage() {
   // too, but reflecting the truth in the UI avoids confusing the operator.
   useEffect(() => {
     if (activeConv?.provider) {
-      setProvider(activeConv.provider);
+      setChosenProvider(activeConv.provider);
     }
   }, [activeConv?.id, activeConv?.provider]);
 
   const handleSend = useCallback(() => {
     const msg = inputValue.trim();
-    if (!msg || sendMutation.isPending) return;
+    if (!msg || sendMutation.isPending || !canChat || noProvider) return;
     setInputValue('');
-    sendMutation.mutate(msg);
-  }, [inputValue, sendMutation]);
+    sendMutation.mutate({ message: msg, conversationId: activeConvId });
+  }, [inputValue, sendMutation, activeConvId, canChat, noProvider]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -385,14 +429,18 @@ export default function AIAssistantPage() {
 
   const handleNewConversation = () => {
     setActiveConvId(null);
+    if (!sendMutation.isPending) sendMutation.reset();
     setShowList(false);
     inputRef.current?.focus();
   };
 
   const messages = activeConv?.messages ?? [];
+  // "Thinking" and the error belong to the conversation the question was asked in.
+  const sentFromHere = sendMutation.variables?.conversationId === activeConvId;
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] overflow-hidden">
+    // The window less the top bar and the page padding (0.75rem on a phone, 1.5rem from sm, above and below).
+    <div className="flex h-[calc(100vh-5.5rem)] overflow-hidden sm:h-[calc(100vh-7rem)]">
       {/* ── Sidebar ── */}
       <div
         className={cn(
@@ -410,12 +458,13 @@ export default function AIAssistantPage() {
           </Button>
         </div>
 
-        <ScrollArea className="flex-1 p-2">
+        {/* Not ScrollArea: its content grows to the longest title, which pushed the delete buttons out of sight. */}
+        <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {isLoadingConversations ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
             </div>
-          ) : conversations.length === 0 ? (
+          ) : !canChat ? null : conversations.length === 0 ? (
             <p className="px-2 py-4 text-center text-xs text-muted-foreground" role={conversationsFailed ? 'alert' : undefined}>
               {/* A failed read is not "No conversations yet". */}
               {conversationsFailed ? t('common:StatsGrid.unavailable') : t('AIAssistantPage.conversation.empty')}
@@ -434,26 +483,30 @@ export default function AIAssistantPage() {
               />
             ))
           )}
-        </ScrollArea>
+        </div>
 
         {/* Provider selector at bottom of sidebar */}
         <div className="border-t p-3">
           <div className="flex items-center justify-between">
             <span className="text-xs text-muted-foreground">{t('AIAssistantPage.provider.label')}</span>
-            <Button asChild size="icon" variant="ghost" className="h-6 w-6">
-              <Link to="/settings/ai" aria-label={t('common:settings')}>
-                <Settings className="h-3.5 w-3.5" />
-              </Link>
-            </Button>
+            {maySeeSettings && (
+              <Button asChild size="icon" variant="ghost" className="h-6 w-6">
+                <Link to="/settings/ai" aria-label={t('common:settings')}>
+                  <Settings className="h-3.5 w-3.5" />
+                </Link>
+              </Button>
+            )}
           </div>
-          <Select value={provider} onValueChange={setProvider}>
+          <Select value={provider} onValueChange={setChosenProvider} disabled={!canChat || noProvider}>
             <SelectTrigger aria-label={t('AIAssistantPage.provider.label')} className="mt-1 h-7 text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="openai">OpenAI</SelectItem>
-              <SelectItem value="anthropic">Anthropic</SelectItem>
-              <SelectItem value="ollama">{t('AIAssistantPage.provider.ollamaLocal')}</SelectItem>
+              {providerOptions.map((id) => (
+                <SelectItem key={id} value={id}>
+                  {id === 'ollama' ? t('AIAssistantPage.provider.ollamaLocal') : PROVIDER_NAMES[id]}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -492,7 +545,7 @@ export default function AIAssistantPage() {
         </div>
 
         {/* Messages */}
-        <ScrollArea className="flex-1 px-4 py-4 sm:px-6">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
           {isLoadingConv && activeConvId && (
             <div className="flex items-center justify-center h-64">
               <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -527,7 +580,8 @@ export default function AIAssistantPage() {
                   <button
                     key={suggestion}
                     onClick={() => setInputValue(suggestion)}
-                    className="rounded-lg border px-3 py-2 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+                    disabled={!canChat || noProvider}
+                    className="rounded-lg border px-3 py-2 text-xs text-muted-foreground transition-colors enabled:hover:border-primary/50 enabled:hover:text-foreground disabled:opacity-60"
                   >
                     {suggestion}
                   </button>
@@ -541,7 +595,7 @@ export default function AIAssistantPage() {
               <MessageBubble key={msg.id} message={msg} />
             ))}
 
-            {sendMutation.isPending && (
+            {sendMutation.isPending && sentFromHere && (
               <div className="flex items-center gap-3">
                 <div className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-100 dark:bg-violet-900">
                   <Brain className="h-4 w-4 text-violet-600" />
@@ -553,16 +607,22 @@ export default function AIAssistantPage() {
               </div>
             )}
 
-            {sendMutation.isError && (
+            {sendMutation.isError && sentFromHere && (
               <div className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-3 text-sm text-destructive">
                 <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                {getApiErrorMessage(sendMutation.error, t('AIAssistantPage.status.sendFailed'))}
+                <div>
+                  <p>{getApiErrorMessage(sendMutation.error, t('AIAssistantPage.status.sendFailed'))}</p>
+                  {/* The server answers a provider that is not set up with a bare 400. */}
+                  {!enabledProviders && parseApiError(sendMutation.error).status === 400 && (
+                    <p>{t('AIAssistantPage.status.providerHint')}</p>
+                  )}
+                </div>
               </div>
             )}
 
             <div ref={messagesEndRef} />
           </div>
-        </ScrollArea>
+        </div>
 
         {/* Input area */}
         <div className="border-t px-4 py-4 sm:px-6">
@@ -574,13 +634,13 @@ export default function AIAssistantPage() {
               onKeyDown={handleKeyDown}
               aria-label={t('AIAssistantPage.input.placeholder')}
               placeholder={t('AIAssistantPage.input.placeholder')}
-              disabled={sendMutation.isPending}
+              disabled={sendMutation.isPending || !canChat || noProvider}
               className="flex-1"
             />
             <Button
               aria-label={t('AIAssistantPage.input.send')}
               onClick={handleSend}
-              disabled={!inputValue.trim() || sendMutation.isPending}
+              disabled={!inputValue.trim() || sendMutation.isPending || !canChat || noProvider}
               className="bg-violet-600 hover:bg-violet-700"
             >
               {sendMutation.isPending ? (
@@ -591,7 +651,20 @@ export default function AIAssistantPage() {
             </Button>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            {t('AIAssistantPage.input.hint')}
+            {!canChat ? (
+              t('AIAssistantPage.input.needsPermission')
+            ) : noProvider ? (
+              <>
+                {t('AIAssistantPage.input.noProvider')}{' '}
+                {maySeeSettings && (
+                  <Link to="/settings/ai" className="text-primary hover:underline">
+                    {t('AIAssistantPage.input.setUpProvider')}
+                  </Link>
+                )}
+              </>
+            ) : (
+              t('AIAssistantPage.input.hint')
+            )}
           </p>
         </div>
       </div>

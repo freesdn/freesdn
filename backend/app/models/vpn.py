@@ -182,6 +182,9 @@ class SiteVPNConfiguration(Base, UUIDMixin, AuditMixin):
     )
     vpn_type: Mapped[str] = mapped_column(String(20), nullable=False, default=VPNType.TAILSCALE)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Read by nothing and offered nowhere (E630): a site's config describes how the site is
+    # reached and brings up no tunnel. Those are VPNConnectionRecord rows, which stay wanted
+    # from Connect to Disconnect.
     auto_connect: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_primary: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     priority: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

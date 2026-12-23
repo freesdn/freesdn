@@ -171,7 +171,7 @@ class ConfigTemplateCreate(BaseModel):
     description: str | None = Field(None, max_length=1024)
     scope: str = Field(..., pattern=r"^(organization|site_group|site|device_group)$")
     scope_id: UUID | None = None
-    device_type: str | None = Field(None, max_length=64)
+    device_type: str | None = Field(None, max_length=50)
     config: dict[str, Any] = Field(default_factory=dict)
     priority: int = Field(default=100, ge=0, le=999)
 
@@ -186,7 +186,7 @@ class ConfigTemplateUpdate(BaseModel):
     description: str | None = Field(None, max_length=1024)
     scope: str | None = Field(None, pattern=r"^(organization|site_group|site|device_group)$")
     scope_id: UUID | None = None
-    device_type: str | None = Field(None, max_length=64)
+    device_type: str | None = Field(None, max_length=50)
     config: dict[str, Any] | None = None
     priority: int | None = Field(None, ge=0, le=999)
     is_active: bool | None = None
@@ -231,6 +231,12 @@ class DeviceConfigResponse(BaseModel):
     push_error: str | None
     running_synced_at: datetime | None
     has_drift: bool
+    drift_check: Literal["drifted", "compliant", "not_checked"] = Field(
+        description=(
+            "What the drift check found. not_checked: FreeSDN has no pushed or running "
+            "configuration of this device to compare with, so has_drift says nothing."
+        )
+    )
     drift_details: dict[str, Any] | None
     drift_detected_at: datetime | None
     drift_acknowledged: bool
@@ -429,10 +435,10 @@ class BulkTarget(BaseModel):
     scope: str = Field(..., pattern=r"^(site|device_group|tag|device_list)$")
     scope_id: UUID | None = None
     # ``device_type`` is matched verbatim against ``Device.device_type``
-    # (e.g. "switch", "access_point"); 64 chars covers every type we
-    # actually support and rejects 1 MB JSONB-stuffing attempts at the
+    # (e.g. "switch", "access_point"), a column of 50 characters; the cap
+    # rejects 1 MB JSONB-stuffing attempts at the
     # validation layer rather than after a global body cap.
-    device_type: str | None = Field(None, max_length=64)
+    device_type: str | None = Field(None, max_length=50)
     tag: str | None = Field(None, max_length=128)
     # 500 devices in a single bulk op is already extreme — most real
     # ops target a tag or device_group. Previously a 10 000-UUID list
@@ -442,10 +448,17 @@ class BulkTarget(BaseModel):
 
 
 class RolloutStage(BaseModel):
-    percent: int = Field(..., ge=1, le=100)
-    # 24 h covers every staged rollout we actually run. Without a cap a
-    # single stage could pin a Celery worker on ``asyncio.sleep`` for
-    # MAXINT * 60 seconds.
+    percent: int = Field(
+        ...,
+        ge=1,
+        le=100,
+        description=(
+            "This stage's share of all target devices. The last stage also takes every device "
+            "the stages leave over, so they need not add up to 100."
+        ),
+    )
+    # 24 h covers every staged rollout we actually run. The pause is the
+    # next task run's countdown, so it holds no worker.
     wait_minutes: int = Field(default=0, ge=0, le=1440)
 
 
@@ -456,7 +469,13 @@ class RolloutStrategy(BaseModel):
     # would bloat the rollout_strategy JSONB on every job.
     stages: list[RolloutStage] | None = Field(None, max_length=20)
     failure_threshold_percent: int = Field(default=5, ge=1, le=100)
-    rollback_on_failure: bool = True
+    rollback_on_failure: bool = Field(
+        True,
+        description=(
+            "Stop the job when more than failure_threshold_percent of the devices failed. "
+            "Nothing is rolled back: what was done to a device stays."
+        ),
+    )
 
 
 class BulkOperationCreate(BaseModel):
@@ -489,6 +508,21 @@ class BulkOperationCreate(BaseModel):
             raise ValueError(f"config exceeds 262144 bytes (got {size})")
         return v
 
+    @model_validator(mode="after")
+    def _firmware_is_the_controllers_choice(self) -> Self:
+        """The adapters install what the controller selected; a version or a file asked
+        for here was written into the record and never installed (E552)."""
+        config = self.config or {}
+        if self.operation == "firmware_update" and (
+            config.get("firmware_url") or config.get("firmware_version")
+        ):
+            raise ValueError(
+                "firmware_url and firmware_version cannot be honoured: a bulk firmware "
+                "update installs the version each device's controller has selected. "
+                "Leave them out"
+            )
+        return self
+
 
 class BulkDeviceResult(BaseModel):
     """One device's outcome in a bulk operation, in the order the job ran them."""
@@ -513,7 +547,9 @@ class BulkOperationResponse(BaseModel):
     # permission was revoked between dispatch and execution. Without
     # exposing it the UI shows ghost-failures.
     devices_skipped: int = 0
-    current_stage: int = 0
+    current_stage: int = Field(
+        0, description="The rollout stage the job is in or ended in, from 1; 0 before it starts"
+    )
     created_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None

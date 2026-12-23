@@ -1,21 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 /**
- * FreeSDN · Enterprise Notification Settings
- * =================================================
+ * Settings > Notifications.
  *
- * Full notification center settings page with sections:
- *   1. General Preferences  (master toggle, per-channel enables, custom email)
- *   2. Severity Thresholds  (min severity per channel)
- *   3. Quiet Hours          (schedule, timezone, exceptions)
- *   4. Category Subscriptions (per-category × per-channel matrix)
- *   5. Digest Settings       (batching frequency & time)
- *   6. Delivery Providers    (summary card linking to full Provider Management page)
- *
- * Located at /settings/notifications
+ * The stored preferences act on one thing today, the emailed SLA report (backend app/services/sla_report_delivery.py,
+ * `preference_action`): "email" in the channel list, and the quiet hours, which are read in UTC. Alerts, in-app and
+ * chat messages do not read them, so nothing here offers to change those.
  */
 
-import { useState, useMemo, useCallback, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { humanizeValue } from '@/lib/statusText';
@@ -25,10 +18,8 @@ import {
   CheckCircle,
   ChevronDown,
   ChevronRight,
-  Clock,
   Globe,
   Hash,
-  Layers,
   Loader2,
   Mail,
   MessageCircle,
@@ -45,15 +36,16 @@ import {
   getApiErrorMessage,
   notificationApi,
   type NotificationPreference,
+  type NotificationPreferenceUpdate,
 } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
-import { Input } from '@/components/ui/input';
+import { useAuthStore } from '@/stores/authStore';
 import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { Checkbox } from '@/components/ui/checkbox';
 import {
   Select,
   SelectContent,
@@ -61,48 +53,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { cn } from '@/lib/utils';
-
-// ─── Constants ───────────────────────────────────────────────────────────────
-
-const SEVERITIES = ['info', 'warning', 'error', 'critical'] as const;
-
-const CATEGORIES = [
-  { id: 'system', labelKey: 'categories.system.label', descKey: 'categories.system.desc' },
-  { id: 'security', labelKey: 'categories.security.label', descKey: 'categories.security.desc' },
-  { id: 'device', labelKey: 'categories.device.label', descKey: 'categories.device.desc' },
-  { id: 'network', labelKey: 'categories.network.label', descKey: 'categories.network.desc' },
-  { id: 'alert', labelKey: 'categories.alert.label', descKey: 'categories.alert.desc' },
-  { id: 'user', labelKey: 'categories.user.label', descKey: 'categories.user.desc' },
-] as const;
-
-const CHANNELS = [
-  { id: 'email', labelKey: 'channels.email', icon: Mail },
-  { id: 'slack', labelKey: 'channels.slack', icon: Hash },
-  { id: 'in_app', labelKey: 'channels.in_app', icon: Bell },
-] as const;
-
-const TIMEZONES = [
-  'UTC',
-  'America/New_York',
-  'America/Chicago',
-  'America/Denver',
-  'America/Los_Angeles',
-  'Europe/London',
-  'Europe/Paris',
-  'Europe/Berlin',
-  'Asia/Tokyo',
-  'Asia/Shanghai',
-  'Asia/Kolkata',
-  'Australia/Sydney',
-];
-
-const DIGEST_FREQUENCIES = [
-  { value: 'realtime', labelKey: 'digest.frequencies.realtime' },
-  { value: 'hourly', labelKey: 'digest.frequencies.hourly' },
-  { value: 'daily', labelKey: 'digest.frequencies.daily' },
-  { value: 'weekly', labelKey: 'digest.frequencies.weekly' },
-] as const;
 
 // ─── Icon & Color maps ──────────────────────────────────────────────────────
 
@@ -119,8 +69,6 @@ function ChannelIcon({ icon, className }: { icon?: string; className?: string })
   const Icon = (icon && CHANNEL_ICONS[icon]) || Bell;
   return <Icon className={className} />;
 }
-
-// ─── Types ───────────────────────────────────────────────────────────────────
 
 // ─── Collapsible Section ─────────────────────────────────────────────────────
 
@@ -196,418 +144,26 @@ function SettingRow({
   );
 }
 
-// ═════════════════════════════════════════════════════════════════════════════
-// Section 1: General Preferences
-// ═════════════════════════════════════════════════════════════════════════════
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
-function GeneralPreferencesSection({
-  prefs,
-  onChange,
-}: {
-  prefs: NotificationPreference;
-  onChange: (patch: Partial<NotificationPreference>) => void;
-}) {
-  const { t } = useTranslation('settings');
+function HourSelect({ label, value, onChange }: { label: string; value: number; onChange: (hour: number) => void }) {
   return (
-    <SettingsSection
-      title={t('NotificationsSettingsTab.general.title')}
-      description={t('NotificationsSettingsTab.general.description')}
-      icon={Bell}
-    >
-      <div className="space-y-4">
-        <SettingRow
-          label={t('NotificationsSettingsTab.general.enable.label')}
-          description={t('NotificationsSettingsTab.general.enable.description')}
-        >
-          <Switch
-            aria-label={t('NotificationsSettingsTab.general.enable.label')}
-            checked={prefs.notifications_enabled}
-            onCheckedChange={(v) => onChange({ notifications_enabled: v })}
-          />
-        </SettingRow>
-
-        <div className={cn('space-y-3 transition-opacity', !prefs.notifications_enabled && 'opacity-40 pointer-events-none')}>
-          <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">{t('NotificationsSettingsTab.general.channelToggles')}</p>
-
-          <SettingRow label={t('NotificationsSettingsTab.general.email.label')} description={t('NotificationsSettingsTab.general.email.description')}>
-            <Switch
-              aria-label={t('NotificationsSettingsTab.general.email.label')}
-              checked={prefs.email_enabled}
-              onCheckedChange={(v) => onChange({ email_enabled: v })}
-            />
-          </SettingRow>
-
-          <SettingRow label={t('NotificationsSettingsTab.general.slack.label')} description={t('NotificationsSettingsTab.general.slack.description')}>
-            <Switch
-              aria-label={t('NotificationsSettingsTab.general.slack.label')}
-              checked={prefs.slack_enabled}
-              onCheckedChange={(v) => onChange({ slack_enabled: v })}
-            />
-          </SettingRow>
-
-          <SettingRow label={t('NotificationsSettingsTab.general.inApp.label')} description={t('NotificationsSettingsTab.general.inApp.description')}>
-            <Switch
-              aria-label={t('NotificationsSettingsTab.general.inApp.label')}
-              checked={prefs.in_app_enabled}
-              onCheckedChange={(v) => onChange({ in_app_enabled: v })}
-            />
-          </SettingRow>
-
-          <div className="rounded-lg border p-4 space-y-2">
-            <Label className="text-sm font-medium">{t('NotificationsSettingsTab.general.emailOverride.label')}</Label>
-            <p className="text-xs text-muted-foreground">
-              {t('NotificationsSettingsTab.general.emailOverride.description')}
-            </p>
-            <Input aria-label={t('NotificationsSettingsTab.general.emailOverride.label')}
-              value={prefs.notification_email || ''}
-              onChange={(e) => onChange({ notification_email: e.target.value || undefined })}
-              placeholder={t('NotificationsSettingsTab.general.emailOverride.placeholder')}
-              type="email"
-              className="max-w-sm"
-            />
-          </div>
-        </div>
-      </div>
-    </SettingsSection>
+    <div className="space-y-2">
+      <Label className="text-xs">{label}</Label>
+      <Select value={String(value)} onValueChange={(v) => onChange(Number(v))}>
+        <SelectTrigger aria-label={label}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {HOURS.map((hour) => (
+            <SelectItem key={hour} value={String(hour)}>{`${String(hour).padStart(2, '0')}:00`}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// Section 2: Severity Thresholds
-// ═════════════════════════════════════════════════════════════════════════════
-
-function SeverityThresholdsSection({
-  prefs,
-  onChange,
-}: {
-  prefs: NotificationPreference;
-  onChange: (patch: Partial<NotificationPreference>) => void;
-}) {
-  const { t } = useTranslation('settings');
-  return (
-    <SettingsSection
-      title={t('NotificationsSettingsTab.severity.title')}
-      description={t('NotificationsSettingsTab.severity.description')}
-      icon={AlertTriangle}
-      defaultOpen={false}
-    >
-      <div className="space-y-4">
-        {CHANNELS.map((ch) => {
-          const key = `min_${ch.id}_severity` as keyof NotificationPreference;
-          const current = (prefs[key] as string) || 'info';
-          const channelLabel = t(`NotificationsSettingsTab.${ch.labelKey}`);
-          return (
-            <div key={ch.id} className="flex items-center justify-between gap-4 rounded-lg border p-4">
-              <div className="flex items-center gap-3">
-                <ch.icon className="h-4 w-4 text-muted-foreground" />
-                <div>
-                  <Label className="text-sm font-medium">{channelLabel}</Label>
-                  <p className="text-xs text-muted-foreground">
-                    {t('NotificationsSettingsTab.severity.minForChannel', { channel: channelLabel.toLowerCase() })}
-                  </p>
-                </div>
-              </div>
-              <Select value={current} onValueChange={(v) => onChange({ [key]: v })}>
-                <SelectTrigger aria-label={t('NotificationsSettingsTab.severity.minForChannel', { channel: channelLabel.toLowerCase() })} className="w-[140px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {SEVERITIES.map((s) => (
-                    <SelectItem key={s} value={s}>
-                      {t(`common:statusValues.${s}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          );
-        })}
-        <p className="text-xs text-muted-foreground">
-          {t('NotificationsSettingsTab.severity.example.before')}<strong>{t('NotificationsSettingsTab.severity.example.error')}</strong>{t('NotificationsSettingsTab.severity.example.middle')}<strong>{t('NotificationsSettingsTab.severity.example.critical')}</strong>{t('NotificationsSettingsTab.severity.example.after')}
-        </p>
-      </div>
-    </SettingsSection>
-  );
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// Section 3: Quiet Hours
-// ═════════════════════════════════════════════════════════════════════════════
-
-function QuietHoursSection({
-  prefs,
-  onChange,
-}: {
-  prefs: NotificationPreference;
-  onChange: (patch: Partial<NotificationPreference>) => void;
-}) {
-  const { t } = useTranslation('settings');
-  const hours = Array.from({ length: 24 }, (_, i) => {
-    const h = i.toString().padStart(2, '0');
-    return { value: `${h}:00`, label: `${h}:00` };
-  });
-
-  return (
-    <SettingsSection
-      title={t('NotificationsSettingsTab.quietHours.title')}
-      description={t('NotificationsSettingsTab.quietHours.description')}
-      icon={Clock}
-      defaultOpen={false}
-      badge={
-        prefs.quiet_hours_enabled ? (
-          <Badge variant="secondary" className="text-[10px]">{t('NotificationsSettingsTab.quietHours.active')}</Badge>
-        ) : null
-      }
-    >
-      <div className="space-y-4">
-        <SettingRow
-          label={t('NotificationsSettingsTab.quietHours.enable.label')}
-          description={t('NotificationsSettingsTab.quietHours.enable.description')}
-        >
-          <Switch
-            aria-label={t('NotificationsSettingsTab.quietHours.enable.label')}
-            checked={prefs.quiet_hours_enabled}
-            onCheckedChange={(v) => onChange({ quiet_hours_enabled: v })}
-          />
-        </SettingRow>
-
-        <div className={cn('space-y-4 transition-opacity', !prefs.quiet_hours_enabled && 'opacity-40 pointer-events-none')}>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="space-y-2">
-              <Label className="text-xs">{t('NotificationsSettingsTab.quietHours.startTime')}</Label>
-              <Select
-                value={prefs.quiet_hours_start || '22:00'}
-                onValueChange={(v) => onChange({ quiet_hours_start: v })}
-              >
-                <SelectTrigger aria-label={t('NotificationsSettingsTab.quietHours.startTime')}><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {hours.map((h) => (
-                    <SelectItem key={h.value} value={h.value}>{h.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label className="text-xs">{t('NotificationsSettingsTab.quietHours.endTime')}</Label>
-              <Select
-                value={prefs.quiet_hours_end || '07:00'}
-                onValueChange={(v) => onChange({ quiet_hours_end: v })}
-              >
-                <SelectTrigger aria-label={t('NotificationsSettingsTab.quietHours.endTime')}><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {hours.map((h) => (
-                    <SelectItem key={h.value} value={h.value}>{h.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label className="text-xs">{t('NotificationsSettingsTab.quietHours.timezone')}</Label>
-              <Select
-                value={prefs.quiet_hours_timezone || 'UTC'}
-                onValueChange={(v) => onChange({ quiet_hours_timezone: v })}
-              >
-                <SelectTrigger aria-label={t('NotificationsSettingsTab.quietHours.timezone')}><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {TIMEZONES.map((tz) => (
-                    <SelectItem key={tz} value={tz}>{tz.replace(/_/g, ' ')}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div className="rounded-lg border p-4 space-y-3">
-            <Label className="text-sm font-medium">{t('NotificationsSettingsTab.quietHours.bypass.label')}</Label>
-            <p className="text-xs text-muted-foreground">
-              {t('NotificationsSettingsTab.quietHours.bypass.description')}
-            </p>
-            <div className="flex flex-wrap gap-3">
-              {CATEGORIES.map((cat) => {
-                const active = (prefs.quiet_hours_exceptions || []).includes(cat.id);
-                return (
-                  <label
-                    key={cat.id}
-                    className={cn(
-                      'flex items-center gap-2 rounded-md border px-3 py-2 text-sm cursor-pointer transition-colors',
-                      active ? 'border-primary bg-primary/5' : 'border-muted hover:border-muted-foreground/30',
-                    )}
-                  >
-                    <Checkbox
-                      checked={active}
-                      onCheckedChange={(checked) => {
-                        const current = prefs.quiet_hours_exceptions || [];
-                        const next = checked
-                          ? [...current, cat.id]
-                          : current.filter((c) => c !== cat.id);
-                        onChange({ quiet_hours_exceptions: next });
-                      }}
-                    />
-                    {t(`NotificationsSettingsTab.${cat.labelKey}`)}
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      </div>
-    </SettingsSection>
-  );
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// Section 4: Category Subscriptions
-// ═════════════════════════════════════════════════════════════════════════════
-
-function CategorySubscriptionsSection({
-  prefs,
-  onChange,
-}: {
-  prefs: NotificationPreference;
-  onChange: (patch: Partial<NotificationPreference>) => void;
-}) {
-  const { t } = useTranslation('settings');
-  const subs = prefs.subscriptions || {};
-
-  const toggleSub = (catId: string, channelId: string, value: boolean) => {
-    const current = subs[catId] || { email: true, slack: true, in_app: true };
-    onChange({
-      subscriptions: {
-        ...subs,
-        [catId]: { ...current, [channelId]: value },
-      },
-    });
-  };
-
-  return (
-    <SettingsSection
-      title={t('NotificationsSettingsTab.subscriptions.title')}
-      description={t('NotificationsSettingsTab.subscriptions.description')}
-      icon={Layers}
-      defaultOpen={false}
-    >
-      <div className="rounded-lg border overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b bg-muted/30">
-                <th className="text-left px-4 py-3 font-medium text-muted-foreground">{t('NotificationsSettingsTab.subscriptions.categoryHeader')}</th>
-                {CHANNELS.map((ch) => (
-                  <th key={ch.id} className="text-center px-4 py-3 font-medium text-muted-foreground w-24">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <ch.icon className="h-3.5 w-3.5" />
-                      {t(`NotificationsSettingsTab.${ch.labelKey}`)}
-                    </div>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {CATEGORIES.map((cat, idx) => {
-                const catSubs = subs[cat.id] || { email: true, slack: true, in_app: true };
-                return (
-                  <tr key={cat.id} className={cn('border-b last:border-0', idx % 2 && 'bg-muted/10')}>
-                    <td className="px-4 py-3">
-                      <div>
-                        <span className="font-medium">{t(`NotificationsSettingsTab.${cat.labelKey}`)}</span>
-                        <p className="text-xs text-muted-foreground">{t(`NotificationsSettingsTab.${cat.descKey}`)}</p>
-                      </div>
-                    </td>
-                    {CHANNELS.map((ch) => (
-                      <td key={ch.id} className="text-center px-4 py-3">
-                        <Checkbox aria-label={t('common:DataTable.selectRowNamed', { name: `${t(`NotificationsSettingsTab.${cat.labelKey}`)}, ${t(`NotificationsSettingsTab.${ch.labelKey}`)}` })}
-                          checked={catSubs[ch.id as keyof typeof catSubs] ?? true}
-                          onCheckedChange={(v) => toggleSub(cat.id, ch.id, !!v)}
-                        />
-                      </td>
-                    ))}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </SettingsSection>
-  );
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// Section 5: Digest Settings
-// ═════════════════════════════════════════════════════════════════════════════
-
-function DigestSettingsSection({
-  prefs,
-  onChange,
-}: {
-  prefs: NotificationPreference;
-  onChange: (patch: Partial<NotificationPreference>) => void;
-}) {
-  const { t } = useTranslation('settings');
-  return (
-    <SettingsSection
-      title={t('NotificationsSettingsTab.digest.title')}
-      description={t('NotificationsSettingsTab.digest.description')}
-      icon={Mail}
-      defaultOpen={false}
-      badge={
-        prefs.digest_enabled ? (
-          <Badge variant="secondary" className="text-[10px]">
-            {prefs.digest_frequency || 'daily'}
-          </Badge>
-        ) : null
-      }
-    >
-      <div className="space-y-4">
-        <SettingRow
-          label={t('NotificationsSettingsTab.digest.enable.label')}
-          description={t('NotificationsSettingsTab.digest.enable.description')}
-        >
-          <Switch
-            aria-label={t('NotificationsSettingsTab.digest.enable.label')}
-            checked={prefs.digest_enabled}
-            onCheckedChange={(v) => onChange({ digest_enabled: v })}
-          />
-        </SettingRow>
-
-        <div className={cn('grid grid-cols-1 sm:grid-cols-2 gap-4 transition-opacity', !prefs.digest_enabled && 'opacity-40 pointer-events-none')}>
-          <div className="space-y-2">
-            <Label className="text-xs">{t('NotificationsSettingsTab.digest.frequency')}</Label>
-            <Select
-              value={prefs.digest_frequency || 'daily'}
-              onValueChange={(v) => onChange({ digest_frequency: v })}
-            >
-              <SelectTrigger aria-label={t('NotificationsSettingsTab.digest.frequency')}><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {DIGEST_FREQUENCIES.map((f) => (
-                  <SelectItem key={f.value} value={f.value}>{t(`NotificationsSettingsTab.${f.labelKey}`)}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-2">
-            <Label className="text-xs">{t('NotificationsSettingsTab.digest.deliveryTime')}</Label>
-            <Input aria-label={t('NotificationsSettingsTab.digest.deliveryTime')}
-              type="time"
-              value={prefs.digest_time || '09:00'}
-              onChange={(e) => onChange({ digest_time: e.target.value })}
-              className="max-w-[160px]"
-            />
-            <p className="text-xs text-muted-foreground">
-              {t('NotificationsSettingsTab.digest.deliveryTimeHint')}
-            </p>
-          </div>
-        </div>
-      </div>
-    </SettingsSection>
-  );
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// Section 6: Delivery Providers (Summary + Link to full page)
+// Delivery providers (summary and link to the full page)
 // ═════════════════════════════════════════════════════════════════════════════
 
 function ProvidersSection() {
@@ -732,148 +288,73 @@ function ProvidersSection() {
 // Main Tab Component
 // ═════════════════════════════════════════════════════════════════════════════
 
-const DEFAULT_PREFS: NotificationPreference = {
-  id: '',
-  user_id: '',
-  notifications_enabled: true,
-  email_enabled: true,
-  slack_enabled: true,
-  in_app_enabled: true,
-  notification_email: undefined,
-  min_email_severity: 'info',
-  min_slack_severity: 'info',
-  min_in_app_severity: 'info',
-  subscriptions: {},
-  quiet_hours_enabled: false,
-  quiet_hours_start: '22:00',
-  quiet_hours_end: '07:00',
-  quiet_hours_timezone: 'UTC',
-  quiet_hours_exceptions: ['security'],
-  digest_enabled: false,
-  digest_frequency: 'daily',
-  digest_time: '09:00',
-  created_at: '',
-  updated_at: '',
-};
-
-// Parse an "HH:MM" string into an integer hour (0-23). The backend
-// PUT /notifications/preferences expects quiet_hours_start/end as ints,
-// not the "HH:MM" strings the UI keeps in local state.
-function parseHour(value: string | undefined): number | null {
-  if (!value) return null;
-  const hour = parseInt(value.split(':')[0], 10);
-  if (Number.isNaN(hour) || hour < 0 || hour > 23) return null;
-  return hour;
+/** What the page edits; everything else in the stored record is sent back as it was read. */
+interface Draft {
+  email: boolean;
+  quiet: boolean;
+  start: number;
+  end: number;
 }
 
-// Translate the FE preference shape into the backend
-// NotificationPreferencesUpdate contract:
-//   { enabled_channels: string[], quiet_hours_start/end: int|null,
-//     category_settings: dict }
-// The whole-object PUT previously sent booleans + "HH:MM" strings +
-// `subscriptions`, which 422'd on every save.
-function buildPreferencesPayload(prefs: NotificationPreference): Record<string, unknown> {
-  const enabled_channels: string[] = [];
-  if (prefs.notifications_enabled) {
-    if (prefs.email_enabled) enabled_channels.push('email');
-    if (prefs.slack_enabled) enabled_channels.push('slack');
-    if (prefs.in_app_enabled) enabled_channels.push('in_app');
-  }
+const draftFrom = (stored: NotificationPreference): Draft => ({
+  email: stored.enabled_channels.includes('email'),
+  quiet: stored.quiet_hours !== null,
+  start: stored.quiet_hours?.start ?? 22,
+  end: stored.quiet_hours?.end ?? 7,
+});
 
-  const quietHoursOn = prefs.quiet_hours_enabled;
+function buildPayload(stored: NotificationPreference, draft: Draft): NotificationPreferenceUpdate {
+  const others = stored.enabled_channels.filter((channel) => channel !== 'email');
+  const channels = draft.email ? ['email', ...others] : others;
   return {
-    enabled_channels,
-    quiet_hours_start: quietHoursOn ? parseHour(prefs.quiet_hours_start) : null,
-    quiet_hours_end: quietHoursOn ? parseHour(prefs.quiet_hours_end) : null,
-    category_settings: prefs.subscriptions ?? {},
+    // The server stores an empty list as "every channel", email included. No reader looks at "in_app".
+    enabled_channels: channels.length > 0 ? channels : ['in_app'],
+    quiet_hours_start: draft.quiet ? draft.start : null,
+    quiet_hours_end: draft.quiet ? draft.end : null,
+    // Left out, the server would drop the muted categories stored here.
+    category_settings: stored.category_settings ?? {},
   };
 }
 
-// Translate the backend GET /notifications/preferences response
-//   { enabled_channels: string[], quiet_hours: {start,end}|null,
-//     category_settings: dict }
-// into the FE preference shape. The backend response does NOT match
-// NotificationPreference, so a naive spread left every toggle stuck on its
-// default and the saved server state never showed in the UI.
-function mapServerToLocal(server: unknown): Partial<NotificationPreference> {
-  if (!server || typeof server !== 'object') return {};
-  const s = server as Record<string, unknown>;
-
-  // If the response already looks like the FE shape (e.g. the DEFAULT_PREFS
-  // fallback from the failed-fetch catch), pass it through untouched.
-  if (!('enabled_channels' in s) && !('quiet_hours' in s) && !('category_settings' in s)) {
-    return s as Partial<NotificationPreference>;
-  }
-
-  const out: Partial<NotificationPreference> = {};
-
-  if (Array.isArray(s.enabled_channels)) {
-    const channels = s.enabled_channels as string[];
-    out.email_enabled = channels.includes('email');
-    out.slack_enabled = channels.includes('slack');
-    out.in_app_enabled = channels.includes('in_app');
-    out.notifications_enabled = channels.length > 0;
-  }
-
-  const qh = s.quiet_hours as { start?: number; end?: number } | null | undefined;
-  if (qh && typeof qh === 'object') {
-    out.quiet_hours_enabled = true;
-    if (typeof qh.start === 'number') out.quiet_hours_start = `${String(qh.start).padStart(2, '0')}:00`;
-    if (typeof qh.end === 'number') out.quiet_hours_end = `${String(qh.end).padStart(2, '0')}:00`;
-  } else {
-    out.quiet_hours_enabled = false;
-  }
-
-  if (s.category_settings && typeof s.category_settings === 'object') {
-    out.subscriptions = s.category_settings as NotificationPreference['subscriptions'];
-  }
-
-  return out;
-}
-
-export function NotificationsSettingsTab() {
+function PreferencesSection() {
   const { t } = useTranslation('settings');
   const queryClient = useQueryClient();
-  const [localPrefs, setLocalPrefs] = useState<NotificationPreference>(DEFAULT_PREFS);
+  const { data: stored, error, refetch } = useQuery({
+    queryKey: ['notification-preferences'],
+    queryFn: async () => {
+      const { data } = await notificationApi.getPreferences();
+      if (!Array.isArray(data?.enabled_channels)) throw new Error(t('NotificationsSettingsTab.loadError'));
+      return data;
+    },
+    staleTime: 60_000,
+  });
+  const [edits, setEdits] = useState<Partial<Draft>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error'>('idle');
   // Why the save was refused, in the backend's words (a 422 names the value it will not take).
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Fetch preferences
-  const { data: serverPrefs, isLoading: loadingPrefs, isError } = useQuery({
-    queryKey: ['notification-preferences'],
-    queryFn: async () => {
-      try {
-        const resp = await notificationApi.getPreferences();
-        return resp.data;
-      } catch {
-        return DEFAULT_PREFS;
-      }
-    },
-    staleTime: 60_000,
-  });
+  if (!stored) {
+    return error ? (
+      <ErrorState message={getApiErrorMessage(error, t('NotificationsSettingsTab.loadError'))} onRetry={() => void refetch()} variant="card" />
+    ) : (
+      <Skeleton className="h-64 w-full" />
+    );
+  }
 
-  // Sync server prefs → local state
-  useEffect(() => {
-    if (serverPrefs) {
-      setLocalPrefs({ ...DEFAULT_PREFS, ...mapServerToLocal(serverPrefs) });
-    }
-  }, [serverPrefs]);
-
-  const handlePrefChange = useCallback((patch: Partial<NotificationPreference>) => {
-    setLocalPrefs((prev) => ({ ...prev, ...patch }));
+  const draft = { ...draftFrom(stored), ...edits };
+  const change = (patch: Partial<Draft>) => {
+    setEdits((prev) => ({ ...prev, ...patch }));
     setSaveStatus('idle');
-  }, []);
+  };
 
-  const handleSavePreferences = async () => {
+  const handleSave = async () => {
     setIsSaving(true);
     setSaveStatus('idle');
     try {
-      await notificationApi.updatePreferences(
-        buildPreferencesPayload(localPrefs) as Partial<NotificationPreference>,
-      );
-      queryClient.invalidateQueries({ queryKey: ['notification-preferences'] });
+      await notificationApi.updatePreferences(buildPayload(stored, draft));
+      await queryClient.invalidateQueries({ queryKey: ['notification-preferences'] });
+      setEdits({});
       setSaveStatus('success');
       setTimeout(() => setSaveStatus('idle'), 3000);
     } catch (err) {
@@ -884,71 +365,85 @@ export function NotificationsSettingsTab() {
     }
   };
 
-  if (loadingPrefs) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
+  return (
+    <SettingsSection
+      title={t('NotificationsSettingsTab.reportMail.title')}
+      description={t('NotificationsSettingsTab.reportMail.description')}
+      icon={Mail}
+    >
+      <div className="space-y-4">
+        <SettingRow
+          label={t('NotificationsSettingsTab.reportMail.enable.label')}
+          description={t('NotificationsSettingsTab.reportMail.enable.description')}
+        >
+          <Switch
+            aria-label={t('NotificationsSettingsTab.reportMail.enable.label')}
+            checked={draft.email}
+            onCheckedChange={(email) => change({ email })}
+          />
+        </SettingRow>
 
+        <SettingRow
+          label={t('NotificationsSettingsTab.quietHours.enable.label')}
+          description={t('NotificationsSettingsTab.quietHours.enable.description')}
+        >
+          <Switch
+            aria-label={t('NotificationsSettingsTab.quietHours.enable.label')}
+            checked={draft.quiet}
+            disabled={!draft.email}
+            onCheckedChange={(quiet) => change({ quiet })}
+          />
+        </SettingRow>
+
+        {draft.email && draft.quiet && (
+          <div className="grid max-w-md grid-cols-1 gap-4 sm:grid-cols-2">
+            <HourSelect label={t('NotificationsSettingsTab.quietHours.startTime')} value={draft.start} onChange={(start) => change({ start })} />
+            <HourSelect label={t('NotificationsSettingsTab.quietHours.endTime')} value={draft.end} onChange={(end) => change({ end })} />
+            {draft.start === draft.end && (
+              <p role="status" className="text-xs text-warning sm:col-span-2">{t('NotificationsSettingsTab.quietHours.sameHour')}</p>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+          <div className="flex items-center gap-2 text-sm">
+            {saveStatus === 'success' && (
+              <>
+                <CheckCircle className="h-4 w-4 text-success" />
+                <span className="text-success">{t('NotificationsSettingsTab.save.success')}</span>
+              </>
+            )}
+            {saveStatus === 'error' && (
+              <>
+                <XCircle className="h-4 w-4 text-destructive" />
+                <span role="alert" className="text-destructive">{saveError ?? t('NotificationsSettingsTab.save.error')}</span>
+              </>
+            )}
+            {saveStatus === 'idle' && Object.keys(edits).length > 0 && (
+              <span className="text-muted-foreground">{t('NotificationsSettingsTab.save.idle')}</span>
+            )}
+          </div>
+          <Button onClick={handleSave} disabled={isSaving} size="sm">
+            {isSaving ? (
+              <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
+            ) : (
+              <Save className="mr-2 h-4 w-4" />
+            )}
+            {t('NotificationsSettingsTab.save.button')}
+          </Button>
+        </div>
+      </div>
+    </SettingsSection>
+  );
+}
+
+export function NotificationsSettingsTab() {
+  const isOrgAdmin = useAuthStore((s) => !!(s.user?.is_org_admin || s.user?.is_superuser));
   return (
     <div className="space-y-4">
-      {isError && (
-        <Card className="border-destructive">
-          <CardContent noOffset className="p-4 flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-destructive" />
-            <span className="text-sm">{t('NotificationsSettingsTab.loadError')}</span>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Section 1: General Preferences */}
-      <GeneralPreferencesSection prefs={localPrefs} onChange={handlePrefChange} />
-
-      {/* Section 2: Severity Thresholds */}
-      <SeverityThresholdsSection prefs={localPrefs} onChange={handlePrefChange} />
-
-      {/* Section 3: Quiet Hours */}
-      <QuietHoursSection prefs={localPrefs} onChange={handlePrefChange} />
-
-      {/* Section 4: Category Subscriptions */}
-      <CategorySubscriptionsSection prefs={localPrefs} onChange={handlePrefChange} />
-
-      {/* Section 5: Digest Settings */}
-      <DigestSettingsSection prefs={localPrefs} onChange={handlePrefChange} />
-
-      {/* Save Preferences Bar */}
-      <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 p-4">
-        <div className="flex items-center gap-2 text-sm">
-          {saveStatus === 'success' && (
-            <>
-              <CheckCircle className="h-4 w-4 text-success" />
-              <span className="text-success">{t('NotificationsSettingsTab.save.success')}</span>
-            </>
-          )}
-          {saveStatus === 'error' && (
-            <>
-              <XCircle className="h-4 w-4 text-destructive" />
-              <span role="alert" className="text-destructive">{saveError ?? t('NotificationsSettingsTab.save.error')}</span>
-            </>
-          )}
-          {saveStatus === 'idle' && (
-            <span className="text-muted-foreground">{t('NotificationsSettingsTab.save.idle')}</span>
-          )}
-        </div>
-        <Button onClick={handleSavePreferences} disabled={isSaving} size="sm">
-          {isSaving ? (
-            <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
-          ) : (
-            <Save className="mr-2 h-4 w-4" />
-          )}
-          {t('NotificationsSettingsTab.save.button')}
-        </Button>
-      </div>
-
-      {/* Section 6: Delivery Providers */}
-      <ProvidersSection />
+      <PreferencesSection />
+      {/* Only an organization admin may read the providers. */}
+      {isOrgAdmin && <ProvidersSection />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderWithProviders } from "@/test-utils";
 import { SLAReportsPanel } from "./SLAReportsPanel";
 
@@ -18,9 +18,8 @@ const mock = vi.hoisted(() => ({
   },
   providers: vi.fn(),
 }));
-vi.mock("@/lib/api/slaReports", () => ({ slaReportsApi: mock.api }));
-vi.mock("@/lib/api", () => ({
-  notificationApi: { getProviders: mock.providers },
+vi.mock("@/lib/api/slaReports", () => ({
+  slaReportsApi: { ...mock.api, emailProviders: mock.providers },
 }));
 vi.mock("@/stores/authStore", () => ({
   useAuthStore: (selector: (state: unknown) => unknown) =>
@@ -63,21 +62,70 @@ describe("SLA report operator controls", () => {
     );
   });
 
-  it("retains comma-separated policy IDs while the operator types", async () => {
-    renderWithProviders(<SLAReportsPanel policies={[]} />);
+  const policies = [
+    { id: "first", name: "HQ health" },
+    { id: "second", name: "Lobby uptime" },
+  ] as never[];
+
+  /** What a browser does on ctrl+click: the options change, then one change event. */
+  const pick = (...names: string[]) => {
+    const select = screen.getByLabelText(/no selection means all policies/);
+    for (const name of names)
+      within(select).getByRole<HTMLOptionElement>("option", { name }).selected =
+        true;
+    fireEvent.change(select);
+  };
+
+  it("picks the policies of a schedule by name", async () => {
+    renderWithProviders(<SLAReportsPanel policies={policies} />);
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Selected policies" },
     });
-    const policies = screen.getByLabelText(/Policy IDs/);
-    fireEvent.change(policies, { target: { value: "first, " } });
-    expect(policies).toHaveValue("first, ");
-    fireEvent.change(policies, { target: { value: "first, second" } });
+    pick("HQ health", "Lobby uptime");
     fireEvent.click(screen.getByRole("button", { name: "Create schedule" }));
     await waitFor(() =>
       expect(mock.api.create).toHaveBeenCalledWith(
         expect.objectContaining({ sla_policy_ids: ["first", "second"] }),
       ),
     );
+  });
+
+  it("keeps a stored policy the list does not carry when the schedule is edited", async () => {
+    mock.api.schedules.mockResolvedValue({
+      data: {
+        schedules: [
+          {
+            id: "s-1",
+            name: "Monthly",
+            frequency: "monthly",
+            day_of_week: 0,
+            day_of_month: 1,
+            timezone: "UTC",
+            time_of_day: "09:00",
+            enabled: true,
+            recipients: [],
+            sla_policy_ids: ["first", "camera-policy-1"],
+            delivery_enabled: false,
+            delivery_provider_id: null,
+          },
+        ],
+        total: 1,
+      },
+    });
+    mock.api.update.mockResolvedValue({ data: { id: "s-1" } });
+    renderWithProviders(<SLAReportsPanel policies={policies} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Edit/ }));
+    expect(
+      screen.getByRole("option", { name: "Not in the list (camera-p…)" }),
+    ).toBeInTheDocument();
+    pick("Lobby uptime");
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(mock.api.update).toHaveBeenCalledTimes(1));
+    expect(mock.api.update.mock.calls[0][1].sla_policy_ids).toEqual([
+      "first",
+      "second",
+      "camera-policy-1",
+    ]);
   });
 
   it("explains unknown acceptance and offers no unsafe resend", async () => {

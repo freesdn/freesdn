@@ -153,3 +153,14 @@ async def test_adapter_does_not_convert_malformed_inventory_to_success(method, a
     result = await getattr(adapter, method)(*args)
     assert result.success is False
     assert result.error_code == "invalid_response"
+
+
+async def test_a_template_is_not_a_guest_without_a_backup(observed):
+    """E511: a template was listed in the backup age report, usually as never backed up."""
+    service, adapter, controller = observed
+    adapter.get_cluster_resources.return_value.data.append(
+        {"vmid": 9000, "name": "base", "node": "node1", "type": "qemu", "template": 1}
+    )
+    report = await service.get_backup_age_report(controller)
+    assert (report.total_vms, report.never_backed_up) == (3, 1)
+    assert [row.vmid for row in report.vms] == [100, 101, 102]

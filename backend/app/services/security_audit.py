@@ -19,19 +19,25 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
 import logging
+import os
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import Select, and_, func, or_, select, union, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.security_utils import escape_like
+from app.services.audit_retention import RETENTION_KINDS
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from app.core.events import Event
+    from app.models.core import User
     from app.models.security_audit import (
         AuditLogRecord,
         FailedLoginRecord,
@@ -49,11 +55,123 @@ logger = logging.getLogger(__name__)
 # Brute-force detection: max failed attempts in a time window
 BRUTE_FORCE_MAX_ATTEMPTS = 10
 BRUTE_FORCE_WINDOW_MINUTES = 15
-# Default IP block duration (hours)
+# How long a block set by hand lasts, unless it says otherwise (hours)
 DEFAULT_BLOCK_DURATION_HOURS = 24
+# How long an automatic block lasts (hours)
+AUTOMATIC_BLOCK_DURATION_HOURS = 1
+# An address an active account signed in from this recently is not blocked automatically
+SIGN_IN_EXEMPTION_DAYS = 30
 # Account lockout after N failed attempts per user
 ACCOUNT_LOCKOUT_THRESHOLD = 5
 ACCOUNT_LOCKOUT_WINDOW_MINUTES = 30
+# So begins the recorded reason when an identity provider (OIDC, SAML) vouched for the person,
+# and FreeSDN's own account refused them. That is no guess, so it is recorded, and counts for
+# nobody. A refused directory password is another matter: it counts, whatever the cause
+ACCOUNT_REFUSED = "account_"
+
+
+#: Security events of this risk or more are published as ``security.alert``.
+SECURITY_ALERT_RISK = 70
+#: Where a session keeps those it recorded until its commit (``AsyncSession.info``).
+_ALERTS_OWED = "security_alerts_owed"
+
+
+def _security_alert(record: SecurityEventRecord) -> Event:
+    """The ``security.alert`` event for a recorded security event (E493)."""
+    from app.core.events import Event, EventCategory
+
+    return Event(
+        event_type="security.alert",
+        category=EventCategory.SECURITY,
+        organization_id=str(record.organization_id),
+        payload={
+            "security_event_id": str(record.id),
+            "event_type": record.event_type,
+            "severity": record.severity,
+            "risk_score": record.risk_score,
+            "outcome": record.outcome,
+            "ip_address": record.ip_address,
+            "user_id": str(record.user_id) if record.user_id else None,
+            "user_email": record.user_email,
+            "details": record.details,
+        },
+    )
+
+
+def canonical_address(address: str) -> str:
+    """One spelling per address, so a block counts however the address is written.
+
+    A block typed as ``2001:DB8::1`` is the client ``2001:db8::1``, and an IPv4 client
+    of a dual-stack listener shows up as ``::ffff:192.0.2.1``. Anything that is not an
+    address is returned as it is.
+    """
+    try:
+        parsed = ipaddress.ip_address(address.strip())
+    except ValueError:
+        return address
+    mapped = getattr(parsed, "ipv4_mapped", None)
+    return str(mapped or parsed)
+
+
+def _spellings(address: str) -> list[str]:
+    """The address as given and in its one spelling: older rows hold the former."""
+    return sorted({address, canonical_address(address)})
+
+
+def is_the_server(address: str) -> bool:
+    """Whether an address is loopback, or no address at all: no block can cover these."""
+    try:
+        return ipaddress.ip_address(canonical_address(address)).is_loopback
+    except ValueError:
+        return True
+
+
+def is_own_side(address: str) -> bool:
+    """Whether an address is the server or in the range of its trusted reverse proxies.
+
+    A request that reaches us without its client's address seems to come from the proxy,
+    so blocking the proxy would refuse everybody. ``FORWARDED_ALLOW_IPS`` is the list the
+    API server itself trusts for ``X-Forwarded-For``: addresses and networks, separated
+    by commas. It can be a whole private network, with clients in it too.
+    """
+    if is_the_server(address):
+        return True
+    parsed = ipaddress.ip_address(canonical_address(address))
+    for entry in os.environ.get("FORWARDED_ALLOW_IPS", "").split(","):
+        try:
+            if parsed in ipaddress.ip_network(entry.strip(), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+async def counted(session: AsyncSession, query: Any) -> int | None:
+    """The number a query counts, or None when it counted nothing because it failed."""
+    try:
+        # In a savepoint: after an error PostgreSQL refuses the rest of the transaction,
+        # so one missing table cost the whole page.
+        async with session.begin_nested():
+            return (await session.execute(query)).scalar() or 0
+    except SQLAlchemyError as exc:
+        logger.warning("Security figure not counted (%s)", type(exc).__name__)
+        return None
+
+
+def anomalies_visible_to(organization_id: UUID | None, is_super_admin: bool) -> list[Any]:
+    """The conditions for the anomalies a caller may see or resolve.
+
+    Its own organization's, and for a super administrator also those of no organization
+    (guesses at a name nobody has, for example): nobody saw or could resolve those.
+    """
+    from app.models.security_audit import SecurityAnomalyRecord
+
+    if not organization_id:
+        return []
+    own = SecurityAnomalyRecord.organization_id == organization_id
+    if is_super_admin:
+        return [or_(own, SecurityAnomalyRecord.organization_id.is_(None))]
+    return [own]
 
 
 class PersistentSecurityAuditService:
@@ -304,7 +422,25 @@ class PersistentSecurityAuditService:
         )
         session.add(record)
         await session.flush()
+        if risk_score >= SECURITY_ALERT_RISK and organization_id:
+            session.info.setdefault(_ALERTS_OWED, []).append(_security_alert(record))
         return record
+
+    @staticmethod
+    async def publish_security_alerts(session: AsyncSession) -> None:
+        """Publish ``security.alert`` for the high-risk events this session recorded.
+
+        Call it after the commit: what a rollback undid never happened. An event of no
+        organization (a guess at a name nobody has) has nobody to receive it: integrations,
+        webhooks and automations belong to one. It is recorded only.
+        """
+        from app.core.events import get_event_bus
+
+        for alert in session.info.pop(_ALERTS_OWED, []):
+            try:
+                await get_event_bus().publish(alert)
+            except Exception as exc:  # noqa: BLE001 - the recorded event stays
+                logger.warning("A security alert was not published (%s)", type(exc).__name__)
 
     @staticmethod
     async def query_security_events(
@@ -443,7 +579,8 @@ class PersistentSecurityAuditService:
         unique constraint on the address). Returning those platform counts inside
         an org-scoped summary leaked cross-tenant volume to org-scoped callers, so
         they are now exposed only to ``super_admin`` (``is_super_admin``); every
-        org-scoped caller sees ``0``. ``active_anomalies`` *does* carry an
+        org-scoped caller gets None, as everybody does when the query failed: nobody
+        counted them, so not ``0``. ``active_anomalies`` *does* carry an
         ``organization_id`` and is now scoped to it (previously global — a
         cross-org count leak).
         """
@@ -475,17 +612,15 @@ class PersistentSecurityAuditService:
         ).scalar_one()
 
         # Failed logins — platform-wide (no org column); super_admin only.
+        failed_logins: int | None = None
         if is_super_admin:
-            failed_logins = (
-                await session.execute(
-                    select(func.count(FailedLoginRecord.id)).where(
-                        FailedLoginRecord.timestamp >= start_date,
-                        FailedLoginRecord.timestamp <= end_date,
-                    )
-                )
-            ).scalar_one()
-        else:
-            failed_logins = 0
+            failed_logins = await counted(
+                session,
+                select(func.count(FailedLoginRecord.id)).where(
+                    FailedLoginRecord.timestamp >= start_date,
+                    FailedLoginRecord.timestamp <= end_date,
+                ),
+            )
 
         # Successful logins
         successful_logins = (
@@ -531,21 +666,20 @@ class PersistentSecurityAuditService:
         by_event_type = {row[0]: row[1] for row in type_rows}
 
         # Active blocked IPs — platform-wide (no org column); super_admin only.
+        blocked_ips: int | None = None
         if is_super_admin:
-            blocked_ips = (
-                await session.execute(
-                    select(func.count(IPBlockRecord.id)).where(IPBlockRecord.is_active == True)  # noqa: E712
-                )
-            ).scalar_one()
-        else:
-            blocked_ips = 0
+            blocked_ips = await counted(
+                session,
+                select(func.count(IPBlockRecord.id)).where(IPBlockRecord.is_active.is_(True)),
+            )
 
         # Active anomalies — org-scoped (SecurityAnomalyRecord carries an
         # organization_id); fold the org filter so a tenant never sees siblings'
         # anomaly counts.
-        anomaly_conditions: list[Any] = [SecurityAnomalyRecord.resolved.is_(False)]
-        if organization_id:
-            anomaly_conditions.append(SecurityAnomalyRecord.organization_id == organization_id)
+        anomaly_conditions: list[Any] = [
+            SecurityAnomalyRecord.resolved.is_(False),
+            *anomalies_visible_to(organization_id, is_super_admin),
+        ]
         active_anomalies = (
             await session.execute(
                 select(func.count(SecurityAnomalyRecord.id)).where(and_(*anomaly_conditions))
@@ -688,17 +822,30 @@ class PersistentSecurityAuditService:
         """
         Check if an IP has exceeded the brute-force threshold.
 
+        Only failures after the address was last unblocked count: an unblock would
+        otherwise last until the next sweep, which counted the same failures again.
+
         Returns:
             Tuple of (is_brute_force, attempt_count)
         """
-        from app.models.security_audit import FailedLoginRecord
+        from app.models.security_audit import FailedLoginRecord, IPBlockRecord
 
         since = datetime.now(UTC) - timedelta(minutes=window_minutes)
+        unblocked_at = (
+            await session.execute(
+                select(func.max(IPBlockRecord.unblocked_at)).where(
+                    IPBlockRecord.ip_address.in_(_spellings(ip_address))
+                )
+            )
+        ).scalar_one_or_none()
+        if unblocked_at is not None:
+            since = max(since, unblocked_at)
         count = (
             await session.execute(
                 select(func.count(FailedLoginRecord.id)).where(
                     FailedLoginRecord.ip_address == ip_address,
                     FailedLoginRecord.timestamp >= since,
+                    ~FailedLoginRecord.reason.startswith(ACCOUNT_REFUSED, autoescape=True),
                 )
             )
         ).scalar_one()
@@ -788,10 +935,17 @@ class PersistentSecurityAuditService:
         details: dict[str, Any] | None = None,
         expires_at: datetime | None = None,
     ) -> IPBlockRecord:
-        """Block an IP address until expires_at, else for duration_hours."""
+        """Block an IP address until expires_at, else for duration_hours.
+
+        What a block does and whom it spares: :meth:`is_sign_in_refused`. ``details`` say
+        of every block whether it is an automatic one; a block that does not say so was
+        made by a version whose blocks refused nobody.
+        """
         from app.models.security_audit import IPBlockRecord
 
         now = datetime.now(UTC)
+        automatic = bool((details or {}).get("auto_blocked"))
+        details = {**(details or {}), "auto_blocked": automatic}
         until = expires_at or now + timedelta(hours=duration_hours)
 
         # One row per address (uq_ip_blocks_ip), and an unblock keeps it. Only
@@ -800,15 +954,34 @@ class PersistentSecurityAuditService:
         # answered 500, and the brute-force sweep, which blocks every address in
         # one transaction, failed and rolled back each run, so no attacker was
         # blocked automatically any more (lab, 2026-12-10).
+        address = canonical_address(ip_address)
         existing = (
-            await session.execute(
-                select(IPBlockRecord).where(IPBlockRecord.ip_address == ip_address)
+            (
+                await session.execute(
+                    select(IPBlockRecord)
+                    .where(IPBlockRecord.ip_address.in_(_spellings(ip_address)))
+                    .order_by((IPBlockRecord.ip_address == address).desc())
+                    .limit(1)
+                )
             )
-        ).scalar_one_or_none()
+            .scalars()
+            .first()
+        )
 
-        if existing and existing.is_active:
+        # A block whose time is over stays active until the next expiry sweep: it is
+        # blocked anew, not prolonged. An administrator's block replaces an automatic
+        # one, which would otherwise still make the exceptions of an automatic one.
+        in_force = (
+            existing is not None
+            and existing.is_active
+            and (existing.expires_at is None or existing.expires_at > now)
+            and (automatic or (existing.details or {}).get("auto_blocked") is False)
+        )
+        if existing and in_force:
             existing.failed_attempts = max(existing.failed_attempts, failed_attempts)
-            existing.expires_at = until
+            # An automatic block is short: it never shortens the one that is there.
+            if not automatic or (existing.expires_at and existing.expires_at < until):
+                existing.expires_at = until
             await session.flush()
             return existing
         if existing:
@@ -818,7 +991,7 @@ class PersistentSecurityAuditService:
             existing.expires_at = until
             existing.failed_attempts = failed_attempts
             existing.blocked_username = blocked_username
-            existing.details = details or {}
+            existing.details = details
             existing.unblocked_at = None
             existing.unblocked_by = None
             existing.unblock_reason = None
@@ -826,14 +999,14 @@ class PersistentSecurityAuditService:
             return existing
 
         record = IPBlockRecord(
-            ip_address=ip_address,
+            ip_address=address,
             reason=reason,
             blocked_at=now,
             expires_at=until,
             is_active=True,
             failed_attempts=failed_attempts,
             blocked_username=blocked_username,
-            details=details or {},
+            details=details,
         )
         session.add(record)
         await session.flush()
@@ -851,20 +1024,21 @@ class PersistentSecurityAuditService:
 
         result = await session.execute(
             select(IPBlockRecord).where(
-                IPBlockRecord.ip_address == ip_address,
+                IPBlockRecord.ip_address.in_(_spellings(ip_address)),
                 IPBlockRecord.is_active == True,  # noqa: E712
             )
         )
-        record = result.scalar_one_or_none()
-        if not record:
+        records = list(result.scalars().all())
+        if not records:
             return None
 
-        record.is_active = False
-        record.unblocked_at = datetime.now(UTC)
-        record.unblocked_by = unblocked_by
-        record.unblock_reason = reason
+        for record in records:
+            record.is_active = False
+            record.unblocked_at = datetime.now(UTC)
+            record.unblocked_by = unblocked_by
+            record.unblock_reason = reason
         await session.flush()
-        return record
+        return records[0]
 
     @staticmethod
     async def is_ip_blocked(
@@ -872,20 +1046,147 @@ class PersistentSecurityAuditService:
         ip_address: str,
     ) -> bool:
         """Check if an IP is currently blocked."""
+        return bool(await PersistentSecurityAuditService._blocks_in_force(session, ip_address))
+
+    @staticmethod
+    async def _blocks_in_force(session: AsyncSession, ip_address: str) -> list[IPBlockRecord]:
+        """The blocks of an address that have not ended."""
         from app.models.security_audit import IPBlockRecord
 
-        now = datetime.now(UTC)
         result = await session.execute(
-            select(func.count(IPBlockRecord.id)).where(
-                IPBlockRecord.ip_address == ip_address,
+            select(IPBlockRecord).where(
+                IPBlockRecord.ip_address.in_(_spellings(ip_address)),
                 IPBlockRecord.is_active == True,  # noqa: E712
                 or_(
                     IPBlockRecord.expires_at.is_(None),
-                    IPBlockRecord.expires_at > now,
+                    IPBlockRecord.expires_at > datetime.now(UTC),
                 ),
             )
         )
-        return bool(result.scalar_one() > 0)
+        return list(result.scalars().all())
+
+    @staticmethod
+    async def is_sign_in_refused(
+        session: AsyncSession, ip_address: str, *, client_named: bool = True
+    ) -> bool:
+        """Whether sign-in attempts from this address are refused.
+
+        ``client_named`` says whether a proxy named the client the address belongs to.
+
+        The rule for blocked addresses:
+
+        * A block refuses new sign-ins from the address, by every way to sign in:
+          password, token, second factor, SSO and LDAP. A session that is already open
+          goes on, and so do API keys. The address is the client address the sign-in rate
+          limit counts, and the answer is that limit's, so it says nothing about accounts.
+        * No block covers a loopback address, or a trusted reverse proxy that does not name
+          its client: that would refuse everybody.
+        * A block an administrator sets by hand counts for every other address, also for a
+          client in the range of the trusted proxies, which can be a whole private network.
+          The edge of the shipped installation always names a client. Behind another proxy
+          that is the address of that proxy, for everybody, so blocking an address in that
+          range, or one that several people or the caller sign in from, has to be
+          confirmed. Nobody can block the address they are signed in from.
+        * An automatic block follows ``BRUTE_FORCE_MAX_ATTEMPTS`` failed sign-ins within
+          ``BRUTE_FORCE_WINDOW_MINUTES`` and ends by itself after
+          ``AUTOMATIC_BLOCK_DURATION_HOURS``. Many people can share one address (an office,
+          an outer load balancer), and anybody there can type ten wrong passwords. So it
+          never covers the range of the trusted proxies, nor an address from which any
+          active account signed in, or renewed its session, in the last
+          ``SIGN_IN_EXEMPTION_DAYS``. The attempts are then recorded, without a block, and
+          the sign-in rate limits slow them down as before. Whoever an identity provider
+          vouches for, and their account here refuses, is recorded too, and has made no
+          attempt (``ACCOUNT_REFUSED``). A directory password that is refused is one, also
+          when it was right: a block for wrong ones only would tell which it was.
+        * A block made by a version that refused nobody, by hand or not, has the exceptions
+          of an automatic one: whoever set it could not see whom it would lock out.
+        * After an unblock only later failures count.
+
+        The way out when nobody can sign in is ``scripts/ip_blocks.py`` on the server.
+        """
+        service = PersistentSecurityAuditService
+        blocks = await service._blocks_in_force(session, ip_address)
+        proxies = is_own_side(ip_address)
+        if not blocks or is_the_server(ip_address) or (proxies and not client_named):
+            return False
+        if any((block.details or {}).get("auto_blocked") is False for block in blocks):
+            return True
+        return not proxies and not await service._is_known_address(session, ip_address)
+
+    @staticmethod
+    def _recent_accounts(ip_address: str) -> list[Select[UUID, str]]:
+        """Queries for the active accounts that signed in from this address lately.
+
+        Renewing a session counts: a browser that stays signed in for weeks does nothing
+        else, and the session row holds the address of its last renewal.
+        """
+        from app.models.core import User, UserSession
+        from app.models.security_audit import SecurityEventRecord
+
+        since = datetime.now(UTC) - timedelta(days=SIGN_IN_EXEMPTION_DAYS)
+        spellings = _spellings(ip_address)
+        signed_in = (
+            select(User.id, User.username)
+            .join(SecurityEventRecord, User.id == SecurityEventRecord.user_id)
+            .where(
+                SecurityEventRecord.event_type == "login_success",
+                SecurityEventRecord.ip_address.in_(spellings),
+                SecurityEventRecord.timestamp >= since,
+            )
+        )
+        renewed = (
+            select(User.id, User.username)
+            .join(UserSession, User.id == UserSession.user_id)
+            .where(UserSession.ip_address.in_(spellings), UserSession.last_used_at >= since)
+        )
+        return [
+            query.where(User.is_active.is_(True), User.deleted_at.is_(None))
+            for query in (signed_in, renewed)
+        ]
+
+    @staticmethod
+    async def _is_known_address(session: AsyncSession, ip_address: str) -> bool:
+        """Whether an active account signed in from this address lately."""
+        for query in PersistentSecurityAuditService._recent_accounts(ip_address):
+            if (await session.execute(query.limit(1))).first() is not None:
+                return True
+        return False
+
+    @staticmethod
+    async def shut_out_by_a_block(
+        session: AsyncSession, ip_address: str, *, caller_id: UUID | None = None
+    ) -> str | None:
+        """Who could not sign in any more if this address was blocked by hand.
+
+        None for an address no trusted proxy can have and one person at most signs in
+        from, unless that is the caller. Only an active super administrator sets a block,
+        so this covers the last one too, after whom nobody could lift it again.
+        """
+        found = await session.execute(
+            union(*PersistentSecurityAuditService._recent_accounts(ip_address))
+        )
+        people = {row.id: row.username for row in found}
+        names = sorted(people.values())
+        reasons = []
+        if is_own_side(ip_address):
+            reasons.append(
+                "This address is in the range of the trusted reverse proxies "
+                "(FORWARDED_ALLOW_IPS). If it is a proxy, nobody who comes through it could "
+                "sign in any more."
+            )
+        if len(names) > 1:
+            more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+            reasons.append(
+                f"{len(names)} accounts signed in from this address in the last "
+                f"{SIGN_IN_EXEMPTION_DAYS} days and could not do so any more: "
+                f"{', '.join(names[:5])}{more}."
+            )
+        elif caller_id in people:
+            reasons.append(
+                f"You signed in from this address in the last {SIGN_IN_EXEMPTION_DAYS} days and "
+                "could not do so any more."
+            )
+        return " ".join(reasons) or None
 
     @staticmethod
     async def get_blocked_ips(
@@ -977,6 +1278,51 @@ class PersistentSecurityAuditService:
         return record
 
     @staticmethod
+    async def report_anomaly(
+        session: AsyncSession,
+        *,
+        anomaly_type: str,
+        title: str,
+        organization_id: UUID | None,
+        **fields: Any,
+    ) -> SecurityAnomalyRecord | None:
+        """Create an anomaly unless the same one was just reported; None when it was.
+
+        The sweeps look back further than the time to their next run, so they find the
+        same thing several times. It is reported again once an hour after an administrator
+        resolved it, and once a day while nobody does.
+        """
+        from app.models.security_audit import SecurityAnomalyRecord
+
+        now = datetime.now(UTC)
+        title = title[:255]  # it may quote a sign-in name as long as that itself
+        same = await session.execute(
+            select(SecurityAnomalyRecord.id)
+            .where(
+                SecurityAnomalyRecord.anomaly_type == anomaly_type,
+                SecurityAnomalyRecord.title == title,
+                SecurityAnomalyRecord.organization_id.is_not_distinct_from(organization_id),
+                or_(
+                    SecurityAnomalyRecord.detected_at > now - timedelta(hours=1),
+                    and_(
+                        SecurityAnomalyRecord.resolved.is_(False),
+                        SecurityAnomalyRecord.detected_at > now - timedelta(days=1),
+                    ),
+                ),
+            )
+            .limit(1)
+        )
+        if same.first() is not None:
+            return None
+        return await PersistentSecurityAuditService.create_anomaly(
+            session,
+            anomaly_type=anomaly_type,
+            title=title,
+            organization_id=organization_id,
+            **fields,
+        )
+
+    @staticmethod
     async def get_anomalies(
         session: AsyncSession,
         *,
@@ -986,18 +1332,17 @@ class PersistentSecurityAuditService:
         start_date: datetime | None = None,
         end_date: datetime | None = None,
         organization_id: UUID | None = None,
+        is_super_admin: bool = False,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[SecurityAnomalyRecord], int]:
-        """Query security anomalies."""
+        """Query security anomalies; a super admin also gets those of no organization."""
         from app.models.security_audit import SecurityAnomalyRecord
 
         base = select(SecurityAnomalyRecord)
         count_base = select(func.count(SecurityAnomalyRecord.id))
 
-        conditions = []
-        if organization_id:
-            conditions.append(SecurityAnomalyRecord.organization_id == organization_id)
+        conditions = anomalies_visible_to(organization_id, is_super_admin)
         if resolved is not None:
             conditions.append(SecurityAnomalyRecord.resolved == resolved)
         if severity:
@@ -1030,13 +1375,15 @@ class PersistentSecurityAuditService:
         resolution_notes: str | None = None,
         *,
         organization_id: UUID | None = None,
+        is_super_admin: bool = False,
     ) -> SecurityAnomalyRecord | None:
-        """Mark an anomaly as resolved."""
+        """Mark an anomaly as resolved; a super admin also one of no organization."""
         from app.models.security_audit import SecurityAnomalyRecord
 
-        conditions = [SecurityAnomalyRecord.id == anomaly_id]
-        if organization_id:
-            conditions.append(SecurityAnomalyRecord.organization_id == organization_id)
+        conditions = [
+            SecurityAnomalyRecord.id == anomaly_id,
+            *anomalies_visible_to(organization_id, is_super_admin),
+        ]
         result = await session.execute(select(SecurityAnomalyRecord).where(and_(*conditions)))
         record = result.scalar_one_or_none()
         if not record:
@@ -1061,8 +1408,13 @@ class PersistentSecurityAuditService:
         start_date: datetime | None = None,
         end_date: datetime | None = None,
         organization_id: UUID | None = None,
+        accessible_site_ids: set[UUID] | None = None,
     ) -> dict[str, Any]:
-        """Get activity summary for a specific user."""
+        """Get activity summary for a specific user.
+
+        ``accessible_site_ids`` are the sites the reader may see (None: every one). An
+        action at another site is left out; one that belongs to no site stays.
+        """
         from app.models.security_audit import (
             AuditLogRecord,
             SecurityEventRecord,
@@ -1077,13 +1429,21 @@ class PersistentSecurityAuditService:
         uid_str = str(user_id)
 
         # Audit actions
+        audit_base = [AuditLogRecord.actor_id == uid_str]
+        if organization_id:
+            audit_base.append(AuditLogRecord.organization_id == organization_id)
+        if accessible_site_ids is not None:
+            audit_base.append(
+                or_(
+                    AuditLogRecord.site_id.is_(None),
+                    AuditLogRecord.site_id.in_(accessible_site_ids),
+                )
+            )
         audit_conditions = [
-            AuditLogRecord.actor_id == uid_str,
+            *audit_base,
             AuditLogRecord.timestamp >= start_date,
             AuditLogRecord.timestamp <= end_date,
         ]
-        if organization_id:
-            audit_conditions.append(AuditLogRecord.organization_id == organization_id)
 
         total_actions = (
             await session.execute(
@@ -1115,7 +1475,7 @@ class PersistentSecurityAuditService:
                 select(func.count(SecurityEventRecord.id)).where(
                     and_(
                         *sec_base,
-                        SecurityEventRecord.event_type == "login_failure",
+                        SecurityEventRecord.event_type == "login_failed",
                         SecurityEventRecord.timestamp >= start_date,
                     )
                 )
@@ -1138,13 +1498,10 @@ class PersistentSecurityAuditService:
         ).scalar_one_or_none()
 
         # Last activity
-        audit_last_conds = [AuditLogRecord.actor_id == uid_str]
-        if organization_id:
-            audit_last_conds.append(AuditLogRecord.organization_id == organization_id)
         last_activity_row = (
             await session.execute(
                 select(AuditLogRecord.timestamp)
-                .where(and_(*audit_last_conds))
+                .where(and_(*audit_base))
                 .order_by(AuditLogRecord.timestamp.desc())
                 .limit(1)
             )
@@ -1178,7 +1535,7 @@ class PersistentSecurityAuditService:
         # Recent audit actions
         recent_actions_result = await session.execute(
             select(AuditLogRecord)
-            .where(and_(*audit_last_conds))
+            .where(and_(*audit_base))
             .order_by(AuditLogRecord.timestamp.desc())
             .limit(10)
         )
@@ -1210,9 +1567,9 @@ class PersistentSecurityAuditService:
         ``FailedLoginRecord`` and ``IPBlockRecord`` are platform-wide
         (no ``organization_id``). Their figures (``failed_logins`` and the
         block state ``is_blocked`` / ``block_info``) are therefore returned only
-        for ``super_admin``; an org-scoped admin gets ``0`` / ``False`` /
-        ``None`` so the response never reflects sibling-tenant posture. The
-        org-scoped event fields below remain available to org admins.
+        for ``super_admin``; an org-scoped admin gets None for them, as everybody
+        does when the query failed: nobody looked, so neither ``0`` nor ``False``.
+        The org-scoped event fields below remain available to org admins.
         """
         from app.models.security_audit import (
             FailedLoginRecord,
@@ -1238,18 +1595,16 @@ class PersistentSecurityAuditService:
         ).scalar_one()
 
         # Failed logins (FailedLoginRecord is platform-wide / no org_id;
-        # super_admin only — org callers get 0 and the table is not queried).
+        # super_admin only: org callers get None and the table is not queried).
+        failed: int | None = None
         if is_super_admin:
-            failed = (
-                await session.execute(
-                    select(func.count(FailedLoginRecord.id)).where(
-                        FailedLoginRecord.ip_address == ip_address,
-                        FailedLoginRecord.timestamp >= start_date,
-                    )
-                )
-            ).scalar_one()
-        else:
-            failed = 0
+            failed = await counted(
+                session,
+                select(func.count(FailedLoginRecord.id)).where(
+                    FailedLoginRecord.ip_address == ip_address,
+                    FailedLoginRecord.timestamp >= start_date,
+                ),
+            )
 
         # Successful logins
         success = (
@@ -1264,19 +1619,15 @@ class PersistentSecurityAuditService:
         ).scalar_one()
 
         # Block status (IPBlockRecord is platform-wide / no org_id;
-        # super_admin only — org callers get is_blocked=False / block_info=None
-        # and the table is not queried).
+        # super_admin only: org callers get None for both and the table is not
+        # queried).
+        blocks: int | None = None
+        block = None
         if is_super_admin:
-            block = (
-                await session.execute(
-                    select(IPBlockRecord).where(
-                        IPBlockRecord.ip_address == ip_address,
-                        IPBlockRecord.is_active == True,  # noqa: E712
-                    )
-                )
-            ).scalar_one_or_none()
-        else:
-            block = None
+            in_force = (IPBlockRecord.ip_address == ip_address, IPBlockRecord.is_active.is_(True))
+            blocks = await counted(session, select(func.count(IPBlockRecord.id)).where(*in_force))
+            if blocks:
+                block = await session.scalar(select(IPBlockRecord).where(*in_force))
 
         # Last seen
         sec_last = [SecurityEventRecord.ip_address == ip_address]
@@ -1321,7 +1672,7 @@ class PersistentSecurityAuditService:
             "failed_logins": failed,
             "successful_logins": success,
             "security_events": total,
-            "is_blocked": block is not None,
+            "is_blocked": None if blocks is None else blocks > 0,
             "block_info": block,
             "last_seen": last_seen_row,
             "associated_users": associated_users,
@@ -1346,7 +1697,7 @@ class PersistentSecurityAuditService:
         ``IPBlockRecord`` and ``FailedLoginRecord`` are platform-wide
         (no ``organization_id``); their counts (``total_ip_blocks`` and the
         failed-login total in ``login_summary``) are therefore included only for
-        ``super_admin``. Every org-scoped report shows ``0`` for those two so it
+        ``super_admin``. Every org-scoped report leaves those two empty (null) so it
         never reflects sibling-tenant volume, and the compliance score no longer
         deducts based on platform-wide noise an org operator cannot see.
         """
@@ -1396,9 +1747,8 @@ class PersistentSecurityAuditService:
         anom_conditions = [
             SecurityAnomalyRecord.detected_at >= start_date,
             SecurityAnomalyRecord.detected_at <= end_date,
+            *anomalies_visible_to(organization_id, is_super_admin),
         ]
-        if organization_id:
-            anom_conditions.append(SecurityAnomalyRecord.organization_id == organization_id)
 
         total_anomalies = (
             await session.execute(
@@ -1407,6 +1757,8 @@ class PersistentSecurityAuditService:
         ).scalar_one()
 
         # ---------- IP blocks (platform-wide; super_admin only) ----------
+        total_blocks: int | None = None
+        failed_logins: int | None = None
         if is_super_admin:
             total_blocks = (
                 await session.execute(
@@ -1416,8 +1768,6 @@ class PersistentSecurityAuditService:
                     )
                 )
             ).scalar_one()
-        else:
-            total_blocks = 0
 
         # ---------- Login summary (failed logins platform-wide; super_admin only) ----------
         if is_super_admin:
@@ -1429,8 +1779,6 @@ class PersistentSecurityAuditService:
                     )
                 )
             ).scalar_one()
-        else:
-            failed_logins = 0
 
         successful_logins = (
             await session.execute(
@@ -1483,11 +1831,11 @@ class PersistentSecurityAuditService:
         # ---------- Compliance scoring ----------
         # Simple scoring: start at 100, deduct for security issues
         score = 100
-        if failed_logins > 50:
+        if (failed_logins or 0) > 50:
             score -= 10
         if total_anomalies > 5:
             score -= 15
-        if total_blocks > 10:
+        if (total_blocks or 0) > 10:
             score -= 10
         unreviewed = (
             await session.execute(
@@ -1516,7 +1864,7 @@ class PersistentSecurityAuditService:
             "login_summary": {
                 "successful": successful_logins,
                 "failed": failed_logins,
-                "total": successful_logins + failed_logins,
+                "total": None if failed_logins is None else successful_logins + failed_logins,
             },
             "access_summary": {
                 "total_access_events": total_audit,
@@ -1546,6 +1894,7 @@ class PersistentSecurityAuditService:
         end_date: datetime | None = None,
         max_rows: int = 10000,
         organization_id: UUID | None = None,
+        is_super_admin: bool = False,
     ) -> tuple[bytes, str, int]:
         """
         Export security data.
@@ -1610,9 +1959,8 @@ class PersistentSecurityAuditService:
             anom_conds = [
                 SecurityAnomalyRecord.detected_at >= start_date,
                 SecurityAnomalyRecord.detected_at <= end_date,
+                *anomalies_visible_to(organization_id, is_super_admin),
             ]
-            if organization_id:
-                anom_conds.append(SecurityAnomalyRecord.organization_id == organization_id)
             result = await session.execute(
                 select(SecurityAnomalyRecord)
                 .where(and_(*anom_conds))
@@ -1712,8 +2060,9 @@ class PersistentSecurityAuditService:
         retention_days: int = 90,
         *,
         cutoff: datetime | None = None,
+        kinds: tuple[str, ...] = RETENTION_KINDS,
     ) -> dict[str, int]:
-        """Delete one bounded batch per table; caller owns commit/rollback."""
+        """Delete one bounded batch per table of ``kinds``; caller owns commit/rollback."""
         from app.services.audit_chain import prune_prefix
         from app.services.audit_retention import delete_security_batch
 
@@ -1721,17 +2070,13 @@ class PersistentSecurityAuditService:
             cutoff = datetime.now(UTC) - timedelta(days=retention_days)
         # All domain-row work precedes the audit chain lock. A later batch must
         # start a new caller transaction, not reacquire domain rows under it.
-        events_deleted = await delete_security_batch(session, "security_events", cutoff)
-        logins_deleted = await delete_security_batch(session, "failed_logins", cutoff)
-        anomalies_deleted = await delete_security_batch(session, "anomalies", cutoff)
-        await session.flush()
-        audit_deleted = await prune_prefix(session, cutoff)
-        totals = {
-            "audit_logs": audit_deleted,
-            "security_events": events_deleted,
-            "failed_logins": logins_deleted,
-            "anomalies": anomalies_deleted,
-        }
+        totals: dict[str, int] = {}
+        for kind in kinds:
+            if kind == "audit_logs":
+                await session.flush()
+                totals[kind] = await prune_prefix(session, cutoff)
+            else:
+                totals[kind] = await delete_security_batch(session, kind, cutoff)
         logger.info("Security audit cleanup batch: %s", totals)
         return totals
 
@@ -1747,33 +2092,59 @@ class PersistentSecurityAuditService:
     ) -> IPBlockRecord | None:
         """
         Check for brute force and auto-block if threshold exceeded.
-        Call this after each failed login.
+
+        An address whose block could lock out the installation's own people is not blocked
+        (see :meth:`is_sign_in_refused`); the attempts are still recorded, once per window.
         """
-        is_brute_force, count = await PersistentSecurityAuditService.check_brute_force(
-            session, ip_address
-        )
+        from app.models.security_audit import SecurityEventRecord
+
+        service = PersistentSecurityAuditService
+        is_brute_force, count = await service.check_brute_force(session, ip_address)
         if not is_brute_force:
             return None
 
+        now = datetime.now(UTC)
+        spared = is_own_side(ip_address) or await service._is_known_address(session, ip_address)
+        if spared:
+            recorded = await session.execute(
+                select(SecurityEventRecord.id)
+                .where(
+                    SecurityEventRecord.event_type == "brute_force_attempt",
+                    SecurityEventRecord.ip_address == ip_address,
+                    SecurityEventRecord.timestamp
+                    >= now - timedelta(minutes=BRUTE_FORCE_WINDOW_MINUTES),
+                )
+                .limit(1)
+            )
+            if recorded.first() is not None:
+                return None
+
+        # Whose account it was aimed at, so that its organization sees the attempt.
+        target = await service.account_named(session, username)
+
         # Block the IP
-        block = await PersistentSecurityAuditService.block_ip(
-            session,
-            ip_address=ip_address,
-            reason="brute_force",
-            failed_attempts=count,
-            blocked_username=username,
-            details={"auto_blocked": True, "attempt_count": count},
-        )
+        block = None
+        if not spared:
+            block = await service.block_ip(
+                session,
+                ip_address=ip_address,
+                reason="brute_force",
+                failed_attempts=count,
+                blocked_username=username,
+                duration_hours=AUTOMATIC_BLOCK_DURATION_HOURS,
+                details={"auto_blocked": True, "attempt_count": count},
+            )
 
         # Create security event for the block
-        await PersistentSecurityAuditService.create_security_event(
+        await service.create_security_event(
             session,
-            event_type="ip_blocked",
+            event_type="brute_force_attempt" if spared else "ip_blocked",
             category="authentication",
             severity="high",
             ip_address=ip_address,
+            organization_id=target.organization_id if target else None,
             success=False,
-            outcome="blocked",
+            outcome="not_blocked" if spared else "blocked",
             risk_score=80,
             risk_factors=["brute_force_detected", f"{count}_failed_attempts"],
             details={
@@ -1784,12 +2155,13 @@ class PersistentSecurityAuditService:
         )
 
         # Create anomaly
-        await PersistentSecurityAuditService.create_anomaly(
+        await service.report_anomaly(
             session,
             anomaly_type="excessive_failed_logins",
             title=f"Brute force detected from {ip_address}",
             severity="high",
             ip_address=ip_address,
+            organization_id=target.organization_id if target else None,
             evidence={
                 "failed_attempts": count,
                 "window_minutes": BRUTE_FORCE_WINDOW_MINUTES,
@@ -1799,5 +2171,33 @@ class PersistentSecurityAuditService:
             risk_score=80,
         )
 
-        logger.warning(f"Brute force auto-block: {ip_address} ({count} attempts, user={username})")
+        logger.warning(
+            "Brute force from %s (%d attempts, user=%s): %s",
+            ip_address,
+            count,
+            username,
+            "blocked" if block else "recorded, not blocked",
+        )
         return block
+
+    @staticmethod
+    async def account_named(session: AsyncSession, name: str | None) -> User | None:
+        """The live account a typed sign-in name means, or None for a name nobody has."""
+        from app.models.core import User
+
+        if not name:
+            return None
+        result = await session.execute(
+            select(User)
+            .where(
+                or_(func.lower(User.email) == name.lower(), User.username == name),
+                User.deleted_at.is_(None),
+            )
+            .order_by(
+                (User.email == name).desc(),
+                (func.lower(User.email) == name.lower()).desc(),
+                User.created_at.asc(),
+            )
+            .limit(1)
+        )
+        return result.scalars().first()

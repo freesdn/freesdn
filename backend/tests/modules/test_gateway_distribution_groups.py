@@ -31,16 +31,18 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 import app.core.runtime_flags as rf
 from app.adapters.base import AdapterResult
+from app.adapters.opnsense.client import ConfigHistoryEntry
 from app.core.crypto import encrypt_dict
 from app.db.models import Controller
 from app.models.core import Organization, Site
 from app.models.staging import AdapterPendingChange
 from app.modules.firewall.models import GatewayConnection
 from app.modules.gateway.models import CanonicalVLAN, DistributionStatus, NetworkRole
+from tests.services.gateway._opnsense_left_behind import HELD_RULE, left_behind
 
 
 class _Device:
@@ -48,6 +50,7 @@ class _Device:
 
     def __init__(self, box: SimpleNamespace, name: str) -> None:
         self.box, self.name = box, name
+        self.client = getattr(box, "client", None)
 
     async def __aenter__(self) -> _Device:
         if self.name in self.box.unreachable:
@@ -257,6 +260,37 @@ async def test_every_limb_takes_the_vlan_as_one_group(db_session, world, mode) -
         "direct.network.vlan.limb",
         "direct.network.vlan.limb_gateway",
     }
+
+
+@pytest.mark.parametrize("limb", ["ctrl1", "gw0"])
+async def test_no_limb_is_written_when_one_cannot_take_the_vlan(
+    db_session, world, mode, monkeypatch, limb: str
+) -> None:
+    """E607: a MikroTik whose bridge is not clear refused at its own write, after the
+    limbs before it had the VLAN. Each is asked first, as the distribution asks (E262),
+    in the one connection its preflight opens (review of E607)."""
+    asked: list[tuple[str, int, int]] = []
+    opened: list[str] = []
+
+    async def connect(self: Any) -> Any:
+        opened.append(self.name)
+        return self
+
+    async def vlan_placement_problem(self: Any, vlan_id: int) -> str | None:
+        assert opened[-1] == self.name
+        asked.append((self.name, vlan_id, len(self.box.calls)))
+        return "this router has several bridges (a, b)" if self.name == limb else None
+
+    monkeypatch.setattr(_Device, "__aenter__", connect)
+    monkeypatch.setattr(_Device, "vlan_placement_problem", vlan_placement_problem, raising=False)
+
+    out = await _distribute(db_session, world, _limbs(world))
+
+    assert world.box.calls == [] and out.distributed == 0 and out.partial_failure
+    assert (limb, 40, 0) in asked
+    assert len(opened) == len(set(opened))
+    said = [d["error"] for d in out.details if "several bridges" in d["error"]]
+    assert any(f"{limb} cannot take VLAN 40: this router has several bridges" in s for s in said)
 
 
 async def test_each_controller_limb_gets_its_own_vendors_call_shape(
@@ -840,6 +874,176 @@ async def test_a_rollback_removes_what_the_distribution_created(db_session, worl
     ]
     rows = [r for r in await _ledger(db_session) if r.operation == "delete"]
     assert len(rows) == 4 and len({r.group_id for r in rows}) == 1
+
+
+class _Dnsmasq:
+    """The client of an OPNsense whose Dnsmasq serves DHCP; ``holds``: its rules, by id."""
+
+    def __init__(self, holds: list[str]) -> None:
+        self.holds = holds
+
+    async def dhcp_servers_26(self) -> dict[str, bool]:
+        return {"kea_on": False, "dnsmasq_on": True}
+
+    async def get_system_time(self) -> dict[str, str]:
+        return {}
+
+    async def running_rule_ids(self) -> set[str]:
+        return set()
+
+    async def config_history(self) -> list[Any]:
+        return [ConfigHistoryEntry("config-1796474000.0001.xml", "(root)", "Factory defaults")]
+
+    async def get_firewall_rule(self, uuid: str) -> Any:
+        return {"rule": {"enabled": "1"}} if uuid in self.holds else []
+
+    async def get_alias(self, uuid: str) -> Any:
+        return {"alias": {"enabled": "1"}} if uuid in self.holds else []
+
+
+async def test_a_dhcp_step_does_not_start_a_rule_that_cuts_freesdn_off(
+    db_session, world, mode
+) -> None:
+    """E503: where Dnsmasq serves DHCP, OPNsense reloads its rules with a scope, so a
+    distribution or its rollback started the saved rule that cuts FreeSDN off, once a person
+    had resolved the alert about it. Nobody can be asked there: refused before the first
+    step, so that neither ends half done, and retried once the rule is gone."""
+    svc, first = await _first(db_session, world)
+    held = left_behind(world.org.id, world.gws[0].id, resolved=True)
+    db_session.add(held)
+    await db_session.commit()
+    world.box.client = _Dnsmasq([held.payload["cut_off"]["uuid"]])
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+    again = await _engine(db_session, world)
+
+    assert world.box.calls == []
+    for run in (undo, again):
+        assert run.status == DistributionStatus.FAILED
+        assert HELD_RULE in run.error_message
+        assert "on the gateway's own page, where that can be confirmed" in run.error_message
+    world.box.client.holds.clear()
+    undo = await svc.retry_removal(undo, triggered_by=None)
+    assert undo.status == DistributionStatus.COMPLETED, undo.error_message
+    assert world.box.calls == _EVERY_UNDO
+
+
+async def test_a_limbs_dhcp_suppression_does_not_start_a_rule_that_cuts_freesdn_off(
+    db_session, world, mode
+) -> None:
+    """E706: taking FreeSDN's own range out of a limb's Dnsmasq reloads the rules there like
+    any other DHCP step, and was the one step nobody asked about."""
+    from app.modules.gateway.services.distribution_service import DistributionService
+
+    limb = _assignment(NetworkRole.LIMB, gw=world.gws[1])
+    limb.suppress_dhcp = True
+    role_map = _role_map(world, _assignment(NetworkRole.BRAIN, gw=world.gws[0]), limb)
+    held = left_behind(world.org.id, world.gws[1].id, resolved=True)
+    db_session.add(held)
+    await db_session.commit()
+    world.box.client = _Dnsmasq([held.payload["cut_off"]["uuid"]])
+    svc = DistributionService(db_session)
+
+    record = await svc.distribute_vlan(world.vlan, role_map, triggered_by=None)
+
+    assert record.status == DistributionStatus.FAILED and world.box.calls == []
+    assert HELD_RULE in record.error_message
+    world.box.client.holds.clear()
+    record = await svc.distribute_vlan(world.vlan, role_map, triggered_by=None)
+    assert record.status == DistributionStatus.COMPLETED, record.error_message
+    assert ("gw1", "suppress_dhcp") in world.box.calls
+
+
+@pytest.mark.parametrize("resolved", [True, False], ids=["alert-resolved", "alert-open"])
+async def test_a_dhcp_step_does_not_start_an_alias_that_cuts_freesdn_off(
+    db_session, world, mode, resolved: bool
+) -> None:
+    """E709: the rules that Dnsmasq's reload loads hold port aliases, so a saved alias change
+    that cuts FreeSDN off counts there like a rule, and is refused before the first step."""
+    svc, first = await _first(db_session, world)
+    held = left_behind(
+        world.org.id, world.gws[0].id, resolved=resolved, feature="direct.gateway.alias"
+    )
+    db_session.add(held)
+    await db_session.commit()
+    world.box.client = _Dnsmasq([held.payload["cut_off"]["uuid"]])
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+    again = await _engine(db_session, world)
+
+    assert world.box.calls == []
+    for run in (undo, again):
+        assert run.status == DistributionStatus.FAILED
+        assert "nothing was sent" in run.error_message
+    world.box.client.holds.clear()
+    undo = await svc.retry_removal(undo, triggered_by=None)
+    assert undo.status == DistributionStatus.COMPLETED, undo.error_message
+    assert world.box.calls == _EVERY_UNDO
+
+
+async def test_a_rollback_does_not_load_what_cut_freesdn_off_again(
+    db_session, world, mode
+) -> None:
+    """E707: with the alert still open, the alias step at its start let the run through, and
+    that step loaded the rule that cuts FreeSDN off once more."""
+    svc, first = await _first(db_session, world)
+    held = left_behind(world.org.id, world.gws[0].id, resolved=False)
+    db_session.add(held)
+    await db_session.commit()
+    world.box.client = _Dnsmasq([held.payload["cut_off"]["uuid"]])
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+
+    assert undo.status == DistributionStatus.FAILED and world.box.calls == []
+    assert "load the staged changes first" in undo.error_message
+
+
+@pytest.mark.parametrize("alias", ["made-by-it", "there-before"])
+async def test_a_rollback_with_staged_rules_waiting_is_whole_or_nothing(
+    db_session, world, mode, alias: str
+) -> None:
+    """E503: the alias step before the DHCP one loads the staged rules, with a way back.
+    Without one the DHCP step was refused at its turn, after the steps before it."""
+    if alias == "there-before":
+        world.box.existed = {("gw0", "create_alias")}
+    svc, first = await _first(db_session, world)
+    brain = world.gws[0]
+    db_session.add(
+        Controller(
+            id=brain.id,
+            name="gw0",
+            site_id=world.site.id,
+            controller_type="opnsense",
+            host=brain.host,
+            port=brain.port,
+        )
+    )
+    await db_session.flush()
+    db_session.add(
+        AdapterPendingChange(
+            organization_id=world.org.id,
+            controller_id=brain.id,
+            site_id=world.site.id,
+            feature="opnsense.firewall.rule",
+            operation="create",
+            payload={},
+            status="applied",
+            applied_at=datetime.now(UTC),
+            applied_response={"restore_point": "config-1796474000.0001.xml"},
+        )
+    )
+    await db_session.commit()
+    world.box.client = _Dnsmasq([])
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+
+    if alias == "made-by-it":
+        assert undo.status == DistributionStatus.COMPLETED, undo.error_message
+        assert world.box.calls == _EVERY_UNDO
+    else:
+        assert undo.status == DistributionStatus.FAILED
+        assert "load the staged changes first" in undo.error_message
+        assert world.box.calls == []
 
 
 async def test_a_rollback_leaves_what_the_devices_already_had(db_session, world, mode) -> None:
@@ -1682,6 +1886,73 @@ async def test_a_run_stopped_before_its_group_was_written_leaves_no_record(
     assert await db_session.get(DistributionRecord, record_id) is None
 
 
+#: Whose staged change it is that names a run in its notes, a staged change's free text.
+_NOT_A_RUNS = ["a staged change", "another organization's run"]
+
+
+async def _names_a_run(db_session: Any, w: Any, whose: str, **row: Any) -> None:
+    organization, feature = w.org.id, "opnsense.firewall.rule"
+    if whose == "another organization's run":
+        other = Organization(name="other", slug=uuid4().hex)
+        db_session.add(other)
+        await db_session.flush()
+        organization, feature = other.id, "direct.gateway.distribution.create_alias"
+    db_session.add(
+        AdapterPendingChange(
+            organization_id=organization, feature=feature, operation="create", **row
+        )
+    )
+    await db_session.commit()
+
+
+@pytest.mark.parametrize("whose", _NOT_A_RUNS)
+async def test_a_change_that_names_a_stopped_run_is_not_its_step(
+    db_session, world, mode, whose: str
+) -> None:
+    """Review of G10-3: a run whose request stopped before it wrote anything was rebuilt
+    from any staged change whose notes named it. It read as done, and its rollback deleted
+    an alias, a DHCP scope and VLANs that no distribution had made."""
+    from app.modules.gateway.models import DistributionRecord
+
+    svc, record = await _first(db_session, world)
+    # As if its request had stopped before its group was written.
+    written = [
+        {"payload": r.payload, "applied_response": r.applied_response, "notes": r.notes}
+        for r in await _ledger(db_session)
+    ]
+    await db_session.execute(delete(AdapterPendingChange))
+    _g103_as_stopped(record)
+    await db_session.commit()
+    for row in written:
+        await _names_a_run(
+            db_session, world, whose, **row, status="applied", applied_at=datetime.now(UTC)
+        )
+
+    assert await svc.recover_interrupted() == 1
+
+    left = await db_session.get(DistributionRecord, record.id)
+    if left is not None:
+        await svc.rollback_distribution(left, triggered_by=None)
+    assert (left, world.box.calls) == (None, [])
+
+
+@pytest.mark.parametrize("whose", _NOT_A_RUNS)
+@pytest.mark.parametrize("says", ["rolls back", "retries"])
+async def test_a_change_that_names_a_run_does_not_hold_its_rollback(
+    db_session, world, mode, says: str, whose: str
+) -> None:
+    """Review of G10-3: one staged change with such a note, of any organization, refused
+    the rollback of a run for as long as it waited."""
+    svc, first = await _first(db_session, world)
+    notes = f"distribution {uuid4()} (create vlan; {says} {first.id})"
+    await _names_a_run(db_session, world, whose, notes=notes, status="pending", payload={})
+
+    undo = await svc.rollback_distribution(first, triggered_by=None)
+
+    assert undo.status == DistributionStatus.COMPLETED
+    assert world.box.calls == _EVERY_UNDO
+
+
 async def test_a_stopped_run_waits_while_a_write_of_it_is_unsettled(
     db_session, world, mode
 ) -> None:
@@ -2088,3 +2359,176 @@ async def test_an_owed_end_older_than_twelve_hours_is_given_up(
     assert await DistributionService(db_session).announce_owed() == 0
     assert bus.published == []
     assert await _owed_mark(db_session, record.id) is None
+
+
+@pytest.mark.parametrize("said", [None, "this router has several bridges (a, b)"])
+async def test_a_limb_is_asked_before_the_brain_is_written(
+    db_session, world, mode, monkeypatch, said: str | None
+) -> None:
+    """E262: a MikroTik limb whose bridge is not clear refused the VLAN at its own step,
+    after the brain had its VLAN interface, DHCP scope and alias."""
+    asked: list[tuple[str, int, int]] = []
+
+    async def vlan_placement_problem(self: Any, vlan_id: int) -> str | None:
+        asked.append((self.name, vlan_id, len(self.box.calls)))
+        return said
+
+    monkeypatch.setattr(_Device, "vlan_placement_problem", vlan_placement_problem, raising=False)
+
+    record = await _engine(db_session, world)
+
+    assert asked == [("gw1", 40, 0)]  # the limb only, and before any write
+    if said is None:
+        assert record.status == DistributionStatus.COMPLETED
+        assert world.box.calls[-1] == ("gw1", "create_vlan")
+    else:
+        assert record.status == DistributionStatus.FAILED
+        assert world.box.calls == []
+        assert record.error_message == f"Preflight refused: gw1 cannot take VLAN 40: {said}"
+
+
+def _scope_asked(w: Any) -> tuple[Any, Any, Any]:
+    """The DNS servers, domain and lease time of the last DHCP step the brain got."""
+    params = [p for name, method, p in w.box.params if method == "create_dhcp_scope"][-1]
+    return params["dns_servers"], params["domain_name"], params["lease_time"]
+
+
+_NOT_ASKED = (None, None, None)
+_SCOPE_VALUES = ["dns_servers", "domain_name", "lease_time"]
+
+
+async def test_a_clear_goes_out_again_until_the_gateway_says_it_did_it(
+    db_session, world, mode
+) -> None:
+    """Review of E121: pfSense's adapter dropped the empty value, the record said it was
+    sent, and it was never sent again: the scope kept the old DNS server. Each value
+    stands for itself."""
+    world.box.params = []
+    step = ("gw0", "create_dhcp_scope")
+    vlan = world.vlan
+    vlan.dhcp_dns_servers, vlan.dhcp_domain = ["192.0.2.53"], "iot.example"
+    vlan.dhcp_lease_time = 3600
+    await db_session.commit()
+    await _engine(db_session, world)
+    vlan.dhcp_dns_servers, vlan.dhcp_domain, vlan.dhcp_lease_time = [], None, 86400
+    await db_session.commit()
+
+    async def _run(*cleared: str) -> tuple[Any, Any, Any]:
+        world.box.answers = {step: {"cleared": list(cleared)}} if cleared else {}
+        await _engine(db_session, world)
+        return _scope_asked(world)
+
+    assert await _run() == ([], "", 86400)
+    assert await _run("dns_servers") == ([], "", 86400)
+    assert await _run("domain_name", "lease_time") == (None, "", 86400)
+    assert await _run() == _NOT_ASKED
+
+
+@pytest.mark.parametrize("since", ["the removal failed", "an earlier run had made the scope"])
+async def test_a_rolled_back_run_whose_scope_is_still_there_is_cleared(
+    db_session, world, mode, since: str
+) -> None:
+    """Review of E121: a run that reads rolled back was taken for a scope that is gone, so
+    what FreeSDN had written in it was never taken back."""
+    from app.modules.gateway.services.distribution_service import DistributionService
+
+    world.box.params = []
+    vlan = world.vlan
+    vlan.dhcp_dns_servers, vlan.dhcp_domain = ["192.0.2.53"], "iot.example"
+    await db_session.commit()
+    record = await _engine(db_session, world)
+    if since == "the removal failed":
+        world.box.refuse.add(("gw0", "delete_dhcp_scope"))
+    else:
+        world.box.existed = {("gw0", "create_dhcp_scope")}
+        vlan.dhcp_domain = None  # the second run writes the DNS server only
+        await db_session.commit()
+        record = await _engine(db_session, world)
+    await DistributionService(db_session).rollback_distribution(record, triggered_by=None)
+    assert record.rollback_executed
+    vlan.dhcp_dns_servers, vlan.dhcp_domain = [], None
+    await db_session.commit()
+
+    await _engine(db_session, world)
+
+    assert _scope_asked(world) == ([], "", None)
+
+
+@pytest.mark.parametrize("vendor", ["mikrotik", "openwrt", "opnsense", "pfsense"])
+async def test_what_a_vlan_does_not_set_is_left_on_the_gateway(
+    db_session, world, mode, vendor: str
+) -> None:
+    """Review of E121: an unset DNS server, domain or lease time went out as empty and a
+    day, which erased what an operator had set on the gateway. Empty goes out once, when
+    the user takes back what FreeSDN had written there."""
+    world.box.params = []
+    world.box.answers = {("gw0", "create_dhcp_scope"): {"cleared": _SCOPE_VALUES}}
+    world.gws[0].vendor = vendor
+    await db_session.commit()
+
+    async def _asked(**fields: Any) -> tuple[Any, Any, Any]:
+        for name, value in fields.items():
+            setattr(world.vlan, name, value)
+        await db_session.commit()
+        await _engine(db_session, world)
+        return _scope_asked(world)
+
+    assert await _asked() == _NOT_ASKED
+    assert await _asked(
+        dhcp_dns_servers=["192.0.2.53"], dhcp_domain="iot.example", dhcp_lease_time=3600
+    ) == (["192.0.2.53"], "iot.example", 3600)
+    world.box.refuse.add(("gw0", "create_dhcp_scope"))
+    cleared = {"dhcp_dns_servers": [], "dhcp_domain": None, "dhcp_lease_time": 86400}
+    assert await _asked(**cleared) == ([], "", 86400)
+    world.box.refuse.clear()
+    assert await _asked() == ([], "", 86400)  # refused before, so not taken back yet
+    assert await _asked() == _NOT_ASKED
+
+
+@pytest.mark.parametrize("since", ["rolled back", "another box"])
+async def test_a_scope_that_is_not_freesdns_any_more_is_not_cleared(
+    db_session, world, mode, since: str
+) -> None:
+    """Review of E121: what an earlier distribution wrote is gone with it, or is on
+    another box; the scope there now is somebody else's."""
+    from app.modules.gateway.services.distribution_service import DistributionService
+
+    world.box.params = []
+    world.vlan.dhcp_dns_servers, world.vlan.dhcp_domain = ["192.0.2.53"], "iot.example"
+    await db_session.commit()
+    record = await _engine(db_session, world)
+    world.vlan.dhcp_dns_servers, world.vlan.dhcp_domain = [], None
+    if since == "rolled back":
+        await DistributionService(db_session).rollback_distribution(record, triggered_by=None)
+        assert ("gw0", "delete_dhcp_scope") in world.box.calls
+    else:
+        world.gws[0].port = 8443
+    await db_session.commit()
+
+    await _engine(db_session, world)
+
+    assert _scope_asked(world) == _NOT_ASKED
+
+
+async def test_what_the_dhcp_step_did_as_it_could_is_said_with_it(db_session, world, mode) -> None:
+    """Review of E115 and E121: an OpenWrt brain hands out its usual range for a VLAN
+    without one, and what the gateway says it did not set (``left_in_place``, E527) comes
+    after it. The undo is built from the steps without these words."""
+    world.gws[0].vendor = "openwrt"
+    world.vlan.dhcp_range_start = world.vlan.dhcp_range_end = None
+    await db_session.commit()
+    not_set = "the domain iot.example is not set: this DHCP server has no place for it"
+    world.box.answers = {("gw0", "create_dhcp_scope"): {"left_in_place": not_set}}
+    world.box.refuse.add(("gw1", "create_vlan"))
+
+    record = await _engine(db_session, world)
+
+    [step] = [s for s in record.step_results if s["action"] == "create_dhcp_scope"]
+    assert step["status"] == "success"
+    assert step["reason"] == (
+        "the VLAN has no DHCP range, so the router's usual one is used: "
+        f"10.40.0.100 to 10.40.0.249; {not_set}"
+    )
+    undo = record.rollback_plan["steps"]
+    assert [s for s in undo if s["action"] == "delete_dhcp_scope"]
+    assert not [s for s in undo if "usual one" in str(s.get("reason"))]

@@ -139,6 +139,25 @@ def test_no_type_defaults_to_something_that_never_fires(integration_type: str):
     assert not phantom, f"{integration_type} defaults to events that never fire: {phantom}"
 
 
+async def test_every_template_can_deliver_what_it_says():
+    """E492: "Slack Critical Alerts", "PagerDuty Incident Bridge" and "Backup Status
+    Notifications" were offered for services that refuse the raw event body, and
+    "Security Event Stream" sent every event of the organization."""
+    from app.api.v1.endpoints.integrations import INTEGRATION_TYPES, list_integration_templates
+
+    templates = (await list_integration_templates(user=None))["templates"]
+
+    assert templates
+    for template in templates:
+        spec = INTEGRATION_TYPES[template["integration_type"]]
+        assert not spec.get("requires_plugin"), template["name"]
+        assert not spec.get("use_instead"), template["name"]
+        assert set(template["default_events"]) <= _published_event_names(), template["name"]
+        if not template["default_events"]:  # a webhook that names no event gets them all
+            assert template["name"] == "All events"
+            assert "every event" in template["description"]
+
+
 def test_types_needing_their_own_credentials_are_marked():
     """
     An integration is a webhook: a URL, event types and an HMAC secret. There is

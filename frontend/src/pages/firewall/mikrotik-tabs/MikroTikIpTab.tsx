@@ -24,6 +24,7 @@ import {
   Route as RouteIcon,
   Trash2,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -122,6 +123,8 @@ type DeleteTarget =
 
 export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikIpTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_ip.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const ctx = gatewayName ? `${gatewayName}: ` : '';
@@ -460,6 +463,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
               </CardDescription>
             </div>
             <Button
+              disabled={!mayWrite}
               size="sm"
               onClick={() => {
                 setAddrForm(BLANK_ADDR);
@@ -481,14 +485,14 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
               variant="compact"
               title={t('MikroTikIpTab.addresses.emptyTitle')}
               description={t('MikroTikIpTab.addresses.emptyDescription')}
-              action={{
+              action={mayWrite ? {
                 label: t('MikroTikIpTab.addresses.add'),
                 icon: Plus,
                 onClick: () => {
                   setAddrForm(BLANK_ADDR);
                   setAddrFormOpen(true);
                 },
-              }}
+              } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -535,7 +539,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                           <Button
                             variant="ghost"
                             size="sm"
-                            disabled={!id || flagOn(row.dynamic)}
+                            disabled={!mayWrite || !id || flagOn(row.dynamic)}
                             aria-label={t('MikroTikIpTab.addresses.deleteAria', { label: addrLabel })} title={t('MikroTikIpTab.addresses.deleteAria', { label: addrLabel })}
                             onClick={() => setDeleteTarget({ kind: 'address', row })}
                           >
@@ -564,7 +568,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                 {t('MikroTikIpTab.routes.description')}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={openNewRoute}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewRoute}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikIpTab.routes.add')}
             </Button>
           </div>
@@ -580,7 +584,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
               variant="compact"
               title={t('MikroTikIpTab.routes.emptyTitle')}
               description={t('MikroTikIpTab.routes.emptyDescription')}
-              action={{ label: t('MikroTikIpTab.routes.add'), icon: Plus, onClick: openNewRoute }}
+              action={mayWrite ? { label: t('MikroTikIpTab.routes.add'), icon: Plus, onClick: openNewRoute } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -630,7 +634,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id || !isStatic}
+                              disabled={!mayWrite || !id || !isStatic}
                               aria-label={t('MikroTikIpTab.routes.editAria', { label: routeLabel })} title={t('MikroTikIpTab.routes.editAria', { label: routeLabel })}
                               onClick={() => openEditRoute(row)}
                             >
@@ -639,7 +643,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id || !isStatic}
+                              disabled={!mayWrite || !id || !isStatic}
                               aria-label={t('MikroTikIpTab.routes.deleteAria', { label: routeLabel })} title={t('MikroTikIpTab.routes.deleteAria', { label: routeLabel })}
                               onClick={() => setDeleteTarget({ kind: 'route', row })}
                             >
@@ -667,7 +671,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                 {t('MikroTikIpTab.pools.description')}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={openNewPool}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewPool}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikIpTab.pools.add')}
             </Button>
           </div>
@@ -683,7 +687,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
               variant="compact"
               title={t('MikroTikIpTab.pools.emptyTitle')}
               description={t('MikroTikIpTab.pools.emptyDescription')}
-              action={{ label: t('MikroTikIpTab.pools.add'), icon: Plus, onClick: openNewPool }}
+              action={mayWrite ? { label: t('MikroTikIpTab.pools.add'), icon: Plus, onClick: openNewPool } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -715,7 +719,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikIpTab.pools.editAria', { label: poolLabel })} title={t('MikroTikIpTab.pools.editAria', { label: poolLabel })}
                               onClick={() => openEditPool(row)}
                             >
@@ -724,7 +728,7 @@ export function MikroTikIpTab({ controllerId, isActive, gatewayName }: MikroTikI
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikIpTab.pools.deleteAria', { label: poolLabel })} title={t('MikroTikIpTab.pools.deleteAria', { label: poolLabel })}
                               onClick={() => setDeleteTarget({ kind: 'pool', row })}
                             >

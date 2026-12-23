@@ -91,7 +91,10 @@ class RoamingAnalyticsService:
         )
 
         if client_mac:
-            base = base.where(ClientRoamingEvent.client_mac == client_mac)
+            base = base.where(
+                func.upper(func.replace(ClientRoamingEvent.client_mac, "-", ":"))
+                == client_mac.upper()
+            )
         if device_id:
             base = base.where(
                 (ClientRoamingEvent.from_device_id == device_id)
@@ -340,7 +343,10 @@ class RoamingAnalyticsService:
             wifi.roaming_protocol = config["roaming_protocol"]
         if "minimum_rssi" in config:
             wifi.minimum_rssi = config["minimum_rssi"]
-        if "fast_roaming" in config:
+        # Always on or off in the record, so null means no change.
+        if config.get("fast_roaming") is None:
+            config = {k: v for k, v in config.items() if k != "fast_roaming"}
+        else:
             wifi.fast_roaming = config["fast_roaming"]
 
         await self.db.flush()
@@ -356,7 +362,11 @@ class RoamingAnalyticsService:
         # Push to controller via adapter if possible
         try:
             from app.models.core import Controller, Site
-            from app.services.adapter_factory import build_adapter_for_controller
+            from app.services.adapter_factory import (
+                build_adapter_for_controller,
+                enter_record_site,
+                sites_of_records,
+            )
 
             # The controller knows this SSID by its own id (``external_id``,
             # recorded when the SSID was synced or created), not by FreeSDN's
@@ -391,24 +401,50 @@ class RoamingAnalyticsService:
                         )
                     )
                     controller = ctrl_q.scalars().first()
+            if ssid_ref and controller is None:
+                logger.warning(
+                    "Roaming config for WiFi %s saved but not pushed: FreeSDN has no "
+                    "controller for it any more",
+                    wifi_network_id,
+                )
             if ssid_ref and controller and hasattr(controller, "host"):
                 ref: str = ssid_ref
                 try:
                     adapter = build_adapter_for_controller(controller)
-                    if hasattr(adapter, "update_ssid_config"):
-                        from app.services.device_writes import (
-                            request_actor_id,
-                            write_controller_config,
-                        )
+                    from app.services.device_writes import (
+                        adapter_has,
+                        request_actor_id,
+                        write_controller_config,
+                    )
 
+                    if not adapter_has(adapter, "update_ssid_config"):
+                        logger.warning(
+                            "Roaming config for WiFi %s saved but not pushed: FreeSDN cannot "
+                            "write it to a %s controller",
+                            wifi_network_id,
+                            controller.controller_type,
+                        )
+                    else:
+                        # Only what was asked: the stored ``fast_roaming`` went with
+                        # every change, and off it undid the 802.11r just chosen (E389).
                         roaming_payload = {
-                            "fast_roaming": wifi.fast_roaming,
-                            "roaming_protocol": wifi.roaming_protocol,
-                            "minimum_rssi": wifi.minimum_rssi,
+                            k: config[k]
+                            for k in ("fast_roaming", "roaming_protocol", "minimum_rssi")
+                            if k in config
                         }
+
+                        read_from = await sites_of_records(self.db, controller)
 
                         async def _push():
                             async with adapter:
+                                await enter_record_site(
+                                    adapter,
+                                    controller,
+                                    wifi.site_id,
+                                    read_from=read_from,
+                                    lists="get_ssids",
+                                    ref=ref,
+                                )
                                 return await adapter.update_ssid_config(ref, roaming_payload)
 
                         # Staged and applied in this request; read-only
@@ -441,7 +477,9 @@ class RoamingAnalyticsService:
                         exc_info=True,
                     )
         except Exception:
-            logger.debug("Roaming config push skipped — no controller available", exc_info=True)
+            logger.warning(
+                "Roaming config for WiFi %s saved but not pushed", wifi_network_id, exc_info=True
+            )
 
         return {
             "wifi_network_id": str(wifi_network_id),

@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2024-2026 FreeSDN
+/**
+ * PoE writes. The port dialog sent all its fields on every save, among them a power limit the server had invented and
+ * a priority nothing uses, and offered modes that make the switch's port list fail. A bulk change that failed looked
+ * done. A schedule was saved in UTC without saying so, and its card called the last run the next one.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, configure, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+
+import PoEPage from '../PoEPage';
+import { poeApi } from '@/lib/api';
+import { useAuthStore } from '@/stores/authStore';
+import { useSiteStore } from '@/stores/siteStore';
+import { renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
+
+vi.mock('@/lib/api', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
+  return {
+    ...actual,
+    poeApi: Object.fromEntries(Object.keys(actual.poeApi).map((k) => [k, vi.fn()])),
+  };
+});
+
+configure({ asyncUtilTimeout: 5000 });
+const poe = vi.mocked(poeApi);
+
+const SWITCH = {
+  device_id: 'sw-1', device_name: 'Core', model: 'SG3428', power_budget: 100, power_used: 90, power_available: 10,
+  power_percentage: 90, total_poe_ports: 2, active_poe_ports: 2, disabled_poe_ports: 0, fault_poe_ports: 0,
+  near_budget: true, over_budget: false,
+};
+// 30 W is what the server answers when it knows no limit.
+const port = (n: number, over: object = {}) => ({
+  port_id: `p-${n}`, port_index: n, port_name: `Port ${n}`, device_id: 'sw-1', device_name: 'Core', poe_enabled: true,
+  poe_mode: 'auto', poe_status: 'delivering', power_draw: 5, power_limit: 30, power_class: 3, voltage: 52, ...over,
+});
+const SCHEDULE = {
+  id: 's-1', name: 'Night', enabled: true, device_id: 'sw-1', port_numbers: [1], power_off_time: '22:00',
+  power_on_time: '06:00', days_of_week: [0], timezone: 'UTC', last_action: 'off', last_action_at: '2026-12-20T22:00:00Z',
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useSiteStore.setState({ selectedSiteId: 's1' });
+  poe.listSwitches.mockResolvedValue({ data: [SWITCH, { ...SWITCH, device_id: 'sw-2', device_name: 'Edge', near_budget: false, over_budget: true }] } as never);
+  poe.listPorts.mockResolvedValue({ data: [port(1), port(2)] } as never);
+  poe.getDevicePorts.mockResolvedValue({ data: [port(1), port(2)] } as never);
+  poe.listSchedules.mockResolvedValue({ data: [SCHEDULE] } as never);
+  poe.updatePort.mockResolvedValue({ data: { success: true } } as never);
+  poe.createSchedule.mockResolvedValue({ data: SCHEDULE } as never);
+  poe.updateSchedule.mockResolvedValue({ data: SCHEDULE } as never);
+});
+
+const open = (tab: string) => renderWithProviders(<PoEPage />, { initialPath: `/poe/${tab}`, routePath: '/poe/:tab' });
+const row = async (name: string) => (await screen.findByRole('cell', { name })).closest('tr') as HTMLElement;
+
+async function openPort(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(within(await row('Port 1')).getByRole('button', { name: 'More actions' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Configure' }));
+  return screen.findByRole('dialog');
+}
+
+describe('PoE port dialog', { timeout: 20_000 }, () => {
+  it('sends only what was changed', async () => {
+    const user = userEvent.setup();
+    open('ports');
+    const dialog = await openPort(user);
+    expect(within(dialog).getByRole('button', { name: 'Save changes' })).toBeDisabled();
+    await user.click(within(dialog).getByRole('switch', { name: 'PoE enabled' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(poe.updatePort).toHaveBeenCalledTimes(1));
+    expect(poe.updatePort.mock.calls[0]).toEqual(['p-1', { poe_enabled: false }]);
+  });
+
+  it('shows no invented limit, and no control for what a switch does not take from FreeSDN', async () => {
+    const user = userEvent.setup();
+    open('ports');
+    expect(await row('Port 1')).not.toHaveTextContent('30W');
+    const dialog = await openPort(user);
+    expect(dialog).toHaveTextContent('Not reported');
+    expect(dialog).not.toHaveTextContent('30W');
+    expect(dialog).toHaveTextContent('FreeSDN cannot change this. Set it on the controller.');
+    expect(within(dialog).queryByRole('combobox')).toBeNull();
+    expect(within(dialog).queryByRole('slider')).toBeNull();
+  });
+
+  it('shows a power limit the switch reported', async () => {
+    poe.listPorts.mockResolvedValue({ data: [port(1, { power_limit: 12 })] } as never);
+    const user = userEvent.setup();
+    open('ports');
+    expect(within(await openPort(user)).getByText('Power limit').parentElement).toHaveTextContent('12W');
+  });
+});
+
+describe('PoE bulk change', { timeout: 20_000 }, () => {
+  async function turnOff() {
+    const user = userEvent.setup();
+    open('ports');
+    await row('Port 1');
+    await user.click(screen.getByRole('button', { name: 'Bulk select' }));
+    for (const box of screen.getAllByRole('checkbox')) await user.click(box);
+    await user.click(screen.getByRole('button', { name: /Disable/ }));
+  }
+
+  it('names what failed and keeps the selection', async () => {
+    poe.bulkUpdate.mockResolvedValue({ data: { success: false, ports_updated: 0, warnings: ['Device Core: controller push failed'] } } as never);
+    await turnOff();
+    expect(await screen.findByText(/Ports changed: 0 of 2\. Device Core: controller push failed/)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select Port 1, Core' })).toBeChecked();
+  });
+
+  it('says how many ports changed', async () => {
+    poe.bulkUpdate.mockResolvedValue({ data: { success: true, ports_updated: 2 } } as never);
+    await turnOff();
+    expect(await screen.findByText('2 ports changed')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+});
+
+describe('PoE schedules', { timeout: 20_000 }, () => {
+  it('shows the zone and calls the last run the last run', async () => {
+    open('schedules');
+    expect(await screen.findByText(/Last run/)).toBeInTheDocument();
+    expect(screen.queryByText(/Next run/)).toBeNull();
+    expect(screen.getByText(/22:00 - 06:00/)).toHaveTextContent('UTC');
+  });
+
+  it('keeps the stored zone on edit, under its own title', async () => {
+    const user = userEvent.setup();
+    open('schedules');
+    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit PoE schedule' });
+    expect(within(dialog).getByText(/time zone UTC/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(poe.updateSchedule).toHaveBeenCalledTimes(1));
+    expect(poe.updateSchedule.mock.calls[0][1]).not.toHaveProperty('timezone');
+  });
+
+  it('makes a new schedule in the zone of the browser', async () => {
+    const zone = 'America/New_York';
+    const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+    const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...real.call(this), timeZone: zone };
+    });
+    const user = userEvent.setup();
+    open('schedules');
+    await user.click(await screen.findByRole('button', { name: 'Create schedule' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Create PoE schedule' });
+    expect(within(dialog).getByText(/time zone America\/New_York/)).toBeInTheDocument();
+    await user.type(within(dialog).getByRole('textbox', { name: 'Schedule name' }), 'Night');
+    await user.click(within(dialog).getByRole('combobox', { name: 'Switch' }));
+    await user.click(await screen.findByRole('option', { name: 'Core' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Port 1' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Create schedule' }));
+    await waitFor(() => expect(poe.createSchedule).toHaveBeenCalledTimes(1));
+    expect(poe.createSchedule.mock.calls[0][1]).toMatchObject({ timezone: zone, power_off_time: '22:00' });
+    spy.mockRestore();
+  });
+});
+
+it('counts switches over budget as budget warnings', { timeout: 20_000 }, async () => {
+  open('devices');
+  await screen.findByText('Edge');
+  const tile = screen.getByText('Near/over budget').closest('[class*="rounded"]') as HTMLElement;
+  expect(tile.textContent).toMatch(/^2Budget warnings/);
+});
+
+it('offers no change to an account that is no organization admin', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  useAuthStore.setState({ user: makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['network:*', 'device:*'] }) });
+  try {
+    const { unmount } = open('ports');
+    await user.click(within(await row('Port 1')).getByRole('button', { name: 'More actions' }));
+    for (const item of await screen.findAllByRole('menuitem')) expect(item).toHaveAttribute('data-disabled');
+    expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
+    unmount();
+    open('schedules');
+    expect(await screen.findByText('Night')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create schedule' })).toBeDisabled();
+    expect(screen.getByRole('switch')).toBeDisabled();
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
+}, 20_000);

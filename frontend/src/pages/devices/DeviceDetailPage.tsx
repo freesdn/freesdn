@@ -13,7 +13,8 @@ import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { devicesApi, deviceControlApi, credentialsApi, getApiErrorMessage } from '@/lib/api';
+import { devicesApi, deviceControlApi, credentialsApi, networkApi, getApiErrorMessage } from '@/lib/api';
+import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import {
   ArrowLeft,
   RefreshCw,
@@ -37,8 +38,6 @@ import {
   Cable,
   Edit,
   Trash2,
-  Download,
-  Upload,
   Globe,
   Shield,
   Phone,
@@ -90,6 +89,7 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger, TabCount } from '@/components/ui/tabs';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ErrorState, FailedRead } from '@/components/ui/empty-state';
 import { Separator } from '@/components/ui/separator';
 import {
   Tooltip,
@@ -174,9 +174,12 @@ const TYPE_META: Record<string, { icon: typeof Server; labelKey: string; color: 
   voip_phone:     { icon: Phone,      labelKey: 'voip_phone',     color: 'text-green-500' },
   pbx:            { icon: Phone,      labelKey: 'pbx',            color: 'text-emerald-500' },
   server:         { icon: Cpu,        labelKey: 'server',         color: 'text-muted-foreground' },
+  hypervisor:     { icon: Cpu,        labelKey: 'hypervisor',     color: 'text-muted-foreground' },
   iot:            { icon: Zap,        labelKey: 'iot',            color: 'text-yellow-500' },
   sensor:         { icon: Activity,   labelKey: 'sensor',         color: 'text-lime-500' },
   other:          { icon: Server,     labelKey: 'other',          color: 'text-muted-foreground' },
+  // Not "other": the type could not be found out (DeviceType.UNKNOWN).
+  unknown:        { icon: Server,     labelKey: 'unknown',        color: 'text-muted-foreground' },
 };
 
 // `labelKey` is a suffix under DeviceDetailPage.statuses.*, translated at the use site.
@@ -425,8 +428,14 @@ export default function DeviceDetailPage() {
     refetchInterval: 15_000,
   });
   useDocumentTitle(device?.name);
+  usePageSite(device?.site_id);
 
   const { toast } = useToast();
+  // The server's own rules (devices.py); the credentials to choose from are a read of their own (credentials.py).
+  const mayReboot = useMayWrite('device:reboot');
+  const mayUpdate = useMayWrite('device:update');
+  const mayDelete = useMayWrite('device:delete');
+  const mayListCredentials = useMayWrite('settings:read');
   const [credDialogOpen, setCredDialogOpen] = useState(false);
   const [selectedCredId, setSelectedCredId] = useState<string>('');
   const [editDialogOpen, setEditDialogOpen] = useState(false);
@@ -448,6 +457,10 @@ export default function DeviceDetailPage() {
   const rebootMutation = useMutation({
     mutationFn: () => deviceControlApi.reboot(deviceId!),
     onSuccess: () => {
+      toast({
+        title: t('DeviceDetailPage.toast.rebootSent'),
+        description: t('DeviceDetailPage.toast.rebootSentDescription'),
+      });
       queryClient.invalidateQueries({ queryKey: ['device', deviceId] });
       queryClient.invalidateQueries({ queryKey: ['devices'] });
     },
@@ -460,8 +473,15 @@ export default function DeviceDetailPage() {
     },
   });
 
+  // ---- Ports (the device itself only carries the counts) ----
+  const portsQuery = useQuery({
+    queryKey: ['device', deviceId, 'ports'],
+    queryFn: async () => (await networkApi.ports.listByDevice(deviceId!)).data,
+    enabled: !!deviceId && activeTab === 'ports',
+  });
+
   // ---- Credentials (for the assign-credential dialog) ----
-  const { data: credentials = [] } = useQuery({
+  const credentialsQuery = useQuery({
     queryKey: ['credentials-for-assign'],
     queryFn: async () => {
       const r = await credentialsApi.list();
@@ -469,6 +489,7 @@ export default function DeviceDetailPage() {
     },
     enabled: credDialogOpen,
   });
+  const credentials = credentialsQuery.data ?? [];
 
   const assignCredMutation = useMutation({
     mutationFn: async () => {
@@ -589,6 +610,11 @@ export default function DeviceDetailPage() {
 
   const typeMeta = TYPE_META[device.device_type] || TYPE_META.other;
   const portUsagePct = device.port_count > 0 ? Math.round((device.active_port_count / device.port_count) * 100) : null;
+  // The reply for one device holds a constant 0 here (devices.py, get_device), so 0 is not a count.
+  const clientCount = device.client_count || '-';
+  const connectionType = device.connection_type
+    ? t(`DeviceDetailPage.connectionTypes.${device.connection_type}`, { defaultValue: humanizeValue(device.connection_type) })
+    : null;
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -638,14 +664,18 @@ export default function DeviceDetailPage() {
 
           {/* Actions · refresh/utility left, primary rightmost */}
           <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-            <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
+            <Button
+              variant="outline" size="sm"
+              onClick={() => void queryClient.invalidateQueries({ queryKey: ['device', deviceId] })}
+              disabled={isFetching}
+            >
               <RefreshCw className={cn('mr-2 h-4 w-4', isFetching && 'animate-spin')} />
-              {t('DeviceDetailPage.actions.sync')}
+              {t('common:refresh')}
             </Button>
             <Button
               variant="outline" size="sm"
               onClick={() => setRebootDialogOpen(true)}
-              disabled={device.status !== 'online' || rebootMutation.isPending}
+              disabled={!mayReboot || device.status !== 'online' || rebootMutation.isPending}
             >
               {rebootMutation.isPending
                 ? <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -666,10 +696,11 @@ export default function DeviceDetailPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuItem onClick={openEditDialog}>
+                <DropdownMenuItem onClick={openEditDialog} disabled={!mayUpdate}>
                   <Edit className="mr-2 h-4 w-4" /> {t('DeviceDetailPage.menu.editDevice')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
+                  disabled={!mayUpdate || !mayListCredentials}
                   onClick={() => {
                     setSelectedCredId(device.credential_id || '');
                     setCredDialogOpen(true);
@@ -678,18 +709,10 @@ export default function DeviceDetailPage() {
                   <KeyRound className="mr-2 h-4 w-4" />
                   {device.credential_id ? t('DeviceDetailPage.menu.changeCredential') : t('DeviceDetailPage.menu.assignCredential')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => refetch()}>
-                  <RefreshCw className="mr-2 h-4 w-4" /> {t('DeviceDetailPage.menu.reprobe')}
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled>
-                  <Download className="mr-2 h-4 w-4" /> {t('DeviceDetailPage.menu.backupConfig')}
-                </DropdownMenuItem>
-                <DropdownMenuItem disabled>
-                  <Upload className="mr-2 h-4 w-4" /> {t('DeviceDetailPage.menu.upgradeFirmware')}
-                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-destructive focus:text-destructive"
+                  disabled={!mayDelete}
                   onClick={() => setRemoveDialogOpen(true)}
                 >
                   <Trash2 className="mr-2 h-4 w-4" /> {t('DeviceDetailPage.menu.removeDevice')}
@@ -707,6 +730,8 @@ export default function DeviceDetailPage() {
             })()}
           </div>
         </div>
+
+        <ViewOnlyNote show={!mayReboot && !mayUpdate && !mayDelete} />
 
         {/* ──── Lifecycle / provenance banner ──── */}
         {device.status === 'adopting' && (
@@ -784,7 +809,7 @@ export default function DeviceDetailPage() {
                 <span className="text-xs font-medium text-muted-foreground">{t('DeviceDetailPage.stats.connectedClients')}</span>
                 <Activity className="h-4 w-4 text-muted-foreground" />
               </div>
-              <p className="text-lg font-semibold tabular-nums">{device.client_count}</p>
+              <p className="text-lg font-semibold tabular-nums">{clientCount}</p>
               <p className="text-xs text-muted-foreground">{t('DeviceDetailPage.stats.activeConnections')}</p>
             </CardContent>
           </Card>
@@ -869,7 +894,7 @@ export default function DeviceDetailPage() {
                   <dl>
                     <DetailRow label={t('DeviceDetailPage.networkConfig.ipAddress')} value={device.ip_address} mono copyable />
                     <DetailRow label={t('DeviceDetailPage.networkConfig.macAddress')} value={device.mac_address} mono copyable />
-                    <DetailRow label={t('DeviceDetailPage.networkConfig.connectionType')} value={device.connection_type ? humanizeValue(device.connection_type) : device.connection_type} />
+                    <DetailRow label={t('DeviceDetailPage.networkConfig.connectionType')} value={connectionType} />
                     <DetailRow label={t('DeviceDetailPage.networkConfig.vlanId')} value={device.vlan_id} mono />
                     <DetailRow label={t('DeviceDetailPage.networkConfig.controllerId')} value={device.controller_id} mono copyable />
                     <DetailRow label={t('DeviceDetailPage.networkConfig.siteId')} value={device.site_id} mono copyable />
@@ -936,25 +961,32 @@ export default function DeviceDetailPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  {/* Visual port grid */}
+                  {!portsQuery.data ? (
+                    portsQuery.isError
+                      ? <ErrorState variant="compact" error={portsQuery.error} onRetry={() => void portsQuery.refetch()} />
+                      : <Skeleton className="h-24 w-full" />
+                  ) : (
+                  /* Visual port grid */
                   <div className="p-4 rounded-lg bg-muted/50 mb-4">
                     <div className="flex flex-wrap gap-1.5">
-                      {Array.from({ length: device.port_count }, (_, i) => {
-                        const isActive = i < device.active_port_count;
+                      {portsQuery.data.map((port) => {
+                        const isActive = port.status === 'up';
                         return (
-                          <Tooltip key={i}>
+                          <Tooltip key={port.port_number}>
                             <TooltipTrigger asChild>
                               <div tabIndex={0} className={cn(
                                 'flex h-8 w-8 items-center justify-center rounded text-xs font-medium transition-colors',
                                 isActive ? 'bg-success text-success-foreground' : 'bg-muted text-muted-foreground',
                               )}>
-                                {i + 1}
+                                {port.port_number}
                               </div>
                             </TooltipTrigger>
                             <TooltipContent>
                               <p className="text-xs">{t('DeviceDetailPage.portManagement.portTooltip', {
-                                n: i + 1,
-                                state: isActive ? t('DeviceDetailPage.portManagement.active') : t('DeviceDetailPage.portManagement.inactive'),
+                                n: port.port_number,
+                                state: t(`DeviceDetailPage.portManagement.${
+                                  isActive ? 'active' : port.status === 'disabled' || port.status === 'unknown' ? port.status : 'inactive'
+                                }`),
                               })}</p>
                             </TooltipContent>
                           </Tooltip>
@@ -970,6 +1002,7 @@ export default function DeviceDetailPage() {
                       </span>
                     </div>
                   </div>
+                  )}
                 </CardContent>
               </Card>
             </TabsContent>
@@ -996,7 +1029,7 @@ export default function DeviceDetailPage() {
                       <p className="text-xs text-muted-foreground">{t('DeviceDetailPage.systemHealth.uptime')}</p>
                     </div>
                     <div>
-                      <p className="text-lg font-bold tabular-nums">{device.client_count}</p>
+                      <p className="text-lg font-bold tabular-nums">{clientCount}</p>
                       <p className="text-xs text-muted-foreground">{t('DeviceDetailPage.systemHealth.connectedClients')}</p>
                     </div>
                   </div>
@@ -1014,7 +1047,7 @@ export default function DeviceDetailPage() {
                     <DetailRow label={t('DeviceDetailPage.metadata.created')} value={formatDate(device.created_at)} />
                     <DetailRow label={t('DeviceDetailPage.metadata.lastUpdated')} value={formatDate(device.updated_at)} />
                     <DetailRow label={t('DeviceDetailPage.metadata.lastSeen')} value={formatDate(device.last_seen)} />
-                    <DetailRow label={t('DeviceDetailPage.metadata.connectionType')} value={device.connection_type} />
+                    <DetailRow label={t('DeviceDetailPage.metadata.connectionType')} value={connectionType} />
                     <DetailRow label={t('DeviceDetailPage.metadata.vlan')} value={device.vlan_id} mono />
                   </dl>
                   {Object.keys(device.capabilities ?? {}).length > 0 && (
@@ -1069,7 +1102,8 @@ export default function DeviceDetailPage() {
                 ))}
               </SelectContent>
             </Select>
-            {credentials.length === 0 && (
+            <FailedRead read={credentialsQuery} className="mt-2" />
+            {credentialsQuery.data?.length === 0 && (
               <p className="mt-2 text-xs text-muted-foreground">
                 {t('DeviceDetailPage.credDialog.noCredentials')}
               </p>

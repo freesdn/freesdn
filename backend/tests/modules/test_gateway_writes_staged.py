@@ -483,7 +483,8 @@ async def test_the_ids_rule_toggle_sends_the_target_state(
 
     assert gw.box.calls == [("toggle_ids_rule", ("2010935", enabled), {})]
     (row,) = await _ledger(db_session)
-    assert row.payload == {"gateway_id": str(gw.row.id), **payload}
+    asked = {key: value for key, value in row.payload.items() if key != "sent_to"}
+    assert asked == {"gateway_id": str(gw.row.id), **payload}
 
 
 async def test_the_firmware_check_is_an_audited_action(db_session, gw, mode) -> None:

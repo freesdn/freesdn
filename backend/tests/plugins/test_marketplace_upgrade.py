@@ -172,7 +172,8 @@ def test_it_starts_the_plugin_again_afterwards():
     leaves a plugin that reports success and does nothing.
     """
     body = _body()
-    assert "_start_plugin_everywhere(" in body
+    # Through the helper that leaves a plugin turned off for everyone off (E424).
+    assert "_start_unless_disabled(" in body
     assert "replace_routes=True" in body, "an upgrade must remount, not skip as already-registered"
 
 

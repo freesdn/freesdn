@@ -21,8 +21,6 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from fastapi import HTTPException
-
 
 class Risk(StrEnum):
     SAFE = "safe"
@@ -71,7 +69,7 @@ _FEATURE_RISK: dict[str, Risk] = {
     "proxmox.snapshot.rollback": Risk.CATASTROPHIC,
     "proxmox.snapshot.delete": Risk.DESTRUCTIVE,
     "proxmox.storage.delete_volume": Risk.CATASTROPHIC,
-    "proxmox.backup.restore": Risk.CATASTROPHIC,  # overwrites VM/CT on-disk state
+    "proxmox.backup.restore": Risk.CATASTROPHIC,  # writes a whole VM/CT from an archive
     "proxmox.backup.prune": Risk.CATASTROPHIC,  # irreversible: pruned files are gone
 }
 
@@ -83,6 +81,31 @@ def classify(feature: str, operation: str) -> Risk:
     if (operation or "").lower() == "delete":
         return Risk.CATASTROPHIC  # any unclassified delete is catastrophic-by-default
     return Risk.SAFE
+
+
+#: Reviewed operations whose applier takes no unconfirmed change, although classify()
+#: does not call them catastrophic.
+_CONFIRMED_BY_THE_APPLIER: frozenset[str] = frozenset(
+    {
+        "proxmox.backup.job",
+        "proxmox.cluster.task_stop",
+        "proxmox.firewall.operation",
+        "proxmox.storage.upload",
+    }
+)
+
+
+def requires_confirmation(
+    feature: str, operation: str, payload: dict[str, Any] | None, target_id: str | None
+) -> bool:
+    """Whether the change is refused without ``confirmed=true``, here or by its applier."""
+    if feature == "proxmox.node.service_action":
+        from app.services.adapter_proxmox_node import service_action_needs_confirmation
+
+        return service_action_needs_confirmation(
+            target_id or "", str((payload or {}).get("action", ""))
+        )
+    return feature in _CONFIRMED_BY_THE_APPLIER or classify(feature, operation) is Risk.CATASTROPHIC
 
 
 @dataclass
@@ -179,16 +202,14 @@ async def assess(
 
 def gate(result: PreflightResult, payload: dict[str, Any] | None) -> None:
     """Raise 409 if a CATASTROPHIC op lacks explicit ``confirmed=true`` in payload."""
-    from app.services.adapter_preflight_common import payload_confirmed
+    from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 
     if result.requires_confirmation and not payload_confirmed(payload):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{result.feature} is catastrophic ("
-                + "; ".join(result.warnings)
-                + "); re-stage with confirmed=true to proceed"
-            ),
+        raise confirmation_required(
+            f"{result.feature} is catastrophic ("
+            + "; ".join(result.warnings)
+            + "); re-apply with confirmed=true "
+            "(the Pending-Changes drawer's typed-APPLY step)"
         )
 
 
@@ -219,14 +240,12 @@ def enforce_proxmox_preflight(
     """
     if not (feature or "").startswith("proxmox."):
         return
-    from app.services.adapter_preflight_common import payload_confirmed
+    from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 
     catastrophic = classify(feature or "", operation or "") is Risk.CATASTROPHIC
     if catastrophic and not payload_confirmed(payload):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{feature} ({operation}) is a catastrophic / irreversible Proxmox "
-                "operation; re-stage the change with confirmed=true to proceed"
-            ),
+        raise confirmation_required(
+            f"{feature} ({operation}) is a catastrophic / irreversible Proxmox "
+            "operation; re-apply with confirmed=true "
+            "(the Pending-Changes drawer's typed-APPLY step)"
         )

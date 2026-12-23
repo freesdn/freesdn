@@ -63,7 +63,9 @@ async def test_cancelled_cleanup_preserves_exact_signed_state_and_rows(owned, bo
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     record_property("exact_cancelled_cleanup", json.dumps({"boundary": boundary, "witness": witness,
         "before_sha256": digest(before), "after_sha256": digest(after),
-        "outcome": outcome, "sqlstates": owned.sqlstates, "state_and_all_owned_rows_equal": before == after}))
+        "outcome": outcome, "sqlstates": owned.sqlstates,
+        "state_and_audit_rows_equal": all(before[k] == after[k] for k in ("state", "audit"))}))
     assert outcome["error"]["type"] == "RuntimeError"
     assert owned.sqlstates == ["55P03" if boundary == "chain_lock" else "57014"]
-    assert before == after
+    # The other tables have a transaction each, and are cleaned.
+    assert after == {**before, "events": None, "anomalies": None}

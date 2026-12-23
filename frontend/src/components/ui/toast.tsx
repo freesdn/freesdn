@@ -69,6 +69,9 @@ const styles: Record<ToastType, string> = {
   info: 'bg-primary/10 border-primary/30 text-primary',
 };
 
+/** More than a few lines: nobody reads that in a few seconds (a failed change can list what to put back by hand). */
+const isLong = (toast: Pick<Toast, 'description'>) => (toast.description?.length ?? 0) > 280;
+
 interface ToastItemProps {
   toast: Toast;
   onRemove: (id: string) => void;
@@ -96,7 +99,7 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
       exit={{ opacity: 0, y: 20, scale: 0.9 }}
       transition={{ duration: 0.2 }}
       className={cn(
-        'flex items-start gap-3 p-4 rounded-lg border shadow-lg bg-background/95 backdrop-blur-sm min-w-[320px] max-w-[420px]',
+        'flex items-start gap-3 p-4 rounded-lg border shadow-lg bg-background/95 backdrop-blur-sm min-w-[min(320px,calc(100vw-2rem))] max-w-[min(420px,calc(100vw-2rem))]',
         styles[toast.type]
       )}
     >
@@ -106,7 +109,10 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
       <div className="flex-1 min-w-0">
         <p className="font-semibold text-foreground">{toast.title}</p>
         {toast.description && (
-          <p className="text-sm text-muted-foreground mt-1">
+          <p
+            className="mt-1 max-h-[50vh] overflow-y-auto break-words text-sm text-muted-foreground"
+            tabIndex={isLong(toast) ? 0 : undefined}
+          >
             {toast.description}
           </p>
         )}
@@ -165,11 +171,12 @@ export function ToastProvider({ children }: ToastProviderProps) {
     
     setToasts((prev) => [...prev, newToast]);
     
-    // Auto-dismiss
-    const duration = toast.duration ?? 5000;
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, duration);
+    // Auto-dismiss, but not a long problem report: that one is closed by hand.
+    if (!((toast.type === 'error' || toast.type === 'warning') && isLong(toast))) {
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, toast.duration ?? 5000);
+    }
     
     return id;
   }, []);

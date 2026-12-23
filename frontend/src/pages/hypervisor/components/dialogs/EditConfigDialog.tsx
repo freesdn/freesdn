@@ -24,7 +24,7 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead } from '@/components/ui/empty-state';
 import { Textarea } from '@/components/ui/textarea';
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -98,11 +98,14 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
   );
 
   // Guest agent info (only for running QEMU VMs)
-  const { data: agentResp, isLoading: agentLoading } = useQuery({
+  const agentQuery = useQuery({
     queryKey: ['hypervisor', 'agent', controllerId, vm?.node, vm?.vmid],
     queryFn: () => hypervisorApi.getGuestAgentInfo(controllerId, vm!.node, vm!.vmid),
     enabled: open && !!vm && vm.vm_type === 'qemu' && vm.status === 'running',
   });
+  const { data: agentResp, isLoading: agentLoading } = agentQuery;
+  // Proxmox answers with an error of its own ("QEMU guest agent is not running") when the VM has no agent.
+  const agentUnread = agentQuery.isError && !agentResp && !/guest agent/i.test(getApiErrorMessage(agentQuery.error));
   const agentInfo = agentResp?.data as GuestAgentInfo | undefined;
 
   // Defaults derived from the freshly-fetched config (re-keyed below to force
@@ -337,6 +340,8 @@ export function EditConfigDialog({ open, onClose, controllerId, vm, onTracked }:
                 <TabsContent value="agent" className="mt-0">
                   {agentLoading ? (
                     <Skeleton className="h-32" />
+                  ) : agentUnread ? (
+                    <FailedRead read={agentQuery} />
                   ) : !agentInfo || (agentInfo.interfaces?.length === 0 && !agentInfo.hostname) ? (
                     <p className="text-sm text-muted-foreground py-4">
                       {t('EditConfigDialog.agent.unavailable')}

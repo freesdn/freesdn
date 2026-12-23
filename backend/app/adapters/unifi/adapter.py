@@ -90,6 +90,7 @@ from app.adapters.exceptions import AdapterError
 from app.adapters.unifi.client import UniFiClient
 from app.adapters.unifi.exceptions import AdapterReadOnlyError
 from app.adapters.unifi.validators import (
+    is_wan_or_vpn,
     validate_controller_host,
     validate_mac,
     validate_object_id,
@@ -99,6 +100,7 @@ from app.adapters.unifi.validators import (
 )
 from app.adapters.vlan_tag import vlan_tag
 from app.core.redaction import redact_secrets
+from app.core.url_secrets import exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +143,34 @@ def _is_adapter_read_only() -> bool:
     from app.core.runtime_flags import is_adapter_read_only
 
     return is_adapter_read_only()
+
+
+def _vlans_by_network(networks: list[dict[str, Any]]) -> dict[str, int]:
+    """networkconf id -> VLAN tag: SSIDs and port profiles name a network by its id."""
+    return {str(n["_id"]): int(n["vlan"]) for n in networks if n.get("_id") and n.get("vlan")}
+
+
+def _wlan_security(wlan: dict[str, Any]) -> str:
+    """An SSID's security in FreeSDN's names (``WifiSecurityType``)."""
+    kind = str(wlan.get("security") or "wpapsk")
+    wpa3, transition = bool(wlan.get("wpa3_support")), bool(wlan.get("wpa3_transition"))
+    if kind == "wpaeap":
+        return "wpa3_enterprise" if wpa3 and not transition else "wpa2_enterprise"
+    if kind != "wpapsk":
+        return kind
+    if wpa3:
+        return "wpa2_wpa3_personal" if transition else "wpa3_personal"
+    return "wpa2_personal" if wlan.get("wpa_mode", "wpa2") == "wpa2" else "wpa_wpa2_personal"
+
+
+def _wlan_band(wlan: dict[str, Any]) -> str:
+    """An SSID's bands in FreeSDN's names (``WifiBand``)."""
+    bands = {str(b) for b in wlan.get("wlan_bands") or [] if b} or {
+        str(wlan.get("wlan_band") or "both")
+    }
+    if len(bands) > 1:
+        return "all" if "6g" in bands else "both"
+    return {"2g": "2.4ghz", "5g": "5ghz", "6g": "6ghz"}.get(bands.pop(), "both")
 
 
 def _is_object_id(value: str) -> bool:
@@ -549,6 +579,7 @@ class UniFiAdapter(BaseAdapter):
             ok = await self._api.login(force=True)
             if not ok:
                 return AdapterResult.fail("Authentication failed")
+            self._api.site = self._default_site
             info_result = await self._api.get_sysinfo()
             data = info_result.get("data", [{}])
             info = data[0] if isinstance(data, list) and data else (data or {})
@@ -568,24 +599,24 @@ class UniFiAdapter(BaseAdapter):
                 message="Connection successful",
             )
         except Exception as exc:
-            return AdapterResult.fail(f"Connection failed: {exc}")
+            return AdapterResult.fail(f"Connection failed: {exception_text(exc)}")
 
     async def discover_devices(self) -> list[DiscoveredDevice]:
-        """Discover all devices managed by the current site."""
-        try:
-            result = await self._api.get_devices()
-            devices: list[DiscoveredDevice] = []
-            for dev in result.get("data", []) or []:
-                devices.append(self._to_discovered_device(dev))
-            return devices
-        except Exception as exc:
-            logger.error("UniFi device discovery failed: %s", exc)
-            return []
+        """Discover all devices of this controller's own site.
+
+        The active site is shared by every UniFi client in a task, so "Discover all"
+        asked the second controller for the first one's site (E387). A read that
+        fails raises: an empty list was taken as a site without devices.
+        """
+        self._api.site = self._default_site
+        result = await self._api.get_devices()
+        return [self._to_discovered_device(dev) for dev in result.get("data", []) or []]
 
     async def get_device_status(self, device_id: str) -> dict[str, Any]:
         """Get device status by MAC address."""
         try:
             mac = validate_mac(device_id)
+            self._api.site = self._default_site
             result = await self._api.get_device(mac)
             data = result.get("data", [])
             if isinstance(data, list) and data:
@@ -615,6 +646,7 @@ class UniFiAdapter(BaseAdapter):
         """Get device info by MAC address."""
         try:
             mac = validate_mac(device_id)
+            self._api.site = self._default_site
             result = await self._api.get_device(mac)
             data = result.get("data", [])
             if isinstance(data, list) and data:
@@ -685,12 +717,12 @@ class UniFiAdapter(BaseAdapter):
             return None
         return _redact(rows[0])
 
-    async def list_clients(self, site: str) -> list[dict[str, Any]]:
+    async def list_clients(self, site: str, *, limit: int = 1000) -> list[dict[str, Any]]:
         """List every connected (active) client at *site*."""
         site = validate_site(site)
         await self._verify_site_owned(site)
         self._api.site = site
-        result = await self._api.get_clients()
+        result = await self._api.get_clients(limit=limit)
         return [_redact(r) for r in (result.get("data", []) or [])]
 
     async def get_client(self, site: str, mac: str) -> dict[str, Any] | None:
@@ -823,6 +855,7 @@ class UniFiAdapter(BaseAdapter):
 
     async def get_controller_info(self) -> dict[str, Any]:
         """Return the controller version / hostname / mode summary."""
+        self._api.site = self._default_site
         result = await self._api.get_sysinfo()
         data = result.get("data", [{}])
         info = data[0] if isinstance(data, list) and data else (data or {})
@@ -1523,7 +1556,9 @@ class UniFiAdapter(BaseAdapter):
             force=force,
         )
 
-    async def delete_ssid(self, site: str, wlan_id: str, *, force: bool = False) -> dict[str, Any]:
+    async def delete_ssid_on_site(
+        self, site: str, wlan_id: str, *, force: bool = False
+    ) -> dict[str, Any]:
         wlan_id = validate_object_id(wlan_id, label="wlan_id")
         return await self._do_write(
             site=site,
@@ -2311,10 +2346,12 @@ class UniFiAdapter(BaseAdapter):
     # state-changing.
 
     async def get_vlans(self, site_id: str | None = None) -> AdapterResult:  # type: ignore[override]
-        """Legacy alias for ``list_networks(site_id or default_site)``.
+        """The site's LAN networks, with the names the controller sync reads.
 
         Accepts the BaseAdapter ``site_id`` so a vendor-neutral caller that
-        passes one does not get a TypeError.
+        passes one does not get a TypeError. The WAN and VPN rows of the same list
+        are left out: they were imported as VLAN 0, and deleting such a record
+        would have deleted the uplink or the VPN (E383).
         """
         try:
             data = await self.list_networks(site_id or self._default_site)
@@ -2330,16 +2367,17 @@ class UniFiAdapter(BaseAdapter):
                         or ((net.get("ip_subnet") or "").split("/")[0] or None),
                         "dhcp_enabled": net.get("dhcpd_enabled", False),
                         "dhcp_start": net.get("dhcpd_start"),
-                        "dhcp_stop": net.get("dhcpd_stop"),
-                        "domain_name": net.get("domain_name"),
+                        "dhcp_end": net.get("dhcpd_stop"),
+                        "domain": net.get("domain_name"),
                         "enabled": net.get("enabled", True),
                         "is_nat": net.get("is_nat", True),
                     }
                     for net in data
+                    if not is_wan_or_vpn(net.get("purpose"))
                 ]
             )
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to get VLANs: {exc}")
+            return AdapterResult.fail(f"Failed to get VLANs: {exception_text(exc)}")
 
     async def create_vlan(
         self,
@@ -2400,7 +2438,7 @@ class UniFiAdapter(BaseAdapter):
             result = await self._api.create_network(payload)
             return AdapterResult.ok(data=_redact(result.get("data", [])))
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to create VLAN: {exc}")
+            return AdapterResult.fail(f"Failed to create VLAN: {exception_text(exc)}")
 
     # ════════════════════════════════════════════════════════════════
     # Network Distribution Engine target (Fabric Omada→UniFi cross-push)
@@ -2420,7 +2458,8 @@ class UniFiAdapter(BaseAdapter):
         self._api.site = self._default_site
         nets = await self._api.get_networks()
         for n in nets.get("data", []) or []:
-            if n.get("vlan") == vlan_id:
+            # A tagged uplink carries a VLAN too, and is not the LAN's network of it.
+            if n.get("vlan") == vlan_id and not is_wan_or_vpn(n.get("purpose")):
                 return n
         return None
 
@@ -2483,9 +2522,9 @@ class UniFiAdapter(BaseAdapter):
             result = await self._api.create_network(payload)
             return AdapterResult.ok(data=_redact(result.get("data", [])))
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"create_vlan_interface failed: {exc}")
+            return AdapterResult.fail(f"create_vlan_interface failed: {exception_text(exc)}")
 
     async def create_dhcp_scope(
         self,
@@ -2511,9 +2550,9 @@ class UniFiAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data=_redact(result.get("data", [])))
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"create_dhcp_scope failed: {exc}")
+            return AdapterResult.fail(f"create_dhcp_scope failed: {exception_text(exc)}")
 
     async def create_alias(
         self,
@@ -2534,9 +2573,9 @@ class UniFiAdapter(BaseAdapter):
             )
             return AdapterResult.ok(data=_redact(result.get("data", [])))
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"create_alias failed: {exc}")
+            return AdapterResult.fail(f"create_alias failed: {exception_text(exc)}")
 
     async def suppress_dhcp(self, vlan_id: int, *, force: bool = False) -> AdapterResult:
         """Limb action → disable DHCP on a VLAN (a non-authoritative L2 segment)."""
@@ -2549,9 +2588,9 @@ class UniFiAdapter(BaseAdapter):
             result = await self._api.update_network(net["_id"], {"dhcpd_enabled": False})
             return AdapterResult.ok(data=_redact(result.get("data", [])))
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"suppress_dhcp failed: {exc}")
+            return AdapterResult.fail(f"suppress_dhcp failed: {exception_text(exc)}")
 
     async def delete_vlan_interface(
         self, vlan_id: int | str, *, force: bool = False, **_: Any
@@ -2583,13 +2622,20 @@ class UniFiAdapter(BaseAdapter):
                 )
             if not net:
                 return AdapterResult.ok(data=[])
+            if is_wan_or_vpn(net.get("purpose")):
+                # A record imported by an earlier version still names one (E383).
+                return AdapterResult.fail(
+                    f"UniFi VLAN delete: {net.get('name') or key!r} is the controller's WAN or "
+                    "VPN network, not a VLAN; nothing was deleted",
+                    error_code="INVALID_CONFIG",
+                )
             self._api.site = self._default_site
             result = await self._api.delete_network(net["_id"])
             return AdapterResult.ok(data=_redact(result.get("data", [])))
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"delete_vlan_interface failed: {exc}")
+            return AdapterResult.fail(f"delete_vlan_interface failed: {exception_text(exc)}")
 
     async def delete_vlan(  # type: ignore[override]
         self, vlan_id: int | str, *, force: bool = False, **_: Any
@@ -2618,9 +2664,9 @@ class UniFiAdapter(BaseAdapter):
             result = await self._api.delete_firewall_group(grp["_id"])
             return AdapterResult.ok(data=_redact(result.get("data", [])))
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"delete_alias failed: {exc}")
+            return AdapterResult.fail(f"delete_alias failed: {exception_text(exc)}")
 
     async def get_clients(self, site_id: str | None = None) -> AdapterResult:  # type: ignore[override]
         """Legacy alias for ``list_clients(site_id or default_site)``.
@@ -2629,7 +2675,8 @@ class UniFiAdapter(BaseAdapter):
         passes one does not get a TypeError.
         """
         try:
-            data = await self.list_clients(site_id or self._default_site)
+            # The sync wants them all: a client past the first 1000 was not imported (E395).
+            data = await self.list_clients(site_id or self._default_site, limit=5000)
             return AdapterResult.ok(
                 data=[
                     {
@@ -2659,7 +2706,7 @@ class UniFiAdapter(BaseAdapter):
                 ]
             )
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to get clients: {exc}")
+            return AdapterResult.fail(f"Failed to get clients: {exception_text(exc)}")
 
     async def get_wlans(self) -> AdapterResult:  # type: ignore[override]
         """Legacy alias for ``list_wlans(default_site)``."""
@@ -2683,23 +2730,82 @@ class UniFiAdapter(BaseAdapter):
                 ]
             )
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to get WLANs: {exc}")
+            return AdapterResult.fail(f"Failed to get WLANs: {exception_text(exc)}")
+
+    async def get_ssids(  # type: ignore[override]
+        self, site_id: str | None = None
+    ) -> AdapterResult:
+        """The site's SSIDs, with the names and values the controller sync stores.
+
+        The base adapter's empty list was synced instead, so no UniFi SSID was ever
+        imported (E382). An SSID gets its VLAN from its network; a read that fails is
+        a failed result, never an empty list or an SSID without its VLAN.
+        """
+        try:
+            site = site_id or self._default_site
+            wlans = await self.list_wlans(site)
+            vlans = _vlans_by_network(await self.list_networks(site))
+            return AdapterResult.ok(
+                data=[
+                    {
+                        "id": w.get("_id"),
+                        "name": w.get("name"),
+                        "enabled": bool(w.get("enabled", True)),
+                        "security": _wlan_security(w),
+                        "band": _wlan_band(w),
+                        # Older controllers keep the tag on the SSID itself.
+                        "vlan_id": int(w["vlan"])
+                        if w.get("vlan_enabled") and w.get("vlan")
+                        else vlans.get(str(w.get("networkconf_id"))),
+                        "hidden": bool(w.get("hide_ssid", False)),
+                        "guest_network": bool(w.get("is_guest", False)),
+                        "mac_filter_enabled": bool(w.get("mac_filter_enabled", False)),
+                        "client_isolation": bool(w.get("l2_isolation", False)),
+                        "fast_roaming": bool(w.get("fast_roaming_enabled", False)),
+                    }
+                    for w in wlans
+                ]
+            )
+        except Exception as exc:
+            return AdapterResult.fail(f"Failed to get SSIDs: {exception_text(exc)}")
 
     async def get_port_profiles(self) -> AdapterResult:
-        """Legacy alias — list port profiles for the default site."""
+        """The default site's port profiles: the controller's rows, with FreeSDN's names.
+
+        The rows carry ``_id`` and name networks by id, so the sync, which reads
+        ``id`` and VLAN numbers, imported none of them (E384).
+        """
         try:
             self._api.site = self._default_site
             result = await self._api.get_port_profiles()
-            return AdapterResult.ok(data=_redact(result.get("data", []) or []))
+            vlans = _vlans_by_network((await self._api.get_networks()).get("data", []) or [])
+            rows = []
+            for row in _redact(result.get("data", []) or []):
+                poe, stp = row.get("poe_mode"), row.get("stp_port_mode")
+                tagged = row.get("tagged_networkconf_ids")
+                rows.append(
+                    {
+                        **row,
+                        "id": row.get("_id"),
+                        "native_vlan": vlans.get(str(row.get("native_networkconf_id"))),
+                        "voice_vlan": vlans.get(str(row.get("voice_networkconf_id"))),
+                        "tagged_vlans": [vlans[str(n)] for n in tagged if str(n) in vlans]
+                        if isinstance(tagged, list)
+                        else None,
+                        "poe_enabled": poe != "off" if poe else None,
+                        "stp_enabled": stp if isinstance(stp, bool) else None,
+                    }
+                )
+            return AdapterResult.ok(data=rows)
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to get port profiles: {exc}")
+            return AdapterResult.fail(f"Failed to get port profiles: {exception_text(exc)}")
 
     async def get_firewall_rules(self) -> AdapterResult:  # type: ignore[override]
         try:
             data = await self.list_firewall_rules(self._default_site)
             return AdapterResult.ok(data=data)
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to get firewall rules: {exc}")
+            return AdapterResult.fail(f"Failed to get firewall rules: {exception_text(exc)}")
 
     async def reboot_device(self, device_id: str) -> AdapterResult:
         """Legacy alias — preserved for the discovery / sync path.
@@ -2712,9 +2818,9 @@ class UniFiAdapter(BaseAdapter):
             await self.restart_device(self._default_site, device_id, force=False)
             return AdapterResult.ok(message=f"Reboot command sent to {device_id}")
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:
-            return AdapterResult.fail(f"Failed to reboot device: {exc}")
+            return AdapterResult.fail(f"Failed to reboot device: {exception_text(exc)}")
 
     async def locate_device(
         self,
@@ -2753,9 +2859,9 @@ class UniFiAdapter(BaseAdapter):
             result = await self._api.cmd_devmgr({"cmd": cmd, "mac": validated})
             return AdapterResult.ok(data=_redact(result.get("data", [])))
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"Failed to locate device: {exc}")
+            return AdapterResult.fail(f"Failed to locate device: {exception_text(exc)}")
 
     # ────────────────────────────────────────────────────────────────
     # BaseAdapter contract forms
@@ -2783,9 +2889,9 @@ class UniFiAdapter(BaseAdapter):
             await self.adopt_device_on_site(self._default_site, device_id, force=False)
             return AdapterResult.ok(message=f"Adopt command sent to {device_id}")
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"Failed to adopt device: {exc}")
+            return AdapterResult.fail(f"Failed to adopt device: {exception_text(exc)}")
 
     async def set_port_poe(  # type: ignore[override]
         self, device_id: str, port: int, enabled: bool
@@ -2806,9 +2912,9 @@ class UniFiAdapter(BaseAdapter):
             state = "enabled" if enabled else "disabled"
             return AdapterResult.ok(message=f"PoE {state} on {device_id} port {port}")
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"Failed to set PoE: {exc}")
+            return AdapterResult.fail(f"Failed to set PoE: {exception_text(exc)}")
 
     async def block_client(self, client_mac: str) -> AdapterResult:  # type: ignore[override]
         """Block a client on the controller's default site."""
@@ -2816,9 +2922,9 @@ class UniFiAdapter(BaseAdapter):
             await self.block_client_on_site(self._default_site, client_mac, force=False)
             return AdapterResult.ok(message=f"Blocked {client_mac}")
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"Failed to block client: {exc}")
+            return AdapterResult.fail(f"Failed to block client: {exception_text(exc)}")
 
     async def unblock_client(self, client_mac: str) -> AdapterResult:  # type: ignore[override]
         """Unblock a client on the controller's default site."""
@@ -2826,9 +2932,18 @@ class UniFiAdapter(BaseAdapter):
             await self.unblock_client_on_site(self._default_site, client_mac, force=False)
             return AdapterResult.ok(message=f"Unblocked {client_mac}")
         except AdapterReadOnlyError as exc:
-            return AdapterResult.fail(str(exc), error_code="READ_ONLY")
+            return AdapterResult.fail(exception_text(exc), error_code="READ_ONLY")
         except Exception as exc:  # noqa: BLE001
-            return AdapterResult.fail(f"Failed to unblock client: {exc}")
+            return AdapterResult.fail(f"Failed to unblock client: {exception_text(exc)}")
+
+    async def delete_ssid(self, ssid_id: str, wlan_id: str | None = None) -> AdapterResult:
+        """Delete an SSID on the controller's default site, as the WiFi page asks it.
+
+        ``wlan_id`` is Omada's WLAN group; UniFi has none. An error is raised, so the
+        page can tell a refusal from an answer that was lost.
+        """
+        await self.delete_ssid_on_site(self._default_site, ssid_id, force=False)
+        return AdapterResult.ok(message="SSID deleted")
 
     # ────────────────────────────────────────────────────────────────
     # Internal helpers

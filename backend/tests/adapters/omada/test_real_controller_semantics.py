@@ -963,12 +963,9 @@ async def test_the_session_probe_believes_only_a_successful_answer(fake, answer)
         ),
     ],
 )
-@pytest.mark.parametrize("device_type", ["switch", "ap", "gateway"])
-async def test_a_reboot_that_may_have_been_made_is_not_sent_to_another_path(
-    fake, monkeypatch, device_type, answer
-):
-    """The first reboot path answered so that the device may be rebooting. The
-    second path is not asked to reboot it again."""
+async def test_a_reboot_that_may_have_been_made_is_not_sent_again(fake, monkeypatch, answer):
+    """The controller answered so that the device may be rebooting: it is not asked to
+    reboot it again."""
     from app.adapters.exceptions import AdapterOutcomeUnknownError
 
     monkeypatch.setattr(client_mod, "_is_adapter_read_only", lambda: False)
@@ -977,7 +974,7 @@ async def test_a_reboot_that_may_have_been_made_is_not_sent_to_another_path(
     sent: list[str] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith(("/reboot", "/upgrade")):
+        if request.url.path.endswith(("/reboot", "/onlineUpgrade")):
             sent.append(request.url.path)
             return answer()
         return await real(request)
@@ -992,7 +989,7 @@ async def test_a_reboot_that_may_have_been_made_is_not_sent_to_another_path(
     )
 
     with pytest.raises(AdapterOutcomeUnknownError):
-        await client.reboot_device(SITE, "AA-BB-CC-DD-EE-FF", device_type)
+        await client.reboot_device(SITE, "AA-BB-CC-DD-EE-FF")
     with pytest.raises(AdapterOutcomeUnknownError):
         await client.trigger_firmware_upgrade(SITE, "AA-BB-CC-DD-EE-FF")
 
@@ -1033,7 +1030,7 @@ async def test_a_write_the_session_check_turned_away_is_sent_once_more(fake, mon
     client = await _client()
     logins = fake.logins
 
-    await client.reboot_device(SITE, "AA-BB-CC-DD-EE-FF", "switch")
+    await client.reboot_device(SITE, "AA-BB-CC-DD-EE-FF")
 
     assert len(sent) == 2 and sent[0] == sent[1]
     assert fake.logins == logins + 1

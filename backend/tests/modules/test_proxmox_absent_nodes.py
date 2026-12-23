@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy import select, update
 
 from app.adapters.base import AdapterResult
+from app.adapters.proxmox.models import ProxmoxNodeInfo
 from app.models.core import Controller, Organization, Site
 from app.models.devices import Device
 from app.modules.hypervisor.models import ProxmoxNode
@@ -270,3 +271,45 @@ async def test_an_older_node_row_does_not_reverse_a_newer_device_reading(
     device = await _device(db_session, world)
     assert device.status == "offline"
     assert abs(device.last_seen - later) < timedelta(seconds=1)
+
+
+async def test_an_offline_node_keeps_what_is_known_of_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E153: Proxmox lists an offline node by name only, and the sync wrote those blanks
+    over its version, kernel, processor and sizes. A node whose detail read fails keeps
+    its version the same way."""
+
+    class _Partial(_Adapter):
+        async def get_nodes(self) -> AdapterResult:
+            return AdapterResult.ok(
+                [
+                    ProxmoxNodeInfo(node="pve1", status="offline"),
+                    ProxmoxNodeInfo(
+                        node="pve2", status="online", maxcpu=16, maxmem=64, maxdisk=500, uptime=9
+                    ),
+                ]
+            )
+
+    known = {
+        "cpu_count": 8,
+        "memory_total": 32,
+        "storage_total": 100,
+        "pve_version": "pve-manager/9.3.1",
+        "kernel_version": "6.17.2-1-pve",
+        "cpu_model": "Xeon",
+        "subscription_level": "c",
+    }
+    rows = [_node("pve1", timedelta(0)), _node("pve2", timedelta(0))]
+    for row in rows:
+        vars(row).update(known, uptime=1000, memory_used=5)
+
+    assert await _cycle(rows, _Partial([]), monkeypatch) == 2
+    down, up = (vars(row) for row in rows)
+    assert {name: down[name] for name in known} == known
+    assert (down["status"], down["uptime"], down["memory_used"]) == ("offline", 0, 0)
+    assert {name: up[name] for name in known} == {
+        **known,
+        "cpu_count": 16,
+        "memory_total": 64,
+        "storage_total": 500,
+        "subscription_level": "",  # an online node says so when it has none
+    }

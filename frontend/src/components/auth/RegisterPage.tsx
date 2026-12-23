@@ -10,6 +10,7 @@ import { Label } from '../ui/label';
 import { Card, CardContent } from '../ui/card';
 import { Network, Eye, EyeOff, Loader2, AlertCircle, Check } from 'lucide-react';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { PASSWORD_SPECIAL } from '@/lib/passwordRules';
 
 export function RegisterPage() {
   const { t } = useTranslation('common');
@@ -23,7 +24,6 @@ export function RegisterPage() {
     confirmPassword: '',
     first_name: '',
     last_name: '',
-    organization_name: '',
   });
   const [showPassword, setShowPassword] = useState(false);
   const [success, setSuccess] = useState(false);
@@ -35,7 +35,7 @@ export function RegisterPage() {
     if (!/[a-z]/.test(password)) errors.push(t('RegisterPage.passwordRules.lowercase'));
     if (!/[A-Z]/.test(password)) errors.push(t('RegisterPage.passwordRules.uppercase'));
     if (!/[0-9]/.test(password)) errors.push(t('RegisterPage.passwordRules.number'));
-    if (!/[!@#$%^&*(),.?":{}|<>]/.test(password)) errors.push(t('RegisterPage.passwordRules.special'));
+    if (!PASSWORD_SPECIAL.test(password)) errors.push(t('RegisterPage.passwordRules.special'));
     return errors;
   };
   
@@ -65,7 +65,6 @@ export function RegisterPage() {
       password: formData.password,
       first_name: formData.first_name,
       last_name: formData.last_name,
-      organization_name: formData.organization_name || undefined,
     });
     
     if (result) {
@@ -180,21 +179,6 @@ export function RegisterPage() {
                   />
                 </div>
                 
-                {/* Organization */}
-                <div className="space-y-2">
-                  <Label htmlFor="organization_name">
-                    {t('RegisterPage.fields.organizationName')} <span className="text-muted-foreground">{t('RegisterPage.fields.optional')}</span>
-                  </Label>
-                  <Input
-                    id="organization_name"
-                    autoComplete="organization"
-                    type="text"
-                    placeholder={t('RegisterPage.placeholders.organizationName')}
-                    value={formData.organization_name}
-                    onChange={(e) => setFormData({ ...formData, organization_name: e.target.value })}
-                  />
-                </div>
-                
                 {/* Password */}
                 <div className="space-y-2">
                   <Label htmlFor="password">{t('RegisterPage.fields.password')}</Label>
@@ -231,7 +215,7 @@ export function RegisterPage() {
                         { text: t('RegisterPage.passwordRules.lowercase'), valid: /[a-z]/.test(formData.password) },
                         { text: t('RegisterPage.passwordRules.uppercase'), valid: /[A-Z]/.test(formData.password) },
                         { text: t('RegisterPage.passwordRules.number'), valid: /[0-9]/.test(formData.password) },
-                        { text: t('RegisterPage.passwordRules.special'), valid: /[!@#$%^&*(),.?":{}|<>]/.test(formData.password) },
+                        { text: t('RegisterPage.passwordRules.special'), valid: PASSWORD_SPECIAL.test(formData.password) },
                       ].map((req, i) => (
                         <div
                           key={i}
@@ -293,13 +277,6 @@ export function RegisterPage() {
             </form>
           </CardContent>
         </Card>
-        
-        <p className="text-center text-xs text-muted-foreground">
-          {t('RegisterPage.legal.prefix')}{' '}
-          <a href="#" className="hover:text-primary transition-colors">{t('RegisterPage.legal.terms')}</a>
-          {' '}{t('RegisterPage.legal.and')}{' '}
-          <a href="#" className="hover:text-primary transition-colors">{t('RegisterPage.legal.privacy')}</a>
-        </p>
       </div>
     </div>
   );

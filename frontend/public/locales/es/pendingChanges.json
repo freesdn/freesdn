@@ -2,26 +2,30 @@
   "PendingChangesPage": {
     "header": {
       "title": "Cambios pendientes",
-      "description": "Todas las escrituras preparadas en VPN, firmware, perfiles, firewall y WiFi. Las lecturas se ejecutan en vivo; las escrituras esperan aquí su aplicación explícita."
+      "description": "Cambios que esperan hasta que los apliques, de un controlador o firewall a la vez. Los cambios de una centralita esperan en su propia página."
     },
     "filter": {
       "title": "Filtro",
-      "controller": "Controlador",
-      "chooseController": "Elegir controlador",
-      "site": "Sitio",
-      "chooseSite": "Elegir sitio",
       "status": "Estado"
     },
     "status": {
       "pending": "Pendiente",
+      "applying": "Aplicando",
+      "reconciliation_required": "Necesita verificación",
+      "failed": "Fallido",
       "applied": "Aplicado",
-      "discarded": "Descartado",
-      "failed": "Fallido"
+      "discarded": "Descartado"
     },
     "empty": {
-      "pickControllerSite": "Elige un controlador y un sitio",
+      "pickControllerSite": "Elige un controlador o firewall, y un sitio donde se pida",
       "inboxZero": "Bandeja vacía",
-      "noStatusChanges": "Sin cambios en estado {{status}}",
+      "none": {
+        "applying": "No se está aplicando ningún cambio",
+        "reconciliation_required": "Ningún cambio necesita verificación",
+        "failed": "Sin cambios fallidos",
+        "applied": "Sin cambios aplicados",
+        "discarded": "Sin cambios descartados"
+      },
       "noneWaiting": "No hay cambios esperando para aplicarse.",
       "noneInReadSources": "No hay cambios en las fuentes que se pudieron leer",
       "offline": "Sin conexión: los cambios pendientes se cargarán cuando vuelva la conexión"
@@ -29,7 +33,8 @@
     "list": {
       "countOne": "{{count}} cambio",
       "countOther": "{{count}} cambios",
-      "gateNote": "El botón Aplicar está restringido en el servidor; las implementaciones de producción lo rechazan a menos que OMADA_READ_ONLY esté desactivado."
+      "gateNote": "La aplicación se rechaza mientras el modo de solo lectura está activado. Se cambia en Configuración; ADAPTER_READ_ONLY=true en el entorno del servidor siempre prevalece y no se puede quitar desde ahí.",
+      "cut": "Solo se muestran los {{limit}} cambios más recientes de cada tipo."
     },
     "table": {
       "feature": "Función",
@@ -38,8 +43,7 @@
       "notes": "Notas",
       "created": "Creado",
       "status": "Estado",
-      "actions": "Acciones",
-      "failureTooltip": "Error: {{reason}}"
+      "actions": "Acciones"
     },
     "actions": {
       "discardTooltip": "Descartar este cambio",
@@ -48,7 +52,7 @@
     },
     "confirmApply": {
       "title": "¿Aplicar al controlador en vivo?",
-      "description": "Esto enviará el cambio al controlador Omada. El indicador del servidor OMADA_READ_ONLY también debe estar desactivado para que la aplicación tenga éxito; de lo contrario, la solicitud se rechaza con un 403. No hay deshacer: verifica primero los datos.",
+      "description": "Esto enviará el cambio al controlador Omada. Mientras el modo de solo lectura esté activado (en Configuración o con ADAPTER_READ_ONLY=true en el entorno del servidor), la aplicación se rechaza. No se puede deshacer: comprueba antes los datos.",
       "cancel": "Cancelar",
       "apply": "Aplicar"
     },
@@ -65,14 +69,21 @@
       },
       "applyRefused": {
         "title": "Aplicación rechazada"
+      },
+      "resolved": {
+        "title": "Cambio marcado como resuelto"
+      },
+      "resolveFailed": {
+        "title": "No se pudo marcar el cambio como resuelto"
       }
     },
     "errors": {
       "loadFailed": "No se pudieron cargar los cambios pendientes",
+      "firewallsFailed": "No se pudieron cargar los firewalls, así que no están en la lista de controladores.",
       "someSourcesFailed_one": "No se pudo leer {{failed}} de {{total}} fuente de cambios, así que esta lista puede estar incompleta.",
       "someSourcesFailed_other": "No se pudieron leer {{failed}} de {{total}} fuentes de cambios, así que esta lista puede estar incompleta.",
-      "someSourcesForbidden_one": "{{count}} de {{total}} fuentes de cambios no se muestra: su rol no puede leerla.",
-      "someSourcesForbidden_other": "{{count}} de {{total}} fuentes de cambios no se muestran: su rol no puede leerlas."
+      "someSourcesForbidden_one": "{{count}} de {{total}} fuentes de cambios no se muestra: tu rol no puede leerla.",
+      "someSourcesForbidden_other": "{{count}} de {{total}} fuentes de cambios no se muestran: tu rol no puede leerlas."
     }
   }
 }

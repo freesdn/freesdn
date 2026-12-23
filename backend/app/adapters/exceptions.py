@@ -8,6 +8,7 @@ Custom exceptions for adapter operations.
 """
 
 import contextlib
+from typing import Any
 
 
 class AdapterError(Exception):
@@ -26,6 +27,22 @@ class FootageNotYetRecordedError(AdapterError):
     after that clock's now; with a slow clock, the latest minutes of real time are not
     there yet. The message says what the recorder's clock reads (it holds no login).
     """
+
+
+class AdapterPartialListError(AdapterError):
+    """Part of a list could not be read. ``rows`` is the part that was.
+
+    A caller that shows or stores what there is may use ``rows``; one that takes a missing
+    row for a removed one must not.
+
+    ``not_served`` names the parts this controller has no list of at all. That can be so for
+    good, so ``read_failed`` is False when nothing else is missing: the controller is well,
+    and a caller reports no failure for it.
+    """
+
+    rows: list[dict[str, Any]]
+    not_served: tuple[str, ...] = ()
+    read_failed: bool = True
 
 
 class AdapterReadOnlyError(AdapterError):
@@ -48,6 +65,19 @@ class AdapterOutcomeUnknownError(AdapterError):
     """
 
 
+class AdapterKnownOutcomeError(AdapterError):
+    """A write that failed after the device took part of it, where FreeSDN knows what the
+    device runs now (OPNsense's lockout guard loaded the previous rules again). The
+    message says it, names no secret, and is what the operator needs next: the staging
+    chokepoint keeps it as the change's reason, where any other failure after part of a
+    write was taken reads as an unknown outcome."""
+
+
+class AdapterPartlyDoneError(AdapterOutcomeUnknownError):
+    """Parts of a write were made, or may have been, and others were not. The message says
+    which and why, and a staged change keeps it as its failure reason."""
+
+
 #: Set (``True``) on an exception after which a staged write's outcome is unknown,
 #: whatever its class (a read timeout once the write was sent): the API answers it as
 #: one (SORT row 109).
@@ -60,6 +90,26 @@ def mark_outcome_unknown(exc: BaseException) -> None:
         setattr(exc, _OUTCOME_UNKNOWN_MARK, True)
 
 
+def outcome_is_known(exc: BaseException) -> bool:
+    """Whether ``exc``, or an error it wraps, says what became of the write
+    (:class:`AdapterKnownOutcomeError`) and none around that one leaves it unknown. The
+    errors behind it do not count: the guard that looked afterwards knows more than the
+    request that timed out."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if (
+            isinstance(current, AdapterOutcomeUnknownError)
+            or getattr(current, _OUTCOME_UNKNOWN_MARK, False) is True
+        ):
+            return False
+        if isinstance(current, AdapterKnownOutcomeError):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def outcome_unknown_cause(exc: BaseException) -> BaseException | None:
     """The error in ``exc``'s chain (``exc``, then its causes and contexts) after which
     a write's outcome is unknown, or None.
@@ -67,7 +117,10 @@ def outcome_unknown_cause(exc: BaseException) -> BaseException | None:
     A caller that answers such an error with one of its own (``raise HTTPException(502,
     "Failed to ...")`` in its ``except``) keeps it in the chain, and the API still
     answers the write as unknown (12-18 recheck of row 109). A context hidden with
-    ``from None`` counts too: hiding its text does not settle the write."""
+    ``from None`` counts too: hiding its text does not settle the write. None as well
+    for an error that says what became of it (:func:`outcome_is_known`)."""
+    if outcome_is_known(exc):
+        return None
     seen: set[int] = set()
     todo: list[BaseException] = [exc]
     while todo:
@@ -141,6 +194,12 @@ class AdapterNotFoundError(AdapterError):
     """Raised when adapter for a vendor is not found."""
 
     pass
+
+
+class AdapterOutOfTimeError(AdapterError):
+    """The time FreeSDN gives a page request or a task for its device work was over
+    (``io_policy.time_limit``). That says nothing about the device: it may be well, and only
+    its turn came late."""
 
 
 class AdapterTimeoutError(AdapterError):

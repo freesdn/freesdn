@@ -8,11 +8,14 @@
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { demoAxiosAdapter } from '@/demo/mockApi';
 import { api } from '@/lib/api/client';
 import { renderWithProviders } from '@/test-utils';
 import AutomationPage from '../AutomationPage';
+
+// Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
 
 const oldAdapter = api.defaults.adapter;
 const NAME = 'Notify on uplink loss';

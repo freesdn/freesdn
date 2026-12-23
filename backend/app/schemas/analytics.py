@@ -213,6 +213,8 @@ class DashboardSummaryResponse(BaseSchema):
     metrics_summary: dict[str, Any] = Field(default_factory=dict)
     top_issues: list[dict[str, Any]] = Field(default_factory=list)
     recent_alerts: list[dict[str, Any]] = Field(default_factory=list)
+    # The fields above that are not about the site that was asked for (E489).
+    organization_wide: list[str] = Field(default_factory=list)
     timestamp: str
 
 

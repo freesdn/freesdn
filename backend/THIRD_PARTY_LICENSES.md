@@ -134,4 +134,4 @@ VPN source licenses and modification notices are included in the image under
 | wcwidth | 0.9.4 | MIT License | https://github.com/jquast/wcwidth |
 | websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
 | yarl | 1.25.1 | Apache-2.0 | https://github.com/aio-libs/yarl |
-| zeep | 4.3.3 | MIT License | https://github.com/mvantellingen/python-zeep |
+| zeep | 5.0.0 | MIT License | https://github.com/mvantellingen/python-zeep |

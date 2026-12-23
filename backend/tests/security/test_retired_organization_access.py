@@ -46,9 +46,10 @@ from app.db.session import get_session
 from app.main import app
 from app.models.api_keys import APIKey, generate_api_key
 from app.models.core import Organization, User, UserSession
+from app.services.organization import OrganizationService
 
 PASSWORD = "Retired-0rg-Passw0rd!"
-_BAD_LOGIN = "Incorrect email/username or password"
+_BAD_LOGIN = "Wrong login, or the account is not active."
 _DEAD_TOKEN = "Could not validate credentials"
 
 
@@ -447,6 +448,39 @@ async def test_deactivating_signs_out_and_reactivating_does_not_revive_old_token
     # earlier release cannot come back (see the test below).
     assert tv == before_tv + 2, "deactivating and reactivating must each sign members out"
     assert revoked is True, "the members' session rows were left live"
+
+
+@pytest.mark.parametrize("how", ["page", "service"])
+async def test_reactivating_lifts_the_locks_of_the_members(
+    db_session: AsyncSession, how: str
+) -> None:
+    """They were refused while the organization was off, and then for the lock. That of a
+    super admin, who was never refused for the organization, is somebody's guesses."""
+    w = await _world(db_session)
+    await _retire_directly(db_session, w.org, "inactive")
+    chief = await _user(db_session, w.org, role="super_admin")
+    until = datetime.now(UTC) + timedelta(minutes=30)
+    for user in (w.member, chief):
+        user.failed_login_attempts, user.locked_until = 5, until
+    await db_session.flush()
+
+    async with _client(db_session) as client:
+        if how == "page":
+            on = await client.patch(
+                f"/api/v1/organizations/{w.org.id}",
+                json={"is_active": True},
+                headers=_bearer(_access(w.platform)),
+            )
+            assert on.status_code == 200, on.text
+        else:
+            await OrganizationService(db_session).update_organization(w.org.id, status="active")
+        again = await client.post(
+            "/api/v1/auth/login", json={"login": w.member.email, "password": PASSWORD}
+        )
+
+    assert again.status_code == 200, again.text
+    await db_session.refresh(chief)
+    assert (chief.failed_login_attempts, chief.locked_until) == (5, until)
 
 
 async def test_reactivating_an_organization_retired_by_an_earlier_release_revokes_its_sessions(

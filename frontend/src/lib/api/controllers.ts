@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
+import { toPublicHost } from './asked';
 import { api } from './client';
 
 export interface TestConnectionResult {
@@ -58,7 +59,8 @@ export interface ControllerMetadata {
       name: string;
       current: string | null;
       latest: string | null;
-      needs_upgrade: boolean;
+      /** Null: nobody compared this version with a newer one. */
+      needs_upgrade: boolean | null;
     }>;
   };
   sync: {
@@ -212,14 +214,22 @@ export interface StorageInventory {
     timezone: string;
   };
   health: {
-    status: 'ok' | 'warning' | 'error';
+    /** "unknown" (since 27.01): nothing is wrong in what was read, and the alerts were not. */
+    status: 'ok' | 'unknown' | 'warning' | 'error';
+    status_reason?: string | null;
     pool_count: number;
-    alert_count: number;
-    critical_alert_count: number;
+    /** null when the appliance did not give its alerts (`unread` names them then). */
+    alert_count: number | null;
+    critical_alert_count: number | null;
   };
+  /**
+   * What the appliance did not give, since 27.01: `alerts`, `disk_temperatures`, `unused_disks`, `services`,
+   * `snapshot_tasks`, `replication`, `cloudsync`. An older backend leaves it out and answers empty lists and 0.
+   */
+  unread?: string[];
   alerts: StorageAlert[];
   services: StorageService[];
-  data_protection: { snapshot_tasks: number; replication: number; cloudsync: number };
+  data_protection: { snapshot_tasks: number | null; replication: number | null; cloudsync: number | null };
   pools: StoragePool[];
   disks: StorageDisk[];
   datasets: StorageDataset[];
@@ -227,10 +237,19 @@ export interface StorageInventory {
   snapshots: StorageSnapshot[];
 }
 
+/** GET /controllers/{id}/remote-sites: the sites the controller names now, and where they are mapped (Omada only). */
+export interface ControllerRemoteSites {
+  controller_id: string;
+  remote_sites: Array<{ id: string; name: string | null }>;
+  freesdn_sites: Array<{ id: string; name: string }>;
+  current_mappings: Record<string, string>;
+}
+
 export const controllersApi = {
-  getAll: (siteId?: string, perPage?: number, controllerType?: string) =>
+  /** One page (`{ items, total }`); the server allows at most 100 a page. */
+  getAll: (siteId?: string, perPage?: number, controllerType?: string, page?: number, isActive?: boolean) =>
     api.get('/controllers/', {
-      params: { site_id: siteId, per_page: perPage, controller_type: controllerType },
+      params: { site_id: siteId, per_page: perPage, controller_type: controllerType, page, is_active: isActive },
     }),
   getById: (id: string) => api.get(`/controllers/${id}`),
   getMetadata: (id: string) => api.get<ControllerMetadata>(`/controllers/${id}/metadata`),
@@ -238,10 +257,12 @@ export const controllersApi = {
    *  for features the underlying adapter doesn't support. */
   getCapabilities: (id: string) =>
     api.get<ControllerCapabilities>(`/controllers/${id}/capabilities`),
+  /** Both are asked about first (409, `useAskedRequest`) when the address is a public one. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  create: (data: Record<string, any>) => api.post('/controllers/', data),
+  create: (data: Record<string, any>, confirmed = false) => api.post('/controllers/', data, toPublicHost(confirmed)),
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  update: (id: string, data: Record<string, any>) => api.patch(`/controllers/${id}`, data),
+  update: (id: string, data: Record<string, any>, confirmed = false) =>
+    api.patch(`/controllers/${id}`, data, toPublicHost(confirmed)),
   delete: (id: string) => api.delete(`/controllers/${id}`),
   sync: (id: string) => api.post(`/controllers/${id}/sync`),
   /** Test connection for an existing (saved) controller */
@@ -252,9 +273,10 @@ export const controllersApi = {
   testConnection: (data: Record<string, unknown>) =>
     api.post<TestConnectionResult>('/controllers/test-connection', data),
   // Site mapping endpoints
-  getRemoteSites: (id: string) => api.get(`/controllers/${id}/remote-sites`),
+  getRemoteSites: (id: string) => api.get<ControllerRemoteSites>(`/controllers/${id}/remote-sites`),
+  /** Replaces the whole map `{omada_site_id: freesdn_site_id}`. The body is the map itself, without a wrapper. */
   updateSiteMappings: (id: string, mappings: Record<string, string>) =>
-    api.put(`/controllers/${id}/site-mappings`, { site_mappings: mappings }),
+    api.put(`/controllers/${id}/site-mappings`, mappings),
   probeRemoteSites: (data: Record<string, unknown>) => api.post('/controllers/probe-remote-sites', data),
   // WiFi management
   getChannelUtilization: (id: string) => api.get(`/controllers/${id}/wifi/channel-utilization`),

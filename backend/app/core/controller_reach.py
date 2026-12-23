@@ -76,6 +76,10 @@ STALE_CONTROLLER_DETAIL = (
 #: The least time a write's hold may take to set up, even with no wait for the device.
 _HOLD_SETUP_FLOOR = 2.0
 
+#: What a request may take in all: nginx answers 504 after 60 seconds (its
+#: ``proxy_read_timeout``), and nobody reads what comes later (E587).
+REQUEST_SECONDS = 55.0
+
 #: How long a hold keeps its own transaction alive at most (``ReachHold``): past the
 #: longest send there is (a large file to Proxmox, two hours), so a hold never
 #: released is not kept open for good.
@@ -86,20 +90,30 @@ _HOLD_KEEPALIVE_LIMIT = 3 * 3600.0
 class Operation:
     """One request or task: the reach revision of each controller as it first loaded
     it, the controllers it is sending a write to now, and the database transaction
-    (virtual transaction id) of its latest save of each controller under the lock."""
+    (virtual transaction id) of its latest save of each controller under the lock.
+    ``arrived`` is when a request came in, on the event loop's clock; None for a task."""
 
     seen: dict[UUID, int] = field(default_factory=dict)
     sending: dict[UUID, int] = field(default_factory=dict)
     saving: dict[UUID, str] = field(default_factory=dict)
+    arrived: float | None = None
 
 
 operation_var: ContextVar[Operation | None] = ContextVar("freesdn_operation", default=None)
 
 
-def begin_operation() -> Token[Operation | None]:
+def begin_operation(*, arrived: float | None = None) -> Token[Operation | None]:
     """An operation begins (the request middleware, the task hook); reset the returned
     token when it ends."""
-    return operation_var.set(Operation())
+    return operation_var.set(Operation(arrived=arrived))
+
+
+def request_time_left() -> float | None:
+    """Seconds this request may still take (``REQUEST_SECONDS``), None outside a request."""
+    operation = operation_var.get()
+    if operation is None or operation.arrived is None:
+        return None
+    return operation.arrived + REQUEST_SECONDS - asyncio.get_running_loop().time()
 
 
 def record_seen(controller_id: UUID | None, revision: int | None) -> None:
@@ -113,7 +127,7 @@ def _params(controller_id: UUID) -> dict[str, Any]:
     return {"space": LOCK_SPACE, "key": str(controller_id)}
 
 
-def _lock_wait_lost(exc: DBAPIError) -> bool:
+def lock_wait_lost(exc: DBAPIError) -> bool:
     """A lock wait that ran out (55P03) or ended in a deadlock (40P01)."""
     said = str(exc).lower()
     return (
@@ -142,7 +156,7 @@ def save_locks() -> Iterator[None]:
     try:
         yield
     except DBAPIError as exc:
-        if not _lock_wait_lost(exc):
+        if not lock_wait_lost(exc):
             raise
         raise ControllerSaveBusyError(
             "The controller is being changed or written to, so its settings were not saved"
@@ -425,7 +439,7 @@ async def hold_for_write(
         ) from exc
     except DBAPIError as exc:
         await _discard(connection, broken=False)
-        if not _lock_wait_lost(exc):
+        if not lock_wait_lost(exc):
             raise
         raise DeviceWriteBusyError(
             "Read-only mode is being turned on, so the change was not sent"
@@ -464,7 +478,7 @@ async def wait_for_writes_in_flight(seconds: float, bind: Any = None) -> bool:
         return False
     except DBAPIError as exc:
         await _discard(connection, broken=False)
-        if _lock_wait_lost(exc):
+        if lock_wait_lost(exc):
             return False
         raise
     except BaseException:

@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.base import OUTCOME_UNKNOWN_ANSWER, UNUSABLE_ID, AdapterResult
+from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 from app.models.core import Controller, Site
 from app.models.devices import Device
@@ -627,6 +628,9 @@ class VPNOrchestrationService:
         base_config = copy.deepcopy(template.config_template or {})
         # FreeSDN's own record of where a side was pushed, never a template's.
         base_config.pop(PUSHED_TO, None)
+        # What a push writes: a side without a type is pushed as WireGuard
+        # (``pushed_vpn_type``), and only the template says that it is not.
+        base_config["vpn_type"] = template.vpn_type
 
         fields: dict[str, Any] = {
             "organization_id": org_id,
@@ -752,7 +756,8 @@ class VPNOrchestrationService:
             )
             .execution_options(populate_existing=True)
         )
-        if hold or await self.db.get(Controller, gateway_id) is None:
+        row = await self.db.get(Controller, gateway_id)
+        if hold or row is None or row.deleted_at is not None:
             # Held (``FOR SHARE``) until the request commits: a pairing made now copies
             # the gateway as it stands, and an edit waits, then brings it in step.
             query = query.with_for_update(read=True)
@@ -874,7 +879,118 @@ class VPNOrchestrationService:
             verify_ssl=ctrl.verify_ssl,
         )
 
-    async def _push_to_gateways(self, tunnel: SiteToSiteTunnel) -> bool:
+    async def _may_cut_off(
+        self, adapter: Any, ctrl: Any, tunnel_id: str, *, confirmed: bool
+    ) -> list[str]:
+        """What taking the tunnel's side off a MikroTik may do to FreeSDN's own connection to
+        that router, which may come in by it; an ``HTTPException`` when it surely ends it.
+        A push takes the side of the push before off first, and what makes it anew would
+        not arrive any more (E258). No other vendor's side is looked at."""
+        from app.adapters.mikrotik.adapter import MikroTikAdapter
+        from app.adapters.wireguard_link import side_name
+        from app.services.adapter_mikrotik_reach import tunnel_side_writes, what_writing_could_cut
+
+        if not isinstance(adapter, MikroTikAdapter):
+            return []
+        async with adapter:
+            client = adapter._api
+            writes = await tunnel_side_writes(client, ctrl.id, side_name(tunnel_id))
+            return await what_writing_could_cut(self.db, client, writes, confirmed=confirmed)
+
+    async def cut_off_by(
+        self, adapter: Any, ctrl: Any, tunnel_id: str, *, confirmed: bool
+    ) -> str | None:
+        """:meth:`_may_cut_off` for a side about to be written, with the router's turn held:
+        why it is not, or None."""
+        from fastapi import HTTPException
+
+        from app.core.url_secrets import JudgedText
+        from app.services.adapter_mikrotik_reach import in_one_text
+
+        try:
+            doubts = await self._may_cut_off(adapter, ctrl, tunnel_id, confirmed=confirmed)
+        except HTTPException as exc:
+            return str(exc.detail)
+        except Exception as exc:  # noqa: BLE001 - unread is not "it does not"
+            return (
+                f"the router's WireGuard tunnels could not be read ({failure_name(exc)}), so "
+                "FreeSDN cannot tell whether it comes in by this one; nothing was sent"
+            )
+        if not doubts:
+            return None
+        return JudgedText(
+            f"this could cut FreeSDN off from the router: {in_one_text(doubts)}. That was not "
+            "so when FreeSDN looked first; nothing was sent"
+        )
+
+    async def ask_before_cutting_off(
+        self, tunnel: SiteToSiteTunnel, *, confirmed: bool, push: bool
+    ) -> None:
+        """Before a push or a removal of the tunnel: refuse (409) what surely cuts FreeSDN
+        off from the MikroTik of a side, and ask (409, answered by ``confirmed=true``) about
+        what may. Both sides are looked at, whichever is written: FreeSDN may reach the one
+        gateway through the tunnel that ends on the other. One that does not answer is asked
+        about as well (E686): left out, FreeSDN could lose it without a word. Once that is
+        confirmed, the change's own preflight says what a side it writes needs."""
+        from fastapi import HTTPException
+
+        from app.core.url_secrets import JudgedText
+        from app.services.adapter_mikrotik_reach import in_one_text
+        from app.services.adapter_preflight_common import confirmation_required
+        from app.services.adapter_staging import AdapterStagingService
+
+        if await AdapterStagingService(self.db).read_only_now():
+            return  # refused for that, and nothing is written
+        first = "a push takes the tunnel down first. " if push else ""
+        asked: list[str] = []
+        for side, gw_id in (("a", tunnel.gateway_a_device_id), ("b", tunnel.gateway_b_device_id)):
+            if not gw_id:
+                continue
+            device = (
+                await self.db.execute(
+                    select(Device)
+                    .options(selectinload(Device.controller))
+                    .where(Device.id == gw_id, Device.deleted_at.is_(None))
+                )
+            ).scalar_one_or_none()
+            ctrl = await self.side_controller(device, tunnel.organization_id)
+            if device is None or ctrl is None or str(ctrl.controller_type) != "mikrotik":
+                continue
+            try:
+                adapter = self._gateway_adapter(device, ctrl)
+                doubts = await self._may_cut_off(adapter, ctrl, str(tunnel.id), confirmed=confirmed)
+            except HTTPException as exc:
+                reason = reply_text(str(exc.detail))
+                raise HTTPException(
+                    409, detail=JudgedText(f"Side {side}: {first}{reason}")
+                ) from None
+            except Exception as exc:  # noqa: BLE001 - unread is not "it does not"
+                logger.warning(
+                    "Side %s of tunnel %s not read before a change (%s)",
+                    side,
+                    tunnel.id,
+                    failure_name(exc),
+                )
+                if confirmed:
+                    continue
+                doubts = [
+                    f"FreeSDN could not read that router ({failure_name(exc)}), so it cannot "
+                    "tell whether it reaches it through this tunnel"
+                ]
+            if doubts:
+                asked.append(
+                    f"This could cut FreeSDN off from the router of side {side}: "
+                    f"{first}{in_one_text(doubts)}"
+                )
+        if asked:
+            raise confirmation_required(
+                JudgedText(
+                    f"{'. '.join(asked)}. Nothing was changed; send it again with "
+                    "confirmed=true to proceed"
+                )
+            )
+
+    async def _push_to_gateways(self, tunnel: SiteToSiteTunnel, *, confirmed: bool = False) -> bool:
         """Push the tunnel to both gateways as ONE change group.
 
         True only when every assigned side accepted it. Create and reprovision
@@ -889,6 +1005,9 @@ class VPNOrchestrationService:
         longer end up configured on one gateway because the other could never
         take it. If a push then fails, the side already pushed is removed again
         where its adapter can do that, and the result says so.
+
+        ``confirmed``: the operator accepts that a push may cut FreeSDN off from a router
+        (:meth:`ask_before_cutting_off`, which asks before this).
         """
         from app.services.adapter_staging import GroupMember
         from app.services.device_writes import apply_group_through_staging, request_actor_id
@@ -962,7 +1081,7 @@ class VPNOrchestrationService:
                 try:
                     adapter = self._gateway_adapter(device, ctrl)
                 except Exception as exc:  # noqa: BLE001 - reported by the preflight
-                    build_error = type(exc).__name__
+                    build_error = failure_name(exc)
 
             async def _preflight(
                 ctrl: Controller | None = ctrl,
@@ -972,6 +1091,7 @@ class VPNOrchestrationService:
                 held: bool = ctrl is not None and gateway_key(device, ctrl) in held_gateways,
                 left: bool = left_by_other[side],
                 moved: bool = device is not None and not at_its_site(tunnel, side, device),
+                device: Any = device,
             ) -> str | None:
                 if moved:
                     return MOVED_FROM_ITS_SITE + ", so nothing was pushed"
@@ -1002,8 +1122,9 @@ class VPNOrchestrationService:
                     async with adapter:
                         pass
                 except Exception as exc:  # noqa: BLE001 - the reason is the answer
-                    return f"the gateway did not answer ({type(exc).__name__})"
-                return None
+                    return f"the gateway did not answer ({failure_name(exc)})"
+                waits = await self._rules_wait_there(tunnel, device, ctrl, adapter)
+                return f"{waits}, so nothing was pushed" if waits else None
 
             sites = side_sites(device, ctrl)
 
@@ -1021,7 +1142,10 @@ class VPNOrchestrationService:
                     return AdapterResult.fail(moved)
                 if await self.other_side_left_on(tunnel, side, identity):
                     return AdapterResult.fail(f"{OTHER_SIDE_LEFT_HERE}, so nothing was pushed")
-                held = await self.held_when_written(tunnel, device, ctrl, identity)
+                cut = await self.cut_off_by(adapter, ctrl, tunnel_id, confirmed=confirmed)
+                if cut:
+                    return AdapterResult.fail(cut)
+                held = await self.held_when_written(tunnel, device, ctrl, identity, adapter)
                 if held:
                     return AdapterResult.fail(f"{held}, so nothing was pushed")
                 # The tunnel's id goes with the config: the gateway marks what it
@@ -1045,9 +1169,12 @@ class VPNOrchestrationService:
                 moved = await self._side_moved(device.id, tunnel.organization_id, identity, sites)
                 if moved:
                     return AdapterResult.fail(moved)
+                cut = await self.cut_off_by(adapter, ctrl, tunnel_id, confirmed=True)
+                if cut:
+                    return AdapterResult.fail(cut)
                 # The undo applies the service too: another tunnel's write left there
                 # meanwhile, unsettled, would go live with it.
-                held = await self.held_when_written(tunnel, device, ctrl, identity)
+                held = await self.held_when_written(tunnel, device, ctrl, identity, adapter)
                 if held:
                     return AdapterResult.fail(f"{held}, so the side was not undone")
                 async with adapter:
@@ -1107,9 +1234,7 @@ class VPNOrchestrationService:
                 # Stopped part way: any side may have been pushed.
                 self._mark_pushed_sides(tunnel, [m.key for m in members], identities)
             tunnel.error_message = (
-                reply_text(
-                    str(exc.detail) if isinstance(exc, HTTPException) else type(exc).__name__
-                )
+                reply_text(str(exc.detail) if isinstance(exc, HTTPException) else failure_name(exc))
             )[:500]
             return False
 
@@ -1259,6 +1384,7 @@ class VPNOrchestrationService:
         org_id: UUID,
         *,
         local_only: bool = False,
+        confirmed: bool = False,
     ) -> bool:
         """
         Tear down (delete) a site-to-site tunnel.
@@ -1270,6 +1396,9 @@ class VPNOrchestrationService:
         delete the record whatever the gateways answered, which left the tunnel
         configured on a gateway with nothing in FreeSDN pointing at it.
         ``local_only`` removes only FreeSDN's record.
+
+        A removal that surely cuts FreeSDN off from a MikroTik keeps the tunnel too, as it
+        is; one that may asks first (``ask_before_cutting_off``), unless ``confirmed``.
 
         The tunnel's row is held (``FOR UPDATE``) until the caller's transaction
         ends, so a push of the same tunnel cannot run between the two removals.
@@ -1287,7 +1416,21 @@ class VPNOrchestrationService:
         if not tunnel:
             return False
 
-        if not local_only and not await self._remove_from_gateways(tunnel):
+        if not local_only:
+            from fastapi import HTTPException
+
+            from app.services.adapter_preflight_common import ConfirmationRequiredError
+
+            try:
+                await self.ask_before_cutting_off(tunnel, confirmed=confirmed, push=False)
+            except ConfirmationRequiredError:
+                raise
+            except HTTPException as exc:
+                # Nothing was sent to either gateway: the tunnel's status stays.
+                tunnel.error_message = reply_text(exc.detail)[:500]
+                await self.db.flush()
+                raise TunnelTeardownError(exc.detail) from None
+        if not local_only and not await self._remove_from_gateways(tunnel, confirmed=confirmed):
             reason = tunnel.error_message or "a gateway refused the removal"
             if not reason.startswith(("Read-only mode is on", _CANNOT_CHECK)):
                 # A gateway refused (one side may already be removed). In
@@ -1652,7 +1795,12 @@ class VPNOrchestrationService:
         return left
 
     async def held_when_written(
-        self, tunnel: SiteToSiteTunnel, device: Any, ctrl: Any, identity: str | None
+        self,
+        tunnel: SiteToSiteTunnel,
+        device: Any,
+        ctrl: Any,
+        identity: str | None,
+        adapter: Any = None,
     ) -> str | None:
         """Why a side's gateway is not written now (a push, a removal, the undo of
         either), checked right before it is, under the device's turn: another tunnel's
@@ -1666,7 +1814,8 @@ class VPNOrchestrationService:
         write's own claim is renewed (``claim_renewed``), as these reads can wait on
         other transactions, and recovery took a claim over meanwhile while the write
         went on to the device; it raises when the claim is no
-        longer the request's, and nothing is sent."""
+        longer the request's, and nothing is sent. ``adapter``: the side's, asked which
+        staged firewall changes run already."""
         from app.services.adapter_staging import claim_renewed
 
         held = await self.gateways_held_by_others(
@@ -1674,8 +1823,33 @@ class VPNOrchestrationService:
         )
         if held:
             return HELD_BY_ANOTHER_TUNNEL
+        if waits := await self._rules_wait_there(tunnel, device, ctrl, adapter):
+            return waits
         await claim_renewed()
         return None
+
+    async def _rules_wait_there(
+        self, tunnel: SiteToSiteTunnel, device: Any, ctrl: Any, adapter: Any
+    ) -> str | None:
+        """Why a side's OPNsense may not reload its firewall rules now, as it does with
+        WireGuard (E503) and OpenVPN (E709). Asked before the first side is written too:
+        refused at the second one's turn, a tunnel was removed from one gateway and left on
+        the other."""
+        kind = getattr(ctrl, "controller_type", None)
+        if getattr(kind, "value", kind) != "opnsense":
+            return None
+        from app.adapters.wireguard_link import pushed_vpn_type
+        from app.services.adapter_opnsense_firewall import why_rules_wait
+
+        feature = f"{pushed_vpn_type(tunnel.config_a or {})}.tunnel"
+        client = getattr(adapter, "client", None)
+        try:
+            waits = await why_rules_wait(self.db, gateway_key(device, ctrl), feature, client)
+        finally:
+            if client is not None:
+                # The write opens its own connection.
+                await client.close()
+        return f"{waits.reason}; {waits.way_on}" if waits else None
 
     async def held_for_a_vpn_write(self, key: Any, identity: str | None) -> str | None:
         """Why an ordinary VPN write to a gateway is not made now: a WireGuard or
@@ -1739,7 +1913,9 @@ class VPNOrchestrationService:
             )
         return None
 
-    async def _remove_from_gateways(self, tunnel: SiteToSiteTunnel) -> bool:
+    async def _remove_from_gateways(
+        self, tunnel: SiteToSiteTunnel, *, confirmed: bool = False
+    ) -> bool:
         """Remove the tunnel from both gateways as one change group.
 
         True when every gateway that can hold it removed it (or there is none).
@@ -1751,6 +1927,7 @@ class VPNOrchestrationService:
         to a deleted gateway). It used to skip such a side and delete the record.
         Every other side is preflighted (the gateway must answer) before either is
         changed. In read-only mode nothing is contacted and the reason is recorded.
+        ``confirmed`` as for a push.
         """
         from fastapi import HTTPException
 
@@ -1849,19 +2026,22 @@ class VPNOrchestrationService:
                 adapter = self._gateway_adapter(device, ctrl)
             except Exception as exc:  # noqa: BLE001 - the reason is the answer
                 tunnel.error_message = reply_text(
-                    f"Side {side}: its controller could not be reached ({type(exc).__name__})"
+                    f"Side {side}: its controller could not be reached ({failure_name(exc)})"
                 )
                 return False
             if not _implements(adapter, "remove_vpn_config"):
                 continue
 
-            async def _preflight(adapter: Any = adapter) -> str | None:
+            async def _preflight(
+                adapter: Any = adapter, device: Any = device, ctrl: Any = ctrl
+            ) -> str | None:
                 try:
                     async with adapter:
                         pass
                 except Exception as exc:  # noqa: BLE001 - the reason is the answer
-                    return f"the gateway did not answer ({type(exc).__name__})"
-                return None
+                    return f"the gateway did not answer ({failure_name(exc)})"
+                waits = await self._rules_wait_there(tunnel, device, ctrl, adapter)
+                return f"{waits}, so nothing was removed" if waits else None
 
             async def _remove(
                 adapter: Any = adapter,
@@ -1875,7 +2055,10 @@ class VPNOrchestrationService:
                 moved = await self._side_moved(device.id, tunnel.organization_id, identity, sites)
                 if moved:
                     return AdapterResult.fail(moved)
-                held = await self.held_when_written(tunnel, device, ctrl, identity)
+                cut = await self.cut_off_by(adapter, ctrl, tunnel_id, confirmed=confirmed)
+                if cut:
+                    return AdapterResult.fail(cut)
+                held = await self.held_when_written(tunnel, device, ctrl, identity, adapter)
                 if held:
                     return AdapterResult.fail(f"{held}, so nothing was removed")
                 async with adapter:
@@ -1928,7 +2111,7 @@ class VPNOrchestrationService:
             tunnel.error_message = reply_text(str(exc.detail))[:500]
             return False
         except Exception as exc:  # noqa: BLE001 - reported on the kept tunnel
-            tunnel.error_message = reply_text(type(exc).__name__)
+            tunnel.error_message = reply_text(failure_name(exc))
             return False
         if outcome.applied:
             return True
@@ -1954,14 +2137,18 @@ class VPNOrchestrationService:
         tunnel.error_message = "; ".join(reasons)[:500]
         return False
 
-    async def _reprovision_tunnel(self, tunnel: SiteToSiteTunnel) -> bool:
+    async def _reprovision_tunnel(
+        self, tunnel: SiteToSiteTunnel, *, confirmed: bool = False
+    ) -> bool:
         """Re-push VPN config to gateway devices for an existing tunnel.
 
         Returns True only when every assigned side accepted the push. This used
         to mark a tunnel with no gateway "active", and to ignore the adapter's
         answer, so every adapter but OPNsense came back active with nothing
         pushed. A tunnel with no gateway now stays "pending", and so does a
-        WireGuard tunnel whose keys were never generated (nothing is sent).
+        WireGuard tunnel whose keys were never generated (nothing is sent). A push that
+        cuts FreeSDN off from a MikroTik raises before anything is changed
+        (:meth:`ask_before_cutting_off`).
         """
         has_gateway = bool(tunnel.gateway_a_device_id or tunnel.gateway_b_device_id)
         template_id = getattr(tunnel, "template_id", None)
@@ -1971,7 +2158,16 @@ class VPNOrchestrationService:
                 tunnel.status = "pending"
                 tunnel.error_message = AWAITS_KEYS
                 return False
-        if await self._push_to_gateways(tunnel):
+            if template is not None:
+                # A tunnel made before its sides kept the type: without one a gateway
+                # takes the push as WireGuard (``pushed_vpn_type``).
+                for name in ("config_a", "config_b"):
+                    config = getattr(tunnel, name) or {}
+                    if not config.get("vpn_type"):
+                        setattr(tunnel, name, {**config, "vpn_type": template.vpn_type})
+        if has_gateway:
+            await self.ask_before_cutting_off(tunnel, confirmed=confirmed, push=True)
+        if await self._push_to_gateways(tunnel, confirmed=confirmed):
             tunnel.status = "active"
             tunnel.provisioned_at = datetime.now(UTC)
             return True

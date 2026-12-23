@@ -58,7 +58,8 @@ import { pressable, PRESSABLE_ROW_FOCUS } from '@/lib/pressable';
 import { cn } from '@/lib/utils';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { localDate, toLocalInput } from '@/lib/localInput';
-import { useRememberedState } from '@/hooks/useRememberedState';
+import { useToast } from '@/hooks/use-toast';
+import { getApiErrorMessage } from '@/lib/api/errors';
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -105,6 +106,12 @@ interface Filters {
 function fromInputDatetime(local: string): string {
   return local ? new Date(local).toISOString() : '';
 }
+
+/** One export: pages of the largest size the server allows, up to this many rows. */
+const EXPORT_PAGE_SIZE = 500;
+const EXPORT_MAX_ROWS = 10_000;
+
+const HOUR_MS = 3_600_000;
 
 // Time range presets. Labels are translated at the render site via labelKey.
 const PRESETS = [
@@ -191,6 +198,8 @@ function LogDetailRow({ log }: { log: LogEntry }) {
 
 export default function LogExplorerPage() {
   const { t } = useTranslation('collector');
+  const { toast } = useToast();
+  const [exporting, setExporting] = useState(false);
   const [filters, setFilters] = useState<Filters>({
     source_type: '',
     severity: '',
@@ -199,33 +208,36 @@ export default function LogExplorerPage() {
     start_time: buildPresetRange(60).start,
     end_time: buildPresetRange(60).end,
   });
-  const [page, setPage] = useRememberedState<number>('page', 1);
+  // Not remembered for Back and reload: the filters it pages through are not either.
+  const [page, setPage] = useState(1);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [pendingQ, setPendingQ] = useState('');
 
+  const search = (f: Filters, pageNo: number, size: number): Promise<LogSearchResult> =>
+    api
+      .get('/collector/logs', {
+        params: {
+          source_type: f.source_type || undefined,
+          severity: f.severity || undefined,
+          q: f.q || undefined,
+          start_time: f.start_time || undefined,
+          end_time: f.end_time || undefined,
+          page: pageNo,
+          size,
+        },
+      })
+      .then((r) => r.data);
+
   const { data, isLoading, isError, isFetching, refetch } = useQuery<LogSearchResult>({
     queryKey: ['collector-logs', filters, page],
-    queryFn: () =>
-      api
-        .get('/collector/logs', {
-          params: {
-            source_type: filters.source_type || undefined,
-            severity: filters.severity || undefined,
-            q: filters.q || undefined,
-            start_time: filters.start_time || undefined,
-            end_time: filters.end_time || undefined,
-            page,
-            size: 50,
-          },
-        })
-        .then((r) => r.data),
+    queryFn: () => search(filters, page, 50),
   });
 
   const applyPreset = useCallback((minutes: number) => {
     const { start, end } = buildPresetRange(minutes);
     setFilters((f) => ({ ...f, start_time: start, end_time: end }));
     setPage(1);
-  }, [setPage]);
+  }, []);
 
   const handleSearch = () => {
     setFilters((f) => ({ ...f, q: pendingQ }));
@@ -243,20 +255,43 @@ export default function LogExplorerPage() {
         t('LogExplorerPage.table.message'),
       ],
     ];
-    if (data) {
-      for (const log of data.logs) {
-        rows.push([
-          log.timestamp,
-          log.source_type,
-          log.severity ?? '',
-          log.source_ip,
-          log.hostname ?? '',
-          log.message,
-        ]);
+    setExporting(true);
+    try {
+      // Every result of the filter, page by page. The end is fixed first, so new rows do not move the pages.
+      const range = { ...filters, end_time: filters.end_time || new Date().toISOString() };
+      let total = 0;
+      for (let pageNo = 1; pageNo <= EXPORT_MAX_ROWS / EXPORT_PAGE_SIZE; pageNo += 1) {
+        const result = await search(range, pageNo, EXPORT_PAGE_SIZE);
+        total = result.total;
+        for (const log of result.logs) {
+          rows.push([
+            log.timestamp,
+            log.source_type,
+            log.severity ?? '',
+            log.source_ip,
+            log.hostname ?? '',
+            log.message,
+          ]);
+        }
+        if (result.logs.length < EXPORT_PAGE_SIZE) break;
       }
+      const csv = rows.map((r) => r.map(escapeCell).join(',')).join('\n');
+      downloadCsv(`collector-logs-${localDate()}.csv`, csv);
+      const exported = rows.length - 1;
+      if (total > exported) {
+        toast({
+          title: t('LogExplorerPage.export.cutTitle'),
+          description: t('LogExplorerPage.export.cut', {
+            shown: exported.toLocaleString(formatLocale()),
+            total: total.toLocaleString(formatLocale()),
+          }),
+        });
+      }
+    } catch (err) {
+      toast({ title: t('LogExplorerPage.export.failed'), description: getApiErrorMessage(err), variant: 'destructive' });
+    } finally {
+      setExporting(false);
     }
-    const csv = rows.map((r) => r.map(escapeCell).join(',')).join('\n');
-    downloadCsv(`collector-logs-${localDate()}.csv`, csv);
   };
 
   return (
@@ -315,6 +350,13 @@ export default function LogExplorerPage() {
                     start_time: fromInputDatetime(e.target.value),
                   }));
                   setPage(1);
+                }}
+                // Without a start the server searches one hour, so an emptied field shows that hour again. On blur:
+                // the field also reads as empty while part of a date is being typed.
+                onBlur={() => {
+                  if (filters.start_time) return;
+                  const end = filters.end_time ? new Date(filters.end_time).getTime() : Date.now();
+                  setFilters((f) => ({ ...f, start_time: new Date(end - HOUR_MS).toISOString() }));
                 }}
               />
             </div>
@@ -400,8 +442,8 @@ export default function LogExplorerPage() {
                 <Loader2 className="ml-2 inline h-3.5 w-3.5 animate-spin" />
               )}
             </CardTitle>
-            <Button variant="outline" size="sm" onClick={handleExport} disabled={!data?.logs.length}>
-              <Download className="mr-2 h-4 w-4" />
+            <Button variant="outline" size="sm" onClick={() => void handleExport()} disabled={exporting || !data?.logs.length}>
+              {exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
               {t('LogExplorerPage.actions.exportCsv')}
             </Button>
           </div>

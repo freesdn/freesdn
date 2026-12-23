@@ -111,7 +111,7 @@ def durations(args):
         print("No test file found for any JUnit test case", file=sys.stderr)
         return 1
     DURATIONS.write_text(json.dumps({
-        "about": "Seconds per test file from a full public CI run; only balances "
+        "about": "Seconds per test file from a full CI run; only balances "
                  "scripts/backend_test_parts.py. Refresh with its `durations` command.",
         "source": args.source,
         "seconds": {name: round(value, 1) for name, value in sorted(seconds.items())},

@@ -477,6 +477,11 @@ class SNMPTrapReceiver:
         parsed = _parse_snmp_trap(data, source_ip)
         if not parsed:
             return
+        # An OCTET STRING may hold a zero byte (a C string, a DateAndTime), and PostgreSQL
+        # refuses the whole trap for it.
+        from app.services.discovered_hosts import plain_from_agent
+
+        parsed = plain_from_agent(parsed)
 
         # NOTE(C2): resolve source IP → (org_id, device_id). Drop the
         # row if we can't map it — otherwise we'd leak cross-tenant

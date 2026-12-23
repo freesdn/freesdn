@@ -18,6 +18,8 @@ from app.core.crypto import encrypt_credential
 from app.core.dependencies import CurrentUser
 from app.models.core import Controller, Site, User
 from app.schemas.core import ControllerProbe
+from app.services.adapter_factory import build_adapter_for_controller
+from app.services.adapter_truenas_storage import build_truenas_adapter
 
 KEY = "owned-synthetic-api-key"
 
@@ -169,6 +171,40 @@ async def test_direct_adapter_password_auth_is_still_supported(peer):
     async with TrueNASAdapter(host="192.168.254.254", username="owned", password=KEY) as adapter:
         result = await adapter.test_connection()
     assert result.success and all(socket.closed for socket in peer.sockets)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("password_mode", [False, True])
+@pytest.mark.parametrize("path", ["saved", "precreation", "operations", "sync", "storage"])
+async def test_every_path_takes_a_key_and_a_login_password(owned, peer, path, password_mode):
+    """E625: each path said by itself that the secret is a key, so a login password was
+    refused by all of them, while the client would have tried it as one."""
+    peer.password_mode = password_mode
+    row = owned.row
+    if path == "saved":
+        result = await controllers.test_controller_connection(row.id, owned.user, owned.session)
+        assert result["success"] is True
+    elif path == "precreation":
+        probe = ControllerProbe(
+            controller_type="truenas", host=row.host, port=443, username="owned", password=KEY
+        )
+        result = await controllers.test_connection_precreation(probe, owned.user)
+        assert result["success"] is True
+    else:
+        if path == "operations":
+            _, adapter = await controllers._get_controller_and_adapter(
+                row.id, owned.session, owned.user
+            )
+        elif path == "sync":
+            adapter = build_adapter_for_controller(row)
+        else:
+            adapter = await build_truenas_adapter(row)
+        async with adapter:
+            result = await adapter.test_connection()
+        assert result.success and result.data["version"] == "owned-version"
+    tried = [r["params"][0]["mechanism"] for r in peer.requests if r["method"] == "auth.login_ex"]
+    assert tried == ["API_KEY_PLAIN", "PASSWORD_PLAIN"][: 1 + password_mode]
+    assert peer.sockets and all(socket.closed for socket in peer.sockets)
 
 
 @pytest.mark.asyncio

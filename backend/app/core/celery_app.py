@@ -208,6 +208,16 @@ _QUEUE_HEARTBEAT_EXPIRES = 60
 # Celery Configuration
 # ===========================================
 
+#: How long the broker waits for a task's acknowledgement before it hands the task to
+#: another worker. A task is acknowledged when it ends (``task_acks_late``), so this must
+#: be longer than the longest a worker may hold one: every task's hard time limit, and
+#: the wait of a countdown or eta before it (the worker holds that message too). At the
+#: broker's default of one hour a four-hour evidence export was started again while it
+#: ran, over the same file (E159). The price: a task whose whole worker was killed waits
+#: this long to be handed out again, so work that must not wait has its own sweep.
+#: tests/tasks/test_broker_visibility_timeout.py fails when a task outgrows it.
+BROKER_VISIBILITY_TIMEOUT_SECONDS = 5 * 3600
+
 
 def _every(seconds: float) -> float:
     """A device poller's beat interval, from its setting (see config.py,
@@ -245,8 +255,12 @@ celery_app.conf.update(
     # Result backend configuration
     result_expires=86400,  # Results expire after 24 hours
     result_extended=True,  # Store additional task metadata
+    # The Sentinel branch below adds to both of these, so HA gets the same timeout.
+    broker_transport_options={
+        "visibility_timeout": BROKER_VISIBILITY_TIMEOUT_SECONDS,
+    },
     result_backend_transport_options={
-        "visibility_timeout": 3600,
+        "visibility_timeout": BROKER_VISIBILITY_TIMEOUT_SECONDS,
     },
     # Time limits (defaults, can be overridden per task)
     task_soft_time_limit=300,  # 5 minutes soft limit
@@ -756,6 +770,13 @@ celery_app.conf.update(
             "schedule": crontab(hour=3, minute=30),
             "options": {"queue": "default"},
         },
+        # Camera: start an evidence export again whose worker died - every 10 minutes.
+        # On "default", not the metrics lane the exports themselves fill for hours.
+        "camera-sweep-interrupted-evidence": {
+            "task": "cameras.sweep_interrupted_evidence",
+            "schedule": crontab(minute="*/10"),
+            "options": {"queue": "default", "expires": 540},
+        },
         # Camera: cleanup stale HLS sessions - every 60 seconds
         "camera-cleanup-hls-sessions": {
             "task": "cameras.cleanup_hls_sessions",
@@ -870,7 +891,7 @@ celery_app.conf.update(
         },
         # Overlay mesh: poll Tailscale/NetBird peers + emit overlay.* on transitions
         # (peer online/offline, metadata changed, enumeration reachability) - every
-        # 2 min. Self-skips instantly when resolved_vpn_mode == "off" (the default).
+        # 2 min. Self-skips instantly when there is no overlay (the default).
         "overlay-poll-health": {
             "task": "overlay.poll_health",
             "schedule": crontab(minute="*/2"),

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, is_unscoped_superuser, require_permissions
 from app.core.site_access import assert_can_access_site
+from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.models.agents import (
     AgentSchedule,
@@ -115,7 +116,7 @@ async def list_agent_runs(
             status=r[0].status,
             device_count=r[0].device_count,
             duration_seconds=r[0].duration_seconds,
-            error_message=r[0].error_message,
+            error_message=reply_text(r[0].error_message),
             started_at=r[0].started_at,
             completed_at=r[0].completed_at,
         )

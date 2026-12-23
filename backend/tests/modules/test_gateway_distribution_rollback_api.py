@@ -30,6 +30,7 @@ from app.modules.gateway.services.distribution_service import (
     DistributionError,
     DistributionLockError,
     DistributionService,
+    DistributionUnconfirmedError,
 )
 
 
@@ -54,24 +55,30 @@ class _Svc:
     def __init__(self, record: Any, raises: Exception | None = None) -> None:
         self.record, self.raises = record, raises
         self.called: list[str] = []
+        self.confirmed: list[bool] = []
 
     async def get_distribution(self, _record_id: Any, *, org_id: Any) -> Any:
         return self.record
 
-    async def _answer(self, name: str) -> Any:
+    async def _answer(self, name: str, confirmed: bool) -> Any:
         self.called.append(name)
-        if self.raises is not None:
+        self.confirmed.append(confirmed)
+        if self.raises is not None and not confirmed:
             raise self.raises
         return _record("delete", "completed")
 
-    async def rollback_distribution(self, record: Any, *, triggered_by: Any) -> Any:
-        return await self._answer("rollback_distribution")
+    async def rollback_distribution(
+        self, record: Any, *, triggered_by: Any, confirmed: bool = False
+    ) -> Any:
+        return await self._answer("rollback_distribution", confirmed)
 
-    async def retry_removal(self, record: Any, *, triggered_by: Any) -> Any:
-        return await self._answer("retry_removal")
+    async def retry_removal(
+        self, record: Any, *, triggered_by: Any, confirmed: bool = False
+    ) -> Any:
+        return await self._answer("retry_removal", confirmed)
 
-    async def distribute_vlan(self, *args: Any, **kwargs: Any) -> Any:
-        self.called.append("distribute_vlan")
+    async def distribute_vlan(self, *args: Any, confirmed: bool = False, **kwargs: Any) -> Any:
+        return await self._answer("distribute_vlan", confirmed)
 
 
 USER = SimpleNamespace(id=uuid4(), organization_id=uuid4())
@@ -99,6 +106,56 @@ async def test_a_refused_rollback_says_why(raised: Exception, code: int) -> None
         await api.rollback_distribution(uuid4(), USER, svc)
     assert refused.value.status_code == code
     assert refused.value.detail == str(raised)
+
+
+class _Known:
+    """The VLAN and the role map the routes look up."""
+
+    async def get_vlan(self, *_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(id=uuid4())
+
+    async def get_role_map(self, *_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(assignments=[])
+
+
+@pytest.mark.parametrize(
+    ("route", "record", "called"),
+    [
+        ("trigger", _record("create", "completed"), "distribute_vlan"),
+        ("retry", _record("create", "failed"), "distribute_vlan"),
+        ("retry", _record("delete", "failed"), "retry_removal"),
+        ("rollback", _record("create", "completed"), "rollback_distribution"),
+    ],
+)
+async def test_a_run_that_may_cut_freesdn_off_is_asked_about(
+    route: str, record: Any, called: str
+) -> None:
+    """E529: each of the three routes answers it with the one 409 that ``confirmed=true``
+    in the same request settles, a retry of either kind too; any other refusal of a run is
+    no question."""
+    svc = _Svc(record, raises=DistributionUnconfirmedError("This could cut FreeSDN off"))
+
+    async def send(**answer: bool) -> Any:
+        known = {"canon": _Known(), "roles": _Known()}
+        if route == "trigger":
+            body = SimpleNamespace(vlan_id=uuid4(), site_id=uuid4())
+            return await api.trigger_distribution(body, USER, svc, **known, **answer)
+        if route == "retry":
+            return await api.retry_distribution(uuid4(), USER, svc, **known, **answer)
+        return await api.rollback_distribution(uuid4(), USER, svc, **answer)
+
+    with pytest.raises(HTTPException) as asked:
+        await send()
+    assert (type(asked.value).__name__, asked.value.status_code) == (
+        "ConfirmationRequiredError",
+        409,
+    )
+    assert asked.value.detail == (
+        "This could cut FreeSDN off. Nothing was written; send it again with confirmed=true "
+        "to proceed"
+    )
+    assert (await send(confirmed=True)).status == "completed"
+    assert svc.called == [called] * 2 and svc.confirmed == [False, True]
 
 
 async def test_a_rollback_of_an_unknown_record_is_still_a_404() -> None:

@@ -9,6 +9,7 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { setupApi, type ControllerType, type ControllerAddRequest, type ControllerTestResult } from '@/lib/setup-api';
 import { sitesApi, getApiErrorMessage } from '@/lib/api';
+import { controllerAddress } from '../controllerAddress';
 import { useSetupStore } from '@/stores/setupStore';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -74,7 +75,6 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
     username: '',
     password: '',
     verify_ssl: true,
-    site_id: '',
     connection_mode: 'local',
     client_id: '',
     client_secret: '',
@@ -155,14 +155,18 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
   const showCloudToggle = formData.adapter_id === 'omada';
   const supportsMultiSite = formData.adapter_id === 'omada';
 
+  // Cloud mode has no address of its own: the server uses the region.
+  const address = () =>
+    isCloudMode ? { host: formData.host || 'cloud' } : controllerAddress(formData.adapter_id, formData.host);
+
   const handleTest = async () => {
     if (isCloudMode) {
-      if (!formData.adapter_id || !formData.client_id || !formData.client_secret || !formData.omada_id || !formData.cloud_region) {
+      if (!formData.adapter_id || !formData.name.trim() || !formData.client_id || !formData.client_secret || !formData.omada_id || !formData.cloud_region) {
         setError(t('ControllersStep.errors.requiredCloudFields'));
         return;
       }
     } else {
-      if (!formData.adapter_id || !formData.host || !formData.username || !formData.password) {
+      if (!formData.adapter_id || !formData.name.trim() || !formData.host || !formData.username || !formData.password) {
         setError(t('ControllersStep.errors.requiredFields'));
         return;
       }
@@ -172,11 +176,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
     setError(null);
     
     try {
-      const payload = { ...formData };
-      if (payload.connection_mode === 'cloud' && !payload.host) {
-        payload.host = 'cloud';
-      }
-      const result = await setupApi.testController(payload);
+      const result = await setupApi.testController({ ...formData, ...address() });
       setTestResult(result);
       
       if (!result.success) {
@@ -207,8 +207,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const probePayload: any = {
         controller_type: formData.adapter_id,
-        host: formData.host || 'cloud',
-        port: 443,
+        ...address(),
         username: formData.username,
         password: formData.password,
         verify_ssl: formData.verify_ssl,
@@ -255,10 +254,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
     setError(null);
     
     try {
-      const payload = { ...formData };
-      if (payload.connection_mode === 'cloud' && !payload.host) {
-        payload.host = 'cloud';
-      }
+      const payload: ControllerAddRequest = { ...formData, ...address() };
       // Filter out empty site mappings
       const activeMappings: Record<string, string> = {};
       for (const [omadaId, freesdnId] of Object.entries(payload.site_mappings || {})) {
@@ -267,14 +263,10 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
         }
       }
       payload.site_mappings = activeMappings;
-      // Use first mapped site as default if not set
-      if (!payload.site_id && Object.values(activeMappings).length > 0) {
-        payload.site_id = Object.values(activeMappings)[0];
-      }
-      // Fall back to the default site created during org step
-      if (!payload.site_id && siteId) {
-        payload.site_id = siteId;
-      }
+      // The first mapped site, else the site created with the organization.
+      // Never an empty text: the server takes a UUID or nothing.
+      const targetSite = Object.values(activeMappings)[0] || siteId || freesdnSites[0]?.id;
+      if (targetSite) payload.site_id = targetSite;
 
       const response = await setupApi.addController(payload);
       
@@ -295,7 +287,6 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
           username: '',
           password: '',
           verify_ssl: true,
-          site_id: '',
           connection_mode: 'local',
           client_id: '',
           client_secret: '',
@@ -403,7 +394,10 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                       onValueChange={(value) => handleChange('adapter_id', value)}
                     >
                       <SelectTrigger aria-required="true" aria-label={t('ControllersStep.fields.controllerType')}>
-                        <SelectValue placeholder={t('ControllersStep.fields.controllerTypePlaceholder')} />
+                        {/* The two-line option does not fit the one-line trigger. */}
+                        <SelectValue placeholder={t('ControllersStep.fields.controllerTypePlaceholder')}>
+                          {selectedType?.name}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         {(controllerTypes ?? []).map((type) => (
@@ -427,6 +421,7 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                       <Label>{t('ControllersStep.fields.connectionMode')}</Label>
                       <div className="grid grid-cols-2 gap-2">
                         <button
+                          aria-pressed={!isCloudMode}
                           type="button"
                           className={`flex items-center justify-center gap-2 rounded-md border p-3 text-sm transition-colors ${
                             !isCloudMode
@@ -572,19 +567,6 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                     </>
                   )}
 
-                  {/* Site ID for non-multi-site controllers */}
-                  {!supportsMultiSite && (
-                    <div className="space-y-2">
-                      <Label htmlFor="site_id">{t('ControllersStep.fields.siteId')}</Label>
-                      <Input
-                        id="site_id"
-                        placeholder={t('ControllersStep.fields.siteIdPlaceholder')}
-                        value={formData.site_id}
-                        onChange={(e) => handleChange('site_id', e.target.value)}
-                      />
-                    </div>
-                  )}
-
                   <div className="flex items-center space-x-2">
                     <Switch
                       id="verify_ssl"
@@ -618,7 +600,8 @@ export function ControllersStep({ onNext, onPrevious }: ControllersStepProps) {
                     </div>
                   )}
 
-                  {error && !testResult && (
+                  {/* A failed test shows its own message above. */}
+                  {error && (!testResult || testResult.success) && (
                     <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg">
                       <p className="text-destructive text-sm whitespace-pre-line">{error}</p>
                     </div>

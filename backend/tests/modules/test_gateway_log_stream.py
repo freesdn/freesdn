@@ -16,6 +16,7 @@ from app.core.dependencies import CurrentUser
 from app.db import session as sessions
 from app.modules.firewall.gateway_api import stream_firewall_logs
 from app.modules.firewall.gateway_service import GatewayNotFoundError, GatewayService
+from app.services.device_live_read import DeviceBusyError
 
 
 @pytest.fixture
@@ -241,6 +242,51 @@ async def test_vendor_failure_is_generic_terminal_event(stream_fixture):
     try:
         event = await next_event(r)
         assert event.startswith("event: close\n") and "private vendor" not in event
+        with pytest.raises(StopAsyncIteration):
+            await next_event(r)
+    finally:
+        await r.body_iterator.aclose()
+
+
+async def test_a_busy_gateway_does_not_end_the_stream(stream_fixture):
+    """E121: a sync holding the gateway for a moment closed the live log, with "Stream
+    authorization ended"."""
+    f = stream_fixture
+
+    def busy():
+        f.during = None
+        raise DeviceBusyError("The gateway is being synced")
+
+    r = await response(f)
+    f.during = busy
+    try:
+        assert await next_event(r) == ": keepalive\n\n"
+        assert "owned-private-stream-entry" in await next_event(r)
+    finally:
+        await r.body_iterator.aclose()
+
+
+@pytest.mark.parametrize(
+    ("status", "said"),
+    [
+        (401, "Stream authorization ended"),
+        (404, "Stream authorization ended"),
+        (501, "Log stream unavailable"),
+    ],
+)
+async def test_a_stream_that_ends_says_why(stream_fixture, status, said):
+    """E121: a gateway with no such log (501) is not a lost authorization."""
+    f = stream_fixture
+
+    def refuse():
+        raise HTTPException(status, "private detail")
+
+    r = await response(f)
+    f.during = refuse
+    try:
+        event = await next_event(r)
+        assert event.startswith("event: close\n")
+        assert said in event and "private detail" not in event
         with pytest.raises(StopAsyncIteration):
             await next_event(r)
     finally:

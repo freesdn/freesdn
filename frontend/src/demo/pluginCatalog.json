@@ -1,0 +1,251 @@
+[
+  {
+    "plugin_id": "config-drift-guard",
+    "slug": "config-drift-guard",
+    "name": "Config Drift Guard",
+    "short_description": "Compares your sites against a declared baseline and reports what has drifted.",
+    "description": "Compares your sites against a declared baseline and reports what has drifted. Checks site parity (every site should have the same kinds of device), naming conventions, PoE state on ports that should have it, and devices that have been offline too long. Raises alerts, and can stage a correction for operator approval.",
+    "author_name": "FreeSDN",
+    "category": "compliance",
+    "tags": [
+      "drift",
+      "compliance",
+      "multi-site",
+      "baseline",
+      "staged-changes"
+    ],
+    "latest_version": "2.1.1",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/config-drift-guard",
+    "download_url": "https://registry.freesdn.org/dl/config-drift-guard-2.1.1.zip",
+    "checksum_sha256": "aec90e96097ad1cc72702d0da5a3acd0e1bfd0618cb010d6bf8221e8895b5f70"
+  },
+  {
+    "plugin_id": "hello-world",
+    "slug": "hello-world",
+    "name": "Hello World",
+    "short_description": "A minimal example plugin that demonstrates the FreeSDN Plugin SDK. Lists offline devices, creates alerts, emits events, stores settings, and exposes a custom REST endpoint.",
+    "description": "A minimal example plugin that demonstrates the FreeSDN Plugin SDK. Lists offline devices, creates alerts, emits events, stores settings, and exposes a custom REST endpoint.",
+    "author_name": "FreeSDN Team",
+    "category": "utility",
+    "tags": [
+      "example",
+      "sdk",
+      "starter"
+    ],
+    "latest_version": "1.2.1",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://github.com/freesdn/freesdn",
+    "download_url": "https://registry.freesdn.org/dl/hello-world-1.2.1.zip",
+    "checksum_sha256": "7b0d76ef46262483a7a8b10c26ef261b263adf405b35ef7d8824b61e058b1c9c"
+  },
+  {
+    "plugin_id": "home-assistant-bridge",
+    "slug": "home-assistant-bridge",
+    "name": "Home Assistant Bridge",
+    "short_description": "Publishes network state into Home Assistant as sensors, so the automations you already have can react to the network. Estate totals, availability, and a problem sensor per site.",
+    "description": "Publishes network state into Home Assistant as sensors, so the automations you already have can react to the network. Estate totals, availability, and a problem sensor per site. Write-only: it sets sensor state and nothing else.",
+    "author_name": "FreeSDN",
+    "category": "integration",
+    "tags": [
+      "home-assistant",
+      "smart-home",
+      "automation",
+      "sensors",
+      "self-hosted"
+    ],
+    "latest_version": "1.0.1",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/home-assistant-bridge",
+    "download_url": "https://registry.freesdn.org/dl/home-assistant-bridge-1.0.1.zip",
+    "checksum_sha256": "7e6e6f90f8fabb402c0c257835d8e7897a6358451e131ee201cf8dd103080855"
+  },
+  {
+    "plugin_id": "jira-tickets",
+    "slug": "jira-tickets",
+    "name": "Jira Tickets",
+    "short_description": "Opens a Jira issue when a FreeSDN alert fires and closes it when the alert resolves.",
+    "description": "Opens a Jira issue when a FreeSDN alert fires and closes it when the alert resolves. One issue per alert, deduplicated across repeat firings, with a severity floor so only what you care about becomes work.",
+    "author_name": "FreeSDN",
+    "category": "integration",
+    "tags": [
+      "integration",
+      "jira",
+      "ticketing",
+      "itsm",
+      "alerting"
+    ],
+    "latest_version": "1.0.4",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/jira-tickets",
+    "download_url": "https://registry.freesdn.org/dl/jira-tickets-1.0.4.zip",
+    "checksum_sha256": "7dcee5dc89d15a53894fa1677722b3bc3670af17d0c11ef02accdd8b49b4a15a"
+  },
+  {
+    "plugin_id": "librenms-sync",
+    "slug": "librenms-sync",
+    "name": "LibreNMS Sync",
+    "short_description": "Adds the devices FreeSDN already knows about to LibreNMS, so a new switch does not have to be typed into two systems. Runs dry by default, never deletes, and reports what it skipped and why.",
+    "description": "Adds the devices FreeSDN already knows about to LibreNMS, so a new switch does not have to be typed into two systems. Runs dry by default, never deletes, and reports what it skipped and why.",
+    "author_name": "FreeSDN",
+    "category": "integration",
+    "tags": [
+      "librenms",
+      "monitoring",
+      "snmp",
+      "inventory",
+      "observability"
+    ],
+    "latest_version": "1.0.1",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/librenms-sync",
+    "download_url": "https://registry.freesdn.org/dl/librenms-sync-1.0.1.zip",
+    "checksum_sha256": "8ce8150c3fed81d1bb69f8e12a76a523ead49cef24c12dc85f5dfa94072ee7d0"
+  },
+  {
+    "plugin_id": "netbox-sync",
+    "slug": "netbox-sync",
+    "name": "NetBox Sync",
+    "short_description": "Pushes the FreeSDN device inventory into NetBox as devices and sites.",
+    "description": "Pushes the FreeSDN device inventory into NetBox as devices and sites. Runs dry by default so you can see exactly what would change before anything does, and reports conflicts rather than overwriting them.",
+    "author_name": "FreeSDN",
+    "category": "integration",
+    "tags": [
+      "netbox",
+      "dcim",
+      "ipam",
+      "inventory",
+      "source-of-truth"
+    ],
+    "latest_version": "3.1.1",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/netbox-sync",
+    "download_url": "https://registry.freesdn.org/dl/netbox-sync-3.1.1.zip",
+    "checksum_sha256": "45fc5d36b77ee6ca7e352cf01628e51997555d3012df515583076dae51fdb55d"
+  },
+  {
+    "plugin_id": "new-device-watch",
+    "slug": "new-device-watch",
+    "name": "New Device Watch",
+    "short_description": "Raises an alert when a device appears that is not on your allowlist.",
+    "description": "Raises an alert when a device appears that is not on your allowlist. Matches by MAC, by OUI vendor prefix, or by device type, and can hold new devices for review during a learning period so an existing network does not alert on everything at once.",
+    "author_name": "FreeSDN",
+    "category": "security",
+    "tags": [
+      "security",
+      "discovery",
+      "rogue-detection",
+      "alerting"
+    ],
+    "latest_version": "2.2.1",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/new-device-watch",
+    "download_url": "https://registry.freesdn.org/dl/new-device-watch-2.2.1.zip",
+    "checksum_sha256": "b17c300fef4f4031cdf2729ad01d6e831466742834f517f46531310580f44f34"
+  },
+  {
+    "plugin_id": "pagerduty-incidents",
+    "slug": "pagerduty-incidents",
+    "name": "PagerDuty Incidents",
+    "short_description": "Triggers a PagerDuty incident when a FreeSDN alert fires and resolves it when the alert clears.",
+    "description": "Triggers a PagerDuty incident when a FreeSDN alert fires and resolves it when the alert clears. Deduplicated by PagerDuty itself on the alert id, with a severity floor so only what should wake someone does.",
+    "author_name": "FreeSDN",
+    "category": "integration",
+    "tags": [
+      "integration",
+      "pagerduty",
+      "on-call",
+      "incident-response",
+      "alerting"
+    ],
+    "latest_version": "1.0.2",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/pagerduty-incidents",
+    "download_url": "https://registry.freesdn.org/dl/pagerduty-incidents-1.0.2.zip",
+    "checksum_sha256": "a59a9e01f1348a880f132defe244225db81a35a523d0c6d910ee29a2022b4f30"
+  },
+  {
+    "plugin_id": "port-hygiene",
+    "slug": "port-hygiene",
+    "name": "Port Hygiene",
+    "short_description": "Finds the switch-port problems nothing else looks for: ports enabled with no link for weeks, links negotiating half duplex, climbing error counters, live ports on the default VLAN, and switches…",
+    "description": "Finds the switch-port problems nothing else looks for: ports enabled with no link for weeks, links negotiating half duplex, climbing error counters, live ports on the default VLAN, and switches running out of PoE headroom. Reports only, never changes a port.",
+    "author_name": "FreeSDN",
+    "category": "monitoring",
+    "tags": [
+      "switches",
+      "ports",
+      "poe",
+      "vlan",
+      "hygiene"
+    ],
+    "latest_version": "1.0.1",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/port-hygiene",
+    "download_url": "https://registry.freesdn.org/dl/port-hygiene-1.0.1.zip",
+    "checksum_sha256": "6819870ee20560f13fe67c445e7324525407fc9099a8a2de9b00bacae7625be3"
+  },
+  {
+    "plugin_id": "servicenow-incidents",
+    "slug": "servicenow-incidents",
+    "name": "ServiceNow Incidents",
+    "short_description": "Creates a ServiceNow incident when a FreeSDN alert fires and resolves it when the alert clears.",
+    "description": "Creates a ServiceNow incident when a FreeSDN alert fires and resolves it when the alert clears. One incident per alert, deduplicated across repeat firings, with an explicit severity-to-urgency mapping.",
+    "author_name": "FreeSDN",
+    "category": "integration",
+    "tags": [
+      "integration",
+      "servicenow",
+      "ticketing",
+      "itsm",
+      "alerting"
+    ],
+    "latest_version": "1.0.4",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/servicenow-incidents",
+    "download_url": "https://registry.freesdn.org/dl/servicenow-incidents-1.0.4.zip",
+    "checksum_sha256": "0a0f8a64b2a27742d736e9af0f07fe4481ab31f65e42ca7fd981f39d68ffae26"
+  },
+  {
+    "plugin_id": "snipe-it-sync",
+    "slug": "snipe-it-sync",
+    "name": "Snipe-IT Sync",
+    "short_description": "Creates asset records in Snipe-IT for hardware FreeSDN finds on the network, so warranty, cost and ownership are tracked from the day a device appears.",
+    "description": "Creates asset records in Snipe-IT for hardware FreeSDN finds on the network, so warranty, cost and ownership are tracked from the day a device appears. Create-only: it never overwrites an existing asset. Runs dry by default.",
+    "author_name": "FreeSDN",
+    "category": "integration",
+    "tags": [
+      "snipe-it",
+      "asset-management",
+      "inventory",
+      "warranty",
+      "itam"
+    ],
+    "latest_version": "1.0.1",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/snipe-it-sync",
+    "download_url": "https://registry.freesdn.org/dl/snipe-it-sync-1.0.1.zip",
+    "checksum_sha256": "e1a7597753d2a2d4a2b6a09d3df2dbefa3bd8d7c54d7f1febd58c84eea1193c8"
+  },
+  {
+    "plugin_id": "zabbix-sync",
+    "slug": "zabbix-sync",
+    "name": "Zabbix Sync",
+    "short_description": "Creates Zabbix hosts for the devices FreeSDN finds, so a new switch is monitored without being typed into a second system. Runs dry by default, never deletes, and reports what it skipped and why.",
+    "description": "Creates Zabbix hosts for the devices FreeSDN finds, so a new switch is monitored without being typed into a second system. Runs dry by default, never deletes, and reports what it skipped and why.",
+    "author_name": "FreeSDN",
+    "category": "integration",
+    "tags": [
+      "zabbix",
+      "monitoring",
+      "snmp",
+      "inventory",
+      "observability"
+    ],
+    "latest_version": "1.0.1",
+    "min_core_version": "26.06.1",
+    "homepage_url": "https://registry.freesdn.org/p/zabbix-sync",
+    "download_url": "https://registry.freesdn.org/dl/zabbix-sync-1.0.1.zip",
+    "checksum_sha256": "46796db93cf4e98f97d666a6b19949a475949179b2368d3929b4df33b5b4604d"
+  }
+]

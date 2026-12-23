@@ -94,6 +94,7 @@ def _mfa_env(broken_redis: bool = False) -> Iterator[dict[str, Any]]:
 
     with (
         patch("app.api.v1.endpoints.auth.check_auth_rate_limit", new=AsyncMock()),
+        patch("app.api.v1.endpoints.auth.refuse_blocked_address", new=AsyncMock()),
         patch("app.api.v1.endpoints.auth._audit_failed_login", new=AsyncMock()),
         patch("app.api.v1.endpoints.auth._audit_auth_event", new=AsyncMock()),
         patch("app.api.v1.endpoints.auth.reset_auth_user_rate_limit", new=AsyncMock()),

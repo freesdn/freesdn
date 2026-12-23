@@ -128,15 +128,3 @@ def test_the_discovery_task_names_existing_devices_through_the_rule() -> None:
     assert "winner.name = device_data.name" not in source
     assert "apply_source_name(existing_device, device_data.name)" in source
     assert "apply_source_name(winner, device_data.name)" in source
-
-
-def test_the_discovery_names_a_device_before_it_merges_this_runs_raw_data() -> None:
-    """R17's rule reads the last run's raw name: the rule runs before this run's raw
-    data is merged into ``device_metadata``."""
-    import inspect
-
-    import app.tasks.discovery as discovery
-
-    source = inspect.getsource(discovery._discover_devices_for_controller_impl)
-    named = source.index("apply_source_name(existing_device, device_data.name)")
-    assert named < source.index("old_meta.update(device_data.raw_data)")

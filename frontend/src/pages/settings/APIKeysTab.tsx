@@ -170,17 +170,14 @@ function KeyCreatedDialog({
 // Create Key Dialog
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Permissions of the server (app/core/dependencies.py). Backups and automation have none: those routes refuse every scoped key.
 const AVAILABLE_SCOPES = [
   { value: 'device:read', labelKey: 'scopes.deviceRead' },
   { value: 'device:write', labelKey: 'scopes.deviceWrite' },
   { value: 'network:read', labelKey: 'scopes.networkRead' },
   { value: 'network:write', labelKey: 'scopes.networkWrite' },
-  { value: 'cameras:read', labelKey: 'scopes.camerasRead' },
-  { value: 'cameras:write', labelKey: 'scopes.camerasWrite' },
-  { value: 'backup:read', labelKey: 'scopes.backupRead' },
-  { value: 'backup:write', labelKey: 'scopes.backupWrite' },
-  { value: 'automation:read', labelKey: 'scopes.automationRead' },
-  { value: 'automation:write', labelKey: 'scopes.automationWrite' },
+  { value: 'cameras.view', labelKey: 'scopes.camerasRead' },
+  { value: 'cameras.manage', labelKey: 'scopes.camerasManage' },
 ];
 
 const buildCreateKeySchema = (t: TFunction) =>

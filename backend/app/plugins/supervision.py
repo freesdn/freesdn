@@ -42,10 +42,12 @@ import contextlib
 import logging
 import time
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
+
+from app.core.url_secrets import exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +159,9 @@ class PluginHealth:
     not_ready_since: float | None = None
     not_ready_attempts: int = 0
     retry_after: float | None = None
+    #: When this worker began this record (wall clock, to compare with a reset made on
+    #: another worker).
+    since: float = field(default_factory=time.time)
 
     def op(self, operation: str) -> OperationHealth:
         return self.operations.setdefault(operation, OperationHealth())
@@ -276,6 +281,22 @@ class PluginSupervisor:
         """Clear a plugin's health. Used on uninstall, and by an operator who
         has fixed the cause and wants the plugin back without waiting."""
         self._health.pop(plugin_id, None)
+        _set_quarantine_metric(plugin_id, False)
+
+    def reset_older_than(self, plugin_id: str, reset_at: float) -> None:
+        """Clear a health record begun before an operator's reset on another worker."""
+        health = self._health.get(plugin_id)
+        if health is not None and health.since < reset_at:
+            self.reset(plugin_id)
+
+    def end_expired_quarantines(self) -> None:
+        """Take the quarantine metric back to 0 for each quarantine that ran out: it was
+        only ever set to 1 (E423)."""
+        now = time.monotonic()
+        for health in self._health.values():
+            if 0 < health.quarantined_until <= now:
+                health.quarantined_until = 0.0
+                _set_quarantine_metric(health.plugin_id, False)
 
     # ── The guard ───────────────────────────────────────────────────
 
@@ -335,11 +356,14 @@ class PluginSupervisor:
             # would quarantine a working integration for somebody else's
             # outage, then make it sit out a cooldown after the outage ended.
             outcome = "not_ready"
-            self.mark_not_ready(health.plugin_id, exc.reason, exc.retry_after)
+            self.mark_not_ready(health.plugin_id, exception_text(exc), exc.retry_after)
             raise
         except Exception as exc:
             outcome = "error"
-            self._failure(health, op, operation, f"{type(exc).__name__}: {exc}", record_only)
+            # Kept as text and quoted by a later PluginQuarantined, so it names a
+            # certificate failure here, while the exception is at hand.
+            reason = f"{type(exc).__name__}: {exception_text(exc)}"
+            self._failure(health, op, operation, reason, record_only)
             raise
         else:
             # A success resets the streak but NOT the totals: the error rate
@@ -427,3 +451,40 @@ def _set_quarantine_metric(plugin_id: str, quarantined: bool) -> None:
 
 #: Process-wide supervisor. One per process, like the plugin loader itself.
 supervisor = PluginSupervisor()
+
+
+# ── Resets, across the API workers ──────────────────────────────────
+
+_RESETS_KEY = "freesdn:plugins:supervision_reset"
+
+
+async def share_reset(plugin_id: str) -> None:
+    """Tell the other API workers that an operator reset ``plugin_id``: each has its own
+    health record, and the one that did not serve the request went on answering 503 until
+    its cooldown ended (E423). They read it within a reconcile pass."""
+    from app.core.redis_client import get_async_redis
+
+    client = get_async_redis(decode_responses=True)
+    try:
+        await cast("Awaitable[int]", client.hset(_RESETS_KEY, plugin_id, str(time.time())))
+        # Longer than any quarantine lasts; a record begun later is not older than it.
+        await client.expire(_RESETS_KEY, int(PluginSupervisor.MAX_COOLDOWN_SECONDS * 2))
+    finally:
+        await client.aclose()
+
+
+async def apply_shared_resets() -> None:
+    """Apply the resets made on other workers here, and end the quarantines that ran
+    out. A worker with no plugin called yet has nothing to reset and reads nothing."""
+    supervisor.end_expired_quarantines()
+    if not supervisor.snapshot():
+        return
+    from app.core.redis_client import get_async_redis
+
+    client = get_async_redis(decode_responses=True)
+    try:
+        resets = await cast("Awaitable[dict[str, str]]", client.hgetall(_RESETS_KEY))
+    finally:
+        await client.aclose()
+    for plugin_id, reset_at in resets.items():
+        supervisor.reset_older_than(plugin_id, float(reset_at))

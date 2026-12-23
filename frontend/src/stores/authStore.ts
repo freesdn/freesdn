@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { useCallback } from 'react';
+import type { SiteAccess } from '@/lib/siteAccess';
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
@@ -44,6 +45,8 @@ export interface User {
   mfa_enabled: boolean;
   permissions: string[];
   roles: string[];
+  /** The level at each of the sites the account is limited to; null when it is not limited. From 27.01.0-beta.3 on. */
+  site_access?: SiteAccess;
 }
 
 /**
@@ -102,7 +105,7 @@ export interface MfaVerifyData {
   code: string;
 }
 
-interface AuthState {
+export interface AuthState {
   // State
   user: User | null;
   isAuthenticated: boolean;

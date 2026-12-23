@@ -16,7 +16,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.modules.firewall.adapter_settings import refuse_unusable_parent
 from app.modules.firewall.gateway_credentials import pfsense_credential_problem
+from app.modules.firewall.sync_interval import GatewaySyncInterval
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Host Validation Utilities
@@ -244,7 +246,7 @@ class GatewayConnectionCreate(BaseModel):
 
     # Sync
     sync_enabled: bool = True
-    sync_interval_seconds: int = Field(default=300, ge=30, le=86400)
+    sync_interval_seconds: GatewaySyncInterval = Field(default=300, validate_default=True)
     settings: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("vendor")
@@ -262,6 +264,7 @@ class GatewayConnectionCreate(BaseModel):
     @field_validator("settings")
     @classmethod
     def _v_settings(cls, v: dict[str, Any]) -> dict[str, Any]:
+        refuse_unusable_parent(v)
         return _validate_settings_size(v) or {}
 
     @model_validator(mode="after")
@@ -315,7 +318,7 @@ class GatewayConnectionUpdate(BaseModel):
 
     # Sync
     sync_enabled: bool | None = None
-    sync_interval_seconds: int | None = Field(default=None, ge=30, le=86400)
+    sync_interval_seconds: GatewaySyncInterval | None = None
     settings: dict[str, Any] | None = None
 
     @field_validator("host")
@@ -328,6 +331,7 @@ class GatewayConnectionUpdate(BaseModel):
     @field_validator("settings")
     @classmethod
     def _v_settings(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        refuse_unusable_parent(v)
         return _validate_settings_size(v)
 
 
@@ -1794,6 +1798,8 @@ class GatewayIDSRulesResponse(BaseModel):
     vendor: str
     rules: list[dict[str, Any]] = Field(default_factory=list)
     count: int = 0
+    # The firewall holds more rules than are listed (``count`` says how many).
+    truncated: bool = False
 
 
 class GatewayIDSStatusResponse(BaseModel):

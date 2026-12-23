@@ -10,6 +10,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useTranslation } from 'react-i18next';
 import { CheckCircle, Gauge, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -17,6 +18,7 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { shaperLabel } from '../gatewayWriteFields';
 import { useGatewayTableEmpty } from './useGatewayNotSupported';
 import { flagOn } from '@/lib/vendorFlag';
+import { vendorWord } from './vendorWords';
 import { shaperDirectionFromRow } from './gatewayRowForms';
 import { DESCRIPTION_COLUMN } from './gatewayColumns';
 import { pipeBitsPerSecond, shaperPipeFormFromRow } from './gatewayRowForms';
@@ -55,12 +57,14 @@ export function GatewayShaperTab({
   onDeleteRule,
 }: GatewayShaperTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const tableEmpty = useGatewayTableEmpty();
 
   const shaperPipeColumns: DataTableColumn<any>[] = [
     { id: 'description', className: DESCRIPTION_COLUMN, headerClassName: DESCRIPTION_COLUMN, header: t('GatewayShaperTab.columns.description'), accessorFn: (r: any) => r.description || r.descr || '-', sortable: true },
     { id: 'bandwidth', header: t('GatewayShaperTab.columns.bandwidth'), accessorFn: (r: any) => pipeBitsPerSecond(r), cell: (r: any) => r.bandwidth ? `${r.bandwidth} ${r.bandwidth_metric || 'Kbit/s'}` : '-' },
-    { id: 'mask', header: t('GatewayShaperTab.columns.mask'), accessorFn: (r: any) => r.mask || 'none' },
+    { id: 'mask', header: t('GatewayShaperTab.columns.mask'), accessorFn: (r: any) => vendorWord(t, 'mask', r.mask || 'none') },
     { id: 'enabled', header: t('GatewayShaperTab.columns.enabled'), cell: (r: any) => {
       const enabled = flagOn(r.enabled, true);
       return enabled ? <CheckCircle className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-muted-foreground" />;
@@ -70,8 +74,8 @@ export function GatewayShaperTab({
       if (!vid) return null;
       return (
         <div className="flex items-center justify-end gap-1">
-          {onEditPipe && shaperPipeFormFromRow(r) && <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditPipe(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          {onDeletePipe && <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeletePipe(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
+          {onEditPipe && shaperPipeFormFromRow(r) && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditPipe(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          {onDeletePipe && <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeletePipe(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>}
         </div>
       );
     }},
@@ -87,7 +91,7 @@ export function GatewayShaperTab({
               <CardDescription>{t('GatewayShaperTab.pipes.description')}</CardDescription>
             </div>
             {onAddPipe && (
-              <Button size="sm" onClick={onAddPipe}>
+              <Button disabled={!mayWrite} size="sm" onClick={onAddPipe}>
                 <Plus className="h-4 w-4 mr-1" /> {t('GatewayShaperTab.actions.addPipe')}
               </Button>
             )}
@@ -99,11 +103,11 @@ export function GatewayShaperTab({
         <CardHeader className="pb-4">
           <div className="flex items-center justify-between">
             <div>
-              <CardTitle>{t('GatewayShaperTab.queues.title', { count: shaperQueues.length })}</CardTitle>
+              <CardTitle>{t('GatewayShaperTab.queues.title')}</CardTitle>
               <CardDescription>{t('GatewayShaperTab.queues.description')}</CardDescription>
             </div>
             {onAddQueue && (
-              <Button size="sm" onClick={onAddQueue}>
+              <Button disabled={!mayWrite} size="sm" onClick={onAddQueue}>
                 <Plus className="h-4 w-4 mr-1" /> {t('GatewayShaperTab.actions.addQueue')}
               </Button>
             )}
@@ -115,13 +119,13 @@ export function GatewayShaperTab({
             { header: t('GatewayShaperTab.columns.description'), accessorKey: 'description' },
             { header: t('GatewayShaperTab.columns.pipe'), id: 'pipe', accessorFn: (r: any) => shaperLabel(shaperPipes, r.pipe) },
             { header: t('GatewayShaperTab.columns.weight'), accessorKey: 'weight' },
-            { header: t('GatewayShaperTab.columns.mask'), accessorKey: 'mask' },
+            { header: t('GatewayShaperTab.columns.mask'), id: 'mask', accessorFn: (r: any) => vendorWord(t, 'mask', r.mask || 'none') },
             { header: t('GatewayShaperTab.columns.enabled'), accessorKey: 'enabled', cell: (r: any) => <Badge variant={flagOn(r.enabled, true) ? 'default' : 'secondary'}>{flagOn(r.enabled, true) ? t('GatewayShaperTab.values.yes') : t('GatewayShaperTab.values.no')}</Badge> },
             { header: t('GatewayShaperTab.columns.actions'), id: 'actions', cell: (r: any) => (
               <div className="flex items-center gap-1">
-                {onEditQueue && r.uuid && <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditQueue(r)}><Pencil className="h-4 w-4" /></Button>}
+                {onEditQueue && r.uuid && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditQueue(r)}><Pencil className="h-4 w-4" /></Button>}
                 {onDeleteQueue && (
-                  <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" className="text-destructive" onClick={() => onDeleteQueue(r, r.uuid)}>
+                  <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" className="text-destructive" onClick={() => onDeleteQueue(r, r.uuid)}>
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 )}
@@ -135,11 +139,11 @@ export function GatewayShaperTab({
         <CardHeader className="pb-4">
           <div className="flex items-center justify-between">
             <div>
-              <CardTitle>{t('GatewayShaperTab.rules.title', { count: shaperRules.length })}</CardTitle>
+              <CardTitle>{t('GatewayShaperTab.rules.title')}</CardTitle>
               <CardDescription>{t('GatewayShaperTab.rules.description')}</CardDescription>
             </div>
             {onAddRule && (
-              <Button size="sm" onClick={onAddRule}>
+              <Button disabled={!mayWrite} size="sm" onClick={onAddRule}>
                 <Plus className="h-4 w-4 mr-1" /> {t('GatewayShaperTab.actions.addRule')}
               </Button>
             )}
@@ -152,8 +156,8 @@ export function GatewayShaperTab({
             { header: t('GatewayShaperTab.columns.description'), accessorKey: 'description' },
             { header: t('GatewayShaperTab.columns.interface'), accessorKey: 'interface' },
             { header: t('GatewayShaperTab.columns.protocol'), accessorKey: 'protocol' },
-            { header: t('GatewayShaperTab.columns.source'), accessorKey: 'source' },
-            { header: t('GatewayShaperTab.columns.destination'), accessorKey: 'destination' },
+            { header: t('GatewayShaperTab.columns.source'), id: 'source', accessorFn: (r: any) => vendorWord(t, 'match', r.source) },
+            { header: t('GatewayShaperTab.columns.destination'), id: 'destination', accessorFn: (r: any) => vendorWord(t, 'match', r.destination) },
             { header: t('GatewayShaperTab.columns.direction'), id: 'direction', accessorFn: (r: any) => {
               const d = shaperDirectionFromRow(r.direction);
               return d ? t(`GatewayResourceDialogs.options.${d}`) : '';
@@ -165,9 +169,9 @@ export function GatewayShaperTab({
             { header: t('GatewayShaperTab.columns.enabled'), accessorKey: 'enabled', cell: (r: any) => <Badge variant={flagOn(r.enabled, true) ? 'default' : 'secondary'}>{flagOn(r.enabled, true) ? t('GatewayShaperTab.values.yes') : t('GatewayShaperTab.values.no')}</Badge> },
             { header: t('GatewayShaperTab.columns.actions'), id: 'actions', cell: (r: any) => (
               <div className="flex items-center gap-1">
-                {onEditRule && r.uuid && <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditRule(r)}><Pencil className="h-4 w-4" /></Button>}
+                {onEditRule && r.uuid && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditRule(r)}><Pencil className="h-4 w-4" /></Button>}
                 {onDeleteRule && (
-                  <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" className="text-destructive" onClick={() => onDeleteRule(r, r.uuid)}>
+                  <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" className="text-destructive" onClick={() => onDeleteRule(r, r.uuid)}>
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 )}

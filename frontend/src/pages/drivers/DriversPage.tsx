@@ -64,15 +64,7 @@ import { getApiErrorMessage } from '@/lib/api/errors';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { NewTabHint } from '@/components/ui/new-tab-hint';
 import { localDate } from '@/lib/localInput';
-
-/** A device type a driver supports ("iot_device"), in the reader's language (common:DeviceTypeIcon.types). */
-function deviceTypeText(t: (key: string, opts: { defaultValue: string }) => string, type: string): string {
-  const key = type.toLowerCase().replace(/_device$/, '');
-  return t(`common:DeviceTypeIcon.types.${key}`, { defaultValue: typeLabel(type) });
-}
-
-
-type DeviceTypeFilter = 'all' | 'switch' | 'router' | 'camera' | 'access_point' | 'nvr';
+import { capabilityText, deviceTypeText } from '@/components/discovery/driverText';
 
 function getDeviceIcon(deviceTypes: string[]) {
   const types = deviceTypes.map((t) => t.toLowerCase()).join(' ');
@@ -99,7 +91,7 @@ function maturityInfo(d: Driver) {
 export default function DriversPage() {
   const { t } = useTranslation('drivers');
   const [searchQuery, setSearchQuery] = useState('');
-  const [deviceTypeFilter, setDeviceTypeFilter] = useRememberedState<DeviceTypeFilter>('deviceTypeFilter', 'all');
+  const [deviceTypeFilter, setDeviceTypeFilter] = useRememberedState<string>('deviceTypeFilter', 'all');
   const [vendorFilter, setVendorFilter] = useRememberedState<string>('vendorFilter', 'all');
   const [selectedDriver, setSelectedDriver] = useState<Driver | null>(null);
   const selectedInfo = selectedDriver ? maturityInfo(selectedDriver) : null;
@@ -121,7 +113,7 @@ export default function DriversPage() {
   });
 
   // Fetch driver details when dialog is open
-  const { data: driverDetails, isLoading: detailsLoading } = useQuery({
+  const { data: driverDetails, isLoading: detailsLoading, error: detailsError, refetch: refetchDetails } = useQuery({
     queryKey: ['driver-details', selectedDriver?.id],
     queryFn: async () => {
       if (!selectedDriver?.id) return null;
@@ -143,12 +135,7 @@ export default function DriversPage() {
         driver.device_types.some((dt) => dt.toLowerCase().includes(q));
       if (!matches) return false;
     }
-    if (
-      deviceTypeFilter !== 'all' &&
-      !driver.device_types.some((dt) => dt.toLowerCase().includes(deviceTypeFilter))
-    ) {
-      return false;
-    }
+    if (deviceTypeFilter !== 'all' && !driver.device_types.includes(deviceTypeFilter)) return false;
     if (vendorFilter !== 'all' && driver.vendor !== vendorFilter) return false;
     return true;
   });
@@ -162,6 +149,9 @@ export default function DriversPage() {
   };
 
   const vendors = Array.from(new Set(allDrivers.map((d) => d.vendor))).sort();
+  const deviceTypes = Array.from(new Set(allDrivers.flatMap((d) => d.device_types)))
+    .map((type) => ({ type, label: deviceTypeText(t, type) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 
   const hasActiveFilters =
     searchQuery !== '' || deviceTypeFilter !== 'all' || vendorFilter !== 'all';
@@ -278,7 +268,7 @@ export default function DriversPage() {
         return (
           <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <Info className="h-3 w-3" />
-            {caps.slice(0, 2).join(', ')}
+            {caps.slice(0, 2).map((c) => capabilityText(t, c)).join(', ')}
             {caps.length > 2 && <span>+{caps.length - 2}</span>}
           </span>
         );
@@ -402,18 +392,16 @@ export default function DriversPage() {
         </Select>
         <Select
           value={deviceTypeFilter}
-          onValueChange={(v) => setDeviceTypeFilter(v as DeviceTypeFilter)}
+          onValueChange={setDeviceTypeFilter}
         >
           <SelectTrigger aria-label={t('common:filterLabels.deviceType')} className="w-full sm:w-[180px]">
             <SelectValue placeholder={t('DriversPage.filters.allDeviceTypes')} />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('DriversPage.filters.allDeviceTypes')}</SelectItem>
-            <SelectItem value="switch">{t('DriversPage.deviceTypes.switches')}</SelectItem>
-            <SelectItem value="router">{t('DriversPage.deviceTypes.routers')}</SelectItem>
-            <SelectItem value="access_point">{t('DriversPage.deviceTypes.accessPoints')}</SelectItem>
-            <SelectItem value="camera">{t('DriversPage.deviceTypes.cameras')}</SelectItem>
-            <SelectItem value="nvr">{t('DriversPage.deviceTypes.nvrs')}</SelectItem>
+            {deviceTypes.map(({ type, label }) => (
+              <SelectItem key={type} value={type}>{label}</SelectItem>
+            ))}
           </SelectContent>
         </Select>
         {hasActiveFilters && (
@@ -544,7 +532,7 @@ export default function DriversPage() {
                       className="flex items-center gap-2 p-2 rounded-lg bg-muted/50"
                     >
                       <CheckCircle className="h-4 w-4 text-success" />
-                      <span className="text-sm">{capability}</span>
+                      <span className="text-sm">{capabilityText(t, capability)}</span>
                     </div>
                   ))}
                 </div>
@@ -569,6 +557,8 @@ export default function DriversPage() {
                 )}
               </TabsContent>
             </Tabs>
+          ) : detailsError ? (
+            <ErrorState variant="compact" error={detailsError} onRetry={() => void refetchDetails()} />
           ) : null}
         </DialogContent>
       </Dialog>

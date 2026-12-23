@@ -47,21 +47,44 @@ import time
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, or_, select
 
+from app.adapters.grandstream.constants import (
+    MAX_SIP_ACCOUNT,
+    P_AUTH_PASSWORD,
+    P_OUTBOUND_PROXY,
+    P_SIP_SERVER,
+    P_SIP_TRANSPORT,
+    sip_account_p_values,
+)
+from app.core.url_host import url_host
 from app.services.backup_contributors import (
     ContributorPayload,
     NullableFK,
     RejectGuard,
     RestoreResult,
+    StoredLogin,
     restore_records,
 )
+from app.services.backup_contributors.restore_helpers import (
+    LOGIN_FINGERPRINTS,
+    add_login_fingerprints,
+    dropping,
+    keeps_a_login,
+    login_fingerprint,
+    with_kept_logins,
+)
 from app.services.backup_contributors.vault_settings import (
-    open_record_secrets,
+    VAULT_LEFT_OUT,
+    VaultSecrets,
+    listed,
+    record_name,
     reseal_record_secrets,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Collection, Mapping, Sequence
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -169,13 +192,637 @@ _TEMPLATE_FIELDS = (
     "raw_overrides",
 )
 
+#: What each login was entered for: a snapshot leaves the login out, and restored over a row
+#: that exists it changes neither (``StoredLogin``).
+_PBX_ADDRESS = ("ip_address", "pbx_type", "tls_verify_disabled_acknowledged")
+_PBX_LOGINS = (
+    StoredLogin(
+        (*_PBX_ADDRESS, "api_port", "settings.api_username"),
+        (
+            *("web_password_enc", "settings.web_password"),
+            *("settings.api_password", "settings.api_key"),
+        ),
+    ),
+    StoredLogin((*_PBX_ADDRESS, "api_port", "api_client_id"), ("api_client_secret_enc",)),
+    StoredLogin(
+        (*_PBX_ADDRESS, "settings.ami_username"),
+        ("ami_secret_enc", "settings.ami_secret", "settings.ami_password"),
+    ),
+    StoredLogin(
+        (*_PBX_ADDRESS, "settings.ari_username"), ("ari_password_enc", "settings.ari_password")
+    ),
+)
+#: A phone's own page. Its address comes from DHCP and is often another one by now.
+_PHONE_ADMIN_LOGIN = StoredLogin(
+    (
+        *("ip_address", "use_ssl", "acknowledge_plaintext", "vendor"),
+        *("settings.web_username", "settings.username"),
+    ),
+    (
+        *("admin_password_enc", "xml_password_enc"),
+        *("settings.web_password", "settings.password"),
+    ),
+)
 
-def _vault_dec(value: Any) -> Any:
-    """Decrypt a single encrypt_credential field for a vault payload (pass through
-    plaintext / empty)."""
-    from app.core.crypto import decrypt_credential, is_encrypted
+#: The P-values of each SIP account: as FreeSDN writes them, and in the other numbering, where
+#: each account has a hundred more than the one before (its passwords: ``CREDENTIAL_PVALUES``).
+_ACCOUNT_P_VALUES = (
+    *(sip_account_p_values(n) for n in range(1, MAX_SIP_ACCOUNT + 1)),
+    *(
+        {key: f"P{100 * n + int(p[1:])}" for key, p in sip_account_p_values(1).items()}
+        for n in (1, 2, *range(4, 17))
+    ),
+)
 
-    return decrypt_credential(value) if (isinstance(value, str) and is_encrypted(value)) else value
+
+def _sip_logins(p_values: str, first: StoredLogin, *every: str) -> tuple[StoredLogin, ...]:
+    """The SIP accounts in these P-values, each with the server it registers on. A P-value
+    wins over what account 1 has in fields of its own, which is ``first``. ``every`` is what
+    all of them go with."""
+    logins: list[StoredLogin] = []
+    for at in ({key: f"{p_values}.{p}" for key, p in of.items()} for of in _ACCOUNT_P_VALUES):
+        also = StoredLogin((), ()) if logins else first
+        logins.append(
+            StoredLogin(
+                (
+                    *every,
+                    *also.goes_with,
+                    *(at[key] for key in ("server", "outbound_proxy", "user_id", "auth_id")),
+                ),
+                (*also.secrets, at["password"]),
+            )
+        )
+    return tuple(logins)
+
+
+_PHONE_SIP_LOGINS = _sip_logins(
+    "settings.p_values",
+    StoredLogin(
+        ("pbx_id", "extension_id", f"settings.p_values.{P_SIP_TRANSPORT}"), ("sip_password_enc",)
+    ),
+    "config_template_id",  # it says the server where the phone does not
+)
+_PHONE_LOGINS = (_PHONE_ADMIN_LOGIN, *_PHONE_SIP_LOGINS)
+#: An extension's own password is for its PBX.
+_EXTENSION_LOGINS = (StoredLogin(("pbx_id",), ("settings",)),)
+#: The accounts a template gives its phones.
+_TEMPLATE_SIP_LOGINS = _sip_logins(
+    "raw_overrides",
+    StoredLogin(
+        (
+            *("sip_settings.server", "sip_settings.port", "sip_settings.transport"),
+            *("sip_settings.outbound_proxy", f"raw_overrides.{P_SIP_TRANSPORT}"),
+        ),
+        ("sip_settings",),
+    ),
+)
+#: The name in a template of the server of each account.
+_TEMPLATE_SERVERS = tuple(f"raw_overrides.{at['server']}" for at in _ACCOUNT_P_VALUES)
+#: The accounts by their place in ``_PHONE_SIP_LOGINS`` and ``_TEMPLATE_SIP_LOGINS``.
+_ACCOUNTS = range(len(_PHONE_SIP_LOGINS))
+#: The P-value that a phone gets a field of its template in.
+_FIELD_P_VALUES = {
+    "sip_settings.server": P_SIP_SERVER,
+    "sip_settings.port": P_SIP_SERVER,
+    "sip_settings.transport": P_SIP_TRANSPORT,
+    "sip_settings.outbound_proxy": P_OUTBOUND_PROXY,
+}
+
+
+def _own_p_values(settings: Any) -> dict[str, Any]:
+    found = settings.get("p_values") if isinstance(settings, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def _from_template(settings: Any, account: int) -> set[str]:
+    """What a phone with these settings has from its template for this SIP account: the server
+    and what goes with it. The phone's own P-values come first."""
+    own = _own_p_values(settings)
+    return {
+        name
+        for name in _TEMPLATE_SIP_LOGINS[account].goes_with
+        if _FIELD_P_VALUES.get(name, name.rpartition(".")[2]) not in own
+    }
+
+
+def _spelled(address: Any) -> str:
+    return str(address or "").strip().lower()
+
+
+def _registers_at(settings: Any, template: Mapping[str, Any]) -> tuple[str, str]:
+    """The server and the outbound proxy of the first account, as Provision writes them."""
+    sip, raw = template.get("sip_settings"), template.get("raw_overrides")
+    sip, raw = sip if isinstance(sip, dict) else {}, raw if isinstance(raw, dict) else {}
+    server, port = sip.get("server"), str(sip.get("port") or 5060)
+    if server and port != "5060":
+        server = f"{url_host(str(server))}:{port}"
+    given = {P_SIP_SERVER: server, P_OUTBOUND_PROXY: sip.get("outbound_proxy")}
+    given |= raw | _own_p_values(settings)
+    return _spelled(given[P_SIP_SERVER]), _spelled(given[P_OUTBOUND_PROXY])
+
+
+def _has_password(rec: dict[str, Any], account: int) -> bool:
+    own = _own_p_values(rec.get("settings"))
+    paths = [name.rpartition(".")[2] for name in _PHONE_SIP_LOGINS[account].secrets]
+    return any(rec.get(name) or own.get(name) for name in paths)
+
+
+def _without_passwords(rec: dict[str, Any], accounts: Collection[int]) -> dict[str, Any]:
+    """A phone of a full backup, as if the passwords of these accounts could not be opened
+    there."""
+    lost = [name.split(".") for n in accounts for name in _PHONE_SIP_LOGINS[n].secrets]
+    names = {path[-1] for path in lost}
+    return {
+        **{key: value for key, value in rec.items() if key not in names},
+        "settings": dropping(names)(rec.get("settings")),
+        VAULT_LEFT_OUT: [*(rec.get(VAULT_LEFT_OUT) or ()), *lost],
+    }
+
+
+#: What says where Provision reads a phone's password, and where it sends it.
+_PHONE_USES = ("vendor", "sip_password_enc", "settings", "extension_id", "config_template_id")
+
+
+class _KeptTogether:
+    """What a restore leaves as it is, so that a SIP password stays with its server (E614).
+
+    Provisioning writes the password of a phone beside the server that its template names. The
+    password is the phone's own, or FreePBX's, read there with the login of its phone system.
+
+    - A phone that keeps its own password, for example one that the backup does not have,
+      keeps the server in its template.
+    - Where a template keeps another server than the backup's, or does not come back, a phone
+      that the backup has on it does not get the backup's password, which is for the backup's
+      server. It keeps its own, with the template it uses now.
+    - A phone without a password of its own uses the one that its phone system has. So the
+      phone system and the server that it will really have must belong together (``_fits``). If
+      not, it stays as it is now, or it comes back without its extension.
+
+    Each of them can hold another one, so this goes on until nothing is added. The SIP accounts
+    of a phone count one by one: the template can name another server for each.
+    """
+
+    def __init__(
+        self,
+        data: dict[str, Any],
+        phones: list[dict[str, Any]],
+        *,
+        overwrite: bool,
+        include_secrets: bool,
+    ) -> None:
+        self.overwrite, self.include_secrets = overwrite, include_secrets
+        self.records = phones
+
+        def by_id(records: Any) -> dict[str, dict[str, Any]]:
+            return {str(rec.get("id")): rec for rec in records or () if isinstance(rec, dict)}
+
+        self.old_phones, self.old_extensions = by_id(phones), by_id(data.get("extensions"))
+        self.old_templates = by_id(data.get("config_templates"))
+        self.old_systems = by_id(data.get("pbx"))
+        #: By the id of a phone system, a template or a phone: what stays of it, by name.
+        self.held: dict[str, set[str]] = {}
+        #: By the same id, the names of the phones that need that.
+        self.used_by: dict[str, set[str]] = {}
+        #: The phones here that keep a password of their own, each with the account.
+        self.staying: set[tuple[str, int]] = set()
+        #: The phones here that keep the phone system that has their password.
+        self.borrowing: set[str] = set()
+        #: The phones here whose own password stays, as they would get FreePBX's for another
+        #: server.
+        self.unfit: set[str] = set()
+        #: The phones that come back without their extension.
+        self.apart: set[str] = set()
+        #: The accounts in the backup that do not get the server that their password is for.
+        self.waiting: set[tuple[str, int]] = set()
+        #: What the report says of the phones, and which phones it says that of.
+        self.notes: list[str] = []
+        self.noted: set[str] = set()
+
+    async def load(self, session: AsyncSession, sites: set[str]) -> None:
+        from app.modules.voip.models import PBX, ConfigTemplate, Extension, Phone
+
+        def among(column: Any, ids: Collection[str]) -> Any:
+            return cast(column, String).in_(list(ids))
+
+        async def rows(model: Any, *where: Any) -> dict[str, Any]:
+            found = (await session.execute(select(model).where(or_(*where)))).scalars().all()
+            return {str(row.id): row for row in found}
+
+        def restored(
+            old: dict[str, Any], here: dict[str, Any], of: str, valid: set[str]
+        ) -> set[str]:
+            """The records that ``restore_records`` restores. They belong to one ``of`` these."""
+            return {
+                i
+                for i, rec in old.items()
+                if str(rec.get(of)) in valid
+                and (
+                    i not in here
+                    or (here[i].deleted_at is None and str(getattr(here[i], of)) in valid)
+                )
+            }
+
+        on_a_system = select(Extension.id).where(among(Extension.pbx_id, self.old_systems))
+        known = await rows(
+            Phone,
+            among(Phone.id, self.old_phones),
+            among(Phone.config_template_id, self.old_templates),
+            among(Phone.extension_id, self.old_extensions),
+            Phone.extension_id.in_(on_a_system),
+        )
+        self.live = {i: phone for i, phone in known.items() if phone.deleted_at is None}
+        ids = {str(phone.extension_id) for phone in self.live.values()}
+        self.extensions = await rows(Extension, among(Extension.id, ids | set(self.old_extensions)))
+        ids = {str(extension.pbx_id) for extension in self.extensions.values()}
+        self.systems = await rows(PBX, among(PBX.id, ids | set(self.old_systems)))
+        ids = {str(phone.config_template_id) for phone in self.live.values()}
+        self.templates = await rows(
+            ConfigTemplate, among(ConfigTemplate.id, ids | set(self.old_templates))
+        )
+
+        self.new_systems = restored(self.old_systems, self.systems, "site_id", sites)
+        self.new_templates = restored(self.old_templates, self.templates, "site_id", sites)
+        self.new_extensions = restored(
+            self.old_extensions, self.extensions, "pbx_id", self.new_systems
+        )
+        # Each phone as it will be written: without a reference to what is not restored.
+        refers = {
+            "pbx_id": self.new_systems,
+            "extension_id": self.new_extensions,
+            "config_template_id": self.new_templates,
+        }
+        back = restored(self.old_phones, known, "site_id", sites)
+        self.written = {
+            i: {**rec, **{f: None for f in refers if str(rec.get(f)) not in refers[f]}}
+            for i, rec in self.old_phones.items()
+            if i in back and (self.overwrite or i not in self.live)
+        }
+        #: What belongs together: a phone system, its address, and the server and proxy where
+        #: its phones register, as phones have it here now and as they had it in the backup.
+        self.pairs: set[tuple[str, str, tuple[str, str]]] = set()
+        for i in self.live:
+            if system := self._system_now(i):
+                address = getattr(self.systems.get(system), "ip_address", None)
+                self.pairs.add((system, _spelled(address), self._server_now(i)))
+        for rec in self.old_phones.values():
+            extension = self.old_extensions.get(str(rec.get("extension_id")), {})
+            system = str(extension.get("pbx_id"))
+            template = self.old_templates.get(str(rec.get("config_template_id")), {})
+            if system in self.old_systems:
+                address = self.old_systems[system].get("ip_address")
+                server = _registers_at(rec.get("settings"), template)
+                self.pairs.add((system, _spelled(address), server))
+
+    def _keeps(self, i: str, rec: dict[str, Any], *accounts: int) -> bool:
+        logins = [_PHONE_SIP_LOGINS[n] for n in accounts]
+        return keeps_a_login(self.live[i], rec, logins, _REDACTED, self.include_secrets)
+
+    def _another(
+        self, row: Any, rec: dict[str, Any], logins: Sequence[StoredLogin], held: Sequence[str]
+    ) -> tuple[dict[str, Any], set[str]]:
+        """What a restore of ``rec`` writes over ``row``, and the names of what it leaves there
+        and is another one in the backup."""
+        vault, redacted = self.include_secrets, _REDACTED
+        if logins is _TEMPLATE_SIP_LOGINS:
+            redacted = _TEMPLATE_REDACTED
+        values, another, _ = with_kept_logins(
+            row,
+            rec,
+            logins,
+            {} if vault else redacted,
+            rec.get(VAULT_LEFT_OUT) if vault else None,
+            None if vault else rec.get(LOGIN_FINGERPRINTS),
+            held,
+        )
+        return values, set(another)
+
+    def stays_of(self, i: str) -> tuple[str, ...]:
+        """What stays of this record for a phone, in the order in which the report says it."""
+        logins = _PHONE_SIP_LOGINS
+        if i in self.old_systems:
+            logins = _PBX_LOGINS
+        elif i in self.old_extensions:
+            logins = _EXTENSION_LOGINS
+        elif i in self.old_templates:
+            logins = _TEMPLATE_SIP_LOGINS
+        names = dict.fromkeys(name for login in logins for name in login.goes_with)
+        return tuple(n for n in names if not self.overwrite or n in self.held.get(i, ()))
+
+    def _lends(self, vendor: str | None, system: str) -> str | None:
+        """``system``, if Provision can read the passwords of its phones there."""
+        row = self.systems.get(system)
+        fields = ("pbx_type", "api_client_id", "api_client_secret_enc")
+        now = [getattr(row, name) for name in fields] if row and row.deleted_at is None else [None]
+        rec = self.old_systems[system] if system in self.new_systems else {}
+        for kind, *login in (now, [rec.get(name) for name in fields]):
+            if kind == "freepbx" and login and all(login):
+                return system if str(vendor or "grandstream").lower() == "grandstream" else None
+        return None
+
+    def _system_now(self, i: str) -> str | None:
+        """The phone system that has the password of this phone here."""
+        phone = self.live[i]
+        extension = self.extensions.get(str(phone.extension_id))
+        own = phone.sip_password_enc or P_AUTH_PASSWORD in _own_p_values(phone.settings)
+        return None if own or not extension else self._lends(phone.vendor, str(extension.pbx_id))
+
+    def _server_now(self, i: str) -> tuple[str, str]:
+        phone = self.live[i]
+        template = self.templates.get(str(phone.config_template_id))
+        fields = {}
+        if template is not None and template.deleted_at is None:
+            fields = {f: getattr(template, f) for f in ("sip_settings", "raw_overrides")}
+        return _registers_at(phone.settings, fields)
+
+    def _has_its_own(self, i: str) -> bool:
+        """Whether this phone has a password of its own when it is as in the backup."""
+        if self.include_secrets and (i, 0) not in self.staying:
+            return _has_password(self.written[i], 0) and (i, 0) not in self.waiting
+        return (i, 0) in self.own
+
+    def _record(self, i: str) -> dict[str, Any]:
+        """This phone in the backup, without the passwords that it does not get back."""
+        rec = self.written[i]
+        accounts = {n for n in _ACCOUNTS if (i, n) in self.waiting}
+        own = {n for n in accounts if (i, n) in self.own}
+        if self.include_secrets:
+            lost = {n for n in accounts if n in own or _has_password(rec, n)}
+            return _without_passwords(rec, lost) if lost else rec
+        if not own:
+            return rec
+        sip = [_PHONE_SIP_LOGINS[n] for n in own]
+        these = {login_fingerprint(self.live[i], one, _REDACTED, rec) for one in sip}
+        prints = [one for one in rec.get(LOGIN_FINGERPRINTS) or () if one not in these]
+        return {**rec, LOGIN_FINGERPRINTS: prints}
+
+    def settle(self) -> None:
+        """Find what stays, before anything is written."""
+        self.own: set[tuple[str, int]] = set()
+        for i in self.live:
+            rec = {} if self.include_secrets else self.written.get(i, {})
+            rec = {key: value for key, value in rec.items() if key != LOGIN_FINGERPRINTS}
+            self.own |= {(i, n) for n in _ACCOUNTS if self._keeps(i, rec, n)}
+        self.by_itself = {
+            (i, n)
+            for i, n in self.own
+            if i not in self.written or self._keeps(i, self.written[i], n)
+        }
+        self.staying |= self.by_itself
+        self.borrowing |= {i for i in self.live if i not in self.written and self._system_now(i)}
+        before = -1
+        while before != (before := self._size()):
+            self._compare()
+            self._hold_phones()
+            self._hold_servers()
+            # Last, as what other phones hold may already keep a phone's two sides together.
+            if before == self._size():
+                self._check_every_phone()
+
+    def _size(self) -> int:
+        phones = len(self.staying) + len(self.borrowing) + len(self.unfit)
+        return phones + sum(map(len, self.held.values()))
+
+    def _compare(self) -> None:
+        """How each record will be, and what it keeps that is another one in the backup."""
+        self.after: dict[str, dict[str, Any]] = {}
+        self.other: dict[str, set[str]] = {}
+        templates = ("sip_settings", "raw_overrides")
+        for ids, here, old, logins, fields in (
+            (self.new_systems, self.systems, self.old_systems, _PBX_LOGINS, ("ip_address",)),
+            (
+                *(self.new_extensions, self.extensions, self.old_extensions),
+                *(_EXTENSION_LOGINS, ("pbx_id",)),
+            ),
+            (
+                *(self.new_templates, self.templates, self.old_templates),
+                *(_TEMPLATE_SIP_LOGINS, templates),
+            ),
+        ):
+            for i in ids - here.keys():
+                self.after[i] = {field: old[i].get(field) for field in fields}
+            for i, row in here.items():
+                values: dict[str, Any] = {}
+                if i in ids:
+                    values, self.other[i] = self._another(row, old[i], logins, self.stays_of(i))
+                if not self.overwrite:
+                    values = {}
+                self.after[i] = {field: values.get(field, getattr(row, field)) for field in fields}
+
+    def _hold_phones(self) -> None:
+        """A phone stays where the server that its password is for does not come back."""
+        self.waiting = set()
+        for i, rec in self.written.items():
+            then = rec["config_template_id"]
+            gone = then is None and self.old_phones[i].get("config_template_id") is not None
+            stays = self.other.get(str(then), set())
+            for n in _ACCOUNTS:
+                names = _from_template(rec.get("settings"), n)
+                if names & stays or (gone and _TEMPLATE_SERVERS[n] in names):
+                    self.waiting.add((i, n))
+            if i in self.unfit:
+                self.waiting.add((i, 0))
+            if i not in self.live:
+                continue
+            own = {(i, n) for n in _ACCOUNTS} & self.own
+            self.staying |= own & self.waiting
+            # The accounts have one template, so with another one they all stay.
+            elsewhere = str(then) != str(self.live[i].config_template_id)
+            if elsewhere and (own & self.staying or i in self.borrowing):
+                self.staying |= own
+            # Its extension does not come back, and it has one here that works.
+            old = self.old_phones[i].get("extension_id")
+            lost = rec["extension_id"] is None and old is not None
+            if lost and self._system_now(i) and not self._has_its_own(i):
+                self.borrowing.add(i)
+
+    def _hold(self, i: str, names: Collection[str], phone: str, *, because: bool) -> None:
+        self.held.setdefault(i, set()).update(names)
+        if because:
+            here, rec = self.live.get(phone), self.old_phones.get(phone, {})
+            name = here.name if here is not None else rec.get("name")
+            self.used_by.setdefault(i, set()).add(record_name({"id": phone, "name": name}))
+
+    def _hold_servers(self) -> None:
+        """A template and a phone system keep the address that a password goes to."""
+        for i, n in self.staying:
+            phone = self.live[i]
+            template = str(phone.config_template_id)
+            # A phone that stays only because this template does is not the reason for it.
+            because = (
+                (i, n) in self.by_itself
+                or i in self.unfit
+                or str(self.written[i]["config_template_id"]) != template
+            )
+            self._hold(template, _from_template(phone.settings, n), i, because=because)
+
+    def _fits(self, system: str, server: tuple[str, str], was: tuple[str, str]) -> bool:
+        """Whether the password in ``system`` may go to this server, after the restore. Without
+        a server the phone keeps the one it has, if that was so before."""
+        if not any(server):
+            return not any(was)
+        address = _spelled(self.after[system]["ip_address"])
+        return (system, address, server) in self.pairs or (
+            not server[1]
+            and bool(address)
+            and (server[0] == address or server[0].startswith(f"{url_host(address)}:"))
+        )
+
+    def _check_every_phone(self) -> None:
+        """Every phone that gets its password from a phone system after the restore: that system
+        and the server that the phone will really have then, whatever led to them."""
+        self.apart = set()
+        for i in self.live.keys() | self.written.keys():
+            phone, rec = self.live.get(i), self._record(i) if i in self.written else {}
+            stays = phone is not None and (i not in self.written or i in self.borrowing)
+            if phone is not None:
+                values = rec
+                if i in self.written:
+                    held = _PHONE_SIP_LOGINS[0].goes_with if stays else ()
+                    values, _ = self._another(phone, rec, _PHONE_LOGINS, held)
+                rec = {name: values.get(name, getattr(phone, name)) for name in _PHONE_USES}
+            settings, extension = rec.get("settings"), self.after.get(str(rec.get("extension_id")))
+            own = rec.get("sip_password_enc") or P_AUTH_PASSWORD in _own_p_values(settings)
+            if own or extension is None:
+                continue
+            system = self._lends(rec.get("vendor"), str(extension["pbx_id"]))
+            if stays:
+                was = self._server_now(i)
+            else:
+                old = self.old_phones[i]
+                then = self.old_templates.get(str(old.get("config_template_id")), {})
+                was = _registers_at(old.get("settings"), then)
+            server = _registers_at(settings, self._template_after(str(rec["config_template_id"])))
+            if system is None or self._fits(system, server, was):
+                continue
+            if stays:
+                self._hold_all(i)
+            elif (i, 0) in self.own:
+                self.unfit.add(i)
+            elif phone is not None and self._system_now(i):
+                self.borrowing.add(i)
+            else:
+                self.apart.add(i)
+
+    def _hold_all(self, i: str) -> None:
+        """This phone stays as it is, so the server and the phone system it uses do too."""
+        phone, system = self.live[i], self._system_now(i)
+        template, names = str(phone.config_template_id), _from_template(phone.settings, 0)
+        because = names.isdisjoint(self.other.get(template, ()))
+        self._hold(template, names, i, because=because)
+        self._hold(str(phone.extension_id), ("pbx_id",), i, because=True)
+        if system is not None:
+            because = "ip_address" not in self.other.get(system, ())
+            self._hold(system, ("ip_address",), i, because=because)
+
+    def _template_after(self, template: str) -> dict[str, Any]:
+        row = self.templates.get(template)
+        return {} if row is not None and row.deleted_at else self.after.get(template, {})
+
+    def finish(self) -> None:
+        """The records of the phones as they are to be restored, and what the report says."""
+        changed: dict[str, dict[str, Any]] = {}
+        kept: list[str] = []
+        missing: list[str] = []
+        apart: list[str] = []
+        for i, rec in self.written.items():
+            own = {n for n in _ACCOUNTS if (i, n) in self.own}
+            by_itself = {n for n in own if (i, n) in self.by_itself}
+            waiting = {n for n in _ACCOUNTS if (i, n) in self.waiting}
+            stays = lacks = False
+            if (record := self._record(i)) is not rec:
+                changed[i] = record
+            if self.include_secrets:
+                stays = bool(waiting & own - by_itself)
+                lacks = any(_has_password(rec, n) for n in waiting - own)
+            elif waiting & own:
+                # A phone that is as it was then has nothing to say.
+                prints = {LOGIN_FINGERPRINTS: rec.get(LOGIN_FINGERPRINTS) or ()}
+                stays = self._keeps(i, prints, *(waiting & own - by_itself))
+            if i in self.borrowing:
+                self.held[i] = set(_PHONE_SIP_LOGINS[0].goes_with)
+                stays = stays or bool(self._another(self.live[i], rec, (), self.stays_of(i))[1])
+                lacks = False
+            elif i in self.apart:
+                changed[i] = {**record, "extension_id": None}
+                apart.append(record_name(rec))
+                lacks = False
+            if stays or lacks:
+                (kept if stays else missing).append(record_name(rec))
+            # What else it keeps, the restore of the phones says, with the reason of that.
+            admin = i in self.live and keeps_a_login(
+                self.live[i], rec, (_PHONE_ADMIN_LOGIN,), _REDACTED, self.include_secrets
+            )
+            said = stays or lacks or i in self.apart
+            if said and not (rec.get(VAULT_LEFT_OUT) or by_itself or admin):
+                self.noted.add(i)
+        self.records = [changed.get(str(rec.get("id")), rec) for rec in self.records]
+        why = (
+            "The template, extension or phone system that the backup has for them keeps its "
+            "present server or does not come back"
+        )
+        if kept:
+            self.notes.append(
+                f"These phones keep the address and login they have on this system: "
+                f"{listed(kept)}. {why}, and a password goes only to the server it is for."
+            )
+        if missing:
+            self.notes.append(
+                f"These phones came back incomplete: {listed(missing)}. {why}, and their "
+                "password in the backup is for another one, so enter the password of each again."
+            )
+        if apart:
+            self.notes.append(
+                f"These phones came back incomplete: {listed(apart)}. They would register at "
+                "another server than the one of their phone system, so they came back without "
+                "their extension. Choose the template and the extension of each again."
+            )
+
+
+async def _without_a_second_mac(
+    session: AsyncSession, phones: list[dict[str, Any]], result: RestoreResult
+) -> list[dict[str, Any]]:
+    """The phones in the backup that can be restored. One live phone per MAC on the instance
+    (ix_phones_mac_address): a phone whose MAC another live phone already holds is skipped
+    with a warning, as a failed row would roll back this contributor's whole restore."""
+    from app.modules.voip.models import Phone
+
+    macs = {
+        str(r["mac_address"]) for r in phones if r.get("mac_address") and not r.get("mac_review")
+    }
+    holders: dict[str, str] = {}
+    if macs:
+        rows = await session.execute(
+            select(Phone.id, Phone.mac_address).where(
+                Phone.mac_address.in_(macs),
+                Phone.deleted_at.is_(None),
+                Phone.mac_review.is_(None),
+            )
+        )
+        holders = {str(mac): str(pid) for pid, mac in rows.all()}
+    kept = []
+    for rec in phones:
+        holder = holders.get(str(rec.get("mac_address")))
+        if holder is not None and holder != str(rec.get("id")) and not rec.get("mac_review"):
+            result.warnings.append(
+                f"phones {rec.get('id')}: another phone already has this MAC address: skipped."
+            )
+            continue
+        kept.append(rec)
+    return kept
+
+
+def _redact_all(blob: Any) -> Any:
+    """How a config snapshot redacts settings and the fields of a template."""
+    return _redact(blob, pvalues=True)
+
+
+#: What a config snapshot carries without its secrets. A template's raw overrides are left
+#: out whole.
+_REDACTED: dict[str, Callable[[Any], Any]] = {"settings": _redact_all}
+_TEMPLATE_REDACTED: dict[str, Callable[[Any], Any]] = {
+    **dict.fromkeys(_TEMPLATE_FIELDS, _redact_all),
+    "raw_overrides": lambda _: {},
+}
 
 
 def _template_field(blob: Any, include_secrets: bool) -> Any:
@@ -256,13 +903,8 @@ class VoipBackupContributor:
                 # safe to carry so the restored PBX keeps its OAuth app id.
                 "api_client_id": p.api_client_id,
                 "tls_verify_disabled_acknowledged": p.tls_verify_disabled_acknowledged,
-                # Config snapshot: *_enc secrets excluded (operator re-enters). Vault:
-                # decrypted into the passphrase-sealed payload; re-encrypted at restore.
-                **(
-                    {f: _vault_dec(getattr(p, f, None)) for f in _PBX_SECRET_ENC_FIELDS}
-                    if include_secrets
-                    else {}
-                ),
+                # The *_enc secrets are not here: a config snapshot has none (operator
+                # re-enters), a vault gets them below.
                 "settings": _settings_for(_without_import_state(p.settings), include_secrets),
             }
             for p in pbx_rows
@@ -303,6 +945,8 @@ class VoipBackupContributor:
                 }
                 for e in ext_rows
             ]
+            if options.get("for_undo"):
+                add_login_fingerprints(ext_data, ext_rows, _EXTENSION_LOGINS, _REDACTED)
 
         # --- Ring groups (scoped via pbx_id) ---
         rg_data: list[dict[str, Any]] = []
@@ -404,23 +1048,34 @@ class VoipBackupContributor:
                 "tags": ph.tags,
                 "use_ssl": ph.use_ssl,
                 "acknowledge_plaintext": ph.acknowledge_plaintext,
-                **(
-                    {f: _vault_dec(getattr(ph, f, None)) for f in _PHONE_SECRET_ENC_FIELDS}
-                    if include_secrets
-                    else {}
-                ),
                 "settings": _settings_for(ph.settings, include_secrets),
             }
             for ph in phone_rows
         ]
 
+        secrets = VaultSecrets()
         if include_secrets:
-            # Encrypted values inside the blobs a vault keeps as stored: opened into
-            # the sealed payload, encrypted again under the target's key at restore.
-            for rec in [*pbx_data, *ext_data, *phone_data]:
-                open_record_secrets(rec, ("settings",))
-            for rec in ct_data:
-                open_record_secrets(rec, _TEMPLATE_FIELDS)
+            # The *_enc columns, and encrypted values inside the blobs a vault keeps as
+            # stored: opened into the sealed payload, encrypted again under the target's
+            # key at restore.
+            for pbx_rec, p in zip(pbx_data, pbx_rows, strict=True):
+                sealed = {f: getattr(p, f, None) for f in _PBX_SECRET_ENC_FIELDS}
+                secrets.columns(pbx_rec, sealed, "pbx")
+            for phone_rec, ph in zip(phone_data, phone_rows, strict=True):
+                sealed = {f: getattr(ph, f, None) for f in _PHONE_SECRET_ENC_FIELDS}
+                secrets.columns(phone_rec, sealed, "phones")
+            for kind, records, fields in (
+                ("pbx", pbx_data, ("settings",)),
+                ("extensions", ext_data, ("settings",)),
+                ("phones", phone_data, ("settings",)),
+                ("config_templates", ct_data, _TEMPLATE_FIELDS),
+            ):
+                for rec in records:
+                    secrets.settings(rec, fields, kind)
+        elif options.get("for_undo"):
+            add_login_fingerprints(pbx_data, pbx_rows, _PBX_LOGINS, _REDACTED)
+            add_login_fingerprints(phone_data, phone_rows, _PHONE_LOGINS, _REDACTED)
+            add_login_fingerprints(ct_data, ct_rows, _TEMPLATE_SIP_LOGINS, _TEMPLATE_REDACTED)
 
         data = {
             "pbx": pbx_data,
@@ -439,6 +1094,7 @@ class VoipBackupContributor:
                 "captured_at": time.time(),
                 "source": "voip_contributor.collect",
                 "secrets_excluded": True,
+                **secrets.metadata(),
             },
         )
 
@@ -527,6 +1183,20 @@ class VoipBackupContributor:
             .all()
         }
 
+        redacted = {} if include_secrets else _REDACTED
+
+        # What stays for a password is found before anything is written.
+        phones = await _without_a_second_mac(
+            session, [r for r in data.get("phones", []) if isinstance(r, dict)], result
+        )
+        kept = _KeptTogether(data, phones, overwrite=overwrite, include_secrets=include_secrets)
+        await kept.load(session, org_site_ids)
+        kept.settle()
+        kept.finish()
+        result.warnings.extend(kept.notes)
+        used_elsewhere = {i: kept.stays_of(i) for i in kept.held}
+        used_by = {i: sorted(names) for i, names in kept.used_by.items()}
+
         # --- PBX first (FK target for extensions + ring groups) ---
         # blocked_fields mirrors the Core contributor's policy: never let
         # a restore overwrite identity / encrypted columns. PBX secrets
@@ -552,6 +1222,11 @@ class VoipBackupContributor:
                     "api_client_secret_enc",
                 }
             ),
+            redacted=redacted,
+            logins=_PBX_LOGINS,
+            include_secrets=include_secrets,
+            used_elsewhere=used_elsewhere,
+            used_by=used_by,
         )
 
         # --- Extensions (need a valid pbx_id; null dangling user_id) ---
@@ -566,6 +1241,11 @@ class VoipBackupContributor:
             reject_guards=[RejectGuard("pbx_id", restored_pbx_ids, "orphan")],
             nullable_fks=[NullableFK("user_id", valid_user_ids)],
             blocked_fields=(set() if include_secrets else {"voicemail_pin"}),
+            redacted=redacted,
+            logins=_EXTENSION_LOGINS,
+            include_secrets=include_secrets,
+            used_elsewhere=used_elsewhere,
+            used_by=used_by,
         )
 
         # --- Ring groups (need a valid pbx_id) ---
@@ -578,6 +1258,7 @@ class VoipBackupContributor:
             dry_run=dry_run,
             overwrite=overwrite,
             reject_guards=[RejectGuard("pbx_id", restored_pbx_ids, "orphan")],
+            redacted={"settings": _redact_all},  # redacted in a vault too
         )
 
         # --- Config templates (org-scoped via site_id) ---
@@ -590,43 +1271,15 @@ class VoipBackupContributor:
             dry_run=dry_run,
             overwrite=overwrite,
             reject_guards=[RejectGuard("site_id", org_site_ids, "cross-tenant")],
+            redacted={} if include_secrets else _TEMPLATE_REDACTED,
+            logins=_TEMPLATE_SIP_LOGINS,
+            include_secrets=include_secrets,
+            used_elsewhere=used_elsewhere,
+            used_by=used_by,
         )
 
         # --- Phones last (a site of this org; other references are nulled if absent) ---
-        phones = [r for r in data.get("phones", []) if isinstance(r, dict)]
-        if phones:
-            # One live phone per MAC on the instance (ix_phones_mac_address). A phone
-            # whose MAC another live phone already holds is skipped with a warning:
-            # a failed row would roll back this contributor's whole restore.
-            macs = {
-                str(r["mac_address"])
-                for r in phones
-                if r.get("mac_address") and not r.get("mac_review")
-            }
-            holders: dict[str, str] = {}
-            if macs:
-                rows = await session.execute(
-                    select(Phone.id, Phone.mac_address).where(
-                        Phone.mac_address.in_(macs),
-                        Phone.deleted_at.is_(None),
-                        Phone.mac_review.is_(None),
-                    )
-                )
-                holders = {str(mac): str(pid) for pid, mac in rows.all()}
-            kept = []
-            for rec in phones:
-                holder = holders.get(str(rec.get("mac_address")))
-                if (
-                    holder is not None
-                    and holder != str(rec.get("id"))
-                    and not rec.get("mac_review")
-                ):
-                    result.warnings.append(
-                        f"phones {rec.get('id')}: another phone already has this MAC "
-                        "address — skipped."
-                    )
-                    continue
-                kept.append(rec)
+        if data.get("phones"):
             org_controller_ids = (
                 {
                     str(c)
@@ -647,7 +1300,8 @@ class VoipBackupContributor:
             await restore_records(
                 session,
                 model_cls=Phone,
-                records=kept,
+                records=kept.records,
+                noted=kept.noted,
                 result=result,
                 resource="phones",
                 dry_run=dry_run,
@@ -663,6 +1317,10 @@ class VoipBackupContributor:
                 # snapshot carries no phone secrets (belt-and-braces).
                 blocked_fields={"provisioning_open_until"}
                 | (set() if include_secrets else set(_PHONE_SECRET_ENC_FIELDS)),
+                redacted=redacted,
+                logins=_PHONE_LOGINS,
+                include_secrets=include_secrets,
+                used_elsewhere=used_elsewhere,
             )
 
         if not dry_run:

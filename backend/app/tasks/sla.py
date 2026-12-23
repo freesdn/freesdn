@@ -47,7 +47,7 @@ async def _evaluate_sla_for_org(organization_id: str) -> dict[str, Any]:
         except Exception as exc:
             logger.exception("SLA evaluation error for org %s", organization_id)
             await session.rollback()
-            return {"success": False, "error": reply_text(str(exc))}
+            return {"success": False, "error": reply_text(exc)}
 
 
 @celery_app.task(

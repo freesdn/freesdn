@@ -71,15 +71,25 @@
     "empty": {
       "title": "No logs found",
       "description": "No logs found for the selected filters. Try adjusting the time range or removing filters."
+    },
+    "export": {
+      "failed": "Export failed",
+      "cutTitle": "Export is not complete",
+      "cut": "Only the newest {{shown}} of {{total}} are in the file. Narrow the time range or the filters to export the rest."
     }
   },
   "CollectorPage": {
     "status": {
       "running": "Running",
-      "stopped": "Stopped"
+      "stopped": "Stopped",
+      "unknown": "Unknown",
+      "notListening": "On, but not listening",
+      "refused": "{{n}} packets refused",
+      "refused_one": "{{n}} packet refused"
     },
     "toast": {
-      "operationFailed": "Operation failed"
+      "operationFailed": "Operation failed",
+      "saved": "Collector settings saved"
     },
     "header": {
       "title": "Network Collector",
@@ -92,23 +102,33 @@
       "close": "Close"
     },
     "errors": {
-      "partialLoad": "Some data failed to load. Results may be incomplete."
+      "partialLoad": "Some data failed to load. Results may be incomplete.",
+      "nothingAllowed": "A receiver is on, but no source is allowed yet, so every packet is refused. Add your devices under Configure, Allowed sources.",
+      "noPermission": "You need permission to manage the collector to see its receivers and settings."
     },
     "services": {
       "snmpTrap": "SNMP trap receiver",
       "syslog": "Syslog receiver",
-      "netflow": "NetFlow receiver"
+      "netflow": "NetFlow receiver",
+      "hint": "Messages from other machines arrive only when the deployment runs the collector service (Compose profile \"collector\")."
     },
     "config": {
+      "communityStored": "Stored",
+      "communityNone": "None",
+      "communityNoneHelp": "No community is stored: traps are accepted with any community.",
       "title": "Collector configuration",
-      "description": "Port numbers and retention settings",
+      "description": "Ports, retention and the devices that may send",
       "snmpTrap": "SNMP trap",
       "syslog": "Syslog",
       "netflow": "NetFlow",
       "port": "Port",
       "community": "Community",
       "logRetention": "Log retention (days)",
-      "flowRetention": "Flow retention (days)"
+      "flowRetention": "Flow retention (days)",
+      "communityHelp": "The stored community is not shown. Leave blank to keep it.",
+      "portHelp": "A port changed here must also be published by the deployment: set COLLECTOR_SNMP_PORT, COLLECTOR_SYSLOG_PORT or COLLECTOR_NETFLOW_PORT to the same number.",
+      "allowedSources": "Allowed sources",
+      "allowedSourcesHelp": "One address or range (CIDR) per line. Only these addresses are accepted. Empty: nothing is accepted."
     },
     "stats": {
       "events24h": "Events (24h)",
@@ -127,8 +147,8 @@
       "message": "Message"
     },
     "empty": {
-      "title": "No events collected yet",
-      "description": "Enable a collector service above and configure your devices to send SNMP traps, syslog messages, or NetFlow data."
+      "title": "No events in the last hour",
+      "description": "If nothing arrives: turn on a receiver above, add the device to the allowed sources, and point the device at FreeSDN."
     },
     "sourceTypes": {
       "syslog": "Syslog",

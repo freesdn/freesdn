@@ -46,7 +46,7 @@ export default function CallLogsPage() {
 
   // ── Query ──
 
-  const { data: logsRes, isLoading, isError, refetch } = useQuery({
+  const { data: logsRes, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['voip-call-logs', filterDirection, filterStatus, { siteId: selectedSiteId }],
     queryFn: () => voipApi.getCallLogs({
       limit: CALL_LOG_LIMIT,
@@ -84,6 +84,10 @@ export default function CallLogsPage() {
   const avgDuration = totalCalls > 0
     ? Math.round(allLogs.reduce((s, l) => s + (l.duration_seconds ?? l.duration ?? 0), 0) / totalCalls)
     : 0;
+
+  // No answer: "-", not 0 calls.
+  const unknown = isError && !logsRes;
+  const shown = (value: number | string) => (unknown ? '-' : value);
 
   // ── Columns ──
 
@@ -174,7 +178,7 @@ export default function CallLogsPage() {
         subtitle={
           capped
             ? t('CallLogsPage.subtitleCapped', { count: totalCalls })
-            : t('CallLogsPage.subtitle', { count: totalCalls })
+            : t('CallLogsPage.subtitle', { count: isLoading || unknown ? ('-' as unknown as number) : totalCalls })
         }
         onRefresh={() => refetch()}
         refreshing={isLoading}
@@ -194,11 +198,11 @@ export default function CallLogsPage() {
         columns={5}
         isLoading={isLoading}
         stats={[
-          { title: t('CallLogsPage.stats.totalCalls'), value: capped ? `${totalCalls}+` : totalCalls, icon: PhoneCall, variant: 'primary' },
-          { title: t('CallLogsPage.stats.inbound'), value: inboundCalls, icon: PhoneIncoming, variant: 'info' },
-          { title: t('CallLogsPage.stats.outbound'), value: outboundCalls, icon: PhoneOutgoing, variant: 'success' },
-          { title: t('CallLogsPage.stats.missed'), value: missedCalls, icon: PhoneMissed, variant: missedCalls > 0 ? 'destructive' : 'default' },
-          { title: t('CallLogsPage.stats.avgDuration'), value: formatDuration(avgDuration), icon: Clock, variant: 'default' },
+          { title: t('CallLogsPage.stats.totalCalls'), value: shown(capped ? `${totalCalls}+` : totalCalls), icon: PhoneCall, variant: 'primary' },
+          { title: t('CallLogsPage.stats.inbound'), value: shown(inboundCalls), icon: PhoneIncoming, variant: 'info' },
+          { title: t('CallLogsPage.stats.outbound'), value: shown(outboundCalls), icon: PhoneOutgoing, variant: 'success' },
+          { title: t('CallLogsPage.stats.missed'), value: shown(missedCalls), icon: PhoneMissed, variant: missedCalls > 0 ? 'destructive' : 'default' },
+          { title: t('CallLogsPage.stats.avgDuration'), value: shown(formatDuration(avgDuration)), icon: Clock, variant: 'default' },
         ]}
       />
 
@@ -242,6 +246,8 @@ export default function CallLogsPage() {
         data={logs} searchQuery={search}
         columns={columns}
         isLoading={isLoading}
+        error={isError ? error : undefined}
+        onRetry={() => void refetch()}
         itemName={t('CallLogsPage.itemName')}
         // The page has its own caller/destination search above; the table's
         // built-in box searched the same rows a second time, so two search

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import os
+import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -54,6 +57,7 @@ _SHELL_SETTINGS = (
     "CELERY_IO_CONCURRENCY",
     "POOL_HOST",
     "API_WORKERS",
+    "ADAPTER_READ_ONLY",
     "A",
     "B",
 )
@@ -129,6 +133,266 @@ def test_build_refreshes_os_packages_once_per_version(installation):
     assert run(installation).returncode == 0
     calls = (installation / "docker-calls").read_text()
     assert "build --pull --build-arg FREESDN_OS_REFRESH=27.1.0" in calls
+
+
+@pytest.mark.parametrize("flags", [("--tier", "pro"), ("--tier", "max", "--ha"), ("--dev",)])
+def test_the_override_file_is_used_last_and_named(installation, flags):
+    """E566: with -f Compose no longer reads this file by itself, so the volumes and
+    settings the documentation has operators write in it never reached a container."""
+    (installation / "docker-compose.override.yml").write_text("services: {}\n")
+    result = run(installation, *flags)
+    assert result.returncode == 0, result.stderr
+    calls = (installation / "docker-calls").read_text().splitlines()
+    build = next(line for line in calls if " build " in line)
+    files = [word for word in build.split() if word.endswith(".yml")]
+    assert files[0] == "docker-compose.yml"
+    assert files[-1] == "docker-compose.override.yml"
+    assert result.stdout.count("docker-compose.override.yml is used") == 1
+
+
+def selfheal_module(monkeypatch):
+    """scripts/selfheal.py, which start.sh and start.ps1 run."""
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    source = ROOT / "scripts/selfheal.py"
+    spec = importlib.util.spec_from_file_location("selfheal_under_test", source)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("override", [True, False])
+@pytest.mark.parametrize("flags", [("--tier", "pro"), ("--tier", "max", "--ha"), ("--dev",)])
+def test_a_restart_uses_the_files_of_the_installer(installation, monkeypatch, flags, override):
+    """E566: ``start.sh --restart`` named its files without the override, so it made the
+    containers again without the volumes the installer had just given them."""
+    if override:
+        (installation / "docker-compose.override.yml").write_text("services: {}\n")
+    assert run(installation, *flags).returncode == 0
+    calls = (installation / "docker-calls").read_text().splitlines()
+    installed = next(line for line in calls if " build " in line).partition(" build ")[0]
+
+    selfheal = selfheal_module(monkeypatch)
+    monkeypatch.setattr(selfheal, "PROJECT_DIR", installation)
+    commands = []
+    monkeypatch.setattr(selfheal, "run", lambda cmd, timeout=60: commands.append(cmd))
+    chosen = argparse.Namespace(
+        tier=None if "--dev" in flags else flags[1],
+        dev="--dev" in flags,
+        ha="--ha" in flags,
+        env_file=None,
+        project=None,
+    )
+    selfheal.resolve_target(chosen).compose(["up", "-d"])
+    assert commands == [["docker", *installed.split(), "up", "-d"]]
+    assert ("docker-compose.override.yml" in commands[0]) is override
+
+
+@pytest.mark.parametrize("override", [True, False])
+def test_the_reset_uses_the_files_of_this_folder(installation, override):
+    """Without -f Docker Compose takes the files of an exported COMPOSE_FILE: the reset then
+    stopped another stack, and started that one again in place of this."""
+    script = installation / "scripts/reset-dev.sh"
+    script.write_text((ROOT / "scripts/reset-dev.sh").read_text())
+    if override:
+        (installation / "docker-compose.override.yml").write_text("services: {}\n")
+    # It removes volumes, so it runs only where ``docker`` is the stand-in.
+    only_here = '[ "$(command -v docker)" -ef bin/docker ] || exit 99; exec bash "$0"'
+    result = subprocess.run(
+        [shutil.which("bash"), "-c", only_here, "scripts/reset-dev.sh"],
+        cwd=installation,
+        env={
+            **os.environ,
+            "PATH": str(installation / "bin") + os.pathsep + os.environ["PATH"],
+            "DOCKER_CALLS": str(installation / "docker-calls"),
+            "COMPOSE_FILE": "/srv/another/docker-compose.yml",
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = (installation / "docker-calls").read_text().splitlines()
+    files = "-f docker-compose.yml" + (" -f docker-compose.override.yml" if override else "")
+    assert [c for c in calls if c.startswith("compose")] == [
+        f"compose {files} down",
+        f"compose {files} up -d",
+    ]
+
+
+def test_the_reset_on_windows_names_its_files_too():
+    text = (ROOT / "scripts/reset-dev.ps1").read_text(encoding="utf-8")
+    assert re.findall(r"^docker compose (.+?)(?: 2>.*)?$", text, re.MULTILINE) == [
+        "@ComposeArgs down",
+        "@ComposeArgs up -d",
+    ]
+
+
+def test_without_an_override_file_nothing_is_said_or_added(installation):
+    result = run(installation)
+    assert result.returncode == 0, result.stderr
+    assert "override" not in result.stdout + (installation / "docker-calls").read_text()
+
+
+def _warnings(result):
+    return [line for line in result.stdout.splitlines() if "[WARN]" in line]
+
+
+@pytest.mark.parametrize("tier", ["lite", "pro", "max", "dev"])
+def test_a_monitor_only_switch_in_a_plain_env_is_not_passed_over(installation, tier):
+    """E568: the comments said "in .env", which install.sh never reads, and the devices
+    stayed writable without a word."""
+    (installation / ".env").write_text("ADAPTER_READ_ONLY=true\n")
+    flags = ["--dev"] if tier == "dev" else ["--tier", tier]
+    (installation / f".env.{tier}.example").write_text(
+        (installation / f".env.{tier}.example").read_text() + "\nADAPTER_READ_ONLY=false\n"
+    )
+    result = run(installation, *flags)
+    assert result.returncode == 0, result.stderr
+    (line,) = _warnings(result)
+    assert "ADAPTER_READ_ONLY=true in .env has no effect" in line
+    assert f".env.{tier}" in line
+    # Nothing is merged, and the file that is read stays the same.
+    assert values(installation / f".env.{tier}")["ADAPTER_READ_ONLY"] == "false"
+    call = (installation / "docker-calls").read_text().splitlines()[-1]
+    assert f"--env-file .env.{tier} " in call
+
+
+def test_other_settings_in_a_plain_env_are_named_without_their_values(installation):
+    assert run(installation, "--tier", "pro").returncode == 0
+    kept = values(installation / ".env.pro")
+    (installation / ".env").write_text(
+        f"SECRET_KEY={kept['SECRET_KEY']}\n"
+        "POSTGRES_PASSWORD=not-the-one-in-use\n"
+        "# LOG_LEVEL=DEBUG\n"
+        "ONLY_HERE=private-value\n"
+        "EMPTY=\n"
+        "ADAPTER_READ_ONLY=no\n"
+    )
+    result = run(installation, "--tier", "pro")
+    assert result.returncode == 0, result.stderr
+    (line,) = _warnings(result)
+    assert line.endswith("without effect: ADAPTER_READ_ONLY, ONLY_HERE, POSTGRES_PASSWORD.")
+    assert "not-the-one-in-use" not in result.stdout + result.stderr
+    assert "private-value" not in result.stdout + result.stderr
+    assert values(installation / ".env.pro") == kept
+
+
+@pytest.mark.parametrize("plain", [None, "", "same"])
+def test_no_or_the_same_plain_env_says_nothing(installation, plain):
+    assert run(installation).returncode == 0
+    if plain is not None:
+        text = (installation / ".env.lite").read_text() if plain else ""
+        (installation / ".env").write_text(text)
+    result = run(installation)
+    assert result.returncode == 0, result.stderr
+    assert _warnings(result) == []
+
+
+def test_a_setting_of_the_shell_is_used_whatever_the_files_say(installation):
+    (installation / ".env").write_text("ADAPTER_READ_ONLY=true\n")
+    result = run(installation, shell={"ADAPTER_READ_ONLY": "true"})
+    assert result.returncode == 0, result.stderr
+    assert _warnings(result) == []
+
+
+def test_an_upgrade_lists_the_settings_that_begin_to_work(installation):
+    """Compose did not pass these on before 27.01. A line tried once without effect and
+    forgotten would open the registration page or lift the request limit with an upgrade."""
+    assert run(installation, "--tier", "pro").returncode == 0
+    path = installation / ".env.pro"
+    path.write_text(
+        path.read_text() + "ALLOW_REGISTRATION=true\n"
+        "RATE_LIMIT_ENABLED=False\n"
+        "RATE_LIMIT_RPM=5000\n"
+        "PASSWORD_MIN_LENGTH=12\n"
+        "PASSWORD_REQUIRE_DIGIT=yes\n"
+        "ENFORCE_ORG_QUOTAS=\n"
+        "AUDIT_HMAC_KEY=private-audit-key\n"
+    )
+    path.chmod(0o600)
+    kept = path.read_text()
+    result = run(installation, "--tier", "pro")
+    assert result.returncode == 0, result.stderr
+    notes = _warnings(result)
+    assert "Set in .env.pro, without effect before 27.01, and used from now on" in notes[0]
+    assert len(notes) == 5  # those that differ from the default
+    said = [line.partition("[WARN]")[2] for line in notes[1:]]
+    assert "ALLOW_REGISTRATION=true (default: false): whether people can create an" in said[0]
+    assert "RATE_LIMIT_ENABLED=False (default: true)" in said[1]
+    assert "RATE_LIMIT_RPM=5000 (default: 600)" in said[2]
+    # Not one of those to take out again: FreeSDN has signed with it from its start on.
+    assert "used from now on: AUDIT_HMAC_KEY, the key the audit log is signed with" in said[3]
+    assert "Keep it once FreeSDN has started with it" in said[3]
+    assert "before that start" in said[3]
+    # Before anything is built or started.
+    assert result.stdout.index(notes[0]) < result.stdout.index("Building images")
+    assert "private-audit-key" not in result.stdout + result.stderr
+    assert path.read_text() == kept
+
+
+def test_nobody_is_told_to_take_out_the_audit_key_after_the_start(installation):
+    """The list is shown at the end as well, when FreeSDN has started. Taken out then, the
+    check of the audit log failed for 90 days."""
+    _with(installation, "pro", "AUDIT_HMAC_KEY=private-audit-key")
+    result = run(installation, "--tier", "pro")
+    assert result.returncode == 0, result.stderr
+    notes = _warnings(result)
+    assert notes and all("Keep it once FreeSDN has started" in note for note in notes)
+    assert "run ./install.sh again" not in "".join(notes)
+
+
+@pytest.mark.parametrize("tier", ["lite", "pro", "max", "dev"])
+def test_a_new_installation_has_no_such_setting(installation, tier):
+    result = run(installation, *(["--dev"] if tier == "dev" else ["--tier", tier]))
+    assert result.returncode == 0, result.stderr
+    assert "without effect before 27.01" not in result.stdout
+
+
+def test_the_settings_listed_are_the_ones_compose_passes_since_then():
+    """Each with the value Compose uses without it."""
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    block = compose.partition("The other documented settings")[2].partition("x-logging:")[0]
+    passed = dict(re.findall(r"^  (\w+): \$\{\1:-(.*)\}$", block, re.MULTILINE))
+    assert len(passed) > 30
+    listed = {k: v[0] for k, v in config_module().SETTINGS_SINCE_27_01.items()}
+    # Passed elsewhere in the file, and new as well.
+    assert listed.pop("NOTIFICATION_ALLOWED_HOSTS") == ""
+    assert listed == passed
+
+
+@pytest.mark.parametrize(
+    ("subnets", "entry"),
+    [("192.168.1.0/24,camera-lan", 2), ("10.0.0.0/33", 1), ("192.168.1.0/24 10.0.0.0/8", 1)],
+)
+def test_a_malformed_camera_subnet_stops_the_installer(installation, subnets, entry):
+    """The application read it at its start, so an upgrade ended in a traceback."""
+    path = _with(installation, "pro", f"ALLOWED_CAMERA_SUBNETS={subnets}")
+    before = path.read_bytes()
+    (installation / "docker-calls").unlink()
+    result = run(installation, "--tier", "pro")
+    assert result.returncode != 0
+    assert f"ALLOWED_CAMERA_SUBNETS in .env.pro: entry {entry} is not a network" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert path.read_bytes() == before
+    assert not (installation / "docker-calls").exists()
+
+
+def test_camera_subnets_that_can_be_read_are_accepted(installation):
+    subnets = "192.168.1.0/24, 10.1.2.3/8, fd00::/8,"
+    path = _with(installation, "pro", f"ALLOWED_CAMERA_SUBNETS={subnets}")
+    before = values(path)
+    assert run(installation, "--tier", "pro").returncode == 0
+    assert values(path)["ALLOWED_CAMERA_SUBNETS"] == before["ALLOWED_CAMERA_SUBNETS"]
+
+
+def test_a_plain_env_that_cannot_be_read_does_not_stop_the_installer(installation):
+    (installation / ".env").write_text("NOTES='never closed\nADAPTER_READ_ONLY=true\n")
+    result = run(installation)
+    assert result.returncode == 0, result.stderr
+    (line,) = _warnings(result)
+    assert "could not be read" in line
 
 
 def test_rerun_tightens_permissions_without_rotating_vault_or_passwords(installation):

@@ -35,25 +35,34 @@ import type {
 } from '@/lib/api';
 import { formatUnit } from '@/lib/duration';
 import { humanizeValue } from '@/lib/statusText';
+import { ReadState, wasRead, type CardRead } from './ReadState';
 
 export interface ConfigTabProps {
-  stpConfig: unknown;
-  aclRules: unknown;
-  igmpConfig: unknown;
-  mirrorConfig: unknown;
-  qosConfig: unknown;
-  dhcpSnoopingConfig: unknown;
+  stp: CardRead;
+  acl: CardRead;
+  igmp: CardRead;
+  mirror: CardRead;
+  qos: CardRead;
+  dhcpSnooping: CardRead;
 }
 
-export function ConfigTab({
-  stpConfig,
-  aclRules,
-  igmpConfig,
-  mirrorConfig,
-  qosConfig,
-  dhcpSnoopingConfig,
-}: ConfigTabProps) {
+export function ConfigTab({ stp, acl, igmp, mirror, qos, dhcpSnooping }: ConfigTabProps) {
   const { t } = useTranslation('switches');
+  // An empty answer is one the controller did not fill in: every value below shows "-" then.
+  const stpConfig = (stp.data ?? {}) as Partial<STPConfig>;
+  const igmpConfig = (igmp.data ?? {}) as Partial<IGMPConfig>;
+  const mirrorConfig = (mirror.data ?? {}) as Partial<MirrorConfig>;
+  const qosConfig = (qos.data ?? {}) as Partial<QoSConfig>;
+  const dhcpSnoopingConfig = (dhcpSnooping.data ?? {}) as Partial<DHCPSnoopingConfig>;
+  const aclRules = (acl.data ?? []) as ACLRule[];
+  const seconds = (n: number | undefined) => (n == null ? '-' : formatUnit(n, 'second'));
+  /** A state the controller may not have reported. */
+  const flag = (on: boolean | undefined, yes: string, no: string) =>
+    on == null
+      ? <span className="text-sm font-medium">-</span>
+      : <Badge variant={on ? 'default' : 'secondary'}>{on ? yes : no}</Badge>;
+  const enabledText = (on: boolean | undefined) =>
+    on == null ? '-' : on ? t('ConfigTab.common.enabled') : t('ConfigTab.common.disabled');
   return (
     <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -64,15 +73,15 @@ export function ConfigTab({
             <CardDescription>{t('ConfigTab.stp.description')}</CardDescription>
           </CardHeader>
           <CardContent>
-            {stpConfig ? (
+            <ReadState read={stp} loading={t('ConfigTab.stp.loading')}>
               <div className="space-y-3">
                 {[
-                  { label: t('ConfigTab.stp.mode'), value: (stpConfig as STPConfig).mode?.toUpperCase() || 'RSTP' },
-                  { label: t('ConfigTab.stp.priority'), value: String((stpConfig as STPConfig).priority ?? 32768) },
-                  { label: t('ConfigTab.stp.helloTime'), value: formatUnit((stpConfig as STPConfig).hello_time ?? 2, 'second') },
-                  { label: t('ConfigTab.stp.forwardDelay'), value: formatUnit((stpConfig as STPConfig).forward_delay ?? 15, 'second') },
-                  { label: t('ConfigTab.stp.maxAge'), value: formatUnit((stpConfig as STPConfig).max_age ?? 20, 'second') },
-                  { label: t('ConfigTab.stp.rootBridge'), value: (stpConfig as STPConfig).root_bridge || t('common:Value.notAvailable') },
+                  { label: t('ConfigTab.stp.mode'), value: stpConfig.mode?.toUpperCase() || '-' },
+                  { label: t('ConfigTab.stp.priority'), value: String(stpConfig.priority ?? '-') },
+                  { label: t('ConfigTab.stp.helloTime'), value: seconds(stpConfig.hello_time) },
+                  { label: t('ConfigTab.stp.forwardDelay'), value: seconds(stpConfig.forward_delay) },
+                  { label: t('ConfigTab.stp.maxAge'), value: seconds(stpConfig.max_age) },
+                  { label: t('ConfigTab.stp.rootBridge'), value: stpConfig.root_bridge || '-' },
                 ].map((row) => (
                   <div key={row.label} className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{row.label}</span>
@@ -80,9 +89,7 @@ export function ConfigTab({
                   </div>
                 ))}
               </div>
-            ) : (
-              <p className="text-sm text-muted-foreground py-4 text-center">{t('ConfigTab.stp.loading')}</p>
-            )}
+            </ReadState>
           </CardContent>
         </Card>
 
@@ -93,19 +100,17 @@ export function ConfigTab({
             <CardDescription>{t('ConfigTab.igmp.description')}</CardDescription>
           </CardHeader>
           <CardContent>
-            {igmpConfig ? (
+            <ReadState read={igmp} loading={t('ConfigTab.igmp.loading')}>
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-muted-foreground">{t('ConfigTab.igmp.enabled')}</span>
-                  <Badge variant={(igmpConfig as IGMPConfig).enabled ? 'default' : 'secondary'}>
-                    {(igmpConfig as IGMPConfig).enabled ? t('ConfigTab.common.on') : t('ConfigTab.common.off')}
-                  </Badge>
+                  {flag(igmpConfig.enabled, t('ConfigTab.common.on'), t('ConfigTab.common.off'))}
                 </div>
                 {[
-                  { label: t('ConfigTab.igmp.version'), value: String((igmpConfig as IGMPConfig).version ?? 2) },
-                  { label: t('ConfigTab.igmp.fastLeave'), value: (igmpConfig as IGMPConfig).fast_leave ? t('ConfigTab.common.enabled') : t('ConfigTab.common.disabled') },
-                  { label: t('ConfigTab.igmp.querier'), value: (igmpConfig as IGMPConfig).querier ? t('ConfigTab.common.enabled') : t('ConfigTab.common.disabled') },
-                  { label: t('ConfigTab.igmp.queryInterval'), value: formatUnit((igmpConfig as IGMPConfig).query_interval ?? 125, 'second') },
+                  { label: t('ConfigTab.igmp.version'), value: String(igmpConfig.version ?? '-') },
+                  { label: t('ConfigTab.igmp.fastLeave'), value: enabledText(igmpConfig.fast_leave) },
+                  { label: t('ConfigTab.igmp.querier'), value: enabledText(igmpConfig.querier) },
+                  { label: t('ConfigTab.igmp.queryInterval'), value: seconds(igmpConfig.query_interval) },
                 ].map((row) => (
                   <div key={row.label} className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{row.label}</span>
@@ -113,9 +118,7 @@ export function ConfigTab({
                   </div>
                 ))}
               </div>
-            ) : (
-              <p className="text-sm text-muted-foreground py-4 text-center">{t('ConfigTab.igmp.loading')}</p>
-            )}
+            </ReadState>
           </CardContent>
         </Card>
 
@@ -126,36 +129,32 @@ export function ConfigTab({
             <CardDescription>{t('ConfigTab.mirror.description')}</CardDescription>
           </CardHeader>
           <CardContent>
-            {mirrorConfig ? (
+            <ReadState read={mirror} loading={t('ConfigTab.mirror.loading')}>
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-muted-foreground">{t('ConfigTab.common.status')}</span>
-                  <Badge variant={(mirrorConfig as MirrorConfig).enabled ? 'default' : 'secondary'}>
-                    {(mirrorConfig as MirrorConfig).enabled ? t('ConfigTab.common.active') : t('ConfigTab.common.inactive')}
-                  </Badge>
+                  {flag(mirrorConfig.enabled, t('ConfigTab.common.active'), t('ConfigTab.common.inactive'))}
                 </div>
-                {(mirrorConfig as MirrorConfig).destination_port !== undefined && (
+                {mirrorConfig.destination_port !== undefined && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.mirror.destinationPort')}</span>
-                    <span className="font-medium">{t('ConfigTab.mirror.portValue', { port: (mirrorConfig as MirrorConfig).destination_port })}</span>
+                    <span className="font-medium">{t('ConfigTab.mirror.portValue', { port: mirrorConfig.destination_port })}</span>
                   </div>
                 )}
-                {(mirrorConfig as MirrorConfig).source_ports?.length ? (
+                {mirrorConfig.source_ports?.length ? (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.mirror.sourcePorts')}</span>
-                    <span className="font-medium">{(mirrorConfig as MirrorConfig).source_ports?.join(', ')}</span>
+                    <span className="font-medium">{mirrorConfig.source_ports?.join(', ')}</span>
                   </div>
                 ) : null}
-                {(mirrorConfig as MirrorConfig).direction && (
+                {mirrorConfig.direction && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.common.direction')}</span>
-                    <span className="font-medium">{humanizeValue(String((mirrorConfig as MirrorConfig).direction))}</span>
+                    <span className="font-medium">{humanizeValue(String(mirrorConfig.direction))}</span>
                   </div>
                 )}
               </div>
-            ) : (
-              <p className="text-sm text-muted-foreground py-4 text-center">{t('ConfigTab.mirror.loading')}</p>
-            )}
+            </ReadState>
           </CardContent>
         </Card>
 
@@ -166,30 +165,26 @@ export function ConfigTab({
             <CardDescription>{t('ConfigTab.qos.description')}</CardDescription>
           </CardHeader>
           <CardContent>
-            {qosConfig ? (
+            <ReadState read={qos} loading={t('ConfigTab.qos.loading')}>
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-muted-foreground">{t('ConfigTab.common.status')}</span>
-                  <Badge variant={(qosConfig as QoSConfig).enabled ? 'default' : 'secondary'}>
-                    {(qosConfig as QoSConfig).enabled ? t('ConfigTab.common.enabled') : t('ConfigTab.common.disabled')}
-                  </Badge>
+                  {flag(qosConfig.enabled, t('ConfigTab.common.enabled'), t('ConfigTab.common.disabled'))}
                 </div>
-                {(qosConfig as QoSConfig).mode && (
+                {qosConfig.mode && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.qos.mode')}</span>
-                    <span className="font-medium">{humanizeValue(String((qosConfig as QoSConfig).mode))}</span>
+                    <span className="font-medium">{humanizeValue(String(qosConfig.mode))}</span>
                   </div>
                 )}
-                {(qosConfig as QoSConfig).trust_mode && (
+                {qosConfig.trust_mode && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.qos.trustMode')}</span>
-                    <span className="font-medium">{humanizeValue(String((qosConfig as QoSConfig).trust_mode))}</span>
+                    <span className="font-medium">{humanizeValue(String(qosConfig.trust_mode))}</span>
                   </div>
                 )}
               </div>
-            ) : (
-              <p className="text-sm text-muted-foreground py-4 text-center">{t('ConfigTab.qos.loading')}</p>
-            )}
+            </ReadState>
           </CardContent>
         </Card>
 
@@ -200,30 +195,26 @@ export function ConfigTab({
             <CardDescription>{t('ConfigTab.dhcp.description')}</CardDescription>
           </CardHeader>
           <CardContent>
-            {dhcpSnoopingConfig ? (
+            <ReadState read={dhcpSnooping} loading={t('ConfigTab.dhcp.loading')}>
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-muted-foreground">{t('ConfigTab.common.status')}</span>
-                  <Badge variant={(dhcpSnoopingConfig as DHCPSnoopingConfig).enabled ? 'default' : 'secondary'}>
-                    {(dhcpSnoopingConfig as DHCPSnoopingConfig).enabled ? t('ConfigTab.common.enabled') : t('ConfigTab.common.disabled')}
-                  </Badge>
+                  {flag(dhcpSnoopingConfig.enabled, t('ConfigTab.common.enabled'), t('ConfigTab.common.disabled'))}
                 </div>
-                {(dhcpSnoopingConfig as DHCPSnoopingConfig).verify_mac !== undefined && (
+                {dhcpSnoopingConfig.verify_mac !== undefined && (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.dhcp.verifyMac')}</span>
-                    <span className="font-medium">{(dhcpSnoopingConfig as DHCPSnoopingConfig).verify_mac ? t('ConfigTab.common.yes') : t('ConfigTab.common.no')}</span>
+                    <span className="font-medium">{dhcpSnoopingConfig.verify_mac ? t('ConfigTab.common.yes') : t('ConfigTab.common.no')}</span>
                   </div>
                 )}
-                {(dhcpSnoopingConfig as DHCPSnoopingConfig).trusted_ports?.length ? (
+                {dhcpSnoopingConfig.trusted_ports?.length ? (
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-muted-foreground">{t('ConfigTab.dhcp.trustedPorts')}</span>
-                    <span className="font-medium">{(dhcpSnoopingConfig as DHCPSnoopingConfig).trusted_ports?.join(', ')}</span>
+                    <span className="font-medium">{dhcpSnoopingConfig.trusted_ports?.join(', ')}</span>
                   </div>
                 ) : null}
               </div>
-            ) : (
-              <p className="text-sm text-muted-foreground py-4 text-center">{t('ConfigTab.dhcp.loading')}</p>
-            )}
+            </ReadState>
           </CardContent>
         </Card>
       </div>
@@ -235,10 +226,11 @@ export function ConfigTab({
             <Shield className="h-4 w-4" />
             {t('ConfigTab.acl.title')}
           </CardTitle>
-          <CardDescription>{t('ConfigTab.acl.rulesConfigured', { count: (aclRules as ACLRule[] | undefined)?.length || 0 })}</CardDescription>
+          {wasRead(acl) && aclRules.length > 0 && <CardDescription>{t('ConfigTab.acl.rulesConfigured', { count: aclRules.length })}</CardDescription>}
         </CardHeader>
         <CardContent>
-          {(aclRules as ACLRule[] | undefined)?.length ? (
+          <ReadState read={acl} loading={t('ConfigTab.acl.loading')}>
+          {aclRules.length ? (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -253,7 +245,7 @@ export function ConfigTab({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(aclRules as ACLRule[]).map((rule, i) => (
+                {aclRules.map((rule, i) => (
                   <TableRow key={rule.id || i}>
                     <TableCell>{rule.index ?? i + 1}</TableCell>
                     <TableCell className="font-medium">{rule.name || '-'}</TableCell>
@@ -280,8 +272,10 @@ export function ConfigTab({
               </TableBody>
             </Table>
           ) : (
+            // The controller part answers an empty list for a failed read too, so "none" is not certain.
             <p className="text-sm text-muted-foreground py-4 text-center">{t('ConfigTab.acl.empty')}</p>
           )}
+          </ReadState>
         </CardContent>
       </Card>
     </>

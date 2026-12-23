@@ -25,13 +25,15 @@ import {
   Info,
 } from 'lucide-react';
 import { PageHeader, PageTabs, type PageTab } from '@/components/layout';
+import { ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useAuthStore } from '@/stores/authStore';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DefaultEmptyState } from '@/components/ui/data-table';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Badge } from '@/components/ui/badge';
-import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { EmptyState, ErrorState, FailedRead } from '@/components/ui/empty-state';
 import {
   Card,
   CardContent,
@@ -64,7 +66,6 @@ import {
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Progress } from '@/components/ui/progress';
-import { Slider } from '@/components/ui/slider';
 import {
   Table,
   TableBody,
@@ -85,6 +86,7 @@ import { useDeviceCapabilities } from '@/hooks/useDeviceCapabilities';
 import { useConfirm } from '@/hooks';
 import { formatDateTime } from '@/lib/formatLocale';
 import { statusText, humanizeValue } from '@/lib/statusText';
+import { PortFacts } from '@/pages/switches/PortFacts';
 import { formatDecimal } from '@/lib/number';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -166,8 +168,17 @@ const getModeLabel = (t: TFunc, mode: string) => {
   return labels[mode] ?? statusText(t, mode);
 };
 
+/** The port's power limit, or null when it is not known: the server answers 30 W when it knows none. */
+const knownLimit = (port: PoEPort): number | null =>
+  !port.power_limit || port.power_limit === 30 ? null : port.power_limit;
+
+/** The browser's IANA time zone. */
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
 export default function PoEPage() {
   const { t } = useTranslation('poe');
+  // The server's own rule for every change here (poe.py, _require_admin): a role, not a permission.
+  const mayWrite = useAuthStore((s) => !s.user || s.user.is_superuser || s.user.is_org_admin);
   const toast = useToastHelpers();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -243,12 +254,7 @@ export default function PoEPage() {
   };
 
   // Port edit form state
-  const [portForm, setPortForm] = useState({
-    poe_enabled: true,
-    poe_mode: 'auto',
-    power_limit: 30,
-    priority: 3,
-  });
+  const [portForm, setPortForm] = useState({ poe_enabled: true });
 
   // Schedule form state.
   // start_time/end_time map to the backend power_off_time/power_on_time fields.
@@ -263,15 +269,13 @@ export default function PoEPage() {
     end_time: '06:00',
     action: 'disable',
     enabled: true,
+    timezone: browserZone(),
   });
 
   // Ports for the device selected inside the Schedule dialog. Drives the
   // port multi-select so a created schedule always carries a real target the
   // Celery evaluator can act on (it skips schedules with no device + ports).
-  const {
-    data: scheduleDevicePorts,
-    isLoading: scheduleDevicePortsLoading,
-  } = useQuery({
+  const schedulePortsQuery = useQuery({
     queryKey: ['poe-schedule-device-ports', scheduleForm.device_id],
     queryFn: async () => {
       const response = await poeApi.getDevicePorts(scheduleForm.device_id);
@@ -280,6 +284,7 @@ export default function PoEPage() {
     enabled: scheduleDialogOpen && !!scheduleForm.device_id,
     staleTime: 30000,
   });
+  const { data: scheduleDevicePorts, isLoading: scheduleDevicePortsLoading } = schedulePortsQuery;
 
   // Use API data or fallback to empty arrays.
   // Cast schedules to the real backend shape (see PoEScheduleDetail note above).
@@ -289,7 +294,8 @@ export default function PoEPage() {
   const totalPower = devices.reduce((sum, d) => sum + d.power_used, 0);
   const totalBudget = devices.reduce((sum, d) => sum + d.power_budget, 0);
   const totalActivePorts = devices.reduce((sum, d) => sum + d.active_poe_ports, 0);
-  const devicesNearBudget = devices.filter(d => d.near_budget).length;
+  // The server clears `near_budget` once a switch is over its budget.
+  const devicesNearBudget = devices.filter(d => d.near_budget || d.over_budget).length;
 
   // Filter ports based on selection and search
   const filteredPorts = useMemo(() => {
@@ -321,14 +327,13 @@ export default function PoEPage() {
 
   const handlePortEdit = (port: PoEPort) => {
     setSelectedPort(port);
-    setPortForm({
-      poe_enabled: port.poe_enabled,
-      poe_mode: port.poe_mode,
-      power_limit: port.power_limit,
-      priority: 3,
-    });
+    setPortForm({ poe_enabled: port.poe_enabled });
     setPortDialogOpen(true);
   };
+
+  // Only what was changed. The PoE mode and the power limit have no write on any switch FreeSDN manages.
+  const portChanges: { poe_enabled?: boolean } = {};
+  if (selectedPort && portForm.poe_enabled !== selectedPort.poe_enabled) portChanges.poe_enabled = portForm.poe_enabled;
 
   const handlePortSave = async () => {
     if (!selectedPort) return;
@@ -337,12 +342,7 @@ export default function PoEPage() {
       // poeApi.updatePort (PATCH /poe/ports/{id}) is the wired backend route.
       // The previous devicePortsApi.setPoeState path posted to
       // /devices/{id}/ports/{n}/poe, which has no backend route -> silent 404.
-      await poeApi.updatePort(selectedPort.port_id, {
-        poe_enabled: portForm.poe_enabled,
-        poe_mode: portForm.poe_mode,
-        power_limit: portForm.power_limit,
-        priority: portForm.priority,
-      });
+      await poeApi.updatePort(selectedPort.port_id, portChanges);
       queryClient.invalidateQueries({ queryKey: ['poe-ports'] });
       setPortDialogOpen(false);
       toast.success(t('PoEPage.toast.updated'));
@@ -366,15 +366,26 @@ export default function PoEPage() {
   const handleBulkToggle = async (enabled: boolean) => {
     if (selectedPorts.length === 0) return;
     try {
-      await poeApi.bulkUpdate({
+      const { data } = await poeApi.bulkUpdate({
         port_ids: selectedPorts,
         poe_enabled: enabled,
       });
       queryClient.invalidateQueries({ queryKey: ['poe-ports'] });
+      // The server answers 200 with `success: false` and the reasons when a switch refused.
+      const total = selectedPorts.length;
+      const updated = data?.ports_updated ?? (data?.success === false ? 0 : total);
+      if (data?.success === false || updated < total) {
+        toast.error(
+          t('PoEPage.toast.bulkUpdateFailed'),
+          t('PoEPage.toast.bulkPartial', { updated, total, reasons: (data?.warnings ?? []).join('; ') }).trim(),
+        );
+        return;
+      }
       // Only clear the selection on success so a failed bulk toggle keeps the
       // ports selected and the operator can retry.
       setSelectedPorts([]);
       setBulkSelectMode(false);
+      toast.success(t('PoEPage.toast.bulkUpdated', { count: updated }));
     } catch (error) {
       toast.error(t('PoEPage.toast.bulkUpdateFailed'), getApiErrorMessage(error));
     }
@@ -393,6 +404,7 @@ export default function PoEPage() {
       end_time: '06:00',
       action: 'disable',
       enabled: true,
+      timezone: browserZone(),
     });
   };
 
@@ -412,6 +424,7 @@ export default function PoEPage() {
       end_time: schedule.power_on_time || '06:00',
       action: 'disable',
       enabled: schedule.enabled,
+      timezone: schedule.timezone || 'UTC',
     });
     setScheduleDialogOpen(true);
   };
@@ -434,7 +447,8 @@ export default function PoEPage() {
       if (editingScheduleId) {
         await poeApi.updateSchedule(editingScheduleId, payload as never);
       } else {
-        await poeApi.createSchedule(selectedSiteId || '', payload as never);
+        // Without a zone the server reads the times as UTC. An edit keeps the stored one.
+        await poeApi.createSchedule(selectedSiteId || '', { ...payload, timezone: scheduleForm.timezone } as never);
       }
       queryClient.invalidateQueries({ queryKey: ['poe-schedules'] });
       setScheduleDialogOpen(false);
@@ -499,6 +513,8 @@ export default function PoEPage() {
             refreshing={isRefreshing}
           />
         </motion.div>
+
+        <ViewOnlyNote show={!mayWrite} />
 
         {hasQueryError && (
           <Card className="border-destructive">
@@ -666,7 +682,7 @@ export default function PoEPage() {
                     </div>
 
                     {/* Warnings */}
-                    {device.near_budget && (
+                    {(device.near_budget || device.over_budget) && (
                       <div className="flex items-center gap-2 text-sm text-warning bg-warning/10 rounded-md p-2">
                         <AlertTriangle className="h-4 w-4" />
                         {t('PoEPage.devices.card.budgetWarning', {
@@ -721,6 +737,7 @@ export default function PoEPage() {
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={!mayWrite}
                     onClick={() => handleBulkToggle(true)}
                   >
                     <ToggleRight className="mr-2 h-4 w-4" />
@@ -729,6 +746,7 @@ export default function PoEPage() {
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={!mayWrite}
                     onClick={() => handleBulkToggle(false)}
                   >
                     <ToggleLeft className="mr-2 h-4 w-4" />
@@ -740,6 +758,7 @@ export default function PoEPage() {
                 <Button
                   variant={bulkSelectMode ? 'secondary' : 'outline'}
                   size="sm"
+                  disabled={!mayWrite}
                   onClick={() => {
                     setBulkSelectMode(!bulkSelectMode);
                     setSelectedPorts([]);
@@ -791,6 +810,7 @@ export default function PoEPage() {
                       <TableCell>
                         <input
                           type="checkbox"
+                          aria-label={t('PoEPage.ports.bulk.selectPort', { port: port.port_name, device: port.device_name })}
                           checked={selectedPorts.includes(port.port_id)}
                           onChange={(e) => {
                             if (e.target.checked) {
@@ -824,9 +844,11 @@ export default function PoEPage() {
                               <div tabIndex={0} className="flex items-center gap-2">
                                 <Zap className="h-4 w-4 text-warning" />
                                 <span>{formatDecimal(port.power_draw, 1)}W</span>
-                                <span className="text-muted-foreground">
-                                  / {port.power_limit}W
-                                </span>
+                                {knownLimit(port) !== null && (
+                                  <span className="text-muted-foreground">
+                                    / {port.power_limit}W
+                                  </span>
+                                )}
                               </div>
                             </TooltipTrigger>
                             <TooltipContent>
@@ -857,16 +879,16 @@ export default function PoEPage() {
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
-                            <DropdownMenuItem onClick={() => handlePortEdit(port)}>
+                            <DropdownMenuItem disabled={!mayWrite} onClick={() => handlePortEdit(port)}>
                               <Settings className="mr-2 h-4 w-4" />
                               {t('PoEPage.ports.menu.configure')}
                             </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => handlePortReset(port.port_id)}>
+                            <DropdownMenuItem disabled={!mayWrite} onClick={() => handlePortReset(port.port_id)}>
                               <RefreshCw className="mr-2 h-4 w-4" />
                               {t('PoEPage.ports.menu.powerCycle')}
                             </DropdownMenuItem>
                             <DropdownMenuSeparator />
-                            <DropdownMenuItem onClick={() => handlePortPoeToggle(port)}>
+                            <DropdownMenuItem disabled={!mayWrite} onClick={() => handlePortPoeToggle(port)}>
                               {port.poe_enabled ? (
                                 <>
                                   <ToggleLeft className="mr-2 h-4 w-4" />
@@ -911,7 +933,7 @@ export default function PoEPage() {
             content: (
               <div className="space-y-4">
           <div className="flex justify-end">
-            <Button onClick={handleScheduleOpenCreate} disabled={!showPoeControls}>
+            <Button onClick={handleScheduleOpenCreate} disabled={!mayWrite || !showPoeControls}>
               <Plus className="mr-2 h-4 w-4" />
               {t('PoEPage.schedules.create')}
             </Button>
@@ -931,7 +953,7 @@ export default function PoEPage() {
                       <Switch
                         aria-label={t('common:enableNamed', { name: schedule.name })}
                         checked={schedule.enabled}
-                        disabled={!showPoeControls}
+                        disabled={!mayWrite || !showPoeControls}
                         onCheckedChange={(checked) => handleScheduleToggle(schedule, checked)}
                       />
                       <div>
@@ -946,7 +968,7 @@ export default function PoEPage() {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem
-                          disabled={!showPoeControls}
+                          disabled={!mayWrite || !showPoeControls}
                           onClick={() => handleScheduleOpenEdit(schedule)}
                         >
                           <Edit className="mr-2 h-4 w-4" />
@@ -954,7 +976,7 @@ export default function PoEPage() {
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           className="text-destructive"
-                          disabled={!showPoeControls}
+                          disabled={!mayWrite || !showPoeControls}
                           onClick={() => handleScheduleDelete(schedule)}
                         >
                           <Trash2 className="mr-2 h-4 w-4" />
@@ -976,7 +998,7 @@ export default function PoEPage() {
                     </div>
                     <div>
                       <span className="text-muted-foreground">{t('PoEPage.schedules.card.time')}</span>
-                      <div className="font-medium">{schedule.power_off_time} - {schedule.power_on_time}</div>
+                      <div className="font-medium">{schedule.power_off_time} - {schedule.power_on_time} ({schedule.timezone || 'UTC'})</div>
                     </div>
                     <div>
                       <span className="text-muted-foreground">{t('PoEPage.schedules.card.days')}</span>
@@ -1000,7 +1022,7 @@ export default function PoEPage() {
                   {schedule.last_action_at && (
                     <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
                       <Clock className="h-4 w-4" />
-                      {t('PoEPage.schedules.card.nextRun', {
+                      {t('PoEPage.schedules.card.lastRun', {
                         time: formatDateTime(new Date(schedule.last_action_at)),
                       })}
                     </div>
@@ -1023,7 +1045,7 @@ export default function PoEPage() {
                       : poeDisabledReason || t('PoEPage.schedules.empty.notSupported')
                   }
                   action={
-                    showPoeControls
+                    mayWrite && showPoeControls
                       ? {
                           label: t('PoEPage.schedules.create'),
                           icon: Plus,
@@ -1057,68 +1079,24 @@ export default function PoEPage() {
               <Label>{t('PoEPage.portDialog.poeEnabled')}</Label>
               <Switch aria-label={t('PoEPage.portDialog.poeEnabled')}
                 checked={portForm.poe_enabled}
-                onCheckedChange={(checked) => setPortForm({ ...portForm, poe_enabled: checked })}
+                onCheckedChange={(checked) => setPortForm({ poe_enabled: checked })}
               />
             </div>
 
-            <div className="space-y-2">
-              <Label>{t('PoEPage.portDialog.poeMode')}</Label>
-              <Select
-                value={portForm.poe_mode}
-                onValueChange={(v) => setPortForm({ ...portForm, poe_mode: v })}
-              >
-                <SelectTrigger aria-label={t('PoEPage.portDialog.poeMode')}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">{t('PoEPage.portDialog.modeOptions.auto')}</SelectItem>
-                  <SelectItem value="poe">802.3af (15.4W)</SelectItem>
-                  <SelectItem value="poe+">802.3at (30W)</SelectItem>
-                  <SelectItem value="poe++">802.3bt (60W)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label>{t('PoEPage.portDialog.powerLimit')}</Label>
-                <span className="text-sm font-medium">{portForm.power_limit}W</span>
-              </div>
-              <Slider
-                value={[portForm.power_limit]}
-                onValueChange={([v]) => setPortForm({ ...portForm, power_limit: v })}
-                max={60}
-                min={1}
-                step={0.5}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label>{t('PoEPage.portDialog.priority')}</Label>
-              <Select
-                value={String(portForm.priority)}
-                onValueChange={(v) => setPortForm({ ...portForm, priority: Number(v) })}
-              >
-                <SelectTrigger aria-label={t('PoEPage.portDialog.priority')}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="1">{t('PoEPage.portDialog.priorityOptions.critical')}</SelectItem>
-                  <SelectItem value="2">{t('PoEPage.portDialog.priorityOptions.high')}</SelectItem>
-                  <SelectItem value="3">{t('PoEPage.portDialog.priorityOptions.low')}</SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                {t('PoEPage.portDialog.priorityHelp')}
-              </p>
-            </div>
+            <PortFacts
+              hint={t('PoEPage.portDialog.shownOnly')}
+              facts={[[
+                t('PoEPage.portDialog.powerLimit'),
+                selectedPort && knownLimit(selectedPort) !== null ? `${knownLimit(selectedPort)}W` : t('PoEPage.portDialog.notReported'),
+              ]]}
+            />
           </div>
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setPortDialogOpen(false)}>
               {t('PoEPage.common.cancel')}
             </Button>
-            <Button onClick={handlePortSave}>{t('PoEPage.portDialog.save')}</Button>
+            <Button onClick={handlePortSave} disabled={Object.keys(portChanges).length === 0}>{t('PoEPage.portDialog.save')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1133,7 +1111,7 @@ export default function PoEPage() {
       >
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>{t('PoEPage.scheduleDialog.title')}</DialogTitle>
+            <DialogTitle>{editingScheduleId ? t('PoEPage.scheduleDialog.editTitle') : t('PoEPage.scheduleDialog.title')}</DialogTitle>
             <DialogDescription>
               {t('PoEPage.scheduleDialog.description')}
             </DialogDescription>
@@ -1182,6 +1160,8 @@ export default function PoEPage() {
                   <RefreshCw className="h-4 w-4 animate-spin" />
                   {t('PoEPage.scheduleDialog.portsLoading')}
                 </div>
+              ) : schedulePortsQuery.isError && !scheduleDevicePorts ? (
+                <FailedRead read={schedulePortsQuery} />
               ) : (scheduleDevicePorts ?? []).length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   {t('PoEPage.scheduleDialog.portsEmpty')}
@@ -1235,6 +1215,9 @@ export default function PoEPage() {
                   onChange={(e) => setScheduleForm({ ...scheduleForm, end_time: e.target.value })}
                 />
               </div>
+              <p className="col-span-2 text-xs text-muted-foreground">
+                {t('PoEPage.scheduleDialog.timezoneNote', { zone: scheduleForm.timezone })}
+              </p>
             </div>
 
             <div className="space-y-2">
@@ -1282,7 +1265,7 @@ export default function PoEPage() {
                 scheduleForm.port_numbers.length === 0
               }
             >
-              {editingScheduleId ? t('PoEPage.schedules.menu.edit') : t('PoEPage.schedules.create')}
+              {editingScheduleId ? t('PoEPage.portDialog.save') : t('PoEPage.schedules.create')}
             </Button>
           </DialogFooter>
           </form>

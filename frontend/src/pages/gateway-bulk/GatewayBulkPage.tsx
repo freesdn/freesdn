@@ -5,8 +5,8 @@
  *
  * Read paths run live against the Omada controller. Writes (bulk
  * device/SSID/client ops, site clone, templates) are STAGED, they
- * never push to the controller unless an operator applies with
- * force=true AND OMADA_READ_ONLY is off.
+ * never push to the controller until an operator applies them on the
+ * Pending changes page, which read-only mode refuses.
  */
 
 import { useTranslation } from 'react-i18next';
@@ -16,12 +16,8 @@ import {
   Layers,
   ClipboardCopy,
   Clock,
-  RefreshCw,
-  AlertTriangle,
-  CheckCircle,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
   Card,
@@ -47,11 +43,11 @@ import {
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayBulkApi } from '@/lib/api/gatewayBulk';
-import { controllersApi } from '@/lib/api/controllers';
+import { everyController } from '@/lib/api/everyRow';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
-import { humanizeValue } from '@/lib/statusText';
+import { GatewayPendingCard } from '../gateway-firmware/GatewayPendingCard';
 
 /** This page's tabs, first is the default (see useGatewayScope). */
 const SCOPE_TABS = ['templates', 'pending'] as const;
@@ -65,7 +61,7 @@ export default function GatewayBulkPage() {
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-bulk', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -182,50 +178,13 @@ export default function GatewayBulkPage() {
           </TabsContent>
 
           <TabsContent value="pending">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <div>
-                  <CardTitle className="text-base">
-                    {t('GatewayBulkPage.pending.title')}
-                  </CardTitle>
-                  <CardDescription>
-                    {t('GatewayBulkPage.pending.description')}
-                  </CardDescription>
-                </div>
-                <Button aria-label={t('common:refresh')}
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => pendingQuery.refetch()}
-                >
-                  <RefreshCw className="h-4 w-4" />
-                </Button>
-              </CardHeader>
-              <CardContent>
-                {pendingQuery.isLoading ? (
-                  <Skeleton className="h-32 w-full" />
-                ) : pendingQuery.isError ? (
-                  <ErrorState
-                    message={t('GatewayBulkPage.pending.loadError')}
-                    onRetry={() => {
-                      pendingQuery.refetch();
-                    }}
-                  />
-                ) : !pendingQuery.data?.data?.length ? (
-                  <EmptyState
-                    icon={CheckCircle}
-                    title={t('GatewayBulkPage.pending.empty')}
-                  />
-                ) : (
-                  <PendingTable
-                    items={
-                      pendingQuery.data.data as unknown as Array<
-                        Record<string, unknown>
-                      >
-                    }
-                  />
-                )}
-              </CardContent>
-            </Card>
+            <GatewayPendingCard
+              title={t('GatewayBulkPage.pending.title')}
+              empty={t('GatewayBulkPage.pending.empty')}
+              query={pendingQuery}
+              controllerId={controllerId}
+              siteId={siteId}
+            />
           </TabsContent>
         </Tabs>
       )}
@@ -265,59 +224,6 @@ function TemplatesTable({ items }: { items: Array<Record<string, unknown>> }) {
             </TableCell>
             <TableCell className="max-w-md truncate">
               {String(it.description ?? '')}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
-}
-
-function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
-  const { t } = useTranslation('gateway');
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('GatewayBulkPage.pendingTable.feature')}</TableHead>
-          <TableHead>{t('GatewayBulkPage.pendingTable.operation')}</TableHead>
-          <TableHead>{t('GatewayBulkPage.pendingTable.target')}</TableHead>
-          <TableHead>{t('GatewayBulkPage.pendingTable.created')}</TableHead>
-          <TableHead>{t('GatewayBulkPage.pendingTable.status')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((it, i) => (
-          <TableRow key={i}>
-            <TableCell className="font-mono text-xs">
-              {String(it.feature ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge variant="outline">
-                {it.operation ? humanizeValue(String(it.operation)) : '-'}
-              </Badge>
-            </TableCell>
-            <TableCell className="font-mono text-xs">
-              {String(it.target_id ?? '-')}
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">
-              {String(it.created_at ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge
-                variant={
-                  it.status === 'failed'
-                    ? 'destructive'
-                    : it.status === 'applied'
-                      ? 'default'
-                      : 'secondary'
-                }
-              >
-                {it.status === 'pending' ? (
-                  <AlertTriangle className="mr-1 h-3 w-3" />
-                ) : null}
-                {String(it.status ?? '-')}
-              </Badge>
             </TableCell>
           </TableRow>
         ))}

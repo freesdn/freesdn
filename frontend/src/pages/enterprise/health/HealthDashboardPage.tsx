@@ -24,6 +24,7 @@ import {
   Download,
   Signal,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -142,6 +143,9 @@ export default function HealthDashboardPage() {
       ? Math.max(0, deviceTotal.total_devices - orgHealth.device_count)
       : 0;
 
+  // The server's own rule for a reconciliation run (enterprise.py), the only change here.
+  const mayWrite = useMayWrite('config:write');
+
   const reconcileMutation = useMutation({
     // scope_id is optional for ``scope=organization`` (backend ignores it
     // and falls back to caller's org). Required for site/device.
@@ -213,6 +217,8 @@ export default function HealthDashboardPage() {
         }}
       />
 
+      <ViewOnlyNote show={!mayWrite} />
+
       {isError && (
         <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
           {t('HealthDashboardPage.error.loadFailed')}
@@ -235,7 +241,7 @@ export default function HealthDashboardPage() {
               {unmeasuredDevices > 0 && (
                 <p className="mt-1 max-w-[16rem] text-xs text-muted-foreground">
                   {t('HealthDashboardPage.unmeasured', { count: unmeasuredDevices })}{' '}
-                  <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => navigate('/devices')}>
+                  <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => navigate('/lifecycle')}>
                     {t('HealthDashboardPage.unmeasuredLink')}
                   </button>
                 </p>
@@ -254,15 +260,15 @@ export default function HealthDashboardPage() {
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    reconcileMutation.mutate({
-                      scope: 'organization',
-                      scope_id: orgHealth.organization_id,
-                    })
+                    // The page shows the site in the header, so the run covers that site.
+                    reconcileMutation.mutate(
+                      selectedSiteId ? { scope: 'site', scope_id: selectedSiteId } : { scope: 'organization' },
+                    )
                   }
-                  disabled={reconcileMutation.isPending}
+                  disabled={!mayWrite || reconcileMutation.isPending}
                 >
                   <GitCompareArrows className="h-4 w-4 mr-2" />
-                  {t('HealthDashboardPage.actions.reconcileAll')}
+                  {t(selectedSiteId ? 'HealthDashboardPage.actions.reconcileSite' : 'HealthDashboardPage.actions.reconcileAll')}
                 </Button>
               </div>
             </div>
@@ -369,12 +375,12 @@ export default function HealthDashboardPage() {
                       sourced from stubs in tasks/reconciliation.py. Marking
                       them "(preview)" so operators don't read a false
                       promise off the dashboard. */}
-                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.reachability')} score={30} icon={Signal} />
-                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.configDrift')} score={20} icon={GitCompareArrows} />
-                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.latency')} score={15} icon={Clock} />
-                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.errorRate')} score={15} icon={AlertTriangle} />
-                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.utilization')} score={10} icon={Cpu} />
-                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.firmware')} score={10} icon={Download} />
+                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.reachability')} score={30} icon={Signal} neutral />
+                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.configDrift')} score={20} icon={GitCompareArrows} neutral />
+                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.latency')} score={15} icon={Clock} neutral />
+                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.errorRate')} score={15} icon={AlertTriangle} neutral />
+                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.utilization')} score={10} icon={Cpu} neutral />
+                  <ScoreBar label={t('HealthDashboardPage.scoreInfo.weights.firmware')} score={10} icon={Download} neutral />
                   <p className="text-xs text-muted-foreground pt-2">
                     {t('HealthDashboardPage.scoreInfo.previewNote')}
                   </p>

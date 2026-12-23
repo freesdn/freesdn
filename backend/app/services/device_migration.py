@@ -45,6 +45,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import Event, EventCategory, EventPriority, get_event_bus
+from app.services.site_contents import hold_live_site
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +215,7 @@ class DeviceMigrationService:
             return plan
 
         # ── Actually move things. ──────────────────────────────────
+        await hold_live_site(self.db, target_site_id)
         phone.site_id = target_site_id
         if not new_pbx_id:
             phone.pbx_id = None
@@ -320,22 +322,18 @@ class DeviceMigrationService:
         Persistence errors still propagate to the migration caller. Audit-row
         rejection uses a savepoint so that caller can explicitly handle it.
         """
-        from app.models.security_audit import AuditLogRecord
+        from app.services.audit import AuditService
 
-        log = AuditLogRecord(
-            timestamp=datetime.now(UTC),
+        # ``log`` adds the address of the request (E655); strict, so an error propagates.
+        await AuditService(self.db).log(
             action=action,
             resource_type=resource_type,
             resource_id=resource_id,
-            actor_id=str(actor_id) if actor_id else None,
-            actor_type="user",
+            actor_id=actor_id,
             organization_id=self.organization_id,
             site_id=UUID(details["target_site_id"]) if details.get("target_site_id") else None,
-            status="success",
             extra_metadata=details,
+            strict=True,
         )
-        from app.services.audit import AuditService
-
-        await AuditService(self.db).persist_record(log)
         # Preserve this helper's existing successful commit boundary.
         await self.db.commit()

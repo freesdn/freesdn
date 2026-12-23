@@ -18,13 +18,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit_context import client_address
 from app.core.config import settings
 from app.core.metrics import auth_events_total
-from app.core.organization_access import organization_admits
+from app.core.organization_access import WRONG_LOGIN, organization_admits
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -37,7 +38,7 @@ from app.core.security import (
 )
 from app.core.security_utils import decrypt_field, encrypt_field
 from app.db import get_session
-from app.models import User
+from app.models import Organization, User
 from app.schemas import (
     BrowserAuthResponse,
     LoginRequest,
@@ -47,6 +48,7 @@ from app.schemas import (
     MfaLoginRequest,
     MfaSetupRequest,
     MfaSetupResponse,
+    OwnUserResponse,
     PasswordChangeRequest,
     PasswordResetConfirmSchema,
     PasswordResetRequestSchema,
@@ -421,8 +423,74 @@ def _client_ip(request: Request) -> str:
     trail an attacker writes: brute-force from one host while attributing every
     attempt to a different address per request, and the page shows a spread of
     innocent IPs and nothing about the real one.
+
+    Every other audit record takes it from the same function (E655).
     """
-    return request.client.host if request.client else "unknown"
+    return client_address(request)
+
+
+async def refuse_blocked_address(session: AsyncSession, request: Request) -> None:
+    """Refuse a sign-in attempt from a blocked address, as the rate limit does.
+
+    The rule, and whom it spares, is on ``PersistentSecurityAuditService.is_sign_in_refused``.
+    Blocks were only ever listed: a blocked address went on guessing. The attempt is not
+    recorded as another failure, so a block ends when it says it does.
+
+    The API server applies a trusted proxy's ``X-Forwarded-For`` before this. So without
+    one the address is that of whoever connected, which can be the proxy itself.
+    """
+    from app.services.security_audit import PersistentSecurityAuditService
+
+    address = _client_ip(request)
+    if await PersistentSecurityAuditService.is_sign_in_refused(
+        session, address, client_named="x-forwarded-for" in request.headers
+    ):
+        logger.info("Sign-in attempt refused: the address %s is blocked", address)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Try again later.",
+        )
+
+
+def _count_wrong_password(user: User) -> bool:
+    """Count a wrong password for the account; True when this one locked it.
+
+    A lock that has run out starts a new count. The counter stayed at its limit, so
+    after the first lock every single typo locked the account for another 30 minutes.
+    A lock that is still running stays as it is.
+    """
+    if user.locked_until and user.locked_until <= datetime.now(UTC):
+        user.locked_until = None
+        user.failed_login_attempts = 0
+    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+    if user.failed_login_attempts < 5 or user.locked_until:
+        return False
+    user.locked_until = datetime.now(UTC) + timedelta(minutes=30)
+    return True
+
+
+async def _record_refused_password(
+    session: AsyncSession, request: Request, user: User, identifier: str, *, right: bool
+) -> None:
+    """Record a refused sign-in to an account that exists, and count it as a wrong password.
+
+    A right one is refused when the account waits for activation or is disabled, or its
+    organization is deleted or deactivated. It counts like a wrong one in every way: a block
+    of the address, a limit or a lock that came only after wrong ones told which it was. The
+    lock ends when the account or its organization is switched on; only the log tells.
+    """
+    if right:
+        logger.info(
+            "Login attempt on %s: user_id=%s",
+            "inactive account" if not user.is_active else "retired organization",
+            user.id,
+        )
+    locked_now = _count_wrong_password(user)
+    await session.commit()
+    await _audit_failed_login(
+        identifier=identifier, request=request, user=user, locked_now=locked_now
+    )
+    await record_auth_user_failure(identifier)
 
 
 async def _lookup_login_identity(session: AsyncSession, identifier: str) -> User | None:
@@ -444,23 +512,28 @@ async def _lookup_login_identity(session: AsyncSession, identifier: str) -> User
     user is issued and cannot change unilaterally; a username is a nickname.
     A username-only match is still honoured when no email matches, which is
     what makes username login work at all.
+
+    An email address is compared without case: nobody types theirs as an
+    administrator once did. The address as typed still comes first, for accounts
+    stored earlier that differ only in case.
     """
+    same_email = func.lower(User.email) == identifier.lower()
     result = await session.execute(
         select(User)
         .where(
-            or_(User.email == identifier, User.username == identifier),
+            or_(same_email, User.username == identifier),
             User.deleted_at.is_(None),
         )
         # Email match first, then oldest — so repeated logins always land on the
         # same account even if several usernames somehow collide.
-        .order_by((User.email == identifier).desc(), User.created_at.asc())
+        .order_by((User.email == identifier).desc(), same_email.desc(), User.created_at.asc())
         .limit(2)
     )
     users = list(result.scalars().all())
     if len(users) > 1:
         logger.warning(
             "Login identifier resolves to %d accounts; preferring the email match. "
-            "A username is shadowing an email address.",
+            "A username is shadowing an email address, or two addresses differ only in case.",
             len(users),
         )
     return users[0] if users else None
@@ -526,6 +599,7 @@ async def _audit_failed_login(
     reason: str = "invalid_credentials",
     user: User | None = None,
     locked_now: bool = False,
+    context: dict[str, Any] | None = None,
 ) -> None:
     """Persist a FailedLoginRecord for the security audit trail (best-effort).
 
@@ -544,6 +618,7 @@ async def _audit_failed_login(
                 ip_address=_client_ip(request),
                 user_agent=request.headers.get("user-agent"),
                 reason=reason,
+                request_metadata=context,
             )
             if user is not None:
                 await _record_security_event(
@@ -806,6 +881,17 @@ async def _upsert_session(
         logger.exception("Session upsert failed (continuing without record)")
 
 
+async def _end_listed_sessions(session: AsyncSession, user_id: UUID) -> None:
+    """Mark the account's sessions revoked, in the transaction that ended them.
+
+    The bumped ``token_version`` already ended them; without this the session list went
+    on showing every one of them as active, as it once did after an administrator's change.
+    """
+    from app.api.v1.endpoints.users import _end_listed_sessions as end_listed_sessions
+
+    await end_listed_sessions(session, user_id)
+
+
 async def _session_is_revoked_for_access_jti(session: AsyncSession, access_jti: str) -> bool:
     """Return True if the session bound to this access-jti has been revoked.
 
@@ -1034,6 +1120,8 @@ async def login_for_access_token(
         path=request.url.path,
     )
 
+    await refuse_blocked_address(session, request)
+
     # Accept email or username (industry standard for self-hosted platforms)
     identifier = form_data.username  # OAuth2 spec calls this field "username"
 
@@ -1047,7 +1135,7 @@ async def login_for_access_token(
         auth_events_total.labels(event_type="login", status="failure").inc()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email/username or password",
+            detail=WRONG_LOGIN,
             headers={"WWW-Authenticate": "Bearer"},
         )
 
@@ -1064,14 +1152,21 @@ async def login_for_access_token(
         auth_events_total.labels(event_type="login", status="failure").inc()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email/username or password",
+            detail=WRONG_LOGIN,
             headers={"WWW-Authenticate": "Bearer"},
         )
 
     # SECURITY: check lockout BEFORE password verification to avoid Argon2 DoS.
     # Also normalize timing with a dummy verify so the locked-out branch is
     # indistinguishable from the non-existent-user branch.
-    if user.locked_until and user.locked_until > datetime.now(UTC):
+    # Only an account that may sign in is told of its lock: of any other one it would tell a
+    # stranger that it exists.
+    if (
+        user.locked_until
+        and user.locked_until > datetime.now(UTC)
+        and user.is_active
+        and await organization_admits(session, user)
+    ):
         _dummy_verify(form_data.password)
         await _audit_failed_login(identifier=identifier, request=request)
         await record_auth_user_failure(identifier)
@@ -1081,43 +1176,14 @@ async def login_for_access_token(
             detail="Account is temporarily locked due to too many failed attempts. Try again later.",
         )
 
-    if not verify_password(form_data.password, user.hashed_password):
-        user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
-        locked_now = user.failed_login_attempts >= 5
-        if locked_now:
-            user.locked_until = datetime.now(UTC) + timedelta(minutes=30)
-        await session.commit()
-        await _audit_failed_login(
-            identifier=identifier, request=request, user=user, locked_now=locked_now
-        )
-        await record_auth_user_failure(identifier)
+    password_right = verify_password(form_data.password, user.hashed_password)
+    if not password_right or not user.is_active or not await organization_admits(session, user):
+        # SECURITY: one answer for all of them (see WRONG_LOGIN).
+        await _record_refused_password(session, request, user, identifier, right=password_right)
         auth_events_total.labels(event_type="login", status="failure").inc()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email/username or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    if not user.is_active or not await organization_admits(session, user):
-        # SECURITY: do NOT distinguish "inactive account" from
-        # "wrong password" in the response — otherwise an attacker with a
-        # valid password for a disabled account can enumerate disabled
-        # users. Log the real reason server-side for audit, return the
-        # identical 401 the wrong-password branch uses. Timing is already
-        # normalized because verify_password() has run for the real hash.
-        # A member of a deleted or deactivated organization is refused the
-        # same way.
-        logger.info(
-            "Login attempt on %s: user_id=%s",
-            "inactive account" if not user.is_active else "retired organization",
-            user.id,
-        )
-        await _audit_failed_login(identifier=identifier, request=request)
-        await record_auth_user_failure(identifier)
-        auth_events_total.labels(event_type="login", status="failure").inc()
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email/username or password",
+            detail=WRONG_LOGIN,
             headers={"WWW-Authenticate": "Bearer"},
         )
 
@@ -1213,6 +1279,8 @@ async def login(
         path=request.url.path,
     )
 
+    await refuse_blocked_address(session, request)
+
     # Accept email or username in the 'login' field
     identifier = login_data.login
     # "Remember me" opt-in — extends the refresh window for this session.
@@ -1226,7 +1294,7 @@ async def login(
         auth_events_total.labels(event_type="login", status="failure").inc()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email/username or password",
+            detail=WRONG_LOGIN,
         )
 
     user = await _lookup_login_identity(session, identifier)
@@ -1241,12 +1309,19 @@ async def login(
         auth_events_total.labels(event_type="login", status="failure").inc()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email/username or password",
+            detail=WRONG_LOGIN,
         )
 
     # SECURITY: check lockout BEFORE password verification to avoid Argon2 DoS.
     # Dummy-verify on the locked-out branch to normalize timing.
-    if user.locked_until and user.locked_until > datetime.now(UTC):
+    # Only an account that may sign in is told of its lock: of any other one it would tell a
+    # stranger that it exists.
+    if (
+        user.locked_until
+        and user.locked_until > datetime.now(UTC)
+        and user.is_active
+        and await organization_admits(session, user)
+    ):
         _dummy_verify(login_data.password)
         await _audit_failed_login(identifier=identifier, request=request)
         await record_auth_user_failure(identifier)
@@ -1256,37 +1331,14 @@ async def login(
             detail="Account is temporarily locked due to too many failed attempts. Try again later.",
         )
 
-    if not verify_password(login_data.password, user.hashed_password):
-        user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
-        locked_now = user.failed_login_attempts >= 5
-        if locked_now:
-            user.locked_until = datetime.now(UTC) + timedelta(minutes=30)
-        await session.commit()
-        await _audit_failed_login(
-            identifier=identifier, request=request, user=user, locked_now=locked_now
-        )
-        await record_auth_user_failure(identifier)
+    password_right = verify_password(login_data.password, user.hashed_password)
+    if not password_right or not user.is_active or not await organization_admits(session, user):
+        # SECURITY: one answer for all of them (see WRONG_LOGIN).
+        await _record_refused_password(session, request, user, identifier, right=password_right)
         auth_events_total.labels(event_type="login", status="failure").inc()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email/username or password",
-        )
-
-    if not user.is_active or not await organization_admits(session, user):
-        # SECURITY: see /token above — return the identical
-        # 401 as wrong-password to prevent disabled-account enumeration.
-        # Covers a member of a deleted or deactivated organization too.
-        logger.info(
-            "Login attempt on %s: user_id=%s",
-            "inactive account" if not user.is_active else "retired organization",
-            user.id,
-        )
-        await _audit_failed_login(identifier=identifier, request=request)
-        await record_auth_user_failure(identifier)
-        auth_events_total.labels(event_type="login", status="failure").inc()
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email/username or password",
+            detail=WRONG_LOGIN,
         )
 
     # Check if MFA is required
@@ -1489,8 +1541,8 @@ async def refresh_token(
     return BrowserAuthResponse(expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60)
 
 
-def _enrich_user_response(user: User) -> UserResponse:
-    """Build a UserResponse with real permissions derived from the user's role.
+async def _enrich_user_response(session: AsyncSession, user: User) -> OwnUserResponse:
+    """Build the user's own reply with real permissions derived from the user's role.
 
     NOTE: role
     information flows from ``user.role`` (the DB-loaded value), NOT from
@@ -1500,26 +1552,42 @@ def _enrich_user_response(user: User) -> UserResponse:
     ``token_claims["role"]`` for authz is a bug — read ``current_user.role``
     instead.
     """
-    from app.core.dependencies import DEFAULT_ROLE_PERMISSIONS
+    from app.core.dependencies import DEFAULT_ROLE_PERMISSIONS, CurrentUser
+    from app.core.site_access import own_site_levels
+    from app.models.core import UserSiteAccess
 
     role_str = user.role.value if hasattr(user.role, "value") else str(user.role)
     permissions = DEFAULT_ROLE_PERMISSIONS.get(role_str, [])
     is_superuser = role_str == "super_admin"
     is_org_admin = role_str in ("org_admin", "admin", "super_admin")
 
-    response = UserResponse.model_validate(user)
-    response.permissions = permissions
-    response.is_superuser = is_superuser
-    response.is_org_admin = is_org_admin
-    return response
+    granted = await session.execute(
+        select(UserSiteAccess.site_id, UserSiteAccess.access_level).where(
+            UserSiteAccess.user_id == user.id
+        )
+    )
+    levels = dict(granted.tuples().all())
+    principal = CurrentUser(
+        user, permissions, accessible_site_ids=set(levels), site_access_levels=levels
+    )
+    # Not from the user itself: its ``site_access`` is the rows, not the levels.
+    fields = UserResponse.model_validate(user).model_dump()
+    fields.update(
+        permissions=permissions,
+        is_superuser=is_superuser,
+        is_org_admin=is_org_admin,
+        site_access=own_site_levels(principal),
+    )
+    return OwnUserResponse.model_validate(fields)
 
 
-@router.get("/me", response_model=UserResponse)
+@router.get("/me", response_model=OwnUserResponse)
 async def get_current_user_info(
     current_user: Annotated[User, Depends(_get_active_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Any:
     """Get current authenticated user information."""
-    return _enrich_user_response(current_user)
+    return await _enrich_user_response(session, current_user)
 
 
 @router.post("/password")
@@ -1563,10 +1631,16 @@ async def change_password(
     from app.models.api_keys import revoke_user_api_keys
 
     await revoke_user_api_keys(session, current_user.id)
+    await _end_listed_sessions(session, current_user.id)
     await session.commit()
 
     await _audit_auth_event(action="password_change", request=request, user=current_user)
-    return {"message": "Password updated successfully. All other sessions have been revoked."}
+    return {
+        "message": (
+            "Password updated successfully. You are signed out on every device, this one "
+            "included, and your API keys are revoked."
+        )
+    }
 
 
 @router.post("/logout")
@@ -1814,6 +1888,51 @@ async def revoke_session(
 # ==========================================================================
 
 
+async def _announce_registration(session: AsyncSession, user: User) -> None:
+    """Tell the administrators who can activate the account, best effort.
+
+    Nothing did, so a person waited until an administrator happened to open the user list.
+    An administrator has one unread notice at most: anybody can register, many times over.
+    """
+    from app.core.tenancy import tenant_filter
+    from app.models.notification import InAppNotification
+    from app.services.notification import NotificationCategory, NotificationService
+
+    kind = "account_registered"
+    unread = select(InAppNotification.id).where(
+        InAppNotification.user_id == User.id,
+        InAppNotification.data["kind"].astext == kind,
+        InAppNotification.read.is_(False),
+        InAppNotification.dismissed.is_(False),
+    )
+    administrators = await session.scalars(
+        select(User.id).where(
+            User.is_active.is_(True),
+            User.deleted_at.is_(None),
+            or_(
+                User.role == "super_admin",
+                and_(User.role == "org_admin", tenant_filter(User, user)),
+            ),
+            ~unread.exists(),
+        )
+    )
+    for administrator in administrators.all():
+        try:
+            async with session.begin_nested():
+                await NotificationService(session).create_in_app(
+                    user_id=administrator,
+                    title="A registered account waits for activation",
+                    body="Somebody registered an account. It cannot sign in until an "
+                    "administrator activates it on the Users page.",
+                    category=NotificationCategory.USER,
+                    action_url="/users",
+                    data={"kind": kind},
+                    commit=False,
+                )
+        except Exception as exc:
+            logger.warning("Registration notice not written (%s)", type(exc).__name__)
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 async def register(
     request: Request,
@@ -1823,8 +1942,11 @@ async def register(
     """
     Self-registration endpoint.
 
-    Creates a new user with the VIEWER role.  Registration can be
-    disabled via the ``ALLOW_REGISTRATION`` env-var / setting.
+    Creates a new user with the VIEWER role, not active yet: a viewer without site
+    grants reads every site of the organization, so an administrator activates the
+    account first. The administrators have a notice. The answer here says so to everybody,
+    because a sign-in until then is refused like a wrong password.
+    Registration can be disabled via the ``ALLOW_REGISTRATION`` env-var / setting.
     """
     # SECURITY: enforce auth-specific rate limit (5/min per IP).
     # Pass the path so Redis-down fails closed on /auth/*.
@@ -1845,8 +1967,34 @@ async def register(
     # SAME generic response for an existing email WITHOUT creating a user — new
     # and duplicate are then indistinguishable to the caller.
     _GENERIC_REGISTER_OK = {
-        "message": "If the information provided is valid, your account has been created."
+        "message": (
+            "If the information provided is valid, your account has been created. "
+            "An administrator has to activate it before you can sign in."
+        )
     }
+
+    # With one organization there is no question which one the account is for; without
+    # one it signed in and saw nothing at all. With several, an administrator assigns it.
+    # The seat limit is checked before the duplicate lookup, so it answers everybody alike.
+    organizations = (
+        await session.scalars(
+            select(Organization.id).where(Organization.deleted_at.is_(None)).limit(2)
+        )
+    ).all()
+    organization_id = organizations[0] if len(organizations) == 1 else None
+    if organization_id is not None:
+        from app.services.organization import OrganizationService
+
+        await OrganizationService(session)._check_quota(organization_id, "users")
+
+    # Before the lookup: hashing takes long enough to tell a free address from a taken one.
+    is_valid, errors = validate_password_strength(data.password)
+    if not is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Password too weak: {'; '.join(errors)}",
+        )
+    hashed_password = get_password_hash(data.password)
 
     # Cross-field: an existing USERNAME equal to this email would make the
     # resulting login identifier ambiguous for both accounts. Returns the same
@@ -1854,7 +2002,7 @@ async def register(
     # signal -- the caller cannot tell the two cases apart.
     existing = await session.execute(
         select(User.id).where(
-            or_(User.email == data.email.lower(), User.username == data.email.lower()),
+            or_(func.lower(User.email) == data.email.lower(), User.username == data.email.lower()),
             User.deleted_at.is_(None),
         )
     )
@@ -1877,24 +2025,19 @@ async def register(
 
     full_name = f"{data.first_name} {data.last_name}".strip() or None
 
-    # Validate password strength
-    is_valid, errors = validate_password_strength(data.password)
-    if not is_valid:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Password too weak: {'; '.join(errors)}",
-        )
-
     user = User(
         email=data.email.lower(),
         username=target_username,
         full_name=full_name,
-        hashed_password=get_password_hash(data.password),
+        hashed_password=hashed_password,
         role="viewer",
-        is_active=True,
+        organization_id=organization_id,
+        is_active=False,
     )
     session.add(user)
     try:
+        await session.flush()
+        await _announce_registration(session, user)
         await session.commit()
     except IntegrityError:
         await session.rollback()
@@ -1988,8 +2131,12 @@ async def request_password_reset(
     _reset_floor_start = time.monotonic()
     _RESET_LATENCY_FLOOR_S = 0.5
 
+    # Without case, the address as typed first (see _lookup_login_identity).
     result = await session.execute(
-        select(User).where(User.email == data.email.lower(), User.deleted_at.is_(None))
+        select(User)
+        .where(func.lower(User.email) == email_key, User.deleted_at.is_(None))
+        .order_by((User.email == data.email).desc(), User.created_at.asc())
+        .limit(1)
     )
     user = result.scalar_one_or_none()
 
@@ -2064,7 +2211,7 @@ async def request_password_reset(
                 else:
                     logger.warning(
                         "Password reset email not delivered: %s",
-                        delivery.error,
+                        delivery.final_error,
                         extra={"user_id": str(user.id)},
                     )
             else:
@@ -2073,8 +2220,8 @@ async def request_password_reset(
                 logger.warning(
                     "Password reset requested but NO enabled email provider is "
                     "configured for the organization; the reset link cannot be "
-                    "delivered. Configure an email notification provider, or have "
-                    "an administrator set a new password for the account.",
+                    "delivered. Configure an email notification provider and request "
+                    "the link again; an administrator cannot set another user's password.",
                     extra={"user_id": str(user.id)},
                 )
         except Exception:
@@ -2086,8 +2233,7 @@ async def request_password_reset(
 
         if not email_sent:
             logger.info(
-                "Password reset link not delivered; an administrator can set a new "
-                "password for the account",
+                "Password reset link not delivered; the password is unchanged",
                 extra={"user_id": str(user.id)},
             )
 
@@ -2179,6 +2325,7 @@ async def reset_password(
     from app.models.api_keys import revoke_user_api_keys
 
     await revoke_user_api_keys(session, user.id)
+    await _end_listed_sessions(session, user.id)
     await session.commit()
 
     return {
@@ -2312,6 +2459,7 @@ async def mfa_enable(
     # /mfa/disable and the service-layer confirm_mfa. This forces the caller to
     # re-login right after enabling MFA (expected, same as a password change).
     current_user.token_version = (getattr(current_user, "token_version", 0) or 0) + 1
+    await _end_listed_sessions(session, current_user.id)
     await session.commit()
 
     return {"message": "MFA enabled successfully"}
@@ -2340,6 +2488,7 @@ async def mfa_disable(
     # voluntarily lowered their account's security floor by disabling MFA.
     current_user.mfa_backup_codes = None
     current_user.token_version = (getattr(current_user, "token_version", 0) or 0) + 1
+    await _end_listed_sessions(session, current_user.id)
     await session.commit()
 
     return {"message": "MFA disabled successfully"}
@@ -2364,6 +2513,8 @@ async def login_mfa(
         request.client.host if request.client else "unknown",
         path=request.url.path,
     )
+
+    await refuse_blocked_address(session, request)
 
     # Decode with MFA-specific audience to prevent token misuse
     import jwt as _jwt
@@ -2581,7 +2732,7 @@ async def login_mfa(
 # ==========================================================================
 
 
-@router.patch("/me", response_model=UserResponse)
+@router.patch("/me", response_model=OwnUserResponse)
 async def update_profile(
     data: ProfileUpdateRequest,
     current_user: Annotated[User, Depends(_get_active_user)],
@@ -2607,4 +2758,4 @@ async def update_profile(
             detail="That username is already taken.",
         )
     await session.refresh(current_user)
-    return _enrich_user_response(current_user)
+    return await _enrich_user_response(session, current_user)

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import inspect
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -37,6 +38,16 @@ import pytest
 from app.core.site_access import current_user_var, resolve_actor_site_grants
 
 SITE_A, SITE_B = uuid4(), uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _module_is_on(monkeypatch):
+    """These cases have no database behind them, and the executor asks it whether the
+    operation's module is switched off (E415). That question is pinned in
+    tests/core/test_fabric_module_disabled.py."""
+    monkeypatch.setattr(
+        "app.modules.enablement.is_module_explicitly_disabled", AsyncMock(return_value=False)
+    )
 
 
 def _code(obj) -> str:

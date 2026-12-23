@@ -1132,6 +1132,16 @@ class ImportedInterface(Base, UUIDMixin, TimestampMixin):
     )
     raw_data: Mapped[dict] = mapped_column(JSONB, default=dict)
 
+    @property
+    def status(self) -> str:
+        """up, down, or unknown where the device's row has no state: ``is_up`` is False
+        there too, and the list showed such an interface as down (E530)."""
+        if self.is_up:
+            return "up"
+        word = str((self.raw_data or {}).get("status") or "unknown")
+        said = word != "unknown" or "running" in (self.raw_data or {})
+        return "down" if said else "unknown"
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # ALL_MODELS  — used by module.get_models()

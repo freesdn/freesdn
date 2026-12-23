@@ -39,9 +39,11 @@ import {
   ToggleRight,
   Search,
   WifiOff,
+  Settings2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/layout';
+import { useMayWrite, usePageSite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -51,6 +53,7 @@ import { controllersApi, type TestConnectionResult, type ControllerMetadata } fr
 import { cn, formatRelativeTime, formatUptime, formatWatts } from '@/lib/utils';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
+import { useModuleStore } from '@/stores/moduleStore';
 import { useConfirm } from '@/hooks';
 import { CopyButton } from '@/components/ui/copy-button';
 import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
@@ -61,21 +64,15 @@ import { PRESSABLE_FOCUS, opensPage } from '@/lib/pressable';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
 import { formatPercent } from '@/lib/number';
 import { typeLabel } from '@/components/ui/type-badge';
+import { ListCapNote } from '@/components/ui/list-cap-note';
+import { firmwareState } from '@/components/controllers/firmwareState';
+import { SiteMappingDialog } from '@/components/controllers/SiteMappingDialog';
+import { DisabledReason } from '@/components/ui/disabled-reason';
+import { useAuthStore } from '@/stores/authStore';
+import { useSyncFloor } from '@/hooks/useSyncFloor';
+import { syncIntervalText } from '@/lib/syncFloor';
 
 // ─── Constants ────────────────────────────────────────────
-
-const TYPE_LABELS: Record<string, string> = {
-  omada: 'TP-Link Omada',
-  unifi: 'Ubiquiti UniFi',
-  meraki: 'Cisco Meraki',
-  opnsense: 'OPNsense',
-  proxmox: 'Proxmox VE',
-  truenas: 'TrueNAS',
-  hikvision: 'HikVision',
-  axis: 'Axis',
-  generic_onvif: 'ONVIF',
-  generic_snmp: 'SNMP',
-};
 
 const STATUS_CONFIG: Record<string, { icon: typeof CheckCircle; labelKey: string; className: string }> = {
   connected: { icon: CheckCircle, labelKey: 'status.connected', className: 'bg-success/10 text-success' },
@@ -97,7 +94,7 @@ function InfoRow({ label, value, copyable = false }: { label: string; value: Rea
     <div className="flex items-start justify-between gap-4 py-1.5">
       <span className="text-sm text-muted-foreground shrink-0">{label}</span>
       <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 text-sm font-medium text-right break-all sm:max-w-[280px]">{value}</span>
+        <span className="min-w-0 text-sm font-medium text-right wrap-anywhere sm:max-w-[280px]">{value}</span>
         {copyable && typeof value === 'string' && (
           <CopyButton
             value={value}
@@ -163,6 +160,7 @@ export default function ControllerDetailPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('controllers');
+  const syncFloor = useSyncFloor('controller');
   const { id, tab } = useParams<{ id: string; tab: string }>();
   const navigate = useNavigate();
   const activeTab = tab && ['overview', 'devices', 'firmware', 'settings'].includes(tab) ? tab : 'overview';
@@ -171,6 +169,13 @@ export default function ControllerDetailPage() {
   const confirmAction = useConfirm();
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [showErrorHistory, setShowErrorHistory] = useState(false);
+  const [editSiteMappings, setEditSiteMappings] = useState(false);
+  // Saving replaces the whole map, and somebody with access to some sites only is not shown all of it.
+  const seesEverySite = useAuthStore((s) => !!(s.user?.is_superuser || s.user?.is_org_admin));
+  // The server's own rules (controllers.py); a sync and a test also take controller:update.
+  const mayUpdate = useMayWrite('controller:update');
+  const mayDelete = useMayWrite('controller:delete');
+  const firewallOn = useModuleStore((s) => s.enabledModules.includes('firewall'));
 
   // Reset transient state when navigating between controllers
   const controllerId = id;
@@ -183,6 +188,7 @@ export default function ControllerDetailPage() {
     enabled: !!controllerId,
   });
   const controller = controllerRes?.data as Controller | undefined;
+  usePageSite(controller?.site_id);
 
   // Fetch metadata
   const { data: meta, isLoading: metaLoading, isError: metaError } = useQuery({
@@ -199,11 +205,12 @@ export default function ControllerDetailPage() {
   const syncMutation = useMutation({
     mutationFn: (cId: string) => controllersApi.sync(cId),
     onSuccess: () => {
+      toast({ title: t('ControllersPage.toast.syncStarted.title'), description: t('ControllersPage.toast.syncStarted.description') });
       queryClient.invalidateQueries({ queryKey: ['controller', controllerId] });
       queryClient.invalidateQueries({ queryKey: ['controller-metadata', controllerId] });
     },
-    onError: () => {
-      toast({ title: t('ControllerDetailPage.toast.syncFailed.title'), description: t('ControllerDetailPage.toast.syncFailed.description'), variant: 'destructive' });
+    onError: (err) => {
+      toast({ title: t('ControllerDetailPage.toast.syncFailed.title'), description: getApiErrorMessage(err, t('ControllerDetailPage.toast.syncFailed.description')), variant: 'destructive' });
     },
   });
 
@@ -230,8 +237,8 @@ export default function ControllerDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
       navigate('/controllers');
     },
-    onError: () => {
-      toast({ title: t('ControllerDetailPage.toast.deleteFailed.title'), description: t('ControllerDetailPage.toast.deleteFailed.description'), variant: 'destructive' });
+    onError: (err) => {
+      toast({ title: t('ControllerDetailPage.toast.deleteFailed.title'), description: getApiErrorMessage(err, t('ControllerDetailPage.toast.deleteFailed.description')), variant: 'destructive' });
     },
   });
 
@@ -273,6 +280,9 @@ export default function ControllerDetailPage() {
   const dc = meta?.device_counts;
   const poe = meta?.poe_budget;
   const fw = meta?.firmware;
+  const fwStates = (fw?.devices ?? []).map((d) => firmwareState(d, controller.controller_type));
+  const fwCurrent = fwStates.filter((s) => s === 'current').length;
+  const fwUnknown = fwStates.filter((s) => s === 'unknown').length;
   const sync = meta?.sync;
 
   return (
@@ -281,7 +291,7 @@ export default function ControllerDetailPage() {
       <PageHeader
         icon={Server}
         title={controller.name}
-        description={`${TYPE_LABELS[controller.controller_type] || controller.controller_type} · ${hostPort(controller.host, controller.port)}${runtime.version ? ` · v${runtime.version}` : ''}`}
+        description={`${typeLabel(controller.controller_type)} · ${hostPort(controller.host, controller.port)}${runtime.version ? ` · v${runtime.version}` : ''}`}
         breadcrumbs={
           <Link to="/controllers" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -297,7 +307,7 @@ export default function ControllerDetailPage() {
             <Button
               variant="outline"
               onClick={() => { syncMutation.mutate(controller.id); }}
-              disabled={syncMutation.isPending}
+              disabled={!mayUpdate || syncMutation.isPending}
             >
               {syncMutation.isPending ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -309,7 +319,7 @@ export default function ControllerDetailPage() {
             <Button
               variant="outline"
               onClick={() => { setTestResult(null); testMutation.mutate(controller.id); }}
-              disabled={testMutation.isPending}
+              disabled={!mayUpdate || testMutation.isPending}
             >
               {testMutation.isPending ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -318,6 +328,15 @@ export default function ControllerDetailPage() {
               )}
               {t('ControllerDetailPage.actions.testConnection')}
             </Button>
+            {/* The UniFi page (15 tabs) is a route of the firewall module; this is the only way to it. */}
+            {controller.controller_type === 'unifi' && firewallOn && (
+              <Button variant="outline" asChild>
+                <Link to={`/firewall/unifi/${controller.id}`}>
+                  <Settings2 className="mr-2 h-4 w-4" />
+                  {t('ControllerDetailPage.actions.openUnifiPage')}
+                </Link>
+              </Button>
+            )}
             <Button variant="outline" size="icon" asChild>
               <a
                 href={controllerUrl}
@@ -331,6 +350,8 @@ export default function ControllerDetailPage() {
           </>
         }
       />
+
+      <ViewOnlyNote show={!mayUpdate && !mayDelete} />
 
       {/* Test Result Banner */}
       {testResult && (
@@ -376,10 +397,17 @@ export default function ControllerDetailPage() {
           <CardContent>
             {metaLoading ? <Skeleton className="h-8 w-20" /> : (
               <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-bold">{dc?.total ?? controller.device_count ?? 0}</span>
+                <span className="text-2xl font-bold">{dc?.total ?? controller.device_count ?? '-'}</span>
+                {/* The server's `offline` is total minus online: degraded and adopting devices are in it. */}
                 {dc && (
-                  <span className="text-sm text-muted-foreground">
-                    <span className="text-success">{dc.online}</span> / <span className={dc.offline > 0 ? 'text-destructive' : ''}>{dc.offline}</span>
+                  <span
+                    className="text-sm text-muted-foreground"
+                    title={t('ControllersPage.onlineSplit', { online: dc.online, notOnline: dc.offline })}
+                  >
+                    <span className="sr-only">{t('ControllersPage.onlineSplit', { online: dc.online, notOnline: dc.offline })}</span>
+                    <span aria-hidden="true">
+                      <span className="text-success">{dc.online}</span> / <span className={dc.offline > 0 ? 'text-warning' : ''}>{dc.offline}</span>
+                    </span>
                   </span>
                 )}
               </div>
@@ -392,7 +420,7 @@ export default function ControllerDetailPage() {
           </CardHeader>
           <CardContent>
             {metaLoading ? <Skeleton className="h-8 w-20" /> : (
-              <span className="text-2xl font-bold">{meta?.client_count ?? 0}</span>
+              <span className={cn('text-2xl font-bold', meta?.client_count == null && 'text-muted-foreground')}>{meta?.client_count ?? '-'}</span>
             )}
           </CardContent>
         </Card>
@@ -416,9 +444,11 @@ export default function ControllerDetailPage() {
             <CardDescription className="flex items-center gap-2"><Shield className="h-4 w-4" /> {t('ControllerDetailPage.stats.firmware')}</CardDescription>
           </CardHeader>
           <CardContent>
-            {metaLoading ? <Skeleton className="h-8 w-20" /> : fw && fw.total_devices > 0 ? (
-              <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-bold">{fw.up_to_date}/{fw.total_devices}</span>
+            {metaLoading ? <Skeleton className="h-8 w-20" /> : fwStates.length > 0 && fwUnknown === fwStates.length ? (
+              <span className="text-2xl font-bold text-muted-foreground">{t('ControllerDetailPage.status.unknown')}</span>
+            ) : fw && fwStates.length > 0 ? (
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="text-2xl font-bold">{fwCurrent}/{fwStates.length}</span>
                 <span className="text-sm text-muted-foreground">{t('ControllerDetailPage.stats.upToDate')}</span>
               </div>
             ) : (
@@ -446,7 +476,9 @@ export default function ControllerDetailPage() {
                 <CardTitle className="text-base">{t('ControllerDetailPage.health.title')}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                {(runtime.cpu_util != null || runtime.mem_util != null) ? (
+                {metaLoading ? <Skeleton className="h-20 w-full" /> : metaError ? (
+                  <p className="text-sm text-destructive">{t('ControllerDetailPage.health.loadError')}</p>
+                ) : (runtime.cpu_util != null || runtime.mem_util != null) ? (
                   <>
                     <UtilBar label={t('ControllerDetailPage.health.cpu')} icon={Cpu} value={runtime.cpu_util}
                       color={runtime.cpu_util && runtime.cpu_util > 80 ? 'bg-destructive' : 'bg-success'} />
@@ -492,8 +524,8 @@ export default function ControllerDetailPage() {
                         <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.online')}</div>
                       </div>
                       <div className="rounded-lg border p-3 text-center">
-                        <div className={cn('text-2xl font-bold', dc.offline > 0 ? 'text-destructive' : 'text-muted-foreground')}>{dc.offline}</div>
-                        <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.offline')}</div>
+                        <div className={cn('text-2xl font-bold', dc.offline > 0 ? 'text-warning' : 'text-muted-foreground')}>{dc.offline}</div>
+                        <div className="text-xs text-muted-foreground">{t('ControllerDetailPage.breakdown.notOnline')}</div>
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -554,7 +586,7 @@ export default function ControllerDetailPage() {
                 } />
                 <InfoRow
                   label={t('ControllerDetailPage.sync.interval')}
-                  value={controller.sync_interval_seconds ? formatUnit(controller.sync_interval_seconds, 'second') : '-'}
+                  value={controller.sync_interval_seconds ? syncIntervalText(controller.sync_interval_seconds, 'controller', t, syncFloor) : '-'}
                 />
                 <InfoRow label={t('ControllerDetailPage.sync.lastSync')} value={
                   <span title={controller.last_sync ? formatDateTime(new Date(controller.last_sync)) : undefined}>
@@ -600,7 +632,9 @@ export default function ControllerDetailPage() {
         <TabsContent value="devices" className="space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">{t('ControllerDetailPage.devices.title', { count: meta?.devices.length ?? 0 })}</CardTitle>
+              <CardTitle className="text-base">{meta
+                ? t('ControllerDetailPage.devices.title', { count: dc?.total ?? meta.devices.length })
+                : t('ControllerDetailPage.tabs.devices')}</CardTitle>
               <CardDescription>{t('ControllerDetailPage.devices.description')}</CardDescription>
             </CardHeader>
             <CardContent>
@@ -612,6 +646,9 @@ export default function ControllerDetailPage() {
                   <p>{t('ControllerDetailPage.devices.loadError')}</p>
                 </div>
               ) : meta && meta.devices.length > 0 ? (
+                <>
+                {/* The server sends the first 50. */}
+                <ListCapNote shown={meta.devices.length} total={dc?.total} className="mb-3" />
                 <div className="overflow-x-auto rounded-lg border">
                   <div className="min-w-[800px] divide-y">
                   {/* Header */}
@@ -661,16 +698,17 @@ export default function ControllerDetailPage() {
                   ))}
                   </div>
                 </div>
+                </>
               ) : (
                 <EmptyState
                   icon={Search}
                   title={t('ControllerDetailPage.devices.empty.title')}
                   description={t('ControllerDetailPage.devices.empty.description')}
-                  action={{
+                  action={mayUpdate ? {
                     label: t('ControllerDetailPage.devices.empty.action'),
                     onClick: () => syncMutation.mutate(controller.id),
                     icon: RefreshCw,
-                  }}
+                  } : undefined}
                 />
               )}
             </CardContent>
@@ -694,10 +732,17 @@ export default function ControllerDetailPage() {
                 </div>
               ) : fw && fw.devices.length > 0 ? (
                 <>
-                  <div className="flex gap-4 mb-4">
-                    <Badge variant="outline" className="text-success border-success/30 gap-1">
-                      <CheckCircle className="h-3 w-3" /> {t('ControllerDetailPage.firmware.upToDateCount', { count: fw.up_to_date })}
-                    </Badge>
+                  <div className="flex flex-wrap gap-4 mb-4">
+                    {fwCurrent > 0 && (
+                      <Badge variant="outline" className="text-success border-success/30 gap-1">
+                        <CheckCircle className="h-3 w-3" /> {t('ControllerDetailPage.firmware.upToDateCount', { count: fwCurrent })}
+                      </Badge>
+                    )}
+                    {fwUnknown > 0 && (
+                      <Badge variant="outline" className="text-muted-foreground gap-1">
+                        <Clock className="h-3 w-3" /> {t('ControllerDetailPage.firmware.unknownCount', { count: fwUnknown })}
+                      </Badge>
+                    )}
                     {fw.needs_upgrade > 0 && (
                       <Badge variant="outline" className="text-warning border-warning/30 gap-1">
                         <AlertCircle className="h-3 w-3" /> {fw.needs_upgrade === 1
@@ -714,7 +759,7 @@ export default function ControllerDetailPage() {
                       <div className="col-span-3">{t('ControllerDetailPage.firmware.columns.latestVersion')}</div>
                       <div className="col-span-1 text-right">{t('ControllerDetailPage.firmware.columns.status')}</div>
                     </div>
-                    {fw.devices.map(d => (
+                    {fw.devices.map((d, i) => (
                       <div key={d.mac} className="grid grid-cols-12 gap-2 px-4 py-2.5 text-sm items-center">
                         <div className="col-span-4">
                           <div className="font-medium">{d.name}</div>
@@ -723,8 +768,10 @@ export default function ControllerDetailPage() {
                         <div className="col-span-4 text-xs font-mono text-muted-foreground">{d.current || '-'}</div>
                         <div className="col-span-3 text-xs font-mono">{d.latest || <span className="text-muted-foreground">-</span>}</div>
                         <div className="col-span-1 flex justify-end">
-                          {d.needs_upgrade ? (
+                          {fwStates[i] === 'upgrade' ? (
                             <Badge variant="outline" className="text-xs text-warning border-warning/30">{t('ControllerDetailPage.firmware.badge.upgrade')}</Badge>
+                          ) : fwStates[i] === 'unknown' ? (
+                            <Badge variant="outline" className="text-xs text-muted-foreground">{t('ControllerDetailPage.status.unknown')}</Badge>
                           ) : (
                             <Badge variant="outline" className="text-xs text-success border-success/30">{t('ControllerDetailPage.firmware.badge.current')}</Badge>
                           )}
@@ -753,7 +800,7 @@ export default function ControllerDetailPage() {
                 <InfoRow label={t('ControllerDetailPage.connection.port')} value={controller.port ? String(controller.port) : '-'} />
                 <InfoRow label={t('ControllerDetailPage.connection.ssl')} value={controller.use_ssl ? t('ControllerDetailPage.common.enabled') : t('ControllerDetailPage.common.disabled')} />
                 <InfoRow label={t('ControllerDetailPage.connection.verifyCertificate')} value={controller.verify_ssl ? t('ControllerDetailPage.common.yes') : t('ControllerDetailPage.common.no')} />
-                <InfoRow label={t('ControllerDetailPage.connection.connectionMode')} value={controller.connection_mode || 'local'} />
+                <InfoRow label={t('ControllerDetailPage.connection.connectionMode')} value={t(`common:AddControllerModal.connectionMode.${controller.connection_mode === 'cloud' ? 'cloud' : 'local'}`)} />
               </CardContent>
             </Card>
 
@@ -763,25 +810,46 @@ export default function ControllerDetailPage() {
               </CardHeader>
               <CardContent className="space-y-1">
                 <InfoRow label={t('ControllerDetailPage.metadata.controllerId')} value={controller.id} copyable />
-                <InfoRow label={t('ControllerDetailPage.metadata.type')} value={TYPE_LABELS[controller.controller_type] || controller.controller_type} />
+                <InfoRow label={t('ControllerDetailPage.metadata.type')} value={typeLabel(controller.controller_type)} />
                 <InfoRow label={t('ControllerDetailPage.metadata.active')} value={controller.is_active ? t('ControllerDetailPage.common.yes') : t('ControllerDetailPage.common.no')} />
                 <InfoRow label={t('ControllerDetailPage.metadata.created')} value={controller.created_at ? formatDateTime(new Date(controller.created_at)) : '-'} />
                 <InfoRow label={t('ControllerDetailPage.metadata.updated')} value={controller.updated_at ? formatDateTime(new Date(controller.updated_at)) : '-'} />
               </CardContent>
             </Card>
 
-            {meta?.site_mappings && Object.keys(meta.site_mappings).length > 0 && (
+            {/* Only an Omada controller maps its sites; the server answers 501 for any other type. */}
+            {(controller.controller_type === 'omada' || Object.keys(meta?.site_mappings ?? {}).length > 0) && (
               <Card>
                 <CardHeader>
                   <CardTitle className="text-base">{t('ControllerDetailPage.siteMappings.title')}</CardTitle>
                   <CardDescription>{t('ControllerDetailPage.siteMappings.description')}</CardDescription>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-3">
                   <div className="space-y-1">
-                    {Object.entries(meta.site_mappings).map(([k, v]) => (
+                    {Object.entries(meta?.site_mappings ?? {}).map(([k, v]) => (
                       <InfoRow key={k} label={k} value={v as string} copyable />
                     ))}
+                    {/* "None" only after a read that says so. */}
+                    {!metaLoading && Object.keys(meta?.site_mappings ?? {}).length === 0 && (
+                      <p className="text-sm text-muted-foreground">
+                        {metaError || !meta?.site_mappings
+                          ? t('ControllerDetailPage.siteMappings.unread')
+                          : t('ControllerDetailPage.siteMappings.none')}
+                      </p>
+                    )}
                   </div>
+                  {controller.controller_type === 'omada' && (
+                    <DisabledReason reason={seesEverySite ? undefined : t('ControllerDetailPage.siteMappings.adminOnly')}>
+                      <Button variant="outline" size="sm" disabled={!seesEverySite} onClick={() => setEditSiteMappings(true)}>
+                        {t('ControllerDetailPage.siteMappings.edit')}
+                      </Button>
+                    </DisabledReason>
+                  )}
+                  <SiteMappingDialog
+                    controllerId={controller.id}
+                    open={editSiteMappings}
+                    onOpenChange={setEditSiteMappings}
+                  />
                 </CardContent>
               </Card>
             )}
@@ -811,7 +879,7 @@ export default function ControllerDetailPage() {
                     if (!ok) return;
                     deleteMutation.mutate(controller.id);
                   }}
-                  disabled={deleteMutation.isPending}
+                  disabled={!mayDelete || deleteMutation.isPending}
                 >
                   {deleteMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
                   {t('ControllerDetailPage.dangerZone.delete')}

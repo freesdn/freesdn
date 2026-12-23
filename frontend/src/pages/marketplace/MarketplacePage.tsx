@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
+  CircleOff,
   Star,
   Download,
   CheckCircle,
@@ -39,7 +40,7 @@ import {
 } from '@/components/ui/select';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { isUpdateAvailable } from '@/lib/plugin-version';
-import { EmptyState } from '@/components/ui/empty-state';
+import { EmptyState, FailedRead } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 // Gate marketplace installs behind an explicit AlertDialog confirmation,
 // the /install endpoint downloads third-party code and runs it with full
@@ -137,6 +138,7 @@ function StarRating({ rating, count }: { rating: number; count: number }) {
 function PluginCard({
   plugin,
   installedVersion,
+  installedStatus,
   onInstall,
   onUpgrade,
   installing,
@@ -147,6 +149,8 @@ function PluginCard({
   // could only say "installed", which is why a plugin with a newer version in
   // the catalogue sat here reading "Installed" for ever with no way to update.
   installedVersion: string | null;
+  // "disabled" or "error": it is installed, does not run, and the server updates only one that runs.
+  installedStatus: string | null;
   onInstall: () => void;
   onUpgrade: () => void;
   installing: boolean;
@@ -156,10 +160,12 @@ function PluginCard({
 }) {
   const { t } = useTranslation('marketplace');
   const isInstalled = installedVersion !== null;
-  const updateAvailable = isUpdateAvailable(installedVersion, plugin.latest_version);
+  const newer = isUpdateAvailable(installedVersion, plugin.latest_version);
+  const runs = installedStatus === null || installedStatus === 'installed';
+  const updateAvailable = newer && runs;
   return (
-    <Card className="transition-shadow hover:shadow-md">
-      <CardContent noOffset className="flex flex-col p-4">
+    <Card className="flex flex-col transition-shadow hover:shadow-md">
+      <CardContent noOffset className="flex flex-1 flex-col p-4">
         <div className="flex items-start gap-3">
           {plugin.icon_url ? (
             <img src={plugin.icon_url} alt="" className="h-10 w-10 rounded-md" />
@@ -172,7 +178,7 @@ function PluginCard({
             <div className="flex items-center gap-1.5 flex-wrap">
               <Link
                 to={`/marketplace/${plugin.slug}`}
-                className="font-semibold hover:underline truncate"
+                className="min-w-0 font-semibold wrap-break-word hover:underline"
               >
                 {plugin.name}
               </Link>
@@ -197,19 +203,25 @@ function PluginCard({
           ))}
         </div>
 
-        <div className="mt-3 flex items-center justify-between">
+        {newer && !runs && (
+          <p className="mt-3 text-xs text-muted-foreground">{t('MarketplacePage.card.enableToUpdate', { version: plugin.latest_version })}</p>
+        )}
+        <div className="mt-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <StarRating rating={plugin.rating} count={plugin.rating_count} />
-            <div className="flex items-center gap-1 text-xs text-muted-foreground">
-              <Download className="h-3 w-3" />
-              {plugin.download_count.toLocaleString(formatLocale())}
-            </div>
+            {/* Both are counted by this server: a zero says that nobody here did it yet, not that the plugin is bad. */}
+            {plugin.rating_count > 0 && <StarRating rating={plugin.rating} count={plugin.rating_count} />}
+            {plugin.download_count > 0 && (
+              <div className="flex items-center gap-1 text-xs text-muted-foreground" title={t('MarketplacePage.card.installCount', { count: plugin.download_count })}>
+                <Download className="h-3 w-3" />
+                {plugin.download_count.toLocaleString(formatLocale())}
+              </div>
+            )}
           </div>
 
           {isInstalled && !updateAvailable ? (
             <Button size="sm" variant="outline" disabled>
-              <CheckCircle className="mr-1.5 h-3.5 w-3.5 text-success" />
-              {t('MarketplacePage.card.installed')}
+              {runs ? <CheckCircle className="mr-1.5 h-3.5 w-3.5 text-success" /> : <CircleOff className="mr-1.5 h-3.5 w-3.5" />}
+              {t(runs ? 'MarketplacePage.card.installed' : installedStatus === 'disabled' ? 'MarketplacePage.card.disabled' : 'MarketplacePage.card.notRunning')}
             </Button>
           ) : !canInstall ? null : updateAvailable ? (
             <AlertDialog>
@@ -311,7 +323,7 @@ export default function MarketplacePage() {
   const isSuperuser = useAuthStore((s) => s.user?.is_superuser ?? false);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<string>(ALL_CATEGORIES);
-  const [sort, setSort] = useState('downloads');
+  const [sort, setSort] = useState('name');
   const [page, setPage] = useRememberedState<number>('page', 1);
   const [installingSlug, setInstallingSlug] = useState<string | null>(null);
   const [restartNote, setRestartNote] = useState<string | null>(null);
@@ -338,14 +350,15 @@ export default function MarketplacePage() {
     staleTime: 60_000,
   });
 
-  const { data: installed = [] } = useQuery<InstalledPlugin[]>({
+  const installedQuery = useQuery<InstalledPlugin[]>({
     queryKey: ['plugins'],
     queryFn: () => api.get('/plugins').then((r) => r.data),
   });
+  const installed = installedQuery.data ?? [];
 
-  // plugin_id -> installed version. A Set could only answer "is it installed",
+  // plugin_id -> what is installed. A Set could only answer "is it installed",
   // which is exactly why an outdated plugin read "Installed" for ever.
-  const installedVersions = new Map(installed.map((p) => [p.plugin_id, p.version]));
+  const installedById = new Map(installed.map((p) => [p.plugin_id, p]));
 
   const installMutation = useMutation({
     mutationFn: (slug: string) =>
@@ -417,6 +430,8 @@ export default function MarketplacePage() {
         }
       />
 
+      <FailedRead read={installedQuery} />
+
       {/* Search + Filters */}
       <div className="flex flex-col gap-3 sm:flex-row">
         <SearchBar
@@ -446,7 +461,7 @@ export default function MarketplacePage() {
             ))}
           </SelectContent>
         </Select>
-        <Select value={sort} onValueChange={setSort}>
+        <Select value={sort} onValueChange={(v) => { setSort(v); setPage(1); }}>
           {/* w-40 clipped the default label to "Most..." in EN and ES alike.
               Match the category select's width so every option fits. */}
           <SelectTrigger aria-label={t('common:filterLabels.sort')} className="w-full sm:w-48">
@@ -520,11 +535,13 @@ export default function MarketplacePage() {
               <PluginCard
                 key={plugin.slug}
                 plugin={plugin}
-                installedVersion={installedVersions.get(plugin.plugin_id) ?? null}
+                installedVersion={installedById.get(plugin.plugin_id)?.version ?? null}
+                installedStatus={installedById.get(plugin.plugin_id)?.status ?? null}
                 onInstall={() => handleInstall(plugin.slug)}
                 onUpgrade={() => handleUpgrade(plugin.slug)}
                 installing={installingSlug === plugin.slug}
-                canInstall={isSuperuser}
+                // Without the list of installed plugins, one that runs here would be offered as new.
+                canInstall={isSuperuser && installedQuery.data !== undefined}
               />
             ))}
           </div>

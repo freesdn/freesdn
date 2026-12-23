@@ -27,6 +27,7 @@ Scope (the audit's "Cameras — NVRs, channels, motion config NOT footage"):
                                            instance's key; re-entered after
                                            restore)
     - any secret-shaped key in settings JSONB
+    - a login in a stream or snapshot address
 
 Tenant scoping: Camera + NVR + CameraGroup + CameraView +
 RecordingScheduleTemplate all carry a DIRECT ``organization_id`` column
@@ -54,14 +55,18 @@ from app.services.backup_contributors import (
     NullableFK,
     RejectGuard,
     RestoreResult,
+    StoredLogin,
     restore_records,
 )
+from app.services.backup_contributors.restore_helpers import add_login_fingerprints, dropping
 from app.services.backup_contributors.vault_settings import (
-    open_record_secrets,
+    VaultSecrets,
     reseal_record_secrets,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -76,9 +81,13 @@ _SECRET_SETTINGS_KEYS = frozenset(
         "refresh_token",
         "private_key",
         "rtsp_password",
+        "stream_encryption_key",
         "onvif_password",
         "auth_password",
         "admin_password",
+        # A plate reader's, sealed. Who edits the file cannot read it, but could name
+        # another service that gets it.
+        "api_key_encrypted",
     }
 )
 
@@ -91,11 +100,64 @@ def _redact(blob: Any) -> Any:
     return blob
 
 
-def _vault_dec(value: Any) -> Any:
-    """Decrypt a single encrypt_credential field for a vault payload."""
-    from app.core.crypto import decrypt_credential, is_encrypted
+_ADDRESS_FIELDS = ("rtsp_main_stream", "rtsp_sub_stream", "snapshot_url")
+_ADDRESS_LEFT_OUT = (
+    "{} camera(s) are in this backup without a stream or snapshot address, because it may hold "
+    "a password. A restore leaves that address as it is on a camera that still exists. On one "
+    "that it creates, enter the address again."
+)
 
-    return decrypt_credential(value) if (isinstance(value, str) and is_encrypted(value)) else value
+
+def _bare(url: Any) -> Any:
+    """A stream or snapshot address as a config snapshot has it: no login typed into it."""
+    from app.modules.cameras.service import _without_url_login
+
+    return _without_url_login(url) if url else url
+
+
+_NVR_LOGINS = (
+    StoredLogin(
+        ("ip_address", "port", "vendor", "device_type", "username"), ("password_encrypted",)
+    ),
+)
+#: The recorder too: without it the login goes to the camera's own address. And the streams:
+#: at the snapshot's address the live video would fail.
+_CAMERA_LOGINS = (
+    StoredLogin(
+        (
+            *("ip_address", "port", "web_port", "vendor", "device_type", "username"),
+            *("nvr_id", "channel_id", *_ADDRESS_FIELDS),
+        ),
+        ("password_encrypted",),
+    ),
+    # The plate reader's key and its service.
+    StoredLogin(("settings.lpr_config.api_url",), ("settings.lpr_config.api_key_encrypted",)),
+)
+#: What a config snapshot carries without its secrets.
+_NVR_REDACTED: dict[str, Callable[[Any], Any]] = {"settings": _redact}
+_CAMERA_REDACTED = {**_NVR_REDACTED, **dict.fromkeys(_ADDRESS_FIELDS, _bare)}
+
+
+def _addresses_for(camera: Any, include_secrets: bool) -> dict[str, str | None]:
+    """The camera's stored stream and snapshot addresses.
+
+    The config snapshot carries them without a login typed into them (the camera's own
+    login is added when a stream is opened; a camera that exists keeps the typed one). One
+    that may still hold a secret (``?password=...``) is left out whole, not set to null:
+    restored over a camera that exists, null would clear its working address.
+    """
+    from app.core.url_secrets import may_hold_credential
+    from app.modules.cameras.schemas import stream_param_is_secret
+
+    out: dict[str, str | None] = {}
+    for field in _ADDRESS_FIELDS:
+        url = getattr(camera, field)
+        if url and not include_secrets:
+            url = _bare(url)
+            if may_hold_credential(url, stream_param_is_secret):
+                continue
+        out[field] = url
+    return out
 
 
 def _settings_for(blob: Any, include_secrets: bool) -> Any:
@@ -159,11 +221,6 @@ class CamerasBackupContributor:
                 "username": n.username,  # password_encrypted excluded unless vault
                 "external_device_id": n.external_device_id,
                 "channel_count": n.channel_count,
-                **(
-                    {"password_encrypted": _vault_dec(n.password_encrypted)}
-                    if include_secrets
-                    else {}
-                ),
                 "settings": _settings_for(n.settings, include_secrets),
             }
             for n in nvr_rows
@@ -190,21 +247,15 @@ class CamerasBackupContributor:
                 "camera_type": c.camera_type,
                 "ip_address": c.ip_address,
                 "port": c.port,
+                "web_port": c.web_port,
                 "mac_address": c.mac_address,
                 "vendor": c.vendor,
                 "model": c.model,
                 "firmware_version": c.firmware_version,
                 "serial_number": c.serial_number,
-                "rtsp_main_stream": c.rtsp_main_stream,
-                "rtsp_sub_stream": c.rtsp_sub_stream,
-                "snapshot_url": c.snapshot_url,
+                **_addresses_for(c, include_secrets),
                 "device_type": c.device_type,
                 "username": c.username,  # password_encrypted excluded unless vault
-                **(
-                    {"password_encrypted": _vault_dec(c.password_encrypted)}
-                    if include_secrets
-                    else {}
-                ),
                 "has_ptz": c.has_ptz,
                 "has_audio": c.has_audio,
                 "has_two_way_audio": c.has_two_way_audio,
@@ -324,11 +375,21 @@ class CamerasBackupContributor:
             for t in tmpl_rows
         ]
 
+        secrets = VaultSecrets()
         if include_secrets:
-            # Encrypted values inside settings (a camera's LPR API key): opened into
-            # the sealed payload, encrypted again under the target's key at restore.
-            for rec in [*nvr_data, *cam_data]:
-                open_record_secrets(rec, ("settings",))
+            # The password column, and encrypted values inside settings (a camera's LPR
+            # API key): opened into the sealed payload, encrypted again under the
+            # target's key at restore.
+            for rec, n in zip(nvr_data, nvr_rows, strict=True):
+                secrets.columns(rec, {"password_encrypted": n.password_encrypted}, "nvrs")
+                secrets.settings(rec, ("settings",), "nvrs")
+            for rec, c in zip(cam_data, cam_rows, strict=True):
+                secrets.columns(rec, {"password_encrypted": c.password_encrypted}, "cameras")
+                secrets.settings(rec, ("settings",), "cameras")
+        elif options.get("for_undo"):
+            add_login_fingerprints(nvr_data, nvr_rows, _NVR_LOGINS, _NVR_REDACTED)
+            add_login_fingerprints(cam_data, cam_rows, _CAMERA_LOGINS, _CAMERA_REDACTED)
+        without_address = sum(any(f not in rec for f in _ADDRESS_FIELDS) for rec in cam_data)
 
         data = {
             "nvrs": nvr_data,
@@ -348,6 +409,12 @@ class CamerasBackupContributor:
                 "captured_at": time.time(),
                 "source": "cameras_contributor.collect",
                 "secrets_excluded": True,
+                **(
+                    {"warnings": [_ADDRESS_LEFT_OUT.format(without_address)]}
+                    if without_address
+                    else {}
+                ),
+                **secrets.metadata(),
             },
         )
 
@@ -393,6 +460,10 @@ class CamerasBackupContributor:
                         rec["password_encrypted"] = encrypt_credential(v)
                     if isinstance(rec, dict):
                         reseal_record_secrets(rec)
+        else:
+            # A snapshot from before 27.01 has the sealed key of a plate reader.
+            without_key = dropping({"api_key_encrypted"})
+            data = {**data, "cameras": [without_key(rec) for rec in data.get("cameras", [])]}
 
         # Valid id sets for guards (all org-scoped).
         org_site_ids = {
@@ -452,6 +523,9 @@ class CamerasBackupContributor:
             reject_guards=[RejectGuard("site_id", org_site_ids, "cross-tenant")],
             nullable_fks=[NullableFK("controller_id", org_controller_ids)],
             blocked_fields=cred_blocked,
+            redacted={} if include_secrets else _NVR_REDACTED,
+            logins=_NVR_LOGINS,
+            include_secrets=include_secrets,
         )
 
         # --- Cameras (channels) — nvr_id nullable → restored NVRs ---
@@ -470,6 +544,10 @@ class CamerasBackupContributor:
                 NullableFK("controller_id", org_controller_ids),
             ],
             blocked_fields=cred_blocked,
+            redacted={} if include_secrets else _CAMERA_REDACTED,
+            logins=_CAMERA_LOGINS,
+            include_secrets=include_secrets,
+            port_of={"web_port": "ip_address"},
         )
 
         # --- Camera groups ---
@@ -511,6 +589,7 @@ class CamerasBackupContributor:
             overwrite=overwrite,
             force_org=organization_id,
             nullable_fks=[NullableFK("user_id", valid_user_ids)],
+            redacted={"filters": _redact},  # redacted in a vault too
         )
 
         # --- Recording-schedule templates ---

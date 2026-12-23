@@ -16,7 +16,7 @@ describe('kiosk observations', () => {
   it('shows no healthy zero gauges before the first observation', () => {
     vi.mocked(hypervisorApi.getDashboard).mockImplementation(() => new Promise(() => {}));
     renderWithProviders(<KioskMode controllerId="controller" onExit={vi.fn()} />);
-    expect(screen.getByText('Waiting for a dashboard observation')).toBeInTheDocument();
+    expect(screen.getByText('Loading the dashboard…')).toBeInTheDocument();
     expect(screen.queryAllByTestId(/kiosk-gauge/)).toHaveLength(0);
   });
   it('prints a gauge as a whole percent that fits inside the ring', async () => {

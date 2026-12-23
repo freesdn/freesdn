@@ -6,7 +6,9 @@ FreeSDN — Gateway-firmware endpoints
 
 Read firmware state live from the controller; stage every upgrade or
 schedule change. Reads always work; writes never touch the live device
-unless ``OMADA_READ_ONLY=false`` AND the apply call carries ``force=true``.
+unless read-only mode is off (the switch in Settings;
+``ADAPTER_READ_ONLY=true`` in the environment always wins) AND the apply
+call carries ``force=true``.
 
 URL layout::
 

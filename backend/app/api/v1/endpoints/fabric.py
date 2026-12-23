@@ -356,12 +356,10 @@ async def create_connection(
             cooldown_seconds=body.cooldown_seconds,
         )
     except ConnectionPermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=reply_text(str(exc))
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reply_text(exc)) from exc
     except (ConnectionValidationError, ValueError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))
+            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(exc)
         ) from exc
     await db.commit()
     await _sync_engine(conn)
@@ -477,12 +475,10 @@ async def update_connection(
     try:
         conn = await svc.update(connection_id, org, current_user, **changes)
     except ConnectionPermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=reply_text(str(exc))
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reply_text(exc)) from exc
     except (ConnectionValidationError, ValueError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))
+            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(exc)
         ) from exc
     if conn is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
@@ -525,9 +521,7 @@ async def list_connection_runs(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
     runs = await svc.list_runs(connection_id, org, limit=limit)
     # CONV2-002: only the connection author or an org admin sees raw run payloads.
-    full = _is_unscoped_org_admin(current_user) or str(getattr(conn, "created_by", None)) == str(
-        current_user.id
-    )
+    full = _is_unscoped_org_admin(current_user) or conn.created_by == current_user.id
     return {"runs": [_run_dict(r, full=full) for r in runs], "total": len(runs)}
 
 

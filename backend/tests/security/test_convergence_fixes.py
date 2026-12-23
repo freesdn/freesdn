@@ -74,8 +74,9 @@ async def test_push_vlan_reports_unsynced_on_nonthrowing_fail(monkeypatch):
         external_id="e",
         controller_id=uuid4(),
         site_id=uuid4(),
+        network_metadata=None,
     )
-    ctrl = SimpleNamespace(id=netobj.controller_id)
+    ctrl = SimpleNamespace(id=netobj.controller_id, controller_type="unifi")
     session = MagicMock()
     session.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=ctrl))
@@ -100,8 +101,9 @@ async def test_push_vlan_synced_on_nonthrowing_success(monkeypatch):
         external_id="e",
         controller_id=uuid4(),
         site_id=uuid4(),
+        network_metadata=None,
     )
-    ctrl = SimpleNamespace(id=netobj.controller_id)
+    ctrl = SimpleNamespace(id=netobj.controller_id, controller_type="unifi")
     session = MagicMock()
     session.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=ctrl))
@@ -193,11 +195,11 @@ async def test_block_client_raises_on_nonthrowing_adapter_fail(monkeypatch):
     only exceptions) and NOT commit the blocked state."""
     from app.api.v1.endpoints import network as net
 
-    device = SimpleNamespace(site_id=uuid4(), controller_id=uuid4())
+    device = SimpleNamespace(site_id=uuid4(), controller_id=uuid4(), device_metadata=None)
     client = SimpleNamespace(
         id="c1", device=device, mac_address="aa:bb:cc:dd:ee:ff", client_metadata={}
     )
-    ctrl = SimpleNamespace(id=device.controller_id)
+    ctrl = SimpleNamespace(id=device.controller_id, controller_type="unifi")
     session = MagicMock()
     session.execute = AsyncMock(
         side_effect=[

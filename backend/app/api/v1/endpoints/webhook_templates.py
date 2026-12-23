@@ -91,15 +91,30 @@ WEBHOOK_TEMPLATES: list[dict[str, Any]] = [
         "id": "security-events",
         "name": "Security Alerts",
         "description": (
-            "Trigger on security alerts raised by the audit service. Failed logins "
-            "and IP blocks are recorded in the audit log, not published as events."
+            "Trigger on a high-risk security event: a brute-force attack on one of your "
+            "accounts. Single failed logins are recorded in the audit log, not published "
+            "as events."
         ),
         "category": "security",
         "icon": "ShieldAlert",
         "events": ["security.alert"],
         "example_payload": _example(
             "security.alert",
-            {"event_type": "brute_force", "severity": "high", "source_ip": "198.51.100.4"},
+            {
+                "security_event_id": "uuid-here",
+                "event_type": "ip_blocked",
+                "severity": "high",
+                "risk_score": 80,
+                "outcome": "blocked",
+                "ip_address": "198.51.100.4",
+                "user_id": None,
+                "user_email": None,
+                "details": {
+                    "reason": "brute_force",
+                    "attempt_count": 12,
+                    "blocked_username": "admin@example.com",
+                },
+            },
         ),
     },
     {
@@ -238,7 +253,7 @@ async def apply_template(
         )
     except ValueError as exc:  # e.g. SSRF-rejected URL — match direct-create 422
         logger.info("Webhook template apply rejected: %s", exc)
-        raise HTTPException(status_code=422, detail=reply_text(str(exc)))
+        raise HTTPException(status_code=422, detail=reply_text(exc))
     await session.commit()
 
     return {

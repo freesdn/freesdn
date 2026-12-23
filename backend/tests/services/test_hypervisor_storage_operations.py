@@ -785,3 +785,62 @@ async def test_a_stopped_apply_is_reconciled_after_its_own_time(system, action, 
         stale.updated_at = datetime.now(UTC) - timedelta(minutes=minutes)
         await db.commit()
         assert await AdapterStagingService(db)._recover_stale_applying() == moved
+
+
+PBS_ARCHIVE = "local:backup/vm/101/2026-09-16T03:04:05Z"
+
+
+async def test_a_backup_server_archive_can_be_deleted(system, monkeypatch):
+    """E145: its name ends in a time with colons, which the review refused with 400."""
+    c = system
+    c.state.config = {
+        "storage": "local",
+        "type": "pbs",
+        "server": "192.0.2.9",
+        "datastore": "main",
+        "content": "backup",
+    }
+    c.state.content = [
+        {"volid": PBS_ARCHIVE, "format": "pbs-vm", "size": 1024, "vmid": 101, "content": "backup"}
+    ]
+    monkeypatch.setitem(globals(), "DELETE_UPID", DELETE_UPID.replace(":local:", ":101@local:"))
+    body = StorageReviewRequest(action="delete", volume=PBS_ARCHIVE)
+    async with c.sessions() as db:
+        review = await storage.HypervisorStorageOperationService(db, c.user).review(
+            c.controller, "pve1", "local", body
+        )
+    receipt = await submit(
+        c,
+        StorageOperationRequest(
+            **body.model_dump(),
+            expected_digest=review["expected_digest"],
+            request_id=c.request,
+            force=True,
+            confirmed=True,
+        ),
+    )
+    assert receipt.status == "applied"
+    (write,) = c.state.writes
+    assert (write.method, write.url.path) == (
+        "DELETE",
+        f"/nodes/pve1/storage/local/content/{PBS_ARCHIVE}",
+    )
+    await tracking.poll_due_tasks()
+    assert (await rows(c))[0].provider_task["status"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    "volume",
+    [
+        "local:backup/vm/101/2026-99-16T03:04:05Z",
+        "local:backup/vm/101/2026-09-16T03:04:05Z/../x",
+        "local:backup/a:b.vma",
+        "local:iso/a:b.iso",
+        "other:backup/vm/101/2026-09-16T03:04:05Z",
+    ],
+)
+def test_other_names_with_a_colon_stay_refused(volume):
+    """E145: only the backup server's own archive name may hold colons."""
+    with pytest.raises(HTTPException) as refused:
+        storage.target("pve1", "local", {"action": "delete", "volume": volume})
+    assert refused.value.status_code == 400

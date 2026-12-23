@@ -10,11 +10,19 @@ Pydantic v2 request / response schemas for the Gateway module API.
 from __future__ import annotations
 
 import ipaddress
+import re
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Shared
@@ -25,6 +33,52 @@ class PaginatedResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+def vlan_subnet(value: str) -> str:
+    """A VLAN's subnet: CIDR, in the 18 characters its column has."""
+    try:
+        ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        raise ValueError(f"Invalid CIDR subnet: {value}") from None
+    if len(value) > 18:
+        raise ValueError(f"Invalid CIDR subnet: {value} (at most 18 characters)")
+    return value
+
+
+def vlan_address(value: str) -> str:
+    """A VLAN's gateway address, or an end of its DHCP range (45 characters there)."""
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        raise ValueError(f"Invalid IP address: {value}") from None
+    if len(value) > 45:
+        raise ValueError(f"Invalid IP address: {value} (at most 45 characters)")
+    return value
+
+
+_DOMAIN_LABEL = r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
+_DOMAIN = re.compile(rf"{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})*")
+
+
+def dhcp_domain(value: str | None) -> str | None:
+    """The domain a DHCP scope hands out ("" for none). It goes to the gateway as it
+    is, which refused a bad one after the VLAN interface was made. "lan." is "lan"."""
+    if value is None or not (name := value.strip().removesuffix(".")):
+        return value if value is None else ""
+    if len(name) > 253 or not _DOMAIN.fullmatch(name):
+        raise ValueError(f"Invalid domain name: {value}")
+    return name
+
+
+def dhcp_servers(values: list[str]) -> list[str]:
+    """The DNS servers a DHCP scope hands out: addresses."""
+    for addr in values:
+        try:
+            ipaddress.ip_address(addr)
+        except ValueError:
+            raise ValueError(f"Invalid DNS server IP: {addr}") from None
+    return values
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -130,38 +184,27 @@ class CanonicalVLANCreate(BaseModel):
     @field_validator("subnet")
     @classmethod
     def validate_subnet(cls, v: str) -> str:
-        import ipaddress
+        return vlan_subnet(v)
 
-        try:
-            ipaddress.ip_network(v, strict=False)
-        except ValueError:
-            raise ValueError(f"Invalid CIDR subnet: {v}")
-        return v
+    @field_validator("dhcp_range_start", "dhcp_range_end", mode="before")
+    @classmethod
+    def no_range_end(cls, v: Any) -> Any:
+        return None if v == "" else v
 
     @field_validator("gateway_ip", "dhcp_range_start", "dhcp_range_end")
     @classmethod
     def validate_ip_address(cls, v: str | None) -> str | None:
-        if v is None:
-            return v
-        import ipaddress
-
-        try:
-            ipaddress.ip_address(v)
-        except ValueError:
-            raise ValueError(f"Invalid IP address: {v}")
-        return v
+        return None if v is None else vlan_address(v)
 
     @field_validator("dhcp_dns_servers")
     @classmethod
     def validate_dns_servers(cls, v: list[str]) -> list[str]:
-        import ipaddress
+        return dhcp_servers(v)
 
-        for addr in v:
-            try:
-                ipaddress.ip_address(addr)
-            except ValueError:
-                raise ValueError(f"Invalid DNS server IP: {addr}")
-        return v
+    @field_validator("dhcp_domain")
+    @classmethod
+    def validate_domain(cls, v: str | None) -> str | None:
+        return dhcp_domain(v)
 
 
 class CanonicalVLANUpdate(BaseModel):
@@ -176,6 +219,31 @@ class CanonicalVLANUpdate(BaseModel):
     dhcp_dns_servers: list[str] | None = None
     dhcp_domain: str | None = None
     purpose: str | None = None
+
+    @field_validator("subnet")
+    @classmethod
+    def validate_subnet(cls, v: str | None) -> str | None:
+        return None if v is None else vlan_subnet(v)
+
+    @field_validator("dhcp_range_start", "dhcp_range_end", mode="before")
+    @classmethod
+    def no_range_end(cls, v: Any) -> Any:
+        return None if v == "" else v
+
+    @field_validator("gateway_ip", "dhcp_range_start", "dhcp_range_end")
+    @classmethod
+    def validate_ip_address(cls, v: str | None) -> str | None:
+        return None if v is None else vlan_address(v)
+
+    @field_validator("dhcp_dns_servers")
+    @classmethod
+    def validate_dns_servers(cls, v: list[str] | None) -> list[str] | None:
+        return None if v is None else dhcp_servers(v)
+
+    @field_validator("dhcp_domain")
+    @classmethod
+    def validate_domain(cls, v: str | None) -> str | None:
+        return dhcp_domain(v)
 
 
 class CanonicalVLANResponse(BaseModel):
@@ -230,6 +298,11 @@ class DHCPScopeCreate(BaseModel):
     ntp_servers: list[str] = Field(default_factory=list)
     domain_name: str | None = None
     custom_options: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("domain_name")
+    @classmethod
+    def validate_domain(cls, v: str | None) -> str | None:
+        return dhcp_domain(v)
 
     @field_validator("range_start", "range_end", "gateway", "subnet_mask")
     @classmethod
@@ -477,10 +550,20 @@ class DriftResolveRequest(BaseModel):
     resolution: str = Field(..., pattern=r"^(reapply|accept|ignore)$")
 
 
+class DriftNotChecked(BaseModel):
+    """One thing a drift check could not compare: no events for it is no answer."""
+
+    device_id: UUID | None  # None: the site has no gateway to ask
+    device: str | None  # the gateway's name
+    kind: str  # as a drift event's resource_type: vlan, dhcp_scope, dns_record, dhcp
+    reason: str
+
+
 class DriftCheckResponse(BaseModel):
     site_id: UUID
-    task_id: str
-    message: str
+    new_events: int
+    events: list[DriftEventResponse]
+    not_checked: list[DriftNotChecked]
 
 
 class DriftSummaryResponse(BaseModel):
@@ -601,7 +684,7 @@ class GatewayDashboardResponse(BaseModel):
 
 
 def _stored_side(value: Any) -> Any:
-    """A rule side or NAT target stored before the sync shaped it: a vendor's plain
+    """A rule side, NAT target or tunnel end stored before the sync shaped it: a vendor's plain
     value (pfSense's ``"any"``, OPNsense's ``"wanip"``) failed the reply, and one row
     turned the whole list into a 500 (fsdn-lab, 2026-12-19)."""
     if value is None or value == "":
@@ -613,6 +696,8 @@ def _stored_side(value: Any) -> Any:
 
 class ImportedRuleResponse(BaseModel):
     id: UUID
+    site_id: UUID
+    device_id: UUID
     external_id: str
     name: str
     description: str | None
@@ -641,6 +726,8 @@ class ImportedRuleListResponse(PaginatedResponse):
 
 class ImportedNATResponse(BaseModel):
     id: UUID
+    site_id: UUID
+    device_id: UUID
     external_id: str
     name: str
     description: str | None
@@ -665,6 +752,8 @@ class ImportedNATListResponse(PaginatedResponse):
 
 class ImportedVPNResponse(BaseModel):
     id: UUID
+    site_id: UUID
+    device_id: UUID
     external_id: str
     name: str
     description: str | None
@@ -676,6 +765,11 @@ class ImportedVPNResponse(BaseModel):
     last_synced_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("local_config", "remote_config", mode="before")
+    @classmethod
+    def _side_as_dict(cls, value: Any) -> Any:
+        return _stored_side(value)
 
 
 class ImportedVPNListResponse(PaginatedResponse):
@@ -704,6 +798,8 @@ class ImportedIDSListResponse(PaginatedResponse):
 
 class ImportedInterfaceResponse(BaseModel):
     id: UUID
+    site_id: UUID
+    device_id: UUID
     external_id: str
     name: str
     description: str | None
@@ -712,6 +808,7 @@ class ImportedInterfaceResponse(BaseModel):
     mtu: int | None
     is_enabled: bool
     is_up: bool
+    status: str  # up, down or unknown (is_up is false for both of the last two)
     ipv4_address: str | None
     ipv4_subnet: str | None
     ipv6_address: str | None
@@ -822,6 +919,47 @@ def template_gateway(value: str) -> str:
     return value
 
 
+#: A template's DHCP options (named as in a DHCP scope) and the VLAN field each one sets.
+TEMPLATE_DHCP_OPTIONS = {
+    "range_start": "dhcp_range_start",
+    "range_end": "dhcp_range_end",
+    "dns_servers": "dhcp_dns_servers",
+    "domain_name": "dhcp_domain",
+    "lease_time": "dhcp_lease_time",
+}
+
+
+def template_dhcp(options: dict[str, Any]) -> dict[str, Any]:
+    """The VLAN fields a template's DHCP options set, held to the VLAN's own checks. A key
+    that is none of them is left out: older versions saved any."""
+    given = {
+        field: options[key]
+        for key, field in TEMPLATE_DHCP_OPTIONS.items()
+        if options.get(key) is not None
+    }
+    try:
+        return CanonicalVLANUpdate(**given).model_dump(exclude_unset=True)
+    except ValidationError as exc:
+        names = {field: key for key, field in TEMPLATE_DHCP_OPTIONS.items()}
+        said = (
+            f"{names[str(e['loc'][0])]}: {e['msg'].removeprefix('Value error, ')}"
+            for e in exc.errors()
+        )
+        raise ValueError("; ".join(said)) from None
+
+
+def template_dhcp_options(value: dict[str, Any]) -> dict[str, Any]:
+    """A template's DHCP options as they are saved: only what a VLAN has a field for. Any
+    key was taken, and none of them ever reached a VLAN (E636)."""
+    if unknown := sorted(value.keys() - TEMPLATE_DHCP_OPTIONS.keys()):
+        raise ValueError(
+            f"Unknown DHCP options: {', '.join(unknown)}. A template takes "
+            f"{', '.join(TEMPLATE_DHCP_OPTIONS)}"
+        )
+    template_dhcp(value)
+    return value
+
+
 class VLANTemplateCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     description: str | None = None
@@ -842,6 +980,11 @@ class VLANTemplateCreate(BaseModel):
     @classmethod
     def _gateway(cls, v: str) -> str:
         return template_gateway(v)
+
+    @field_validator("dhcp_options")
+    @classmethod
+    def _dhcp_options(cls, v: dict[str, Any]) -> dict[str, Any]:
+        return template_dhcp_options(v)
 
     @model_validator(mode="after")
     def _gateway_in_subnet(self) -> VLANTemplateCreate:
@@ -875,6 +1018,11 @@ class VLANTemplateUpdate(BaseModel):
     @classmethod
     def _gateway(cls, v: str | None) -> str | None:
         return None if v is None else template_gateway(v)
+
+    @field_validator("dhcp_options")
+    @classmethod
+    def _dhcp_options(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        return None if v is None else template_dhcp_options(v)
 
 
 class VLANTemplateResponse(BaseModel):

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { api } from './client';
+import { asked, startsHeldChanges } from './asked';
 import type { components } from './generated/openapi';
 import type {
   GatewayConnection, GatewayConnectionCreate, GatewayConnectionUpdate,
@@ -80,10 +81,10 @@ export const gatewayApi = {
   testConnection: (data: GatewayTestRequest) =>
     api.post<GatewayTestResponse>('/firewall/gateways/test', data),
 
-  // Optional overrides test edited-but-unsaved settings (e.g. a toggled
-  // Verify SSL, or changed host/port) against the gateway's STORED creds, so
-  // the edit dialog's Test Connection honors the live form without saving first.
-  testExisting: (id: string, overrides?: { verify_ssl?: boolean; host?: string; port?: number }) =>
+  // The saved gateway, with its STORED credentials, at its SAVED address. Only Verify SSL can be overridden: the
+  // server never sends stored credentials to an unsaved host or port, and ignores one sent here. A changed address
+  // is tested with testConnection and the credentials typed in the form.
+  testExisting: (id: string, overrides?: { verify_ssl?: boolean }) =>
     api.post<GatewayTestResponse>(`/firewall/gateways/${enc(id)}/test`, overrides ?? {}),
 
   // Sync
@@ -116,11 +117,11 @@ export const gatewayApi = {
     api.get(`/firewall/gateways/${enc(id)}/services`),
 
   // Rule Push
-  pushRule: (id: string, data: GatewayRulePushRequest) =>
-    api.post(`/firewall/gateways/${enc(id)}/firewall-rules`, data),
+  pushRule: (id: string, data: GatewayRulePushRequest, confirmed = false) =>
+    api.post(`/firewall/gateways/${enc(id)}/firewall-rules`, data, asked(confirmed)),
 
-  deleteVendorRule: (id: string, vendorRuleId: string) =>
-    api.delete(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}`),
+  deleteVendorRule: (id: string, vendorRuleId: string, confirmed = false) =>
+    api.delete(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}`, asked(confirmed)),
 
   // DNS Host Overrides
   getDNSOverrides: (id: string) =>
@@ -152,14 +153,14 @@ export const gatewayApi = {
   getDHCPStaticMappings: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/dhcp/static-mappings`),
 
-  createDHCPStaticMapping: (id: string, data: DHCPStaticMappingRequest) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/dhcp/static-mappings`, data),
+  createDHCPStaticMapping: (id: string, data: DHCPStaticMappingRequest, confirmed = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/dhcp/static-mappings`, data, startsHeldChanges(confirmed)),
 
-  updateDHCPStaticMapping: (id: string, vendorId: string, data: DHCPStaticMappingRequest) =>
-    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/dhcp/static-mappings/${enc(vendorId)}`, data),
+  updateDHCPStaticMapping: (id: string, vendorId: string, data: DHCPStaticMappingRequest, confirmed = false) =>
+    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/dhcp/static-mappings/${enc(vendorId)}`, data, startsHeldChanges(confirmed)),
 
-  deleteDHCPStaticMapping: (id: string, vendorId: string) =>
-    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/dhcp/static-mappings/${enc(vendorId)}`),
+  deleteDHCPStaticMapping: (id: string, vendorId: string, confirmed = false) =>
+    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/dhcp/static-mappings/${enc(vendorId)}`, startsHeldChanges(confirmed)),
 
   // Port Forwards
   getPortForwards: (id: string) =>
@@ -189,40 +190,40 @@ export const gatewayApi = {
   getAliases: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/aliases`),
 
-  createAlias: (id: string, data: AliasRequest) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases`, data),
+  createAlias: (id: string, data: AliasRequest, confirmed = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases`, data, asked(confirmed)),
 
   updateAlias: (id: string, vendorId: string, data: AliasRequest) =>
     api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases/${enc(vendorId)}`, data),
 
-  deleteAlias: (id: string, vendorId: string) =>
-    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases/${enc(vendorId)}`),
+  deleteAlias: (id: string, vendorId: string, confirmed = false) =>
+    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/aliases/${enc(vendorId)}`, asked(confirmed)),
 
   // WireGuard
   getWireGuard: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/wireguard`),
 
-  createWireGuardServer: (id: string, data: WireGuardServerRequest) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/servers`, data),
+  createWireGuardServer: (id: string, data: WireGuardServerRequest, confirmed = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/servers`, data, startsHeldChanges(confirmed)),
 
-  deleteWireGuardServer: (id: string, vendorId: string) =>
-    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/servers/${enc(vendorId)}`),
+  deleteWireGuardServer: (id: string, vendorId: string, confirmed = false) =>
+    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/servers/${enc(vendorId)}`, startsHeldChanges(confirmed)),
 
-  createWireGuardPeer: (id: string, data: WireGuardPeerRequest) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/peers`, data),
+  createWireGuardPeer: (id: string, data: WireGuardPeerRequest, confirmed = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/peers`, data, startsHeldChanges(confirmed)),
 
-  deleteWireGuardPeer: (id: string, vendorId: string) =>
-    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/peers/${enc(vendorId)}`),
+  deleteWireGuardPeer: (id: string, vendorId: string, confirmed = false) =>
+    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/peers/${enc(vendorId)}`, startsHeldChanges(confirmed)),
 
   // OpenVPN
   getOpenVPN: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/openvpn`),
 
-  createOpenVPNInstance: (id: string, data: OpenVPNInstanceRequest) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/openvpn/instances`, data),
+  createOpenVPNInstance: (id: string, data: OpenVPNInstanceRequest, confirmed = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/openvpn/instances`, data, startsHeldChanges(confirmed)),
 
-  deleteOpenVPNInstance: (id: string, vendorId: string) =>
-    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/openvpn/instances/${enc(vendorId)}`),
+  deleteOpenVPNInstance: (id: string, vendorId: string, confirmed = false) =>
+    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/openvpn/instances/${enc(vendorId)}`, startsHeldChanges(confirmed)),
 
   killOpenVPNSession: (id: string, sessionId: string) =>
     api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/openvpn/sessions/${enc(sessionId)}/kill`),
@@ -241,11 +242,11 @@ export const gatewayApi = {
   getStaticRoutes: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/routes/static`),
 
-  createStaticRoute: (id: string, data: StaticRouteRequest) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/routes/static`, data),
+  createStaticRoute: (id: string, data: StaticRouteRequest, confirmed = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/routes/static`, data, startsHeldChanges(confirmed)),
 
-  deleteStaticRoute: (id: string, vendorId: string) =>
-    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/routes/static/${enc(vendorId)}`),
+  deleteStaticRoute: (id: string, vendorId: string, confirmed = false) =>
+    api.delete<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/routes/static/${enc(vendorId)}`, startsHeldChanges(confirmed)),
 
   getRoutingTable: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/routes/table`),
@@ -320,8 +321,8 @@ export const gatewayApi = {
     api.get(`/firewall/gateways/${enc(id)}/device-summary`),
 
   // Service Control
-  controlService: (id: string, serviceName: string, data: ServiceControlRequest) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/services/${enc(serviceName)}/control`, data),
+  controlService: (id: string, serviceName: string, data: ServiceControlRequest, confirmed = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/services/${enc(serviceName)}/control`, data, startsHeldChanges(confirmed)),
 
   // Reboot
   // Both take the destructive-action acknowledgement as a QUERY parameter and
@@ -330,12 +331,13 @@ export const gatewayApi = {
   // failed AFTER the operator had already confirmed in the UI - the reboot
   // AlertDialog (GatewayDetailPage) and the halt window.confirm
   // (GatewaySystemTab). The acknowledgement below reflects that real consent.
-  rebootGateway: (id: string) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/reboot?confirm=true`),
+  // `cutOff`: the server asked, and the operator agreed, that it starts saved changes which could cut FreeSDN off.
+  rebootGateway: (id: string, cutOff = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/reboot?confirm=true${cutOff ? '&confirm_cut_off=true' : ''}`),
 
   // Halt
-  haltGateway: (id: string) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/halt?confirm=true`),
+  haltGateway: (id: string, cutOff = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/halt?confirm=true${cutOff ? '&confirm_cut_off=true' : ''}`),
 
   // Firmware extras
   getFirmwareChangelog: (id: string) =>
@@ -383,8 +385,13 @@ export const gatewayApi = {
       { params: { enabled } },
     ),
 
-  updateFirewallRule: (id: string, vendorRuleId: string, data: GatewayRuleUpdateRequest & { opened?: Record<string, unknown> }) =>
-    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}`, data),
+  updateFirewallRule: (
+    id: string,
+    vendorRuleId: string,
+    data: GatewayRuleUpdateRequest & { opened?: Record<string, unknown> },
+    confirmed = false,
+  ) =>
+    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/firewall-rules/${enc(vendorRuleId)}`, data, asked(confirmed)),
 
   // Source NAT update
   updateSourceNATRule: (id: string, vendorId: string, data: Partial<SourceNATRuleRequest> & { opened?: Record<string, unknown> }) =>
@@ -395,18 +402,18 @@ export const gatewayApi = {
     api.get(`/firewall/gateways/${enc(id)}/dns/unbound-status`),
 
   // WireGuard updates + handshakes
-  updateWireGuardServer: (id: string, vendorId: string, data: WireGuardServerRequest) =>
-    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/servers/${enc(vendorId)}`, data),
+  updateWireGuardServer: (id: string, vendorId: string, data: WireGuardServerRequest, confirmed = false) =>
+    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/servers/${enc(vendorId)}`, data, startsHeldChanges(confirmed)),
 
-  updateWireGuardPeer: (id: string, vendorId: string, data: WireGuardPeerRequest) =>
-    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/peers/${enc(vendorId)}`, data),
+  updateWireGuardPeer: (id: string, vendorId: string, data: WireGuardPeerRequest, confirmed = false) =>
+    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/wireguard/peers/${enc(vendorId)}`, data, startsHeldChanges(confirmed)),
 
   getWireGuardHandshakes: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/wireguard/handshakes`),
 
   // OpenVPN update + sessions
-  updateOpenVPNInstance: (id: string, vendorId: string, data: Partial<OpenVPNInstanceRequest>) =>
-    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/openvpn/instances/${enc(vendorId)}`, data),
+  updateOpenVPNInstance: (id: string, vendorId: string, data: Partial<OpenVPNInstanceRequest>, confirmed = false) =>
+    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/openvpn/instances/${enc(vendorId)}`, data, startsHeldChanges(confirmed)),
 
   getOpenVPNSessions: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/openvpn/sessions`),
@@ -415,12 +422,12 @@ export const gatewayApi = {
   getIPsecStatus: (id: string) =>
     api.get(`/firewall/gateways/${enc(id)}/ipsec/status`),
 
-  applyIPsecChanges: (id: string) =>
-    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/ipsec/apply`),
+  applyIPsecChanges: (id: string, confirmed = false) =>
+    api.post<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/ipsec/apply`, undefined, startsHeldChanges(confirmed)),
 
   // Static Route update
-  updateStaticRoute: (id: string, vendorId: string, data: StaticRouteRequest) =>
-    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/routes/static/${enc(vendorId)}`, data),
+  updateStaticRoute: (id: string, vendorId: string, data: StaticRouteRequest, confirmed = false) =>
+    api.put<GatewayWriteResponse>(`/firewall/gateways/${enc(id)}/routes/static/${enc(vendorId)}`, data, startsHeldChanges(confirmed)),
 
   // IDS full CRUD (rulesets, rules, status, control)
   getIDSRulesets: (id: string) =>
@@ -675,12 +682,12 @@ export const gatewayOrchApi = {
     api.get<{ items: DistributionResponse[]; total: number }>('/firewall/distribution', { params }),
   getDistribution: (id: string) =>
     api.get<DistributionResponse>(`/firewall/distribution/${enc(id)}`),
-  triggerDistribution: (data: DistributionTriggerRequest) =>
-    api.post<DistributionResponse>('/firewall/distribution/trigger', data),
-  retryDistribution: (id: string) =>
-    api.post<DistributionResponse>(`/firewall/distribution/${enc(id)}/retry`),
-  rollbackDistribution: (id: string) =>
-    api.post<DistributionResponse>(`/firewall/distribution/${enc(id)}/rollback`),
+  triggerDistribution: (data: DistributionTriggerRequest, confirmed = false) =>
+    api.post<DistributionResponse>('/firewall/distribution/trigger', data, asked(confirmed)),
+  retryDistribution: (id: string, confirmed = false) =>
+    api.post<DistributionResponse>(`/firewall/distribution/${enc(id)}/retry`, undefined, asked(confirmed)),
+  rollbackDistribution: (id: string, confirmed = false) =>
+    api.post<DistributionResponse>(`/firewall/distribution/${enc(id)}/rollback`, undefined, asked(confirmed)),
 
   // Drift Detection
   getDriftEvents: (params?: { site_id?: string; severity?: string; resolved?: boolean; limit?: number; offset?: number }) =>
@@ -689,8 +696,8 @@ export const gatewayOrchApi = {
     api.get<DriftSummaryResponse>('/firewall/drift/summary', { params }),
   triggerDriftCheck: (siteId: string) =>
     api.post<DriftCheckResponse>(`/firewall/drift/check/${enc(siteId)}`),
-  resolveDriftEvent: (id: string, data: DriftResolveRequest) =>
-    api.post<DriftEventResponse>(`/firewall/drift/events/${enc(id)}/resolve`, data),
+  resolveDriftEvent: (id: string, data: DriftResolveRequest, confirmed = false) =>
+    api.post<DriftEventResponse>(`/firewall/drift/events/${enc(id)}/resolve`, data, asked(confirmed)),
   getSuppressions: (params?: { site_id?: string; active_only?: boolean }) =>
     api.get<SuppressionRuleResponse[]>('/firewall/drift/suppressions', { params }),
   createSuppression: (data: SuppressionRuleCreate) =>

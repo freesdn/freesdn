@@ -16,15 +16,17 @@ import { formatLocale } from '@/lib/formatLocale';
 import { formatBytes } from '@/lib/bytes';
 import { NativeSelect } from '@/components/ui/native-select';
 
-export function StorageOperationDialog({ controllerId, node, storage, action, volume = '', onClose, onTracked }: {
+export function StorageOperationDialog({ controllerId, node, storage, action, volume = '', contents = ['iso', 'vztmpl'], onClose, onTracked }: {
   controllerId: string; node: string; storage: string; action: 'upload' | 'delete'; volume?: string;
+  /** The kinds of file the storage takes: only these are offered. */
+  contents?: ('iso' | 'vztmpl')[];
   onClose: () => void; onTracked: () => void;
 }) {
   const { t } = useTranslation('hypervisor');
   const readOnly = useUIStore((s) => s.readOnlyMode);
   const [target] = useState(() => ({ controllerId, node, storage, action, volume, request_id: newHypervisorRequestId() }));
   const [file, setFile] = useState<File | null>(null);
-  const [content, setContent] = useState<'iso' | 'vztmpl'>('iso');
+  const [content, setContent] = useState<'iso' | 'vztmpl'>(contents[0] ?? 'iso');
   const [confirmation, setConfirmation] = useState('');
   const [frozen, setFrozen] = useState(false);
   const draft = useRef<StorageReviewIntent | null>(null);
@@ -73,7 +75,7 @@ export function StorageOperationDialog({ controllerId, node, storage, action, vo
       <p>{target.node} · {target.storage}</p>
       <p className="text-sm">{t('StorageOperationDialog.limits')}</p>
       {target.action === 'upload' && <fieldset disabled={frozen || pending || changed} className="space-y-3">
-        <div><Label htmlFor="storage-content">{t('UploadDialog.fields.contentType')}</Label><NativeSelect id="storage-content" value={content} onChange={(e) => setContent(e.target.value as 'iso' | 'vztmpl')} className="w-full"><option value="iso">ISO</option><option value="vztmpl">{t('UploadDialog.contentTypes.vztmpl')}</option></NativeSelect></div>
+        <div><Label htmlFor="storage-content">{t('UploadDialog.fields.contentType')}</Label><NativeSelect id="storage-content" value={content} onChange={(e) => setContent(e.target.value as 'iso' | 'vztmpl')} className="w-full">{contents.map((kind) => <option key={kind} value={kind}>{kind === 'iso' ? 'ISO' : t('UploadDialog.contentTypes.vztmpl')}</option>)}</NativeSelect></div>
         <div><Label htmlFor="storage-file">{t('UploadDialog.fields.file')}</Label><Input id="storage-file" type="file" accept={content === 'iso' ? '.iso' : '.tar.gz,.tar.xz,.tar.zst'} onChange={(e) => setFile(e.target.files?.[0] || null)} /></div>
         <p className="text-xs">{t('StorageOperationDialog.filePolicy')}</p>
       </fieldset>}

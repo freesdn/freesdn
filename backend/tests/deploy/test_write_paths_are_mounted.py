@@ -655,3 +655,29 @@ def test_the_edge_healthcheck_does_not_follow_caddys_auto_https_redirect() -> No
     assert any("/health" in tok for tok in probe), (
         f"the edge healthcheck no longer probes /health: {probe}"
     )
+
+
+def _vpn_sidecars() -> dict[str, dict]:
+    """Every service of a shipped compose file that starts the VPN sidecar's script."""
+    base = _compose_path()
+    assert base is not None
+    found = {}
+    for path in sorted(base.parent.glob("docker-compose*.yml")):
+        services = yaml.safe_load(path.read_text(encoding="utf-8")).get("services") or {}
+        for name, service in services.items():
+            if "vpn-sidecar-entrypoint" in str((service or {}).get("entrypoint", "")):
+                found[f"{path.name}:{name}"] = service
+    return found
+
+
+def test_the_vpn_sidecars_copies_of_the_keys_stay_in_memory() -> None:
+    """The sidecar runs a private copy of each VPN config, with its private key. In the
+    container's own layer the copy stayed on the disk after ``docker stop``."""
+    script = pathlib.Path(__file__).resolve().parents[2] / "vpn-sidecar-entrypoint.sh"
+    (own,) = re.findall(r"^OWN_DIR=(\S+)$", script.read_text(encoding="utf-8"), re.M)
+    sidecars = _vpn_sidecars()
+    assert sidecars
+    for name, service in sidecars.items():
+        mounts = dict(entry.partition(":")[::2] for entry in service.get("tmpfs") or [])
+        assert "mode=0700" in mounts.get(own, "").split(","), name
+        assert not [v for v in service["volumes"] if str(v).split(":")[1].startswith(own)], name

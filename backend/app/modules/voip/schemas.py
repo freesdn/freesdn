@@ -23,6 +23,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.adapters.freepbx.rest_client import EXTENSION_OFF_REFUSED
+
 # A MAC is 12 hex digits with optional :/- separators (or bare). Validated on
 # Phone create/update because the value becomes a provisioning-config FILENAME
 # downstream — a non-MAC like '../../x' is a path-traversal write vector
@@ -404,6 +406,14 @@ class ExtensionUpdate(BaseModel):
     is_active: bool | None = None
     settings: dict[str, Any] | None = None
 
+    @field_validator("is_active")
+    @classmethod
+    def _cannot_be_switched_off(cls, value: bool | None) -> bool | None:
+        """See ``EXTENSION_OFF_REFUSED`` (E204)."""
+        if value is False:
+            raise ValueError(EXTENSION_OFF_REFUSED)
+        return value
+
 
 # =============================================================================
 # PBX Ring Group CRUD
@@ -422,10 +432,11 @@ class RingGroupCreate(BaseModel):
     group_number: str = Field(..., min_length=1, max_length=20, pattern=r"^\d{1,20}$")
     name: str = Field(..., min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=255)
+    # FreePBX's own ring group strategies. ``rrmemory`` and ``rrordered`` are a queue's.
     ring_strategy: str = Field(
         default="ringall",
-        pattern=r"^(ringall|ringall-prim|hunt|memoryhunt|"
-        r"firstavail|firstnotonphone|random|rrmemory|rrordered)$",
+        pattern=r"^(ringall|ringall-prim|hunt|hunt-prim|memoryhunt|memoryhunt-prim|"
+        r"firstavailable|firstnotonphone|random)$",
     )
     ring_time: int = Field(default=20, ge=1, le=300)
     members: list[str] = Field(
@@ -433,6 +444,12 @@ class RingGroupCreate(BaseModel):
         description="Extension numbers that ring (in order for sequential strategies)",
     )
     settings: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("ring_strategy", mode="before")
+    @classmethod
+    def _freepbx_name(cls, value: Any) -> Any:
+        """The page's form still sends the short name this field took before."""
+        return "firstavailable" if value == "firstavail" else value
 
 
 # =============================================================================
@@ -524,6 +541,16 @@ class ReloadConfigRequest(BaseModel):
 # =============================================================================
 
 
+def _refuse_emergency_settings(value: Any) -> Any:
+    """What a phone or a template holds goes into the phone's file (E588)."""
+    from app.adapters.freepbx.rest_client import names_emergency_setting
+    from app.modules.voip.provisioning import PHONE_EMERGENCY_REFUSED
+
+    if names_emergency_setting(value):
+        raise ValueError(PHONE_EMERGENCY_REFUSED)
+    return value
+
+
 class PhoneCreate(BaseModel):
     """Schema for creating a new phone.
 
@@ -553,6 +580,8 @@ class PhoneCreate(BaseModel):
     discovery_method: str = "manual"
     tags: list[str] = Field(default_factory=list)
     settings: dict[str, Any] = Field(default_factory=dict)
+
+    _no_emergency_settings = field_validator("settings")(_refuse_emergency_settings)
 
     @field_validator("mac_address")
     @classmethod
@@ -902,6 +931,15 @@ class ConfigTemplateCreate(BaseModel):
     raw_overrides: dict[str, Any] = Field(default_factory=dict)
     firmware_version: str | None = None
 
+    _no_emergency_settings = field_validator(
+        "sip_settings",
+        "network_settings",
+        "provisioning_settings",
+        "feature_settings",
+        "line_key_settings",
+        "raw_overrides",
+    )(_refuse_emergency_settings)
+
 
 class ConfigTemplateUpdate(BaseModel):
     """Schema for updating a configuration template."""
@@ -921,6 +959,15 @@ class ConfigTemplateUpdate(BaseModel):
     line_key_settings: list[dict[str, Any]] | None = None
     raw_overrides: dict[str, Any] | None = None
     firmware_version: str | None = None
+
+    _no_emergency_settings = field_validator(
+        "sip_settings",
+        "network_settings",
+        "provisioning_settings",
+        "feature_settings",
+        "line_key_settings",
+        "raw_overrides",
+    )(_refuse_emergency_settings)
 
 
 class ConfigTemplateResponse(BaseModel):
@@ -1075,6 +1122,8 @@ class PhoneBulkOperationResponse(BaseModel):
     failed: int
     skipped: int
     errors: list[dict[str, str]] = []
+    # Done, with something the operator has to know: a file without a SIP password.
+    warnings: list[dict[str, str]] = []
 
 
 class BulkConnectResponse(PhoneBulkOperationResponse):

@@ -23,6 +23,7 @@ vi.mock('../../../stores/authStore', () => ({
   useAuthStore: () => ({
     user: { id: 'u1', name: 'Test User', email: 'test@example.com' },
     logout: vi.fn(),
+    hasPermission: () => true,
   }),
 }));
 

@@ -29,7 +29,7 @@ from app.db import get_session
 from app.models.core import Controller, Organization, Site, User
 from app.models.devices import Device, DevicePort
 from app.modules.network import api as network_api
-from app.services import device_control
+from app.services import adapter_factory, device_control
 from app.services.device_control import ActionRequest, ActionType, DeviceControlService
 
 
@@ -140,7 +140,7 @@ async def make_fixture(db, *, mode="clean-success", action="reboot", actor="owne
 def boundary_adapters(f):
     context = current_user_var.set(None)
     try:
-        with patch.object(device_control.adapter_registry, "create_adapter", f.factory), patch.object(
+        with patch.object(adapter_factory, "get_adapter", f.factory), patch.object(
             device_control, "get_event_bus", return_value=f.event_bus
         ):
             yield

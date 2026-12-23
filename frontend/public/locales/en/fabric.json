@@ -6,7 +6,8 @@
       "create": "Create connection"
     },
     "errors": {
-      "loadFailed": "Could not load Fabric connections."
+      "loadFailed": "Could not load Fabric connections.",
+      "catalogFailed": "The catalog of events and operations could not be read, so no connection can be created or edited."
     },
     "tabs": {
       "connections": "Connections",
@@ -45,30 +46,41 @@
       "opsTitle": "Operations",
       "opsSubtitle": "Things you can do; wire these as a connection's steps.",
       "writesStaged": "writes (staged)",
-      "loading": "Loading…"
+      "loading": "Loading…",
+      "notRead": "Could not be read.",
+      "noMatch": "Nothing matches this search.",
+      "none": "None: the modules that are on offer none."
     },
     "toast": {
       "created": "Connection created",
-      "createdDescription": "It is live on the event bus.",
+      "createdDescription": "It runs on the next matching event.",
       "createFailed": "Could not create connection",
       "updated": "Connection updated",
-      "updatedDescription": "The live wire was refreshed.",
+      "updatedDescription": "The next matching event uses the new version.",
       "updateFailed": "Could not update connection",
       "toggleFailed": "Update failed",
       "deleted": "Connection deleted",
       "deleteFailed": "Delete failed",
       "testSucceeded": "Test run succeeded",
       "testWithErrors": "Test run completed with errors",
-      "testSteps_one": "{{count}} step executed. Writes stage for sign-off; they are not auto-applied.",
-      "testSteps_other": "{{count}} steps executed. Writes stage for sign-off; they are not auto-applied.",
+      "testSteps_one": "{{count}} step executed.",
+      "testSteps_other": "{{count}} steps executed.",
       "testFailed": "Test failed",
       "nameRequired": "Name is required",
       "pickSource": "Pick a source event",
       "stepPickOperation": "Step {{n}}: pick an operation",
       "stepParamsJson": "Step {{n}}: params must be a valid JSON object",
-      "conditionsJson": "Conditions must be a valid JSON object"
+      "conditionsJson": "Conditions must be a valid JSON object",
+      "conditionsShape": "These conditions are not complete",
+      "conditionsShapeHint": "The server would let every event through. Each condition needs field, operator and value, inside a \"conditions\" list.",
+      "savedDisabled": "It is disabled: enable it to let events run it.",
+      "testStaged_one": "{{count}} change waits for sign-off in Pending changes.",
+      "testStaged_other": "{{count}} changes wait for sign-off in Pending changes."
     },
     "dialog": {
+      "rightsYours": "It runs with your rights.",
+      "rightsOther": "It runs with the rights of the person who turned it on last. Once you save it switched on, it runs with yours.",
+      "noFile": "This step needs a file, and no step before it makes one, so it will fail. Add one that does, such as a camera snapshot.",
       "createTitle": "Create connection",
       "editTitle": "Edit connection",
       "description": "When the source event fires, the steps run in order. Device-write steps stage a change for operator sign-off; they are never auto-applied.",
@@ -136,7 +148,17 @@
       "needsPlain": "needs {{permission}}",
       "requires": "This connection requires",
       "writesStage": "device writes stage for sign-off",
-      "blocked": "Some steps need a permission you do not hold. You cannot save this connection until they are replaced or you are granted access."
+      "blocked": "Some steps need a permission you do not hold. You cannot save this connection until they are replaced or you are granted access.",
+      "actsAtOnce": "acts at once"
+    },
+    "testDialog": {
+      "title": "Test: {{name}}",
+      "description": "This runs the steps now, for real. The conditions and the cooldown are not checked. Changes to devices are staged and wait for sign-off.",
+      "live": "These steps act at once, with nothing to sign off:",
+      "data": "Trigger data (JSON)",
+      "dataHelp": "The fields this event carries. Fill in the ones the steps use.",
+      "invalid": "This must be a valid JSON object.",
+      "run": "Run the steps now"
     }
   }
 }

@@ -11,6 +11,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import {
   Card,
   CardContent,
@@ -44,11 +45,33 @@ export interface DiagnosticsTabProps {
 
 export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: DiagnosticsTabProps) {
   const { t } = useTranslation('switches');
+  // The server asks this permission for the tests too (switches.py).
+  const mayWrite = useMayWrite('network:write');
   const [pingTarget, setPingTarget] = useState('');
   const [tracerouteTarget, setTracerouteTarget] = useState('');
   const [diagPort, setDiagPort] = useState(1);
   const [diagResult, setDiagResult] = useState<Record<string, unknown> | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
+
+  const run = async (test: 'cableTest' | 'ping' | 'traceroute', send: () => Promise<{ data: unknown }>) => {
+    const failed = (reason: unknown) => toast({
+      title: t(`DiagnosticsTab.${test}.toastFailed`),
+      description: typeof reason === 'string' && reason ? reason : undefined,
+      variant: 'destructive',
+    });
+    setDiagLoading(true);
+    setDiagResult(null);
+    try {
+      const result = (await send()).data as Record<string, unknown>;
+      setDiagResult(result);
+      // A test the controller refused or could not run is a 200, too.
+      if (result?.success === false) failed(result.message);
+      else toast({ title: t(`DiagnosticsTab.${test}.toastComplete`) });
+    } catch (err) {
+      failed(getApiErrorMessage(err, ''));
+    }
+    setDiagLoading(false);
+  };
 
   return (
     <>
@@ -72,19 +95,10 @@ export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: Diagnost
             <Button
               className="w-full"
               size="sm"
-              disabled={diagLoading}
-              onClick={async () => {
+              disabled={!mayWrite || diagLoading}
+              onClick={() => {
                 if (!selectedSwitchId) return;
-                setDiagLoading(true);
-                setDiagResult(null);
-                try {
-                  const r = await switchesApi.runCableTest(selectedSwitchId, diagPort);
-                  setDiagResult(r.data as unknown as Record<string, unknown>);
-                  toast({ title: t('DiagnosticsTab.cableTest.toastComplete') });
-                } catch {
-                  toast({ title: t('DiagnosticsTab.cableTest.toastFailed'), variant: 'destructive' });
-                }
-                setDiagLoading(false);
+                void run('cableTest', () => switchesApi.runCableTest(selectedSwitchId, diagPort));
               }}
             >
               {diagLoading ? t('DiagnosticsTab.cableTest.running') : t('DiagnosticsTab.cableTest.run')}
@@ -110,19 +124,10 @@ export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: Diagnost
             <Button
               className="w-full"
               size="sm"
-              disabled={diagLoading || !pingTarget || !isValidDiagTarget(pingTarget)}
-              onClick={async () => {
+              disabled={!mayWrite || diagLoading || !pingTarget || !isValidDiagTarget(pingTarget)}
+              onClick={() => {
                 if (!selectedSwitchId || !pingTarget) return;
-                setDiagLoading(true);
-                setDiagResult(null);
-                try {
-                  const r = await switchesApi.runPing(selectedSwitchId, pingTarget);
-                  setDiagResult(r.data as unknown as Record<string, unknown>);
-                  toast({ title: t('DiagnosticsTab.ping.toastComplete') });
-                } catch (err) {
-                  toast({ title: t('DiagnosticsTab.ping.toastFailed'), description: getApiErrorMessage(err, '') || undefined, variant: 'destructive' });
-                }
-                setDiagLoading(false);
+                void run('ping', () => switchesApi.runPing(selectedSwitchId, pingTarget));
               }}
             >
               {diagLoading ? t('DiagnosticsTab.ping.running') : t('DiagnosticsTab.ping.run')}
@@ -148,19 +153,10 @@ export function DiagnosticsTab({ selectedSwitchId, totalPorts, toast }: Diagnost
             <Button
               className="w-full"
               size="sm"
-              disabled={diagLoading || !tracerouteTarget || !isValidDiagTarget(tracerouteTarget)}
-              onClick={async () => {
+              disabled={!mayWrite || diagLoading || !tracerouteTarget || !isValidDiagTarget(tracerouteTarget)}
+              onClick={() => {
                 if (!selectedSwitchId || !tracerouteTarget) return;
-                setDiagLoading(true);
-                setDiagResult(null);
-                try {
-                  const r = await switchesApi.runTraceroute(selectedSwitchId, tracerouteTarget);
-                  setDiagResult(r.data as unknown as Record<string, unknown>);
-                  toast({ title: t('DiagnosticsTab.traceroute.toastComplete') });
-                } catch (err) {
-                  toast({ title: t('DiagnosticsTab.traceroute.toastFailed'), description: getApiErrorMessage(err, '') || undefined, variant: 'destructive' });
-                }
-                setDiagLoading(false);
+                void run('traceroute', () => switchesApi.runTraceroute(selectedSwitchId, tracerouteTarget));
               }}
             >
               {diagLoading ? t('DiagnosticsTab.traceroute.running') : t('DiagnosticsTab.traceroute.run')}

@@ -151,7 +151,8 @@ async def test_an_alias_no_rule_uses_is_deleted_as_before(writable: None) -> Non
     answers = {DEL_ITEM: httpx.Response(200, json={"result": "deleted"})}
     result = await _adapter(_client(answers, calls)).delete_alias(ALIAS)
     assert result.success, result.error
-    assert calls == [DEL_ITEM, RECONFIGURE]
+    # The configuration history first: this box lists none to go back to.
+    assert calls == ["/api/core/backup/backups/this", DEL_ITEM, RECONFIGURE]
 
 
 async def test_a_raised_refusal_is_a_409_and_a_missing_id_a_404() -> None:

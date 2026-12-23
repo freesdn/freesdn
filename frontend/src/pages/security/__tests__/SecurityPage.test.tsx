@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2024-2026 FreeSDN
+/**
+ * The page called every successful event "Reviewed" (a permission escalation at risk 95 too), counted 0 while it
+ * loaded or could not read, stopped at the first 50 rows, downloaded the audit log from the events tab without saying
+ * so, and its "Create" filter left out new users, which are recorded as "user.create".
+ */
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '@/lib/api/client';
+import { useAuthStore } from '@/stores/authStore';
+import { renderWithProviders } from '@/test-utils';
+import SecurityPage from '../SecurityPage';
+
+const event = (id: string, extra: object) => ({
+  id, timestamp: '2026-12-20T10:00:00Z', event_type: 'permission_change', user_email: `${id}@example.com`,
+  ip_address: '192.0.2.10', success: true, risk_score: 95, details: {}, ...extra,
+});
+const EVENTS = [event('granted', {}), event('refused', { event_type: 'login_failed', success: false, risk_score: 0 })];
+const LOG = {
+  id: 'l1', timestamp: '2026-12-20T10:00:00Z', actor_type: 'user', actor_name: 'Ana', action: 'user.create',
+  resource_type: 'user', resource_name: 'ben@example.com', status: 'success', changes: {},
+};
+
+const oldAdapter = api.defaults.adapter;
+const oldUser = useAuthStore.getState().user;
+let answer: 'data' | 'never' | 'fail';
+let reads: string[];
+let exports: unknown[];
+
+beforeEach(() => {
+  answer = 'data';
+  reads = [];
+  exports = [];
+  window.URL.createObjectURL = vi.fn(() => 'blob:x');
+  window.URL.revokeObjectURL = vi.fn();
+  useAuthStore.setState({ user: { id: 'u1', role: 'org_admin', is_superuser: false, is_org_admin: true } as never });
+  api.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
+    const reply = (data: unknown) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (config.url === '/audit/export') {
+      exports.push(JSON.parse(String(config.data)));
+      return reply(new Blob(['a,b']));
+    }
+    if (config.url?.startsWith('/audit/')) {
+      reads.push(api.getUri(config).replace(/^.*(?=\/audit\/)/, ''));
+      if (answer === 'never') return new Promise(() => {});
+      if (answer === 'fail') throw Object.assign(new Error('down'), { config, response: { status: 403, data: {} } });
+    }
+    if (config.url === '/audit/security-events') return reply({ items: EVENTS, total: 734, page: 1, per_page: 50, pages: 15 });
+    if (config.url === '/audit/logs') return reply({ items: [LOG], total: 1, page: 1, per_page: 50, pages: 1 });
+    return reply({});
+  };
+});
+
+afterEach(() => {
+  api.defaults.adapter = oldAdapter;
+  useAuthStore.setState({ user: oldUser });
+});
+
+const open = (tab = '') =>
+  renderWithProviders(<SecurityPage />, {
+    initialPath: `/security${tab && `/${tab}`}`,
+    routePath: tab ? '/security/:tab' : '/security',
+  });
+const card = (title: string) => screen.getByText(title).closest('[class*="rounded"]')!.parentElement as HTMLElement;
+const choose = async (user: ReturnType<typeof userEvent.setup>, field: string, option: string) => {
+  await user.click(screen.getByRole('combobox', { name: field }));
+  await user.click(await screen.findByRole('option', { name: option }));
+};
+
+describe('security events', () => {
+  it('says whether an event succeeded, never that somebody reviewed it', async () => {
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findByText('Event from granted@example.com')).closest('[role="button"]')!);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Succeeded')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    const failed = screen.getByText('Event from refused@example.com').closest('[role="button"]') as HTMLElement;
+    expect(within(failed).getByText('Failed')).toBeInTheDocument();
+    expect(screen.queryByText(/review/i)).toBeNull();
+    // A risk of 0 left a bare "0" behind.
+    expect(within(failed).queryByText('0')).toBeNull();
+  });
+
+  it('counts every event, not the 50 it read, and can read the next ones', async () => {
+    const user = userEvent.setup();
+    open();
+    await screen.findByText('Event from granted@example.com');
+    expect(within(card('Total events')).getByText('734')).toBeInTheDocument();
+    // Critical, high and failed can only be counted among the rows received, and say so.
+    expect(screen.getAllByText('Among the 2 events shown')).toHaveLength(3);
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(reads[reads.length - 1]).toMatch(/[?&]page=2(&|$)/));
+  });
+
+  it('comes back to the page it was on, and steps back when that page is past the end', async () => {
+    const user = userEvent.setup();
+    const first = open();
+    await screen.findByText('Event from granted@example.com');
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(reads[reads.length - 1]).toMatch(/[?&]page=2(&|$)/));
+    first.unmount();
+    reads.length = 0;
+    const again = open();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    expect(reads[0]).toMatch(/[?&]page=2(&|$)/);
+    again.unmount();
+    // Page 40 of 15.
+    const key = Object.keys(sessionStorage).find((k) => k.endsWith(':state:eventsPage'))!;
+    sessionStorage.setItem(key, '40');
+    open();
+    await waitFor(() => expect(reads[reads.length - 1]).toMatch(/[?&]page=15(&|$)/));
+  });
+
+  it('shows no count while it reads, nor after a failed read', async () => {
+    answer = 'never';
+    const { unmount } = open();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    expect(screen.queryByText('0')).toBeNull();
+    unmount();
+    answer = 'fail';
+    open();
+    expect((await screen.findAllByText('Could not be read')).length).toBe(4);
+    expect(screen.queryByText('0')).toBeNull();
+  });
+});
+
+describe('audit logs', () => {
+  it('"Create" also finds new users', async () => {
+    const user = userEvent.setup();
+    open('audit');
+    await screen.findByText('ben@example.com');
+    await choose(user, 'Action', 'Create');
+    await waitFor(() => expect(reads[reads.length - 1]).toContain('actions='));
+    expect(new URLSearchParams(reads[reads.length - 1].split('?')[1]).getAll('actions')).toEqual(['create', 'user.create']);
+  });
+
+  it('exports what the action filter shows, under a name that says what it is', async () => {
+    const user = userEvent.setup();
+    open('audit');
+    await screen.findByText('ben@example.com');
+    await user.click(screen.getByRole('button', { name: 'Export audit log' }));
+    await waitFor(() => expect(exports).toEqual([{ format: 'csv' }]));
+    await choose(user, 'Action', 'Delete');
+    await user.click(await screen.findByRole('button', { name: 'Export audit log' }));
+    await waitFor(() => expect(exports[1]).toEqual({ format: 'csv', actions: ['delete', 'user.delete'] }));
+  });
+
+  it('opens an entry under the name the list gives it', async () => {
+    const user = userEvent.setup();
+    open('audit');
+    await user.click((await screen.findByText('ben@example.com')).closest('[role="button"]')!);
+    expect(await screen.findByRole('dialog', { name: 'Create' })).toBeInTheDocument();
+  });
+});

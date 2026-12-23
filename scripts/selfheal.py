@@ -28,6 +28,7 @@ Usage:
     --ha                  add docker-compose.ha.yml
     --env-file PATH       explicit env file
     --project NAME        override the compose project name
+    A docker-compose.override.yml beside docker-compose.yml is used, as install.sh does.
 
 Escalation: set SELFHEAL_WEBHOOK to a URL to receive a JSON POST when a service
 crash-loops or exhausts restarts.
@@ -50,6 +51,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+from install_config import compose_files
 
 # Force UTF-8 output on Windows (box-drawing chars otherwise crash cp1252).
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
@@ -128,7 +131,6 @@ class Target:
 
 
 def resolve_target(ns: argparse.Namespace) -> Target:
-    files = ["-f", "docker-compose.yml"]
     env_file: Optional[str] = None
     label_bits: list[str] = []
 
@@ -145,10 +147,7 @@ def resolve_target(ns: argparse.Namespace) -> Target:
         env_file = ".env"
         label_bits.append("env")
 
-    if ns.dev:
-        files += ["-f", "docker-compose.dev.yml"]
     if ns.ha:
-        files += ["-f", "docker-compose.ha.yml"]
         label_bits.append("ha")
 
     compose_args: list[str] = []
@@ -160,7 +159,8 @@ def resolve_target(ns: argparse.Namespace) -> Target:
     else:
         log_err("No tier selected and no .env present. Pass --tier lite|pro|max, --dev, or --env-file.")
         sys.exit(3)
-    compose_args += files
+    for file in compose_files(PROJECT_DIR, dev=ns.dev, ha=ns.ha):
+        compose_args += ["-f", file]
     if ns.project:
         compose_args = ["-p", ns.project, *compose_args]
 

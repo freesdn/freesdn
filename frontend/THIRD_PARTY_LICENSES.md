@@ -131,7 +131,7 @@ separately in the edge image; this table covers JavaScript and fonts only.
 | es-errors | 1.3.0 | MIT | git+https://github.com/ljharb/es-errors.git |
 | es-object-atoms | 1.1.2 | MIT | git+https://github.com/ljharb/es-object-atoms.git |
 | es-set-tostringtag | 2.1.0 | MIT | git+https://github.com/es-shims/es-set-tostringtag.git |
-| es-toolkit | 1.52.0 | MIT | https://github.com/toss/es-toolkit.git |
+| es-toolkit | 1.53.2 | MIT | https://github.com/toss/es-toolkit.git |
 | eventemitter3 | 5.0.4 | MIT | git://github.com/primus/eventemitter3.git |
 | follow-redirects | 1.16.2 | MIT | git+ssh://git@github.com/follow-redirects/follow-redirects.git |
 | form-data | 4.0.6 | MIT | git://github.com/form-data/form-data.git |

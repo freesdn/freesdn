@@ -20,13 +20,16 @@
   },
   "health": {
     "ok": "正常",
-    "warning": "降级",
-    "error": "故障"
+    "warning": "需要关注",
+    "error": "故障",
+    "poolsOk": "存储池正常"
   },
   "writes": {
-    "needWs": "变更需要 WebSocket JSON-RPC API（TrueNAS SCALE 25.04 或更高版本）。此设备通过旧版 REST API 响应。"
+    "needWs": "变更需要 WebSocket JSON-RPC API（TrueNAS SCALE 25.04 或更高版本）。此设备通过旧版 REST API 响应。",
+    "needPermission": "此处的变更需要 storage.write 权限，站点管理员及以上角色拥有该权限。"
   },
   "stats": {
+    "readFailed": "无法读取",
     "pools": "存储池",
     "poolsHealthy": "{{healthy}}/{{total}} 正常",
     "disks": "磁盘",
@@ -34,11 +37,12 @@
     "disksRaw": "原始容量 {{raw}}",
     "dataProtection": "数据保护",
     "dataProtectionSummary": "快照 {{snap}} · 复制 {{repl}} · 云同步 {{cloud}}",
-    "dataProtectionNone": "没有快照或复制任务",
+    "dataProtectionNone": "未报告任何任务",
     "alerts": "告警",
     "alertsCritical": "{{n}} 个严重",
     "alertsActive": "活动中",
-    "alertsClear": "无告警"
+    "alertsClear": "未报告告警",
+    "notRead": "旧版 REST API 不提供此信息"
   },
   "capacity": {
     "used": "已用",
@@ -66,8 +70,11 @@
     "disksItemName": "磁盘"
   },
   "services": {
+    "readFailed": "FreeSDN 无法读取此设备的服务。",
     "running": "运行中",
-    "stopped": "已停止"
+    "stopped": "已停止",
+    "unknown": "未知",
+    "notRead": "FreeSDN 不通过旧版 REST API 读取服务。"
   },
   "disks": {
     "device": "设备",
@@ -93,13 +100,13 @@
     "snapshotAction": "快照"
   },
   "snapshots": {
-    "truncated": "显示 {{total}} 个中最近的 {{shown}} 个。更早的快照请在设备上搜索。",
+    "truncated": "显示 {{total}} 个中的 {{shown}} 个。其余快照请在设备上搜索。",
     "empty": "尚无快照。可在上方的数据集表格中创建。",
     "snapshot": "快照",
     "dataset": "数据集",
-    "referenced": "引用",
     "created": "创建时间",
-    "deleteAction": "删除"
+    "deleteAction": "删除",
+    "used": "已用"
   },
   "pool": {
     "usedFree": "已用 <strong>{{used}}</strong> · 可用 {{free}}",
@@ -118,11 +125,14 @@
     "scrubRunning": "已有校验正在运行",
     "scrubbing": "正在校验…",
     "scrub": "校验",
-    "dataset": "数据集"
+    "dataset": "数据集",
+    "resilverState": "重建{{state}}",
+    "resilverRunning": "正在重建"
   },
   "validation": {
     "required": "{{label}}为必填项",
-    "zfsName": "{{label}}只能使用字母、数字和 . _ - :"
+    "zfsName": "{{label}}只能使用字母、数字和 . _ - :",
+    "datasetPath": "每个名称可使用字母、数字和 . _ - :，名称之间用“/”分隔，开头和结尾不能有“/”，最多 {{max}} 层。"
   },
   "stage": {
     "staged": "变更已暂存",
@@ -145,10 +155,9 @@
   },
   "datasetDialog": {
     "title": "创建数据集",
-    "description": "新的 ZFS 数据集。请填写存储池内的路径，例如 backups 或 media/photos，而不是 /mnt 路径。",
+    "description": "新的 ZFS 数据集。请填写存储池内的路径，例如 backups，而不是 /mnt 路径。若填写 media/photos，media 必须已存在：只会创建最后一个名称。",
     "submit": "暂存数据集",
     "staged": "数据集 {{dataset}} 已暂存，等待审核。",
-    "nameLabel": "数据集名称",
     "pathLabel": "数据集路径",
     "namePlaceholder": "名称",
     "createdAs": "创建为 <mono>{{dataset}}</mono>",
@@ -157,13 +166,13 @@
   },
   "scrubDialog": {
     "title": "要对 {{pool}} 开始校验吗？",
-    "description": "校验会根据校验和检查存储池中的每个数据块，并尽可能修复。它是安全的，但会读取整个存储池，因此会在后台运行一段时间，本页面会显示进度。此操作会暂存请求，由你来应用。",
+    "description": "校验会根据校验和检查存储池中的每个数据块，并尽可能修复。它是安全的，但会读取整个存储池，因此会在后台运行一段时间，本页面会显示进度。此操作会暂存请求，由您来应用。",
     "submit": "暂存校验",
     "staged": "{{pool}} 的校验已暂存，等待审核。"
   },
   "deleteSnapshotDialog": {
     "title": "要删除此快照吗？",
-    "description": "应用变更后，<mono>{{snapshot}}</mono> 将被销毁。数据集及其当前数据不受影响：只会移除这个还原点，而且只在你应用之后。",
+    "description": "应用变更后，<mono>{{snapshot}}</mono> 将被销毁。数据集及其当前数据不受影响：只会移除这个还原点，而且只在您应用之后。",
     "submit": "暂存删除",
     "staged": "删除 {{snapshot}} 的操作已暂存，等待审核。"
   },
@@ -193,7 +202,7 @@
     "testing": "正在测试…",
     "testOk": "连接正常",
     "testFailed": "连接失败",
-    "writesNote": "FreeSDN 读取存储池健康状况、容量、磁盘、数据集和快照。从存储页面发起的快照、数据集或校验会暂存在待处理变更中，只有在你应用后才会到达设备。",
+    "writesNote": "FreeSDN 读取存储池健康状况、容量、磁盘、数据集和快照。从存储页面发起的快照、数据集或校验会暂存在待处理变更中，只有在您应用后才会到达设备。",
     "validation": {
       "name": "名称为必填项",
       "site": "站点为必填项",
@@ -238,5 +247,14 @@
     },
     "unconfirmed": "TrueNAS 未说明哪些磁盘未使用，因此这里列出的是本页没有任何池使用的磁盘，其中包括启动盘。应用更改时 TrueNAS 会拒绝正在使用的磁盘，且不写入任何内容。",
     "exportedPool": "包含已导出的池 {{pool}}；创建池会销毁它"
+  },
+  "zfsStatus": {
+    "avail": "热备盘，就绪",
+    "inuse": "热备盘，使用中",
+    "faulted": "故障",
+    "unavail": "不可用",
+    "suspended": "已挂起",
+    "removed": "已移除",
+    "emergency": "紧急"
   }
 }

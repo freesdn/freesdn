@@ -38,6 +38,15 @@ async def test_worst_component_uses_only_actual_observations(
     assert issue.model_dump()["worst_component_score"] == expected_score
 
 
+async def test_a_healthy_device_is_no_issue(db_session):
+    """E499: with fewer than ten problems the list was filled up with healthy devices."""
+    _, site, user = await fixture(db_session)
+    for score, status in [(100, "healthy"), (90, "healthy"), (89, "warning"), (10, "critical")]:
+        await device(db_session, site, score=score, status=status)
+    result = await get_top_issues(site.id, 10, db_session, user)
+    assert [issue.health_score for issue in result.issues] == [10, 89]
+
+
 async def test_unknown_aggregate_does_not_become_a_measured_top_issue(db_session):
     _, site, user = await fixture(db_session)
     await device(db_session, site, score=100, status="unknown")

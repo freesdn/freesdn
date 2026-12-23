@@ -17,17 +17,27 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import Integer, bindparam, func, or_, select, text, update
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Integer, Text, bindparam, case, cast, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
-from app.adapters.exceptions import AdapterReadOnlyError
+from app.adapters.exceptions import AdapterError, AdapterReadOnlyError
+from app.adapters.freepbx.exceptions import FreePBXApiError
 from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.core.device_slot import pbx_slot_key, phone_slot_key
+from app.core.owned_async import complete_before_stop
+from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 from app.modules.voip.adapter_factory import DEFAULT_FREEPBX_USERNAME, pbx_username
-from app.modules.voip.schemas import CHANNEL_PATTERN
+from app.modules.voip.schemas import (
+    CHANNEL_PATTERN,
+    ActiveCallResponse,
+    QueueResponse,
+    VoicemailBoxResponse,
+)
 from app.services.device_live_read import take_device_turn
+from app.services.site_contents import hold_live_site
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +50,8 @@ def _escape_like(value: str) -> str:
 # Regex for validating AMI/SIP inputs — prevents CRLF injection. Checked with fullmatch:
 # with ``match``, ``$`` also matches before a trailing newline ("1001\n" passed).
 _SAFE_EXTENSION_RE = re.compile(r"^[0-9A-Za-z*#]+$")
+# A number to dial may also be written internationally: +15551234567 (E201).
+_SAFE_DESTINATION_RE = re.compile(r"^\+?[0-9A-Za-z*#]+$")
 _SAFE_CHANNEL_RE = re.compile(CHANNEL_PATTERN)
 _ALLOWED_CONTEXTS = frozenset({"from-internal", "from-internal-additional"})
 
@@ -111,6 +123,146 @@ def _with_stored_caller_id(data: dict[str, Any], stored: Any) -> dict[str, Any]:
         if filled.get(key) is None:
             filled[key] = getattr(stored, key, None)
     return filled
+
+
+def _for_the_pbx(data: dict[str, Any], stored: Any) -> dict[str, Any]:
+    """An extension change as the PBX gets it: without ``settings``, FreeSDN's own copy.
+
+    A client that sends the copy back changes nothing. One that changes an emergency
+    setting in it is refused, though it would not reach the PBX: FreeSDN would show a
+    value the PBX does not have (E567).
+    """
+    from app.adapters.freepbx.rest_client import EMERGENCY_REFUSED, names_emergency_setting
+
+    known = getattr(stored, "settings", None) or {}
+    new = {k: v for k, v in (data.get("settings") or {}).items() if v != known.get(k)}
+    if names_emergency_setting(new):
+        raise HTTPException(422, detail=EMERGENCY_REFUSED)
+    return {key: value for key, value in data.items() if key != "settings"}
+
+
+#: Why the rest of many SIP secrets was not read (E191).
+SIP_SECRETS_OUT_OF_TIME = (
+    "Reading the SIP passwords from the PBX took too long; try again, with fewer phones at "
+    "once if there were many"
+)
+
+#: FreePBX's Outbound CID with a number of its own: ``"Name" <number>`` or ``<number>``.
+_OUTBOUND_CID_RE = re.compile(r'^\s*"?([^"<>]*?)"?\s*<([^<>]*)>\s*$')
+
+
+def _caller_id_parts(outbound_cid: str) -> tuple[str | None, str | None]:
+    """The caller ID name and number of FreePBX's Outbound CID (one value there).
+
+    None for a part it does not have, or that the row cannot hold: the value as FreePBX
+    wrote it stays in the row's ``settings``.
+    """
+    found = _OUTBOUND_CID_RE.match(outbound_cid)
+    name, number = found.groups() if found else ("", outbound_cid)
+    number = number.strip()
+    if len(name) > 100 or not re.fullmatch(r"[\d*#+]{1,20}", number):
+        return None, None
+    return name or None, number
+
+
+def _ami_fields(row: dict[str, Any]) -> dict[str, str]:
+    """An AMI message's headers by lower-case name, without those that say nothing:
+    Asterisk writes ``<unknown>`` for a caller ID it does not have (lab recordings)."""
+    fields = {str(key).lower(): str(value).strip() for key, value in row.items()}
+    return {key: value for key, value in fields.items() if value not in ("", "<unknown>")}
+
+
+def _ami_number(value: str | None) -> int:
+    """A count, or a duration as seconds or as ``HH:MM:SS`` (a channel's, lab recordings)."""
+    parts = (value or "0").split(":")
+    if not all(part.isdecimal() for part in parts):
+        return 0
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return total
+
+
+def _ami_rest(row: dict[str, Any], *used: str) -> dict[str, Any]:
+    """The headers no field of the reply takes, for its ``settings``."""
+    left_out = {"event", "actionid", *used}
+    return {key: value for key, value in row.items() if str(key).lower() not in left_out}
+
+
+def _active_call_row(row: dict[str, Any]) -> dict[str, Any]:
+    """AMI's ``CoreShowChannel`` as the reply's fields. Its own names reached the page,
+    which showed "-" everywhere and hung up no channel (E436)."""
+    ami = _ami_fields(row)
+    return ActiveCallResponse(
+        channel=ami.get("channel", ""),
+        caller_id_name=ami.get("calleridname"),
+        caller_id_num=ami.get("calleridnum"),
+        connected_line_name=ami.get("connectedlinename"),
+        connected_line_num=ami.get("connectedlinenum"),
+        state=ami.get("channelstatedesc"),
+        application=ami.get("application"),
+        duration=_ami_number(ami.get("duration")),
+        bridge_id=ami.get("bridgeid"),
+        context=ami.get("context"),
+        extension=ami.get("exten"),
+    ).model_dump()
+
+
+def _queue_row(row: dict[str, Any]) -> dict[str, Any]:
+    """AMI's ``QueueSummary`` as the reply's fields (E437); a row of FreePBX's web page as
+    it is. The summary has no completed or abandoned calls: those stay out, not 0."""
+    ami = _ami_fields(row)
+    if ami.get("event", "").lower() != "queuesummary" or "queue" not in ami:
+        return row
+    return QueueResponse(
+        name=ami["queue"],
+        # The members Asterisk can reach now: the summary counts no others.
+        member_count=_ami_number(ami.get("loggedin")),
+        callers_waiting=_ami_number(ami.get("callers")),
+        holdtime=_ami_number(ami.get("holdtime")),
+        talk_time=_ami_number(ami.get("talktime")),
+        settings=_ami_rest(row, "queue", "loggedin", "callers", "holdtime", "talktime"),
+    ).model_dump(exclude_unset=True)
+
+
+def _voicemail_box_row(row: dict[str, Any]) -> dict[str, Any]:
+    """AMI's ``VoicemailUserEntry`` as the reply's fields (E437). The synced cache holds
+    the raw rows."""
+    ami = _ami_fields(row)
+    if "voicemailbox" not in ami:
+        return row
+    return VoicemailBoxResponse(
+        mailbox=ami["voicemailbox"],
+        context=ami.get("vmcontext"),
+        name=ami.get("fullname"),
+        email=ami.get("email"),
+        new_messages=_ami_number(ami.get("newmessagecount")),
+        old_messages=_ami_number(ami.get("oldmessagecount")),
+        settings=_ami_rest(
+            row,
+            "voicemailbox",
+            "vmcontext",
+            "fullname",
+            "email",
+            "newmessagecount",
+            "oldmessagecount",
+        ),
+    ).model_dump()
+
+
+def _did_row(row: dict[str, Any]) -> dict[str, Any]:
+    """An inbound route with its destination under the page's name (E443): FreePBX's API
+    application has it as text for people ("Extensions:201 Desk"), its web page as it is."""
+    if row.get("destination") or not row.get("destinationConnection"):
+        return row
+    return {**row, "destination": row["destinationConnection"]}
+
+
+def _trunk_row(row: dict[str, Any]) -> dict[str, Any]:
+    """A trunk without the state a sync before E438 made up from its configuration."""
+    if row.get("status") in ("registered", "online"):
+        return {**row, "status": "configured"}
+    return row
 
 
 def _whole_extension_list(adapter: Any) -> bool:
@@ -311,6 +463,34 @@ def _synced_cache_update(
     )
 
 
+async def merge_settings(
+    db: AsyncSession, row: Any, patch: dict[str, Any], *, remove: tuple[str, ...] = ()
+) -> None:
+    """Write only the keys of ``patch`` into a PBX's or phone's ``settings``, as they are now.
+
+    ``row`` was often read before a slow device call. Writing back its whole settings
+    object restored a login that an administrator had replaced or cleared meanwhile (SORT
+    E181, E182). ``remove`` drops keys. The caller commits, before it waits for a device:
+    the row is locked until then.
+    """
+    model = type(row)
+    now: Any = case(
+        (func.jsonb_typeof(model.settings) == "object", model.settings),
+        else_=text("'{}'::jsonb"),
+    )
+    if remove:
+        now = now.op("-")(cast(list(remove), ARRAY(Text)))
+    merged = await db.scalar(
+        update(model)
+        .where(model.id == row.id)
+        .values(settings=now.op("||")(bindparam("settings_patch", patch, type_=JSONB)))
+        .returning(model.settings)
+        .execution_options(synchronize_session=False)
+    )
+    if merged is not None:
+        set_committed_value(row, "settings", merged)
+
+
 def _encrypt_settings_credentials(settings: dict[str, Any]) -> dict[str, Any]:
     """Encrypt credential fields in a settings dict before DB persistence."""
     out = dict(settings)
@@ -367,6 +547,13 @@ def _validate_extension_input(value: str, label: str = "extension") -> str:
     return value
 
 
+def _validate_destination_input(value: str) -> str:
+    """Validate a number to dial against CRLF and injection."""
+    if not _SAFE_DESTINATION_RE.fullmatch(value):
+        raise VoIPError("Invalid destination: must contain only digits, *, #, or a leading +")
+    return value
+
+
 async def _refuse_call_control_in_read_only(what: str) -> None:
     """Live call control is a device action: refused in read-only mode before the PBX
     is reached (owner, 2026-12-12; it used to pass with force=True), on the switch as
@@ -417,6 +604,11 @@ class PBXRefusedError(VoIPError):
     """The PBX answered and refused the action. The message is its own reason
     (AMI's ``Message``: "Unable to add interface: Already there"), safe to show;
     the API answers 409 with it instead of a generic gateway error."""
+
+
+class PBXAmiNotConnectedError(VoIPError):
+    """The action needs AMI and this PBX has no AMI connection. Its text is safe to show;
+    the API answers 503 with ``ami_not_connected``. The adapter logs the failed connect."""
 
 
 def _pbx_failed(what: str, result: Any) -> Exception:
@@ -544,6 +736,11 @@ class VoIPService:
         # further restricted to these sites. None = no per-site restriction.
         self.accessible_site_ids = accessible_site_ids
 
+    #: Set by a route that only lists, shows, moves or deletes a record and never contacts
+    #: the PBX or phone. A caller who is not limited to sites then also reaches those on a
+    #: deleted site: they were on no page, so nobody could remove them (E645).
+    record_only = False
+
     def _sites_for_org(self):
         """Subquery of site IDs for the current organization.
 
@@ -558,10 +755,9 @@ class VoIPService:
         """
         from app.models.core import Site
 
-        query = select(Site.id).where(
-            Site.organization_id == self.organization_id,
-            Site.deleted_at.is_(None),
-        )
+        query = select(Site.id).where(Site.organization_id == self.organization_id)
+        if self.accessible_site_ids is not None or not self.record_only:
+            query = query.where(Site.deleted_at.is_(None))
         if self.accessible_site_ids is not None:
             query = query.where(Site.id.in_(self.accessible_site_ids))
         return query.subquery()
@@ -664,19 +860,28 @@ class VoIPService:
         failure is a ``VoIPError``, as before. ``perform(adapter)`` makes the
         call; the PBX row and the adapter's result are returned.
         """
+        from app.adapters.apply_context import device_took_a_write
         from app.core.device_slot import host_slot_key
+        from app.services.adapter_freepbx_base import failed_change, waits_for_a_reload
         from app.services.device_writes import device_scope, request_actor_id, write_through_staging
 
         pbx = await self.get_pbx(pbx_id)
         if pbx.pbx_type not in ("freepbx", "asterisk"):
             raise VoIPError(f"Adapter not available for PBX type: {pbx.pbx_type}")
         scope = await device_scope(self.db, pbx)
+        to_reload = False
 
         async def _on_pbx() -> Any:
+            nonlocal to_reload
             adapter = self._adapter_from_pbx(pbx)
+            adapter.needs_ari = False
             try:
                 await adapter.connect()
-                return await perform(adapter)
+                result = await perform(adapter)
+                to_reload = waits_for_a_reload(result)
+                if not result.success and device_took_a_write():
+                    raise failed_change(result)  # its reason reaches the record and the operator
+                return result
             finally:
                 with contextlib.suppress(Exception):
                     await adapter.disconnect()
@@ -698,13 +903,23 @@ class VoIPService:
                 slot_key=host_slot_key(pbx.ip_address, fallback=f"pbx:{pbx.id}"),
             )
         except HTTPException:
-            # Read-only mode, device busy: refused before the PBX was contacted.
+            # Read-only mode, device busy: refused before the PBX was contacted. Or the PBX
+            # took a write and the change failed after it.
+            if to_reload:
+                try:
+                    await self.set_needs_reload(pbx.id, True)
+                except Exception:  # noqa: BLE001 - why the change failed is worth more
+                    logger.warning("PBX %s could not be marked for a reload", pbx_id, exc_info=True)
             raise
         except Exception as exc:
             err_msg = str(exc) or type(exc).__name__
             logger.error("PBX %s %s failed: %s", pbx.name, feature, err_msg)
             raise VoIPError(f"{feature} {operation} failed: {err_msg}") from exc
         pbx.last_seen = datetime.now(UTC)
+        if result.success:
+            # In FreePBX's database, but not on the running Asterisk until a reload: show
+            # "Apply Config", as after a staged change (``refresh_after_apply``, E184).
+            await self.set_needs_reload(pbx.id, True)
         return pbx, result
 
     def _pbx_ids_for_org(self):
@@ -1002,6 +1217,7 @@ class VoIPService:
             from app.modules.voip.setting_secrets import restore_redacted
 
             data = {**data, "settings": restore_redacted(data["settings"], None)}
+        await hold_live_site(self.db, data.get("site_id"))
         phone = Phone(**data)
         self.db.add(phone)
         await self.db.commit()
@@ -1067,14 +1283,11 @@ class VoIPService:
         and the address it belongs to are saved together or not at all.
         """
         phone = await self.get_phone_for_write(phone_id)
-        settings = phone.settings or {}
-        settings["web_username"] = username
-        settings["web_password"] = encrypt_credential(password)
-        phone.settings = settings
-        # Force SQLAlchemy to detect JSONB mutation
-        from sqlalchemy.orm.attributes import flag_modified
-
-        flag_modified(phone, "settings")
+        await merge_settings(
+            self.db,
+            phone,
+            {"web_username": username, "web_password": encrypt_credential(password)},
+        )
         if commit:
             await self.db.commit()
             await self.db.refresh(phone)
@@ -1372,7 +1585,7 @@ class VoIPService:
                 exc,
                 exc_info=True,
             )
-            raise VoIPError(f"Reboot failed: {type(exc).__name__}") from exc
+            raise VoIPError(f"Reboot failed: {failure_name(exc)}") from exc
         if ok:
             phone.last_reboot = datetime.now(UTC)
             await self.db.commit()
@@ -1432,7 +1645,7 @@ class VoIPService:
                 exc,
                 exc_info=True,
             )
-            raise VoIPError(f"Factory reset failed: {type(exc).__name__}") from exc
+            raise VoIPError(f"Factory reset failed: {failure_name(exc)}") from exc
         if ok:
             # Clear the linkage — the phone has no SIP config any more.
             phone.last_reboot = datetime.now(UTC)
@@ -1497,7 +1710,7 @@ class VoIPService:
                 phone.ip_address,
                 exc,
             )
-            raise VoIPError(f"Live status failed: {type(exc).__name__}") from exc
+            raise VoIPError(f"Live status failed: {failure_name(exc)}") from exc
 
         # Normalise. Each GS endpoint returns a slightly different shape.
         phone_state = phone_state_resp.get("body") if isinstance(phone_state_resp, dict) else None
@@ -1521,6 +1734,60 @@ class VoIPService:
             "lockout": lockout or "unknown",
             "ts": datetime.now(UTC).isoformat(),
         }
+
+    async def read_sip_secrets(
+        self, pbx_id: UUID, numbers: list[str], *, time_limit: float = 30.0
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """FreePBX's own SIP secret of each of these extensions, read in one connection,
+        and for each it could not read the reason, as an operator may see it.
+
+        For a push to a phone or the phone's provisioning file only (E191): used there,
+        never stored on a row, logged or returned by the API.
+
+        FreePBX refusing one extension does not stop the others. A PBX that does not
+        answer does: each further read would wait for its own timeout, inside the
+        request. All of it together, the PBX's turn and the connect included, takes
+        ``time_limit`` seconds at most.
+        """
+        ends = asyncio.get_running_loop().time() + time_limit
+
+        async def _read(adapter: Any, _pbx: Any) -> tuple[dict[str, str], dict[str, str]]:
+            found: dict[str, str] = {}
+            unread: dict[str, str] = {}
+            failed: AdapterError | None = None
+            stopped: str | None = None
+            until_connected.reschedule(None)  # each read has its own bound, and keeps the others
+            for number in numbers:
+                if stopped is not None:
+                    unread[number] = stopped
+                    continue
+                try:
+                    async with asyncio.timeout_at(ends):
+                        secret = await adapter.read_extension_secret(number)
+                except TimeoutError:
+                    unread[number] = stopped = SIP_SECRETS_OUT_OF_TIME
+                except AdapterError as exc:
+                    failed = exc
+                    unread[number] = reply_text(exc) or failure_name(exc)
+                    if not isinstance(exc, FreePBXApiError) or (exc.status_code or 0) >= 500:
+                        stopped = unread[number]
+                else:
+                    if secret:
+                        found[number] = secret
+                    else:
+                        unread[number] = f"FreePBX has no SIP secret for extension {number}"
+            if failed is not None and not found:
+                raise failed
+            return found, unread
+
+        try:
+            async with asyncio.timeout_at(ends) as until_connected:
+                read: tuple[dict[str, str], dict[str, str]] = await self._with_adapter(
+                    pbx_id, "read_extension_secret", _read
+                )
+        except TimeoutError:
+            return {}, dict.fromkeys(numbers, SIP_SECRETS_OUT_OF_TIME)
+        return read
 
     async def push_sip_config_to_phone(
         self,
@@ -1557,7 +1824,11 @@ class VoIPService:
         line goes in account 2 to 6 with ``extension_id``: another extension on the
         same PBX, which the phone row does not record.
         """
-        from app.adapters.grandstream.constants import MAX_SIP_ACCOUNT, sip_account_p_values
+        from app.adapters.grandstream.constants import (
+            MAX_SIP_ACCOUNT,
+            sip_account_p_values,
+            sip_server_value,
+        )
         from app.modules.voip.models import PBX, Extension
 
         phone = await self.get_phone_for_write(phone_id)
@@ -1629,18 +1900,15 @@ class VoIPService:
                     "Give the SIP secret; FreeSDN reads an extension's secret only from FreePBX"
                 )
             extension_number = str(ext.extension_number)
-
-            async def _read_secret(adapter: Any, _pbx: Any) -> str | None:
-                secret: str | None = await adapter.read_extension_secret(extension_number)
-                return secret
-
-            sip_password = await self._with_adapter(pbx.id, "read_extension_secret", _read_secret)
+            secrets, unread = await self.read_sip_secrets(pbx.id, [extension_number])
+            sip_password = secrets.get(extension_number)
             if not sip_password:
-                raise VoIPError(f"FreePBX has no SIP secret for extension {extension_number}")
+                raise VoIPError(unread[extension_number])
             secret_source = "pbx"
 
         plan = {
-            keys["server"]: str(pbx.ip_address or ""),
+            # With the PBX's SIP port when it is not 5060, as the provisioning file (E192).
+            keys["server"]: sip_server_value(str(pbx.ip_address or ""), pbx.sip_port),
             keys["user_id"]: str(ext.extension_number),
             keys["auth_id"]: str(ext.extension_number),
             # ALWAYS redacted. `plan` is what goes back to the caller in the
@@ -1730,7 +1998,7 @@ class VoIPService:
                 exc,
                 exc_info=True,
             )
-            raise VoIPError(f"Phone push failed: {type(exc).__name__}") from exc
+            raise VoIPError(f"Phone push failed: {failure_name(exc)}") from exc
 
         # Update last_provisioned_at so the UI reflects the operation.
         if ok:
@@ -2332,9 +2600,16 @@ class VoIPService:
                 Phone.site_id == site_id,
                 Phone.deleted_at.is_(None),
             )
+            if mac_address:
+                # No phone has this MAC, so a phone recorded here with another one is
+                # another phone whose address this one took over (DHCP): writing to it
+                # gave it the new phone's model, account and status (E189).
+                ip_query = ip_query.where(or_(Phone.mac_address.is_(None), Phone.mac_address == ""))
             # Organization isolation
             if self.organization_id:
                 ip_query = ip_query.where(Phone.site_id.in_(select(self._sites_for_org().c.id)))
+            # Two records may share an address: the one seen there last.
+            ip_query = ip_query.order_by(Phone.last_seen.desc().nulls_last(), Phone.id).limit(1)
             result = await self.db.execute(ip_query)
             existing = result.scalar_one_or_none()
 
@@ -2425,6 +2700,7 @@ class VoIPService:
             # every action-on-a-discovered-phone to time out trying
             # HTTPS against a port-80-only listener — see commit notes.
             http_discovered = "http" in (discovery_method or "").lower()
+            await hold_live_site(self.db, site_id)
             phone = Phone(
                 site_id=site_id,
                 name=f"{vendor or 'Unknown'} {model or 'Phone'} ({ip_address})",
@@ -2456,6 +2732,10 @@ class VoIPService:
     async def get_firmware_compliance(self, site_id: UUID | None = None) -> list[dict[str, Any]]:
         """Get firmware compliance report per vendor/model.
 
+        A firmware track belongs to a site, so each phone is measured against its own
+        site's recommendation (E199: any site's was used for all). Where sites recommend
+        different versions, a model has one entry for each of them.
+
         Uses batch queries to avoid N+1 — one query for version
         distributions, one for recommended firmware tracks.
         """
@@ -2473,35 +2753,34 @@ class VoIPService:
         # Batch query: firmware version distribution per vendor/model
         dist_q = (
             select(
+                Phone.site_id,
                 Phone.vendor,
                 Phone.model,
                 Phone.firmware_version,
                 func.count(Phone.id).label("cnt"),
             )
             .where(*base_filter, Phone.vendor.isnot(None), Phone.model.isnot(None))
-            .group_by(Phone.vendor, Phone.model, Phone.firmware_version)
+            .group_by(Phone.site_id, Phone.vendor, Phone.model, Phone.firmware_version)
         )
         dist_result = await self.db.execute(dist_q)
         dist_rows = dist_result.all()
 
         # Batch query: all recommended firmware tracks
-        rec_q = select(FirmwareTrack.vendor, FirmwareTrack.model, FirmwareTrack.version).where(
-            FirmwareTrack.is_recommended.is_(True)
-        )
+        rec_q = select(
+            FirmwareTrack.site_id, FirmwareTrack.vendor, FirmwareTrack.model, FirmwareTrack.version
+        ).where(FirmwareTrack.is_recommended.is_(True))
         rec_result = await self.db.execute(rec_q)
-        rec_map = {(row.vendor, row.model): row.version for row in rec_result.all()}
+        rec_map = {(row.site_id, row.vendor, row.model): row.version for row in rec_result.all()}
 
         # Build report from batch results
-        combo_data: dict[tuple[str, str], dict[str | None, int]] = {}
-        for vendor, model, fw_ver, cnt in dist_rows:
-            key = (vendor, model)
-            if key not in combo_data:
-                combo_data[key] = {}
-            combo_data[key][fw_ver] = cnt
+        combo_data: dict[tuple[str, str, str | None], dict[str | None, int]] = {}
+        for phone_site, vendor, model, fw_ver, cnt in dist_rows:
+            key = (vendor, model, rec_map.get((phone_site, vendor, model)))
+            versions = combo_data.setdefault(key, {})
+            versions[fw_ver] = versions.get(fw_ver, 0) + cnt
 
         reports = []
-        for (vendor, model), versions in combo_data.items():
-            rec_version = rec_map.get((vendor, model))
+        for (vendor, model, rec_version), versions in combo_data.items():
             total = sum(versions.values())
             compliant = versions.get(rec_version, 0) if rec_version else 0
             unknown = versions.get(None, 0)
@@ -2728,6 +3007,7 @@ class VoIPService:
         if secret:
             data["api_client_secret_enc"] = encrypt_credential(str(secret))
 
+        await hold_live_site(self.db, data.get("site_id"))
         pbx = PBX(**data)
         self.db.add(pbx)
         await self.db.commit()
@@ -2815,10 +3095,16 @@ class VoIPService:
     async def delete_pbx(self, pbx_id: UUID) -> bool:
         """Soft delete a PBX (a ``write`` site grant may not delete)."""
         from app.core.site_access import assert_site_write_for_request
+        from app.models.core import Controller
 
         pbx = await self.get_pbx(pbx_id)
         assert_site_write_for_request(pbx.site_id, "device:delete")
         pbx.deleted_at = datetime.now(UTC)
+        # The controller row a staged change paired with it (same id) goes with it, as a
+        # gateway's does: it stayed on the controllers page and kept its site in use (E488).
+        pair = await self.db.get(Controller, pbx.id)
+        if pair is not None and pair.deleted_at is None:
+            pair.deleted_at = pbx.deleted_at
         await self.db.commit()
         logger.info("Deleted PBX %s", pbx.name)
         return True
@@ -3083,7 +3369,7 @@ class VoIPService:
                 await self.db.commit()
 
             return result
-        except (PBXRefusedError, AdapterReadOnlyError):
+        except (PBXRefusedError, PBXAmiNotConnectedError, AdapterReadOnlyError):
             raise
         except Exception as exc:
             err_msg = str(exc) or type(exc).__name__
@@ -3106,12 +3392,13 @@ class VoIPService:
             result = await adapter.test_connection()
             data = result.data or {}
 
-            pbx.last_seen = datetime.now(UTC)
-            await self.db.commit()
+            if result.success:  # a PBX that did not answer was not seen
+                pbx.last_seen = datetime.now(UTC)
+                await self.db.commit()
 
             return {
                 "status": "connected" if result.success else "failed",
-                "message": result.message or reply_text(str(result.error or "")),
+                "message": reply_text(result.message or str(result.error or "")),
                 "ami": data.get("ami", {}),
                 "ari": data.get("ari", {}),
                 "rest": data.get("rest", {}),
@@ -3398,6 +3685,16 @@ class VoIPService:
             _emit("extensions", 2, 6, "Fetching extensions", {})
             try:
                 ext_result = await adapter.list_extensions()
+                # A failed or a partial read is said, as for the other sections (E185).
+                if not ext_result.success:
+                    errors.append(
+                        f"Extensions: {reply_text(ext_result.error) or 'the read failed'}"
+                    )
+                elif not _whole_extension_list(adapter):
+                    errors.append(
+                        "Extensions: FreePBX's API and web login are not available, so only "
+                        "the phones Asterisk lists were read, not every extension"
+                    )
                 if ext_result.success and ext_result.data:
                     extensions_synced = await self._upsert_extension_rows(
                         pbx_id, ext_result.data, prune=_whole_extension_list(adapter)
@@ -3417,6 +3714,10 @@ class VoIPService:
             _emit("ring_groups", 3, 6, "Fetching ring groups", {})
             try:
                 rg_result = await adapter.list_ring_groups()
+                if not rg_result.success:
+                    errors.append(
+                        f"Ring groups: {reply_text(rg_result.error) or 'the read failed'}"
+                    )
                 if rg_result.success and rg_result.data:
                     ring_groups_synced = await self._upsert_ring_group_rows(pbx_id, rg_result.data)
             except Exception as exc:
@@ -3622,7 +3923,7 @@ class VoIPService:
         except Exception as exc:
             err_msg = str(exc) or type(exc).__name__
             logger.error("PBX sync failed for %s: %s", pbx.name, err_msg)
-            shown = reply_text(err_msg)
+            shown = reply_text(exc) or type(exc).__name__
             _emit(
                 "failed",
                 6,
@@ -3653,7 +3954,7 @@ class VoIPService:
         pbx = await self.get_pbx(pbx_id)
         cached = (pbx.settings or {}).get("synced_cache", {}).get("trunks")
         if cached is not None:
-            return cached
+            return [_trunk_row(trunk) for trunk in cached]
 
         # Fallback: live adapter (with full PJSIP detail)
         async def _op(adapter, _pbx):
@@ -3694,7 +3995,7 @@ class VoIPService:
             return detail
 
         if cached_trunk:
-            detail = dict(cached_trunk)
+            detail = dict(_trunk_row(cached_trunk))
             detail["_source"] = "cache"
             return detail
 
@@ -3745,7 +4046,11 @@ class VoIPService:
                 continue
             display = ext_data.get("name") or ext_data.get("display_name") or ext_num
             cid_name = ext_data.get("caller_id_name") or ext_data.get("callerid", "")
-            cid_num = ext_data.get("caller_id_number") or ext_data.get("outboundcid", "")
+            cid_num = ext_data.get("caller_id_number") or ""
+            # The PBX's row says which caller ID it has, or that it has none (E439).
+            says_cid = isinstance(ext_data.get("outboundcid"), str)
+            if says_cid:
+                cid_name, cid_num = _caller_id_parts(ext_data["outboundcid"])
             # None when the PBX's row does not say: the stored value stays (SORT E101:
             # a default of on marked every extension read over GraphQL as having voicemail)
             vm_enabled = ext_data.get("voicemail_enabled")
@@ -3755,8 +4060,8 @@ class VoIPService:
             ext = ext_map.get(ext_num)
             if ext:
                 ext.display_name = display
-                ext.caller_id_name = cid_name or ext.caller_id_name
-                ext.caller_id_number = cid_num or ext.caller_id_number
+                ext.caller_id_name = cid_name or (None if says_cid else ext.caller_id_name)
+                ext.caller_id_number = cid_num or (None if says_cid else ext.caller_id_number)
                 if vm_enabled is not None:
                     ext.voicemail_enabled = bool(vm_enabled)
                 ext.settings = {**(ext.settings or {}), **ext_data}
@@ -3826,6 +4131,8 @@ class VoIPService:
             rg = rg_map.get(grp_num)
             if rg:
                 rg.name = name
+                if "description" in rg_data:
+                    rg.description = rg_data["description"] or None
                 rg.ring_strategy = strategy
                 rg.ring_time = ring_time
                 rg.members = members
@@ -3834,6 +4141,7 @@ class VoIPService:
                 rg = RingGroup(
                     pbx_id=pbx_id,
                     name=name,
+                    description=rg_data.get("description") or None,
                     group_number=grp_num,
                     ring_strategy=strategy,
                     ring_time=ring_time,
@@ -3863,17 +4171,15 @@ class VoIPService:
         async def _op(adapter, pbx):
             result = await adapter.list_dids()
             if result.success and result.data is not None:
-                settings = dict(pbx.settings or {})
-                cache = dict(settings.get("synced_cache", {}))
-                cache["dids"] = result.data
+                # Merged like the sync's own write: only this list, into the settings as
+                # they are now (E181).
+                patch = {"dids": result.data}
+                cache = (pbx.settings or {}).get("synced_cache") or {}
                 errors = dict(cache.get("section_errors") or {})
                 if errors.pop("dids", None) is not None:
-                    cache["section_errors"] = errors
-                settings["synced_cache"] = cache
-                pbx.settings = settings
-                from sqlalchemy.orm.attributes import flag_modified
-
-                flag_modified(pbx, "settings")
+                    patch["section_errors"] = errors
+                read_from = (pbx.ip_address, pbx.api_port, pbx.pbx_type)
+                await self.db.execute(_synced_cache_update(pbx.id, read_from, patch))
             return result.data if result.success else None
 
         await self._with_adapter(pbx_id, "list_dids", _op)
@@ -3902,7 +4208,62 @@ class VoIPService:
 
         await self._with_adapter(pbx_id, "list_ring_groups", _op)
 
-    async def refresh_after_apply(self, pbx_id: UUID, feature: str) -> None:
+    async def _retire_deleted(self, pbx_id: UUID, feature: str, number: str) -> None:
+        """Retire the row of the extension or ring group a staged delete removed.
+
+        The refresh after it cannot when that was the last one: an empty list retires
+        nothing, as it may be a read that said nothing (E195).
+        """
+        from app.modules.voip.models import Extension, RingGroup
+
+        rows: dict[str, tuple[Any, Any]] = {
+            "pbx.extension.delete": (Extension, Extension.extension_number),
+            "pbx.ring_group.delete": (RingGroup, RingGroup.group_number),
+        }
+        model, column = rows[feature]
+        await self.db.execute(
+            update(model)
+            .where(model.pbx_id == pbx_id, column == number, model.deleted_at.is_(None))
+            .values(deleted_at=datetime.now(UTC))
+        )
+        await self.db.commit()
+
+    async def keep_applied_extension(
+        self, pbx_id: UUID, ext_number: str, change: dict[str, Any]
+    ) -> None:
+        """What FreeSDN keeps of an extension ``change`` the PBX took, without asking the PBX:
+        that it waits for a reload, and the extension's row. The page's edit form starts from
+        that row and sends name and caller ID with every change: an old value there undid this
+        change with the next one (E587)."""
+        from app.adapters.freepbx.rest_client import FreePBXRestClient
+        from app.modules.voip.models import Extension
+
+        await self.set_needs_reload(pbx_id, True)
+        stored = await self.db.scalar(
+            select(Extension).where(
+                Extension.pbx_id == pbx_id,
+                Extension.extension_number == ext_number,
+                Extension.deleted_at.is_(None),
+            )
+        )
+        if stored is None:
+            return  # the next sync brings it
+        sent = FreePBXRestClient._extension_input(ext_number, change, update=True)
+        columns = {"name": "name", "outboundCid": "outboundcid", "vmEnable": "voicemail_enabled"}
+        row = {column: sent[field] for field, column in columns.items() if field in sent}
+        await self._upsert_extension_rows(
+            pbx_id, [{"extension": ext_number, "name": stored.display_name, **row}]
+        )
+        await self.db.commit()
+
+    async def refresh_after_apply(
+        self,
+        pbx_id: UUID,
+        feature: str,
+        target_id: str | None = None,
+        *,
+        ask_the_pbx: bool = True,
+    ) -> None:
         """Refresh the synced view of whichever entity an apply just mutated.
 
         Best-effort, called right after a staged ``pbx.*`` change applies to
@@ -3913,10 +4274,17 @@ class VoIPService:
         Also flags the PBX as needing a reload: the GraphQL write lands in the
         FreePBX DB but is inert on the running Asterisk until a doreload, so the
         PBX page shows an 'Apply Config to activate' banner until reload.
+
+        ``ask_the_pbx`` is off when the request has no time for it (E587): the next sync
+        brings the rest.
         """
         # Flag first (DB-only, commits) so the banner shows even if the live
         # entity refresh below fails.
         await self.set_needs_reload(pbx_id, True)
+        if target_id and feature in ("pbx.extension.delete", "pbx.ring_group.delete"):
+            await self._retire_deleted(pbx_id, feature, target_id)
+        if not ask_the_pbx:
+            return
         if feature.startswith("pbx.extension."):
             await self.refresh_extensions_from_live(pbx_id)
         elif feature.startswith("pbx.ring_group."):
@@ -3929,13 +4297,13 @@ class VoIPService:
         pbx = await self.get_pbx(pbx_id)
         cached = (pbx.settings or {}).get("synced_cache", {}).get("queues")
         if cached is not None:
-            return cached
+            return [_queue_row(queue) for queue in cached]
 
         async def _op(adapter, _pbx):
             result = await adapter.list_queues()
             if not result.success:
                 raise VoIPError(f"Failed to list queues: {result.error}")
-            return result.data or []
+            return [_queue_row(queue) for queue in result.data or []]
 
         return await self._with_adapter(pbx_id, "list_queues", _op)
 
@@ -3954,50 +4322,53 @@ class VoIPService:
 
         return await self._with_adapter(pbx_id, "list_ivrs", _op)
 
-    async def get_pbx_active_calls(self, pbx_id: UUID) -> list[dict[str, Any]]:
-        """Get active calls from the PBX via adapter.
+    async def get_pbx_active_calls(
+        self, pbx_id: UUID, *, with_ami_names: bool = False
+    ) -> list[dict[str, Any]]:
+        """The calls in progress on the PBX, read from it now (``ActiveCallResponse``).
 
-        Returns empty list gracefully when AMI is not connected, instead of
-        raising a 502 error.
+        ``with_ami_names`` keeps AMI's own fields (``Channel``, ``CallerIDNum``) next to
+        these: automations written before E436 read them.
+
+        Raises ``VoIPError`` when they could not be read, also when AMI is not
+        connected: an unread list is never "no calls" (E187).
         """
 
         async def _op(adapter, _pbx):
             if not adapter.ami.connected:
-                # AMI not available — return empty instead of 502
-                return []
+                raise PBXAmiNotConnectedError(
+                    "The active calls could not be read: AMI is not connected for this PBX"
+                )
             result = await adapter.get_active_calls()
             if not result.success:
-                # Non-critical — return empty
-                logger.debug("Active calls fetch failed: %s", result.error)
-                return []
-            return result.data or []
+                raise VoIPError(
+                    f"The active calls could not be read: {result.error or 'the read failed'}"
+                )
+            return [
+                {**(call if with_ami_names else {}), **_active_call_row(call)}
+                for call in result.data or []
+            ]
 
-        try:
-            return await self._with_adapter(pbx_id, "get_active_calls", _op)
-        except VoIPError:
-            # Connection failures are non-critical for active calls monitoring
-            return []
+        return await self._with_adapter(pbx_id, "get_active_calls", _op)
 
     async def list_pbx_dids(self, pbx_id: UUID) -> list[dict[str, Any]]:
         """List DIDs / Inbound Routes — reads from synced cache."""
         pbx = await self.get_pbx(pbx_id)
         cached = (pbx.settings or {}).get("synced_cache", {}).get("dids")
-        if cached is not None:
-            return cached
-        return []
+        return [_did_row(did) for did in cached or []]
 
     async def list_pbx_voicemail_boxes(self, pbx_id: UUID) -> list[dict[str, Any]]:
         """List voicemail boxes — reads from synced cache, falls back to live adapter."""
         pbx = await self.get_pbx(pbx_id)
         cached = (pbx.settings or {}).get("synced_cache", {}).get("voicemail_boxes")
         if cached is not None:
-            return cached
+            return [_voicemail_box_row(box) for box in cached]
 
         async def _op(adapter, _pbx):
             result = await adapter.list_voicemail_boxes()
             if not result.success:
                 raise VoIPError(f"Failed to list voicemail boxes: {result.error}")
-            return result.data or []
+            return [_voicemail_box_row(box) for box in result.data or []]
 
         return await self._with_adapter(pbx_id, "list_voicemail_boxes", _op)
 
@@ -4108,11 +4479,13 @@ class VoIPService:
                 }
                 for r in rgs
             ],
-            "trunks": cache.get("trunks", []),
-            "queues": cache.get("queues", []),
+            "trunks": [_trunk_row(trunk) for trunk in cache.get("trunks") or []],
+            "queues": [_queue_row(queue) for queue in cache.get("queues") or []],
             "ivrs": cache.get("ivrs", []),
-            "dids": cache.get("dids", []),
-            "voicemail_boxes": cache.get("voicemail_boxes", []),
+            "dids": [_did_row(did) for did in cache.get("dids") or []],
+            "voicemail_boxes": [
+                _voicemail_box_row(box) for box in cache.get("voicemail_boxes") or []
+            ],
             "outbound_routes": cache.get("outbound_routes", []),
             "followme": cache.get("followme", []),
             "announcements": cache.get("announcements", []),
@@ -4133,35 +4506,54 @@ class VoIPService:
             "installed_modules": cache.get("installed_modules", []),
         }
 
+    async def _live_row(self, model: Any, number_column: Any, pbx_id: UUID, number: str) -> Any:
+        """The live extension or ring group row with this number, or None.
+
+        A number can be free on the PBX and still have a live row here (deleted on the
+        PBX itself). A second row for it was never retired: the syncs update one (E195).
+        """
+        return await self.db.scalar(
+            select(model)
+            .where(
+                model.pbx_id == pbx_id,
+                number_column == str(number),
+                model.deleted_at.is_(None),
+            )
+            .order_by(model.created_at, model.id)
+            .limit(1)
+        )
+
     async def create_pbx_extension(self, pbx_id: UUID, data: dict[str, Any]) -> dict[str, Any]:
         """Create a new extension on the PBX via adapter + save to DB."""
         from app.modules.voip.models import Extension
+        from app.services.adapter_freepbx_base import failed_change
 
         ext_number = data.get("extension_number", "")
         display_name = data.get("display_name", ext_number)
+        sent = _for_the_pbx(data, None)
 
         _pbx, result = await self._pbx_write(
             pbx_id,
             feature="pbx.extension",
             operation="create",
             target_id=str(ext_number),
-            payload=dict(data),
-            perform=lambda adapter: adapter.create_extension(ext_number, data),
+            payload=dict(sent),
+            perform=lambda adapter: adapter.create_extension(ext_number, sent),
         )
         if not result.success:
-            raise VoIPError(f"Failed to create extension: {result.error}")
-        # Save to DB
-        ext = Extension(
-            pbx_id=pbx_id,
-            extension_number=ext_number,
-            display_name=display_name,
-            caller_id_name=data.get("caller_id_name"),
-            caller_id_number=data.get("caller_id_number"),
-            voicemail_enabled=data.get("voicemail_enabled", False),
-            voicemail_pin=data.get("voicemail_pin"),
-            settings=data.get("settings", {}),
-        )
-        self.db.add(ext)
+            raise failed_change(result)
+        # Save to DB: in the number's live row when it has one (E195)
+        ext = await self._live_row(Extension, Extension.extension_number, pbx_id, ext_number)
+        if ext is None:
+            ext = Extension(pbx_id=pbx_id, extension_number=ext_number)
+            self.db.add(ext)
+        ext.display_name = display_name
+        ext.caller_id_name = data.get("caller_id_name")
+        ext.caller_id_number = data.get("caller_id_number")
+        ext.voicemail_enabled = data.get("voicemail_enabled", False)
+        ext.voicemail_pin = data.get("voicemail_pin")
+        ext.is_active = True
+        ext.settings = data.get("settings", {})
         await self.db.commit()
         await self.db.refresh(ext)
 
@@ -4172,11 +4564,17 @@ class VoIPService:
             "message": f"Extension {ext_number} created",
         }
 
+    @complete_before_stop
     async def update_pbx_extension(
         self, pbx_id: UUID, ext_number: str, data: dict[str, Any]
     ) -> dict[str, Any]:
-        """Update an extension on the PBX via adapter + update DB."""
+        """Update an extension on the PBX via adapter + update DB.
+
+        To its end, also when FreeSDN is stopped meanwhile: FreePBX removes the user and adds
+        it again, and only FreeSDN sees when the second part fails (E587).
+        """
         from app.modules.voip.models import Extension
+        from app.services.adapter_freepbx_base import failed_change, told_when_lost
 
         stored = await self.db.execute(
             select(Extension).where(
@@ -4185,17 +4583,23 @@ class VoIPService:
                 Extension.deleted_at.is_(None),
             )
         )
-        data = _with_stored_caller_id(data, stored.scalar_one_or_none())
+        row = stored.scalar_one_or_none()
+        data = _with_stored_caller_id(data, row)
+        sent = _for_the_pbx(data, row)
+
         _pbx, result = await self._pbx_write(
             pbx_id,
             feature="pbx.extension",
             operation="update",
             target_id=str(ext_number),
-            payload=dict(data),
-            perform=lambda adapter: adapter.update_extension(ext_number, data),
+            payload=dict(sent),
+            perform=lambda adapter: told_when_lost(
+                pbx_id, adapter.update_extension(ext_number, sent)
+            ),
         )
         if not result.success:
-            raise VoIPError(f"Failed to update extension: {result.error}")
+            # With its reason: the route said "PBX communication error" (E587).
+            raise failed_change(result)
         # Update DB
         existing = await self.db.execute(
             select(Extension).where(
@@ -4209,15 +4613,26 @@ class VoIPService:
             for key, value in data.items():
                 if value is not None and key in _EXTENSION_MUTABLE_FIELDS:
                     setattr(ext, key, value)
+            # The page's edit form starts from this copy of the PBX's values: an old one there
+            # would be sent back with the next change.
+            shown = {"name": data["display_name"]} if data.get("display_name") else {}
+            if any(data.get(key) is not None for key in _CALLER_ID_FIELDS):
+                from app.adapters.freepbx.rest_client import _outbound_cid
+
+                name, number = data.get("caller_id_name"), data.get("caller_id_number")
+                shown["outboundcid"] = _outbound_cid(name or "", number) if number else ""
+            if shown:
+                ext.settings = {**(ext.settings or {}), **shown}
         await self.db.commit()
         return {
             "extension_number": ext_number,
-            "message": f"Extension {ext_number} updated",
+            "message": result.message or f"Extension {ext_number} updated",
         }
 
     async def delete_pbx_extension(self, pbx_id: UUID, ext_number: str) -> dict[str, Any]:
         """Delete an extension from the PBX via adapter + remove from DB."""
         from app.modules.voip.models import Extension
+        from app.services.adapter_freepbx_base import failed_change
 
         _pbx, result = await self._pbx_write(
             pbx_id,
@@ -4228,7 +4643,8 @@ class VoIPService:
             perform=lambda adapter: adapter.delete_extension(ext_number),
         )
         if not result.success:
-            raise VoIPError(f"Failed to delete extension: {result.error}")
+            # With its reason, as for a change (E587).
+            raise failed_change(result)
         # Soft-delete from DB
         existing = await self.db.execute(
             select(Extension).where(
@@ -4251,7 +4667,7 @@ class VoIPService:
         )
         return {
             "extension_number": ext_number,
-            "message": f"Extension {ext_number} deleted",
+            "message": result.message or f"Extension {ext_number} deleted",
         }
 
     async def originate_call(
@@ -4270,7 +4686,7 @@ class VoIPService:
         adapter's dual-gate contract.
         """
         _validate_extension_input(extension, "extension")
-        _validate_extension_input(destination, "destination")
+        _validate_destination_input(destination)
         _validate_context(context)
         await _refuse_call_control_in_read_only("originate a call")
 
@@ -4339,7 +4755,7 @@ class VoIPService:
     ) -> dict[str, Any]:
         """Transfer an active call via the PBX adapter."""
         _validate_channel_input(channel)
-        _validate_extension_input(destination, "destination")
+        _validate_destination_input(destination)
         _validate_context(context)
         await _refuse_call_control_in_read_only("transfer a call")
 
@@ -4379,13 +4795,7 @@ class VoIPService:
                 # Read-only mode's refusal stays one (403), never "PBX communication
                 # error" (502): ``force`` never lifts read-only mode.
                 raise _pbx_failed("Failed to reload", result)
-            settings = dict(pbx.settings or {})
-            if settings.get("needs_reload"):
-                settings["needs_reload"] = False
-                pbx.settings = settings
-                from sqlalchemy.orm.attributes import flag_modified
-
-                flag_modified(pbx, "settings")
+            await merge_settings(self.db, pbx, {"needs_reload": False})
             return {"status": "reloaded", "message": result.message, "data": result.data}
 
         return await self._with_adapter(pbx_id, "reload_config", _op)
@@ -4398,14 +4808,7 @@ class VoIPService:
         PBX page shows an 'Apply Config to activate' banner until reload.
         """
         pbx = await self.get_pbx(pbx_id)
-        settings = dict(pbx.settings or {})
-        if bool(settings.get("needs_reload")) == value:
-            return
-        settings["needs_reload"] = value
-        pbx.settings = settings
-        from sqlalchemy.orm.attributes import flag_modified
-
-        flag_modified(pbx, "settings")
+        await merge_settings(self.db, pbx, {"needs_reload": value})
         await self.db.commit()
 
     async def queue_add_member(
@@ -4669,17 +5072,18 @@ class VoIPService:
         )
         if not result.success:
             raise VoIPError(f"Failed to create ring group: {result.error}")
-        rg = RingGroup(
-            pbx_id=pbx_id,
-            group_number=group_number,
-            name=name,
-            description=data.get("description"),
-            ring_strategy=data.get("ring_strategy", "ringall"),
-            ring_time=data.get("ring_time", 20),
-            members=data.get("members", []),
-            settings=data.get("settings", {}),
-        )
-        self.db.add(rg)
+        # In the number's live row when it has one (E195)
+        rg = await self._live_row(RingGroup, RingGroup.group_number, pbx_id, group_number)
+        if rg is None:
+            rg = RingGroup(pbx_id=pbx_id, group_number=group_number)
+            self.db.add(rg)
+        rg.name = name
+        rg.description = data.get("description")
+        rg.ring_strategy = data.get("ring_strategy", "ringall")
+        rg.ring_time = data.get("ring_time", 20)
+        rg.members = data.get("members", [])
+        rg.is_active = True
+        rg.settings = data.get("settings", {})
         await self.db.commit()
         await self.db.refresh(rg)
 
@@ -4864,6 +5268,14 @@ class VoIPService:
 
         direction = (str(_first("direction", default="")).strip().lower() or "unknown")[:20]
 
+        # The PBX counts the whole call (``duration``) and the time after the answer
+        # (``billsec``); it rang for the rest. ``billsec`` itself was stored (E202).
+        duration = _to_int(_first("duration_seconds", "duration", default=0))
+        ringing = _first("ring_duration_seconds")
+        if ringing is None:
+            talked = _first("billsec")
+            ringing = max(duration - _to_int(talked), 0) if talked is not None else 0
+
         call = CallLog(
             pbx_id=pbx_id,
             unique_id=unique_id,
@@ -4881,8 +5293,8 @@ class VoIPService:
             or datetime.now(UTC),
             answer_time=_to_dt(_first("answer_time", "answer")),
             end_time=_to_dt(_first("end_time", "end")),
-            duration_seconds=_to_int(_first("duration_seconds", "duration", default=0)),
-            ring_duration_seconds=_to_int(_first("ring_duration_seconds", "billsec", default=0)),
+            duration_seconds=duration,
+            ring_duration_seconds=_to_int(ringing),
             recording_path=(_first("recording_path", "recordingfile") or None),
             metadata_json={},
         )

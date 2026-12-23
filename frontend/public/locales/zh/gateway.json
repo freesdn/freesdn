@@ -22,22 +22,32 @@
       "kept": "已保留"
     },
     "toast": {
+      "driftCheckIncomplete": "漂移检查不完整",
+      "driftCheckUnread_one": "有 {{count}} 项无法比较。“漂移”选项卡列出了该项及原因。",
+      "driftCheckUnread_other": "有 {{count}} 项无法比较。“漂移”选项卡列出了这些项及原因。",
+      "vlanSavedTitle": "VLAN 已保存到 FreeSDN",
+      "vlanSavedBody": "未向任何网关发送内容。要将更改应用到网关，请分发该 VLAN。",
+      "templateRangeFailedTitle": "VLAN 已创建，但没有 DHCP 范围",
+      "templateRangeFailedBody": "{{vlan}} 已在 FreeSDN 中，但范围未保存：{{reason}} 请在“VLAN”选项卡中通过“编辑”设置。",
+      "templateRangeFailedNoReason": "服务器未说明原因。",
       "error": "错误",
       "importComplete": {
         "title": "导入完成",
-        "description": "已从主脑设备导入 VLAN"
+        "description": "已从大脑设备读取 VLAN：新建 {{created}} 个，更新 {{updated}} 个，未变 {{unchanged}} 个。"
       },
       "importFailed": {
         "title": "导入失败",
-        "description": "无法从主脑读取"
+        "description": "无法从大脑读取",
+        "nothingImported": "未导入任何内容：{{reasons}}"
       },
       "distributionComplete": {
         "title": "分发完成",
-        "description": "已将 VLAN 推送到肢节设备"
+        "description": "已将 VLAN 推送到肢体设备"
       },
       "distributionFailed": {
         "title": "分发失败",
-        "description": "无法推送到肢节"
+        "description": "无法推送到肢体",
+        "nothingSent": "未向肢体设备发送任何内容：{{reasons}}"
       },
       "createVlanFailed": "创建 VLAN 失败",
       "deleteVlanFailed": "删除 VLAN 失败",
@@ -49,20 +59,50 @@
       "triggerDriftCheckFailed": "触发漂移检查失败",
       "retryDistributionFailed": "重试分发失败",
       "rollbackDistributionFailed": "回滚分发失败",
-      "rollbackStarted": "回滚已开始",
       "rollbackFailed": "无法开始回滚",
       "distributionDone": "分发已完成",
       "distributionStepFailed": "有一个步骤失败。“分发”选项卡列出了每个步骤。",
-      "driftCheckNone": "漂移检查已完成：没有新的漂移",
+      "driftCheckNone": "漂移检查已结束：没有新的漂移事件",
+      "driftCheckNoneNote": "如果某台设备无法读取，或站点没有角色映射，也会得到相同结果。",
       "driftCheckFound_one": "漂移检查已完成：{{count}} 个新的漂移事件",
       "driftCheckFound_other": "漂移检查已完成：{{count}} 个新的漂移事件",
       "distributionPartial": {
         "title": "分发未完成",
-        "description": "{{distributed}} 台肢节设备已接收 VLAN 并保留；{{failed}} 台未接收：{{reasons}}",
-        "noneTook": "没有肢节设备接收 VLAN（{{failed}} 台失败）：{{reasons}}",
+        "description": "{{distributed}} 台肢体设备已接收 VLAN 并保留；{{failed}} 台未接收：{{reasons}}",
+        "noneTook": "没有肢体设备接收 VLAN（{{failed}} 台失败）：{{reasons}}",
         "noReason": "未提供原因",
         "retry": "重试失败的设备",
-        "unresolved_other": "有 {{count}} 次写入的应答已丢失，相应设备可能已有该 VLAN：请先检查这些设备并丢弃其待处理更改，然后再重试。"
+        "unresolved_other": "有 {{count}} 次写入的应答已丢失，相应设备可能已有该 VLAN：请先检查这些设备并丢弃其待处理更改，然后再重试。",
+        "withErrors": "{{distributed}} 次 VLAN 写入已生效，但有以下问题：{{reasons}}"
+      },
+      "importPartial": {
+        "title": "导入未完成",
+        "description": "新建 {{created}} 个，更新 {{updated}} 个，未变 {{unchanged}} 个。问题：{{reasons}}"
+      },
+      "driftResolved": {
+        "reapply": {
+          "title": "事件已标记为已修复",
+          "description": "FreeSDN 尚未更改设备。如果此事件涉及 VLAN，系统会请求重新分发：请在“分发”选项卡中确认其已执行。"
+        },
+        "accept": {
+          "title": "已接受设备状态",
+          "description": "未向设备发送任何内容。"
+        },
+        "ignore": {
+          "title": "事件已忽略",
+          "description": "未向设备发送任何内容。"
+        }
+      },
+      "templateApplied": {
+        "leftOut": "该 VLAN 不包含模板中的以下 DHCP 选项：{{options}}。",
+        "noRange": "该 VLAN 已启用 DHCP，但还没有地址范围：请先在“VLAN”选项卡中通过“编辑”设置。",
+        "title": "已在 FreeSDN 中创建 VLAN",
+        "description": "{{site}} 的 {{vlan}}。要将其下发到设备，请在“VLAN”选项卡中分发。"
+      },
+      "rollbackRunFailed": "回滚失败",
+      "rollbackFinished": {
+        "title": "回滚已结束",
+        "description": "其步骤列出了已移除的内容和保留未动的内容。"
       }
     },
     "tabs": {
@@ -115,6 +155,7 @@
       "state": "状态"
     },
     "vlanActions": {
+      "edit": "编辑",
       "distribute": "分发",
       "retract": "撤回",
       "delete": "删除",
@@ -129,6 +170,8 @@
     },
     "distColumns": {
       "resource": "资源",
+      "vlan": "VLAN",
+      "site": "站点",
       "action": "操作",
       "status": "状态",
       "started": "已开始",
@@ -152,7 +195,9 @@
       "keptTitle": "保留未动",
       "keptDescription": "回滚未移除以下内容，原因见各项说明。",
       "notLoaded": "已保存到网关但未加载：在网关重新加载之前不会生效。",
-      "carriedNote": "来自本次重试所针对的运行：{{note}}"
+      "carriedNote": "来自本次重试所针对的运行：{{note}}",
+      "noSteps": "此次运行没有记录任何步骤。",
+      "deletedVlan": "已删除的 VLAN"
     },
     "driftColumns": {
       "severity": "严重程度",
@@ -168,6 +213,12 @@
       "ignore": "忽略"
     },
     "drift": {
+      "notCheckedTitle": "此次检查未比较的内容",
+      "notCheckedBody": "FreeSDN 无法比较以下内容。此处没有漂移事件并不表示没有漂移。",
+      "notCheckedVlan": "VLAN",
+      "notCheckedDhcpScope": "DHCP 作用域",
+      "notCheckedDnsRecord": "DNS 记录",
+      "notCheckedDhcp": "其他网关上的 DHCP 服务器",
       "severityPlaceholder": "严重程度",
       "resolutionPlaceholder": "处理方式",
       "allSeverity": "所有严重程度",
@@ -178,7 +229,7 @@
     "templateColumns": {
       "name": "名称",
       "vlanId": "VLAN ID",
-      "subnetTemplate": "子网模板",
+      "subnetTemplate": "子网",
       "purpose": "用途",
       "dhcp": "DHCP"
     },
@@ -187,7 +238,8 @@
       "deleteConfirm": "删除此 VLAN 模板？此操作无法撤销。",
       "deleteTitle": "删除 VLAN 模板“{{name}}”？",
       "deleteBody": "已基于此模板创建的 VLAN 会保留，任何设备上都不会有更改。",
-      "deleteAction": "删除模板"
+      "deleteAction": "删除模板",
+      "apply": "应用到站点"
     },
     "templates": {
       "createTemplate": "创建模板"
@@ -226,20 +278,27 @@
       "ipAddress": "IP 地址",
       "macAddress": "MAC 地址",
       "hostname": "主机名",
+      "gateway": "网关",
       "interface": "接口",
       "status": "状态"
     },
     "reconciliation": {
       "selectSiteTitle": "选择一个站点以查看对账状态",
       "selectSiteDescription": "使用顶部的站点筛选器选择一个站点。",
-      "importFromBrain": "从主脑导入",
-      "distributeToLimbs": "分发到肢节",
+      "importFromBrain": "从大脑导入",
+      "distributeToLimbs": "分发到肢体",
       "refresh": "刷新",
       "alignmentScore": "对齐评分",
       "totalVlans": "VLAN 总数",
       "aligned": "已对齐",
       "missing": "缺失",
-      "extra": "多余"
+      "modified": "已修改",
+      "extra": "多余",
+      "unread": "未读取",
+      "unreadNote_other": "有 {{count}} 台设备无法读取，评分未将其计入。",
+      "nothingComparedNote": "没有任何 VLAN 与设备进行过比较，因此没有评分。",
+      "noRoleMapTitle": "此站点还没有角色映射",
+      "noRoleMapDescription": "FreeSDN 不知道此处哪个网关是大脑、哪些设备是肢体，因此没有可比较的内容。导入向导会分配这些角色。"
     },
     "alignmentTable": {
       "vlan": "VLAN",
@@ -249,8 +308,11 @@
       "status": "状态"
     },
     "createVlanDialog": {
+      "editTitle": "编辑 VLAN {{vlanId}}“{{name}}”",
+      "editDescription": "保存只会更改 FreeSDN 自己的记录。在您再次分发该 VLAN 之前，网关上的内容保持不变。",
+      "editFixed": "站点和 VLAN ID 无法更改。如需其他值，请创建新的 VLAN。",
       "title": "创建规范 VLAN",
-      "description": "定义一个新的 VLAN 以在您的主脑/肢节拓扑中分发。",
+      "description": "定义一个新的 VLAN 以在您的大脑/肢体拓扑中分发。",
       "submitLabel": "创建 VLAN",
       "site": "站点",
       "selectSite": "选择站点",
@@ -270,6 +332,7 @@
       "dhcpRangeEndPlaceholder": "例如：10.30.0.254"
     },
     "createTemplateDialog": {
+      "rangeNote": "模板不包含 DHCP 地址范围。您在将模板应用到站点时填写。",
       "title": "创建 VLAN 模板",
       "description": "模板可应用于任何站点，以快速创建规范 VLAN。",
       "submitLabel": "创建模板",
@@ -278,8 +341,8 @@
       "descriptionLabel": "描述",
       "descriptionPlaceholder": "可选描述",
       "vlanId": "VLAN ID",
-      "subnetTemplate": "子网模板",
-      "subnetTemplatePlaceholder": "例如：10.{site}.30.0/24",
+      "subnetTemplate": "子网",
+      "subnetTemplatePlaceholder": "例如：10.0.30.0/24",
       "purpose": "用途",
       "enableDhcp": "启用 DHCP"
     },
@@ -317,7 +380,8 @@
         "auto_fixed": "已自动修复",
         "manually_fixed": "已手动修复",
         "accepted": "已接受",
-        "ignored": "已忽略"
+        "ignored": "已忽略",
+        "obsolete": "不再适用"
       },
       "action": {
         "create": "创建",
@@ -353,6 +417,17 @@
       "leaseStatus": {
         "active": "有效",
         "expired": "已过期"
+      },
+      "alignmentRole": {
+        "brain": "大脑",
+        "limb": "肢体"
+      },
+      "alignmentStatus": {
+        "aligned": "已对齐",
+        "missing": "缺失",
+        "extra": "多余",
+        "modified": "已修改",
+        "error": "未读取"
       }
     },
     "itemNames": {
@@ -365,6 +440,16 @@
       "vpnTunnels": "VPN 隧道",
       "interfaces": "接口",
       "dhcpLeases": "DHCP 租约"
+    },
+    "list": {
+      "cut": "列表仅显示 {{shown}} 行：共有 {{total}} 条{{items}}。搜索和排序仅限于已显示的行。",
+      "allGateways": "此处合并列出全部 {{gateways}} 个网关的条目。列表不标明每一条位于哪个网关。"
+    },
+    "applyTemplateDialog": {
+      "rangeHint": "DHCP 可从 {{subnet}} 中分配的地址。大多数网关需要先有范围才能分发该 VLAN；您也可以稍后通过“编辑”设置。",
+      "title": "应用到站点",
+      "description": "在 FreeSDN 中为该站点创建 VLAN {{vlanId}}。不会向任何设备发送内容：请在“VLAN”选项卡中分发该 VLAN。",
+      "submitLabel": "创建 VLAN"
     }
   },
   "ImportWizardPage": {
@@ -406,7 +491,7 @@
     },
     "siteSelection": {
       "title": "开始导入现有配置",
-      "description": "导入现有网关配置。向导将发现设备，让你分配大脑/肢体角色，扫描 VLAN 并创建规范资源。",
+      "description": "导入现有网关配置。向导将发现设备，让您分配大脑/肢体角色，扫描 VLAN 并创建规范资源。",
       "selectSite": "选择站点",
       "sitePlaceholder": "选择一个站点…",
       "discovering": "正在发现…",
@@ -426,7 +511,8 @@
       "offline": "离线",
       "roleBrain": "大脑",
       "roleLimb": "肢体",
-      "brainRequired": "你必须至少将一台设备指定为大脑。",
+      "brainRequired": "您必须至少将一台设备指定为大脑。",
+      "oneBrain": "只能有一台设备作为大脑。请将其他设备设为肢体。",
       "scanning": "正在扫描…",
       "scanDevices": "扫描设备"
     },
@@ -435,21 +521,25 @@
       "description": "正在从大脑设备拉取 VLAN、接口、DHCP 池和 DNS 记录…"
     },
     "reconcile": {
-      "conflictsTitle": "检测到冲突（{{count}}）",
-      "conflictsDescription": "这些资源在大脑设备和肢体设备之间存在冲突的配置。",
-      "conflictItem": "{{type}} · VLAN {{tag}}",
+      "needsDistribute": "导入 VLAN 需要分发 VLAN 的权限，您的账户在此没有该权限。将所有 VLAN 设为忽略后即可继续。",
+      "duplicateTag": "VLAN {{tag}} 在大脑上出现了多次",
+      "conflictsTitle": "应用前请检查（{{count}}）",
+      "conflictsDescription": "扫描无法读取的内容，以及导入前需要检查的 VLAN。",
       "discoveredVlansTitle": "已发现的 VLAN",
-      "discoveredVlansDescription": "为每个已发现的资源选择一项操作。“导入”将创建规范 VLAN 并分发给所有肢体设备。",
+      "discoveredVlansDescription": "为每个已发现的 VLAN 选择一项操作。“导入”将创建规范 VLAN 并分发给所有肢体设备。“忽略”会使设备和 FreeSDN 保持原样。",
       "noVlans": "在大脑设备上未发现 VLAN。",
       "vlanLabel": "VLAN {{tag}}",
       "conflictBadge": "冲突",
       "decisionImport": "导入",
-      "decisionAdoptBrain": "采用大脑",
-      "decisionAdoptLimb": "采用肢体",
-      "decisionKeepBoth": "两者都保留",
       "decisionIgnore": "忽略",
       "applying": "正在应用…",
-      "applyVerify": "应用并验证"
+      "applyVerify": "应用并验证",
+      "scanError": "{{device}} 未能完整读取",
+      "doubleDhcp": "VLAN {{tag}} 可能有两个 DHCP 服务器",
+      "doubleDhcpDetail": "大脑在此 VLAN 上提供 DHCP，某个肢体也有该 VLAN：{{device}}。请确认该肢体没有同时分配地址。",
+      "unknownDevice": "某台设备",
+      "brainUnread": "无法读取 {{device}} 的 VLAN，因此没有可选择的内容。请确认该设备有响应，然后重新开始导入。",
+      "noAddress": "大脑上没有地址"
     },
     "applying": {
       "title": "正在应用配置",
@@ -457,34 +547,40 @@
     },
     "complete": {
       "verifiedTitle": "导入已验证",
-      "verifiedDescription": "所有规范 VLAN 均已成功分发并验证。",
+      "verifiedDescription": "已导入的 VLAN 均已分发，并且在回读大脑时每个 VLAN 仍然存在。",
       "mismatchTitle": "导入完成但存在不匹配项",
       "mismatchDescription": "部分配置无法验证。请查看下方的不匹配项。",
       "mismatchesTitle": "不匹配项（{{count}}）",
       "distributionRecordsTitle": "分发记录",
-      "distributionQueued": "已排队 {{count}} 个分发。",
+      "distributionsRan_other": "已执行 {{count}} 次分发。",
       "distributionViewDetails": "查看详情，请前往",
       "distributionTab": "分发选项卡",
-      "viewCanonicalVlans": "查看规范 VLAN"
+      "viewCanonicalVlans": "查看规范 VLAN",
+      "nothingTitle": "未导入任何内容",
+      "nothingDescription": "没有选择要导入的 VLAN。FreeSDN 未创建任何 VLAN，也未向任何设备发送内容。",
+      "nothingWithReasons": "FreeSDN 未创建任何 VLAN，也未向任何设备发送内容。原因见下方。",
+      "brainNotReadBack": "未能回读大脑"
     },
     "failed": {
       "cancelledTitle": "导入已取消",
       "failedTitle": "导入失败",
       "cancelledDescription": "此导入会话已取消。未做任何更改。",
       "failedDescription": "导入过程中发生错误。请重试。",
-      "retry": "重试"
+      "retry": "重试",
+      "cancelledRolesSaved": "此导入会话已取消。未导入或分发任何内容。您分配的设备角色仍为此站点保留。"
     },
     "cancelDialog": {
       "title": "取消导入？",
       "description": "这将取消当前的导入会话。尚未应用的更改将不会保存。此操作无法撤消。",
       "continue": "继续导入",
-      "cancelling": "正在取消…"
+      "cancelling": "正在取消…",
+      "rolesSaved": "您分配的设备角色仍会为此站点保留。"
     }
   },
   "GatewayBulkPage": {
     "header": {
       "title": "批量操作与模板",
-      "description": "暂存批量设备、SSID、客户端和站点模板操作。在操作员使用 force=true 显式应用之前，不会向控制器推送任何内容。"
+      "description": "暂存批量设备、SSID、客户端和站点模板操作。在您于“待处理更改”页面应用之前，不会向控制器发送任何内容。"
     },
     "target": {
       "title": "目标",
@@ -505,9 +601,7 @@
     },
     "pending": {
       "title": "待处理的批量和模板更改",
-      "description": "已暂存在我们的数据库中。请通过“待处理更改”界面显式应用。",
-      "empty": "没有待处理的批量更改",
-      "loadError": "无法加载待处理的批量更改"
+      "empty": "没有待处理的批量更改"
     },
     "templatesTable": {
       "empty": "没有模板",
@@ -583,7 +677,7 @@
   "GatewayFirewallPage": {
     "header": {
       "title": "网关防火墙",
-      "description": "查看控制器端防火墙配置数据块（DMZ、UPnP、攻击防御、ALG、IDS/IPS）。所有编辑均已暂存--请通过待应用更改显式应用。"
+      "description": "查看控制器端防火墙配置数据块（DMZ、UPnP、攻击防御、ALG、IDS/IPS）。所有编辑均已暂存，请通过待应用更改显式应用。"
     },
     "target": {
       "title": "目标",
@@ -607,9 +701,7 @@
     },
     "pending": {
       "title": "待处理的防火墙更改",
-      "description": "已暂存于我们的数据库中。请通过待应用更改屏幕显式应用。",
-      "empty": "没有待处理的防火墙更改",
-      "loadError": "无法加载待处理的防火墙更改"
+      "empty": "没有待处理的防火墙更改"
     },
     "table": {
       "feature": "功能",
@@ -637,7 +729,7 @@
   "GatewayFirmwarePage": {
     "header": {
       "title": "网关固件",
-      "description": "实时读取 Omada 网关的固件状态。升级操作会暂存以供审核--在你明确应用之前，绝不会推送到实时控制器。"
+      "description": "实时读取 Omada 网关的固件状态。升级操作会暂存以供审核，在您明确应用之前，绝不会推送到实时控制器。"
     },
     "target": {
       "title": "目标",
@@ -659,7 +751,7 @@
     },
     "schedules": {
       "title": "自动升级计划",
-      "description": "计划更改已暂存。请在“待处理”选项卡中应用。",
+      "description": "计划更改会先暂存。请在“待处理更改”页面应用。",
       "loadError": "无法加载计划"
     },
     "history": {
@@ -668,9 +760,7 @@
     },
     "pending": {
       "title": "待处理的固件更改",
-      "description": "已暂存在我们的数据库中。除非你使用 force=true 应用且环境中的 OMADA_READ_ONLY 已关闭，否则它们绝不会影响控制器。",
-      "emptyTitle": "没有待处理的更改",
-      "emptyDescription": "没有等待应用的内容。"
+      "empty": "没有待处理的固件更改"
     },
     "common": {
       "yes": "是",
@@ -685,7 +775,7 @@
     },
     "schedulesTable": {
       "emptyTitle": "没有计划",
-      "emptyDescription": "自动升级计划让你可以在重复的时间窗口为设备群批量打补丁。",
+      "emptyDescription": "自动升级计划让您可以在重复的时间窗口为设备群批量打补丁。",
       "name": "名称",
       "models": "型号",
       "when": "时间",
@@ -756,15 +846,7 @@
     },
     "pending": {
       "title": "待处理的热点更改",
-      "description": "已暂存于数据库中。请通过待处理更改界面显式应用。",
-      "empty": "暂无待处理的热点更改",
-      "columns": {
-        "feature": "功能",
-        "operation": "操作",
-        "target": "目标",
-        "created": "创建时间",
-        "status": "状态"
-      }
+      "empty": "暂无待处理的热点更改"
     }
   },
   "GatewayInsightsPage": {
@@ -863,16 +945,7 @@
     },
     "pending": {
       "title": "待处理的配置文件更改",
-      "description": "已暂存在我们的数据库中。请通过“待处理更改”界面显式应用。",
-      "empty": "没有待处理的配置文件更改",
-      "loadError": "无法加载待处理的配置文件更改",
-      "columns": {
-        "feature": "功能",
-        "operation": "操作",
-        "target": "目标",
-        "created": "创建时间",
-        "status": "状态"
-      }
+      "empty": "没有待处理的配置文件更改"
     }
   },
   "GatewayRoutingPage": {
@@ -900,9 +973,7 @@
     },
     "pending": {
       "title": "待处理的路由更改",
-      "description": "已暂存于我们的数据库中。请通过“待处理更改”界面显式应用。",
-      "empty": "没有待处理的路由更改",
-      "loadError": "无法加载待处理的路由更改"
+      "empty": "没有待处理的路由更改"
     },
     "loadError": "无法加载 {{label}}",
     "table": {
@@ -959,24 +1030,15 @@
     },
     "pending": {
       "title": "待处理的交换机高级更改",
-      "description": "已暂存在数据库中。请通过待应用更改界面显式应用。",
-      "empty": "暂无待处理的交换机高级更改",
-      "loadError": "无法加载待处理的交换机高级更改",
-      "columns": {
-        "feature": "功能",
-        "operation": "操作",
-        "target": "目标",
-        "created": "创建时间",
-        "status": "状态"
-      }
+      "empty": "暂无待处理的交换机高级更改"
     }
   },
   "GatewaySystemPage": {
     "pageTitle": "控制器系统设置",
-    "pageDescription": "查看控制器级别的系统和监控配置。编辑会暂存--在显式应用之前绝不会推送到在线控制器。",
+    "pageDescription": "查看控制器级别的系统和监控配置。编辑会暂存，在显式应用之前绝不会推送到在线控制器。",
     "controllerCard": {
       "title": "控制器",
-      "description": "控制器设置是全局的--请选择一个进行查看。"
+      "description": "控制器设置是全局的，请选择一个进行查看。"
     },
     "emptyPickController": {
       "title": "请选择控制器",
@@ -1017,7 +1079,8 @@
       "download": "下载"
     },
     "adminsCard": {
-      "title": "控制器管理员"
+      "title": "控制器管理员",
+      "loadError": "无法加载管理员。"
     },
     "adminsTable": {
       "empty": "暂无管理员",
@@ -1027,7 +1090,6 @@
     },
     "pendingCard": {
       "title": "待处理的系统更改",
-      "description": "已暂存在我们的数据库中。请通过待处理更改界面显式应用。",
       "empty": "暂无待处理的系统更改"
     },
     "pendingTable": {
@@ -1061,11 +1123,9 @@
     "activeConnections": "活动连接",
     "noActiveSessions": "无活动会话",
     "pendingChanges": "待处理的 VPN 更改",
-    "pendingChangesDescription": "已暂存在我们的数据库中。应用受 OMADA_READ_ONLY + force=true 限制。",
-    "noPendingChanges": "无待处理的更改",
+    "noPendingChanges": "没有待处理的 VPN 更改",
     "configLoadError": "无法加载 {{protocol}} 配置",
     "statusLoadError": "无法加载 {{protocol}} 活动连接",
-    "pendingLoadError": "无法加载待处理的更改",
     "columns": {
       "nameId": "名称 / ID",
       "detail": "详情",
@@ -1082,6 +1142,18 @@
     },
     "summary": {
       "ipsec": "{{local}} ↔ {{remote}} 经由 {{gateway}}"
+    }
+  },
+  "GatewayPendingCard": {
+    "description": "已暂存在 FreeSDN 中。在您于“待处理更改”页面应用之前，不会向控制器发送任何内容。",
+    "open": "打开待处理更改",
+    "loadError": "无法加载待处理的更改。",
+    "columns": {
+      "feature": "功能",
+      "operation": "操作",
+      "target": "目标",
+      "created": "创建时间",
+      "status": "状态"
     }
   }
 }

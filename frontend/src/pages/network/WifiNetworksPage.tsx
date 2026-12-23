@@ -104,6 +104,7 @@ import {
 } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { PageHeader, PageToolbar } from '@/components/layout';
+import { useMayWrite, useSiteAllows, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { CapabilityMaturityBadge } from '@/components/ui/capability-maturity-badge';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
@@ -114,7 +115,10 @@ import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage, isOutcomeUnknown } from '@/lib/api/errors';
 import { readControllerDelete, readControllerWrite } from '@/lib/api/controllerSync';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { useRecordOnly } from '@/hooks/useRecordOnly';
 import { localDate } from '@/lib/localInput';
+import { wholeList } from '@/lib/api/readAllPages';
+import { SiteField } from './SiteField';
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
@@ -167,6 +171,20 @@ const SECURITY_CONFIG: Record<
 export function isEditableSecurity(sec: string | null | undefined): boolean {
   return sec !== 'ppsk';
 }
+
+// Security the backend cannot send to a controller: it refuses every edit of such an SSID there, whatever changed
+// (422, _OMADA_UNSENDABLE_SECURITY). An SSID that is only in FreeSDN keeps Edit.
+const CONTROLLER_ONLY_SECURITY = ['wpa3_personal', 'wpa2_enterprise', 'wpa3_enterprise'];
+
+/** The key of the reason Edit is off for this network, or null when it can be edited. */
+function editOffReason(n: Pick<WifiNetwork, 'security' | 'controller_id'>): string | null {
+  if (!isEditableSecurity(n.security)) return 'WifiNetworksPage.ppskEditOnController';
+  if (n.controller_id && CONTROLLER_ONLY_SECURITY.includes(n.security)) return 'WifiNetworksPage.securityEditOnController';
+  return null;
+}
+
+/** Security modes that use a password. */
+const usesPassword = (sec: string | undefined) => sec !== 'open' && !sec?.includes('enterprise');
 
 function getSecurityInfo(sec: string, t: TFunction) {
   const cfg = SECURITY_CONFIG[sec];
@@ -317,6 +335,11 @@ function WifiFormDialog({
   // An SSID on a controller: the backend refuses a change to these before saving (422); shown read-only instead.
   const controllerFieldsLocked = isEditing && !!network?.controller_id;
   const [showPassword, setShowPassword] = useState(false);
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const asksSite = !isEditing && !selectedSiteId;
+  const [tab, setTab] = useState('basic');
+  // A field on a closed tab is not in the page, so the browser does not check it: checked here on save.
+  const [problem, setProblem] = useState<'ssid' | 'vlan' | 'password' | null>(null);
 
   const defaultData: WifiNetworkCreate = {
     ssid: network?.ssid || '',
@@ -336,12 +359,36 @@ function WifiFormDialog({
 
   const [formData, setFormData] = useState<WifiNetworkCreate>(defaultData);
 
+  const findProblem = (): typeof problem => {
+    const { ssid, vlan_id: vlan, security, password } = formData;
+    if (!ssid) return 'ssid';
+    if (vlan && (vlan < 1 || vlan > 4094)) return 'vlan';
+    if (!usesPassword(security)) return null;
+    const needsPassword = !isEditing || !usesPassword(network?.security);
+    if (!password) return needsPassword ? 'password' : null;
+    return password.length < 8 || password.length > 63 ? 'password' : null;
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const submitData = { ...formData };
-    if (isEditing && !submitData.password) {
-      delete submitData.password;
+    const found = findProblem();
+    setProblem(found);
+    if (found) {
+      setTab(found === 'password' ? 'security' : 'basic');
+      return;
     }
+    if (!isEditing) {
+      onSubmit({ ...formData });
+      return;
+    }
+    // An emptied VLAN or rate limit is sent as null: left out, the network would keep the old one.
+    const submitData: WifiNetworkUpdate = {
+      ...formData,
+      vlan_id: formData.vlan_id ?? null,
+      rate_limit_up: formData.rate_limit_up ?? null,
+      rate_limit_down: formData.rate_limit_down ?? null,
+    };
+    if (!submitData.password) delete submitData.password;
     onSubmit(submitData);
   };
 
@@ -361,7 +408,7 @@ function WifiFormDialog({
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col flex-1 overflow-hidden">
-          <Tabs defaultValue="basic" className="flex-1 overflow-hidden flex flex-col">
+          <Tabs value={tab} onValueChange={setTab} className="flex-1 overflow-hidden flex flex-col">
             <TabsList className="w-full justify-start">
               <TabsTrigger value="basic">{t('WifiNetworksPage.form.tabs.basic')}</TabsTrigger>
               <TabsTrigger value="security">{t('WifiNetworksPage.form.tabs.security')}</TabsTrigger>
@@ -372,6 +419,12 @@ function WifiFormDialog({
             <div className="flex-1 overflow-y-auto pr-1 mt-4">
               {/* ── Basic ───────────────────────────── */}
               <TabsContent value="basic" className="space-y-4 mt-0">
+                {asksSite && (
+                  <SiteField
+                    value={formData.site_id}
+                    onChange={(site_id) => setFormData((prev) => ({ ...prev, site_id }))}
+                  />
+                )}
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="ssid">{t('WifiNetworksPage.form.fields.ssid')}</Label>
@@ -385,6 +438,9 @@ function WifiFormDialog({
                       maxLength={32}
                       required
                     />
+                    {problem === 'ssid' && (
+                      <p role="alert" className="text-xs text-destructive">{t('WifiNetworksPage.form.problems.ssid')}</p>
+                    )}
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="band">{t('WifiNetworksPage.form.fields.band')}</Label>
@@ -426,6 +482,9 @@ function WifiFormDialog({
                       }
                       placeholder={t('WifiNetworksPage.form.placeholders.defaultVlan')}
                     />
+                    {problem === 'vlan' && (
+                      <p role="alert" className="text-xs text-destructive">{t('WifiNetworksPage.form.problems.vlan')}</p>
+                    )}
                   </div>
                   <div className="flex items-end pb-1">
                     <div className="flex items-center justify-between rounded-lg border p-3 w-full">
@@ -433,6 +492,7 @@ function WifiFormDialog({
                         <Label className="text-sm">{t('WifiNetworksPage.form.fields.enabled')}</Label>
                       </div>
                       <Switch aria-label={t('WifiNetworksPage.form.fields.enabled')}
+                        disabled={controllerFieldsLocked}
                         checked={formData.enabled}
                         onCheckedChange={(c) =>
                           setFormData({ ...formData, enabled: c })
@@ -441,6 +501,9 @@ function WifiFormDialog({
                     </div>
                   </div>
                 </div>
+                {controllerFieldsLocked && (
+                  <p role="note" className="text-xs text-muted-foreground">{t('WifiNetworksPage.form.enabledOnController')}</p>
+                )}
               </TabsContent>
 
               {/* ── Security ─────────────────────────── */}
@@ -457,15 +520,15 @@ function WifiFormDialog({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="wpa3_personal">{t('WifiNetworksPage.security.modes.wpa3Personal')}</SelectItem>
+                      <SelectItem value="wpa3_personal" disabled={controllerFieldsLocked}>{t('WifiNetworksPage.security.modes.wpa3Personal')}</SelectItem>
                       <SelectItem value="wpa2_wpa3_personal">
                         {t('WifiNetworksPage.security.modes.wpa2Wpa3Transition')}
                       </SelectItem>
                       <SelectItem value="wpa2_personal">{t('WifiNetworksPage.security.modes.wpa2Personal')}</SelectItem>
-                      <SelectItem value="wpa3_enterprise">
+                      <SelectItem value="wpa3_enterprise" disabled={controllerFieldsLocked}>
                         {t('WifiNetworksPage.security.modes.wpa3Enterprise')}
                       </SelectItem>
-                      <SelectItem value="wpa2_enterprise">
+                      <SelectItem value="wpa2_enterprise" disabled={controllerFieldsLocked}>
                         {t('WifiNetworksPage.security.modes.wpa2Enterprise')}
                       </SelectItem>
                       <SelectItem value="wpa_wpa2_personal">
@@ -474,10 +537,12 @@ function WifiFormDialog({
                       <SelectItem value="open">{t('WifiNetworksPage.security.modes.open')}</SelectItem>
                     </SelectContent>
                   </Select>
+                  {controllerFieldsLocked && (
+                    <p role="note" className="text-xs text-muted-foreground">{t('WifiNetworksPage.securityEditOnController')}</p>
+                  )}
                 </div>
 
-                {formData.security !== 'open' &&
-                  !formData.security?.includes('enterprise') && (
+                {usesPassword(formData.security) && (
                     <div className="space-y-2">
                       <Label htmlFor="password">{t('WifiNetworksPage.form.fields.preSharedKey')}</Label>
                       <div className="relative">
@@ -517,6 +582,9 @@ function WifiFormDialog({
                       <p className="text-xs text-muted-foreground">
                         {t('WifiNetworksPage.form.help.wpaPassword')}
                       </p>
+                      {problem === 'password' && (
+                        <p role="alert" className="text-xs text-destructive">{t('WifiNetworksPage.form.problems.password')}</p>
+                      )}
                     </div>
                   )}
 
@@ -662,7 +730,7 @@ function WifiFormDialog({
             >
               {t('WifiNetworksPage.actions.cancel')}
             </Button>
-            <Button type="submit" disabled={isLoading}>
+            <Button type="submit" disabled={isLoading || (asksSite && !formData.site_id)}>
               {isLoading ? (
                 <>
                   <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
@@ -687,17 +755,20 @@ function WifiFormDialog({
 
 function WifiDetailPanel({
   network,
+  mayWrite,
   onClose,
   onEdit,
   onToggle,
 }: {
   network: WifiNetwork;
+  mayWrite: boolean;
   onClose: () => void;
   onEdit: () => void;
   onToggle: () => void;
 }) {
   const { t } = useTranslation('network');
   const secInfo = getSecurityInfo(network.security, t);
+  const editOff = editOffReason(network);
 
   const features: { label: string; value: boolean; icon: React.ComponentType<{ className?: string }> }[] = [
     { label: t('WifiNetworksPage.features.clientIsolation'), value: network.client_isolation, icon: Users },
@@ -749,7 +820,7 @@ function WifiDetailPanel({
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onToggle}>
+          <Button variant="outline" size="sm" disabled={!mayWrite} onClick={onToggle}>
             {network.enabled ? (
               <>
                 <PowerOff className="mr-2 h-4 w-4" /> {t('WifiNetworksPage.actions.disable')}
@@ -763,17 +834,16 @@ function WifiDetailPanel({
           <Button
             size="sm"
             onClick={onEdit}
-            disabled={!isEditableSecurity(network.security)}
-            title={isEditableSecurity(network.security) ? undefined : t('WifiNetworksPage.ppskEditOnController')}
+            disabled={!mayWrite || !!editOff}
+            title={editOff ? t(editOff) : undefined}
           >
             <Pencil className="mr-2 h-4 w-4" /> {t('WifiNetworksPage.actions.edit')}
           </Button>
         </div>
       </div>
       {/* Why Edit is off, where everyone sees it: a disabled button shows no hover text (review 2026-12-19). */}
-      {!isEditableSecurity(network.security) && (
-        <p className="text-sm text-muted-foreground">{t('WifiNetworksPage.ppskEditOnController')}</p>
-      )}
+      {editOff && <p className="text-sm text-muted-foreground">{t(editOff)}</p>}
+      <ViewOnlyNote show={!mayWrite} />
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -924,8 +994,12 @@ function WifiDetailPanel({
 export default function WifiNetworksPage() {
   const { t } = useTranslation('network');
   const confirm = useConfirm();
+  const recordOnly = useRecordOnly();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  // The server's own rule for every change here (network.py).
+  const siteAllows = useSiteAllows('write');
+  const mayWrite = useMayWrite('config:write') && siteAllows;
 
   // ── State ──────────────────────────────────────
   const [searchQuery, setSearchQuery] = useState('');
@@ -972,7 +1046,7 @@ export default function WifiNetworksPage() {
   // ── Queries / Mutations ────────────────────────
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['wifi-networks', { siteId: selectedSiteId }],
-    queryFn: () => networkApi.wifi.list({ site_id: selectedSiteId ?? undefined, limit: 500 }),
+    queryFn: () => wholeList(500, (skip) => networkApi.wifi.list({ site_id: selectedSiteId ?? undefined, skip, limit: 500 })),
   });
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1044,10 +1118,21 @@ export default function WifiNetworksPage() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (network: WifiNetwork) => networkApi.wifi.delete(network.id),
-    onSuccess: (res, network) => {
+    // One of several (inBulk) only says that it was kept; a single one offers to remove the record alone.
+    mutationFn: async ({ network, inBulk }: { network: WifiNetwork; inBulk?: boolean }) => {
+      const res = await networkApi.wifi.delete(network.id);
+      const outcome = readControllerDelete(res);
+      if (inBulk || outcome.kind !== 'kept') return res;
+      const warning = outcome.warning ?? t('WifiNetworksPage.toast.noReason');
+      const removed = await recordOnly(t('WifiNetworksPage.toast.deleteKept', { name: network.ssid, warning }), () =>
+        networkApi.wifi.delete(network.id, { localOnly: true }));
+      if (removed && selectedNetworkId === network.id) selectNetwork(undefined);
+      return undefined;
+    },
+    onSuccess: (res, { network }) => {
       queryClient.invalidateQueries({ queryKey: ['wifi-networks'] });
       setDeletingNetwork(undefined);
+      if (!res) return;
       // The delete went to the controller first. When it did not confirm,
       // say so: either FreeSDN removed its record anyway (the SSID may still
       // be broadcasting) or it kept the record.
@@ -1275,7 +1360,7 @@ export default function WifiNetworksPage() {
               {t('WifiNetworksPage.actions.viewDetails')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={toggleMutation.isPending}
+            <DropdownMenuItem disabled={!mayWrite || toggleMutation.isPending}
               onClick={() =>
                 toggleMutation.mutate({
                   id: n.id,
@@ -1295,11 +1380,11 @@ export default function WifiNetworksPage() {
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              onClick={() => isEditableSecurity(n.security) && setEditingNetwork(n)}
-              disabled={!isEditableSecurity(n.security)}
+              onClick={() => !editOffReason(n) && setEditingNetwork(n)}
+              disabled={!mayWrite || !!editOffReason(n)}
             >
               <Pencil className="mr-2 h-4 w-4" />
-              {isEditableSecurity(n.security) ? (
+              {!editOffReason(n) ? (
                 t('WifiNetworksPage.actions.edit')
               ) : (
                 // A disabled menu item shows no hover text: the reason is part of the item.
@@ -1310,6 +1395,7 @@ export default function WifiNetworksPage() {
               )}
             </DropdownMenuItem>
             <DropdownMenuItem
+              disabled={!mayWrite}
               onClick={() => setDeletingNetwork(n)}
               className="text-destructive focus:text-destructive"
             >
@@ -1398,6 +1484,7 @@ export default function WifiNetworksPage() {
       return (
         <WifiDetailPanel
           network={selectedNetwork}
+          mayWrite={mayWrite}
           onClose={() => selectNetwork(undefined)}
           onEdit={() => setEditingNetwork(selectedNetwork)}
           onToggle={() =>
@@ -1424,8 +1511,11 @@ export default function WifiNetworksPage() {
             label: t('WifiNetworksPage.actions.addNetwork'),
             icon: Plus,
             onClick: () => setCreateDialogOpen(true),
+            disabled: !mayWrite,
           }}
         />
+
+        <ViewOnlyNote show={!mayWrite} />
 
         <StatsGrid
           columns={4}
@@ -1516,7 +1606,7 @@ export default function WifiNetworksPage() {
           data={filteredNetworks} searchQuery={searchQuery}
           columns={columns}
           isLoading={isLoading}
-          selectable
+          selectable={mayWrite}
           onSelectionChange={setSelectedRows}
           selectedRows={selectedRows}
           searchable={false}
@@ -1565,7 +1655,7 @@ export default function WifiNetworksPage() {
                   destructive: true,
                 });
                 if (!ok) return;
-                targets.forEach((n) => deleteMutation.mutate(n));
+                targets.forEach((network) => deleteMutation.mutate({ network, inBulk: true }));
                 setSelectedRows([]);
               },
             },
@@ -1579,13 +1669,15 @@ export default function WifiNetworksPage() {
     <>
       {renderContent()}
 
-      {/* Create Dialog · always rendered */}
-      <WifiFormDialog
-        open={createDialogOpen}
-        onOpenChange={setCreateDialogOpen}
-        onSubmit={(d) => createMutation.mutate(d as WifiNetworkCreate)}
-        isLoading={createMutation.isPending}
-      />
+      {/* Create Dialog · made new each time, so a network never starts with the last one's name and password */}
+      {createDialogOpen && (
+        <WifiFormDialog
+          open
+          onOpenChange={setCreateDialogOpen}
+          onSubmit={(d) => createMutation.mutate(d as WifiNetworkCreate)}
+          isLoading={createMutation.isPending}
+        />
+      )}
 
       {/* Edit Dialog · always rendered (works from detail panel too) */}
       {editingNetwork && (
@@ -1623,7 +1715,7 @@ export default function WifiNetworksPage() {
             <AlertDialogCancel>{t('WifiNetworksPage.actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() =>
-                deletingNetwork && deleteMutation.mutate(deletingNetwork)
+                deletingNetwork && deleteMutation.mutate({ network: deletingNetwork })
               }
               className="bg-destructive hover:bg-destructive/90"
             >

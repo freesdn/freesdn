@@ -10,6 +10,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { setupApi } from '@/lib/setup-api';
+import { useAuthStore } from '@/stores/authStore';
 import { useSetupStore } from '@/stores/setupStore';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -63,11 +64,18 @@ const STEPS = [
   { id: 7, nameKey: 'complete', icon: PartyPopper, descKey: 'complete' },
 ];
 
+const ADMIN_STEP = 3;
+
 export default function SetupPage() {
   const navigate = useNavigate();
   const { t } = useTranslation('setup');
   const { currentStep, setCurrentStep, stepsCompleted, markStepCompleted, environment } = useSetupStore();
+  const adminId = useSetupStore((s) => s.adminId);
+  const user = useAuthStore((s) => s.user);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const sessionChecked = useAuthStore((s) => s._isAuthInitialized);
   const [loading, setLoading] = useState(true);
+  const [installed, setInstalled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -77,7 +85,7 @@ export default function SetupPage() {
       try {
         const status = await setupApi.getStatus();
         if (status.is_complete) {
-          navigate('/login');
+          setInstalled(true);
           return;
         }
         setLoading(false);
@@ -87,7 +95,24 @@ export default function SetupPage() {
       }
     };
     checkStatus();
-  }, [navigate, t]);
+  }, [t]);
+
+  // The server reports setup as complete as soon as the admin and the
+  // organization exist, four steps before this wizard ends. After a reload the
+  // signed-in admin goes on where this tab stopped; everyone else signs in.
+  // (/login only sends people here while setup is NOT complete, so the two
+  // pages cannot send each other back and forth.)
+  useEffect(() => {
+    if (!installed || !loading) return;
+    const unfinished = stepsCompleted.includes(ADMIN_STEP);
+    if (unfinished && !sessionChecked) return;
+    if (unfinished && isAuthenticated && user?.is_superuser && user.id === adminId) {
+      if (currentStep <= ADMIN_STEP) setCurrentStep(ADMIN_STEP + 1);
+      setLoading(false);
+      return;
+    }
+    navigate('/login', { replace: true });
+  }, [installed, loading, sessionChecked, isAuthenticated, user, adminId, stepsCompleted, currentStep, setCurrentStep, navigate]);
 
   const handleNext = () => {
     markStepCompleted(currentStep);
@@ -102,8 +127,15 @@ export default function SetupPage() {
     }
   };
 
+  // The next step opens from the list only after this one was confirmed: a jump
+  // would drop what is selected here, "Monitor only" included.
+  const canOpenStep = (stepId: number) =>
+    stepsCompleted.includes(stepId) ||
+    stepId === currentStep ||
+    (stepId === currentStep + 1 && stepsCompleted.includes(currentStep));
+
   const handleStepClick = (stepId: number) => {
-    if (stepsCompleted.includes(stepId) || stepId === currentStep || stepId === currentStep + 1) {
+    if (canOpenStep(stepId)) {
       setCurrentStep(stepId);
       setMobileMenuOpen(false);
     }
@@ -144,7 +176,7 @@ export default function SetupPage() {
       {STEPS.map((step) => {
         const isCompleted = stepsCompleted.includes(step.id);
         const isCurrent = currentStep === step.id;
-        const isClickable = isCompleted || isCurrent || step.id === currentStep + 1;
+        const isClickable = canOpenStep(step.id);
         const Icon = step.icon;
 
         return (
@@ -201,6 +233,9 @@ export default function SetupPage() {
           <div className="flex items-center gap-1">
             <ThemeToggle variant="icon" />
             <button
+              type="button"
+              aria-label={mobileMenuOpen ? t('SetupPage.header.closeSteps') : t('SetupPage.header.openSteps')}
+              aria-expanded={mobileMenuOpen}
               onClick={() => setMobileMenuOpen(v => !v)}
               className="p-2 rounded-md hover:bg-accent text-muted-foreground"
             >

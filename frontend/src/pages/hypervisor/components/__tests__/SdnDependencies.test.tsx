@@ -34,13 +34,13 @@ describe('SDN dependency observations', () => {
   it('only fetches on demand and keeps the incomplete, read-only boundary visible', async () => {
     renderWithProviders(<SdnDependencies controllerId="controller" />);
     expect(hypervisorApi.inspectSdnDependencies).not.toHaveBeenCalled();
-    expect(screen.getByText(/not a complete dependency graph/)).toBeInTheDocument();
+    expect(screen.getByText(/does not show everything that depends on something else/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /apply|create|delete/i })).not.toBeInTheDocument();
     await inspect();
     await screen.findByText('VNet: v1');
     expect(hypervisorApi.inspectSdnDependencies).toHaveBeenCalledExactlyOnceWith('controller');
     expect(screen.getByText('Pending state is unknown')).toBeInTheDocument();
-    expect(screen.getByText(/Target visible in this observation/)).toBeInTheDocument();
+    expect(screen.getByText(/Target found/)).toBeInTheDocument();
     expect(screen.getByText(/Still unverified: guest NIC references, route-map entries/)).toBeInTheDocument();
   });
   it('does not treat denied inventory or unexposed native views as empty', async () => {
@@ -56,7 +56,7 @@ describe('SDN dependency observations', () => {
     expect(screen.queryByText(/No visible objects/)).not.toBeInTheDocument();
     await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'ipams');
     await userEvent.selectOptions(screen.getByLabelText('Configuration view'), 'running');
-    expect(screen.getByText('Not observed')).toBeInTheDocument();
+    expect(screen.getByText('Not read')).toBeInTheDocument();
     expect(screen.getByText(/does not expose this configuration view/)).toBeInTheDocument();
     expect(hypervisorApi.inspectSdnDependencies).toHaveBeenCalledTimes(1);
   });
@@ -65,11 +65,11 @@ describe('SDN dependency observations', () => {
     await inspect(); await screen.findByText('VNet: v1');
     let reject!: (error: Error) => void;
     vi.mocked(hypervisorApi.inspectSdnDependencies).mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
-    await userEvent.click(screen.getByRole('button', { name: 'Refresh dependency observations' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Read dependencies again' }));
     expect(screen.queryByText('VNet: v1')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Refresh dependency observations' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Read dependencies again' })).toBeDisabled();
     reject(new Error('secret upstream diagnostic'));
-    await screen.findByText(/Previous data must not be treated as current/);
+    await screen.findByText(/Do not rely on what was shown before/);
     expect(screen.queryByText('VNet: v1')).not.toBeInTheDocument();
     expect(screen.queryByText(/secret upstream/)).not.toBeInTheDocument();
     expect(hypervisorApi.inspectSdnDependencies).toHaveBeenCalledTimes(2);
@@ -77,7 +77,7 @@ describe('SDN dependency observations', () => {
   it('rejects a response for a different controller', async () => {
     respond({ ...observation(), controller_id: 'foreign' });
     renderWithProviders(<SdnDependencies controllerId="controller" />);
-    await inspect(); await screen.findByText(/Previous data must not be treated as current/);
+    await inspect(); await screen.findByText(/Do not rely on what was shown before/);
     expect(screen.queryByText('VNet: v1')).not.toBeInTheDocument();
   });
   it('keeps unknown coverage explicit when optional details are missing', async () => {
@@ -105,7 +105,7 @@ describe('SDN dependency observations', () => {
     data.collections[0] = { ...data.collections[0], status: 'not_observed', reason: 'response_limit', items: null };
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
     await inspect(); await screen.findByText(/7 additional visible parents were omitted/);
-    expect(screen.getByRole('alert')).toHaveTextContent(/must not be treated as empty/);
+    expect(screen.getByRole('alert')).toHaveTextContent(/do not treat them as empty/);
     expect(screen.getByText(/collection exceeded the aggregate response budget/)).toBeInTheDocument();
   });
   it('distinguishes invisible targets from unreadable target collections', async () => {
@@ -122,7 +122,7 @@ describe('SDN dependency observations', () => {
     respond(data); renderWithProviders(<SdnDependencies controllerId="controller" />);
     await inspect(); await screen.findByLabelText('Dependency family');
     await userEvent.selectOptions(screen.getByLabelText('Dependency family'), 'route-maps');
-    expect(screen.getByText(/Nested rules are not part of this catalogue/)).toBeInTheDocument();
+    expect(screen.getByText(/The rules inside are not part of this list/)).toBeInTheDocument();
     expect(screen.getByText('Showing the first 50 of 51 returned entries.')).toBeInTheDocument();
     expect(screen.queryByText(/"route50"/)).not.toBeInTheDocument();
   });

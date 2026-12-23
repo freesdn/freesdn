@@ -84,6 +84,9 @@ x-backend-env: &backend-env
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
   LOGDB_PASSWORD: ${LOGDB_PASSWORD}
   ENVIRONMENT: ${ENVIRONMENT:-production}
+  # Trust X-Forwarded-* only from the compose network (where the edge runs). The
+  # workers read it too: an automatic IP block never covers a trusted proxy.
+  FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.28.0.0/16}
   # pg-backup's cadence, so the app judges backup freshness the way the
   # container's own healthcheck does (Backups page, /health/detail, alerts).
   BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
@@ -94,7 +97,9 @@ x-backend-env: &backend-env
   LOG_LEVEL: ${LOG_LEVEL:-WARNING}
   # Adapter write safety — one switch, two states. Default read-WRITE (false):
   # FreeSDN manages your gear out of the box, like pfSense/OPNsense/Omada/UniFi.
-  # For a monitor-only deployment, set ADAPTER_READ_ONLY=true in .env (writes are
+  # For a monitor-only deployment, set ADAPTER_READ_ONLY=true in the file your
+  # installation reads (.env.lite, .env.pro or .env.max, by its tier; install.sh
+  # does not read a plain .env) and run ./install.sh again to apply it (writes are
   # refused; an opt-in safety mode). Destructive ops (delete/destroy/factory-
   # reset) require an explicit per-action confirmation regardless of this flag.
   ADAPTER_READ_ONLY: ${ADAPTER_READ_ONLY:-false}
@@ -227,6 +232,53 @@ x-backend-env: &backend-env
   DEVICE_WRITE_SLOT_WAIT_SECONDS: ${DEVICE_WRITE_SLOT_WAIT_SECONDS:-5}
   # A Celery queue whose heartbeat has not run for this long reads "stalled".
   CELERY_QUEUE_STALE_SECONDS: ${CELERY_QUEUE_STALE_SECONDS:-180}
+  # ── The other documented settings ──────────────────────────────────────────
+  # There is no env_file: a setting that is not named in this block never reaches
+  # the containers, so these had no effect before 27.01. The value after :-
+  # is the app's own default (it also replaces an empty one), so nothing changes for
+  # an install that does not set them.
+  # AI: the switch for every LLM call, a local Ollama or a proxy in front of a
+  # provider, and the scene-label endpoint of the cameras.
+  LLM_GLOBALLY_ENABLED: ${LLM_GLOBALLY_ENABLED:-false}
+  AI_OLLAMA_ALLOW_PRIVATE_HOSTS: ${AI_OLLAMA_ALLOW_PRIVATE_HOSTS:-false}
+  AI_PROVIDER_PROXY_HOSTS: ${AI_PROVIDER_PROXY_HOSTS:-}
+  AI_VISION_URL: ${AI_VISION_URL:-}
+  # Accounts, sessions and the password rules.
+  ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-14}
+  REMEMBER_ME_REFRESH_TOKEN_EXPIRE_DAYS: ${REMEMBER_ME_REFRESH_TOKEN_EXPIRE_DAYS:-30}
+  PASSWORD_MIN_LENGTH: ${PASSWORD_MIN_LENGTH:-12}
+  PASSWORD_REQUIRE_UPPERCASE: ${PASSWORD_REQUIRE_UPPERCASE:-true}
+  PASSWORD_REQUIRE_LOWERCASE: ${PASSWORD_REQUIRE_LOWERCASE:-true}
+  PASSWORD_REQUIRE_DIGIT: ${PASSWORD_REQUIRE_DIGIT:-true}
+  PASSWORD_REQUIRE_SPECIAL: ${PASSWORD_REQUIRE_SPECIAL:-true}
+  RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+  RATE_LIMIT_RPM: ${RATE_LIMIT_RPM:-600}
+  RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-120}
+  ENFORCE_ORG_QUOTAS: ${ENFORCE_ORG_QUOTAS:-false}
+  # Key of the audit chain (empty: derived from SECRET_KEY). Set on an install in use,
+  # it starts a new part of the chain, and the first entry of that part records the
+  # change; the entries before stay checkable while SECRET_KEY is the same.
+  AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:-}
+  # Signature of outgoing fabric.webhook calls; browser push (VAPID).
+  FABRIC_WEBHOOK_SIGNING_SECRET: ${FABRIC_WEBHOOK_SIGNING_SECRET:-}
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+  VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+  VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@freesdn.local}
+  # Cameras: days of events kept, and which subnets a camera may be on.
+  CAMERA_EVENT_RETENTION_DAYS: ${CAMERA_EVENT_RETENTION_DAYS:-90}
+  ALLOWED_CAMERA_SUBNETS: ${ALLOWED_CAMERA_SUBNETS:-}
+  BLOCK_PRIVATE_CAMERA_SUBNETS: ${BLOCK_PRIVATE_CAMERA_SUBNETS:-}
+  # Private client keys of backup destinations (mount the directory yourself).
+  FREESDN_BACKUP_KEYS_DIR: ${FREESDN_BACKUP_KEYS_DIR:-/etc/freesdn/backup-keys}
+  PLUGIN_PYPI_INDEX_URL: ${PLUGIN_PYPI_INDEX_URL:-https://pypi.org/simple/}
+  # Swagger UI (never served in production or staging), /ready, logs, log database.
+  ENABLE_DOCS: ${ENABLE_DOCS:-true}
+  READINESS_STRICT_DEPS: ${READINESS_STRICT_DEPS:-false}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+  LOGDB_POOL_SIZE: ${LOGDB_POOL_SIZE:-10}
+  LOGDB_MAX_OVERFLOW: ${LOGDB_MAX_OVERFLOW:-15}
 
 x-logging: &default-logging
   driver: "json-file"
@@ -423,6 +475,9 @@ services:
     devices: ["/dev/net/tun:/dev/net/tun"]
     sysctls:
       net.ipv4.ip_forward: "1"
+      # For a WireGuard file with AllowedIPs = 0.0.0.0/0: wg-quick wants to set
+      # this, cannot (/proc/sys is read-only in here), and takes the tunnel down.
+      net.ipv4.conf.all.src_valid_mark: "1"
       # Same bound as the api (see there): this container owns the network
       # namespace the api and workers join in sidecar mode, and runs tailscaled.
       net.ipv4.tcp_retries2: "8"
@@ -437,6 +492,11 @@ services:
       - vpn_run:/run/openvpn-client
       - wireguard_config:/etc/wireguard
       - wireguard_run:/run/wireguard
+    # The sidecar's own copies of the running configs, private keys included
+    # (OWN_DIR in vpn-sidecar-entrypoint.sh): in memory, or they would stay in
+    # the container's layer after a stop.
+    tmpfs:
+      - /run/freesdn-vpn:mode=0700,size=16m
     healthcheck:
       # Probe that tailscaled actually RESPONDS, not just that its socket file
       # exists — a crashed/hung daemon leaves the socket on disk, so `test -S`
@@ -544,6 +604,9 @@ services:
       # VPN_MODE moved to x-backend-env, so the workers see it too.
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://localhost}
       STRICT_STARTUP: ${STRICT_STARTUP:-true}
+      # Start although SECRET_KEY opens none of the stored credentials. Only for a
+      # rotation on purpose; the wrong key is far more often a wrong env file.
+      ALLOW_CREDENTIAL_KEY_MISMATCH: ${ALLOW_CREDENTIAL_KEY_MISMATCH:-false}
       CORS_ORIGINS: ${CORS_ORIGINS:-["https://localhost"]}
       # SIZING (battle-tested): each gunicorn worker holds ~300-375MB of this app.
       # API_MEM_LIMIT must scale WITH this - rule of thumb API_MEM_LIMIT >=
@@ -556,8 +619,6 @@ services:
       GUNICORN_GRACEFUL_TIMEOUT: ${GUNICORN_GRACEFUL_TIMEOUT:-62}
       GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-120}
       GUNICORN_KEEP_ALIVE: ${GUNICORN_KEEP_ALIVE:-5}
-      # Trust X-Forwarded-* only from the compose network (where the edge runs).
-      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.28.0.0/16}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-30}
       DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
@@ -912,10 +973,11 @@ services:
       redis: {condition: service_healthy}
     entrypoint: []
     command: ["python", "-m", "app.modules.collector.run"]
-    # Publish the receivers to the host. COLLECTOR_*_PORT is the single source of
-    # truth for the listen port — the runner binds it and it is published on BOTH
-    # sides, so the host-published and container-bound ports can never diverge
-    # (default 514/162/2055; set e.g. COLLECTOR_SYSLOG_PORT=5514 to move one).
+    # Publish the receivers to the host. COLLECTOR_*_PORT moves only this published
+    # port (default 514/162/2055), on both sides of the mapping. It is not passed into
+    # the container: the runner binds the port set on the collector page. To move one,
+    # set e.g. COLLECTOR_SYSLOG_PORT=5514 in the env file AND 5514 as the syslog port on
+    # that page; with only one of the two changed, nothing is received.
     ports:
       - "${COLLECTOR_SYSLOG_PORT:-514}:${COLLECTOR_SYSLOG_PORT:-514}/udp"
       - "${COLLECTOR_SNMP_PORT:-162}:${COLLECTOR_SNMP_PORT:-162}/udp"
@@ -1598,7 +1660,7 @@ volumes:
   netbird_state:      # netbird daemon state
   netbird_config:     # netbird config
   openvpn_config:     # .ovpn client configs the api writes, the sidecar runs
-  vpn_run:            # openvpn pidfiles + desired/status markers (shared)
+  vpn_run:            # openvpn desired/status markers (shared vpn <-> api)
   wireguard_config:   # wg-quick INI configs the api writes, the sidecar brings up
   wireguard_run:      # wireguard desired/status markers (shared vpn <-> api)
   pg_backups:

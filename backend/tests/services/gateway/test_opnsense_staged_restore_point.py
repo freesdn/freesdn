@@ -190,6 +190,16 @@ async def test_a_put_back_marks_only_the_writes_it_undid(db_session: AsyncSessio
     assert await _point(db_session, ctl) is None
 
 
+def _nothing_else_known(client: Any) -> None:
+    """A box that says neither which rules run nor when it started, and whose history
+    holds nothing else."""
+    from unittest.mock import AsyncMock
+
+    client.get_system_time = AsyncMock(return_value={})
+    client.running_rule_ids = AsyncMock(return_value=set())
+    client.config_history = AsyncMock(return_value=[])
+
+
 async def test_stage_write_then_a_locking_load_end_to_end(
     db_session: AsyncSession, monkeypatch
 ) -> None:
@@ -211,11 +221,10 @@ async def test_stage_write_then_a_locking_load_end_to_end(
     client = MagicMock()
     client.config_restore_point = AsyncMock(return_value=point)
     client.add_firewall_rule = AsyncMock(return_value={"result": "saved", "uuid": "r-1"})
-    client.apply_alias_changes = AsyncMock(return_value={"status": "ok"})
     client.apply_firewall_changes = AsyncMock(
         side_effect=FirewallLockoutReverted("FreeSDN put it back.", adapter_id="opnsense")
     )
-    client.close = AsyncMock()
+    _nothing_else_known(client)
     service = GatewayOpnsenseFirewallService(db_session)
 
     async def _resolve(*_a: Any, **_k: Any) -> Any:
@@ -242,7 +251,9 @@ async def test_stage_write_then_a_locking_load_end_to_end(
         await staging.apply_change(load.id, force=True, applier=service.build_applier(load))
     assert caught.value.status_code == 502
     assert caught.value.detail.startswith("FreeSDN put it back.")
-    client.apply_firewall_changes.assert_awaited_once_with(force=True, restore_to=point)
+    client.apply_firewall_changes.assert_awaited_once_with(
+        force=True, restore_to=point, aliases=True
+    )
 
     rows = {
         row.id: row
@@ -424,7 +435,7 @@ async def test_stage_a_pipe_then_a_locking_shaper_load_end_to_end(
     client.apply_shaper_changes = AsyncMock(
         side_effect=FirewallLockoutReverted("FreeSDN put it back.", adapter_id="opnsense")
     )
-    client.close = AsyncMock()
+    _nothing_else_known(client)
     service = GatewayOpnsenseShaperService(db_session)
 
     async def _resolve(*_a: Any, **_k: Any) -> Any:
@@ -437,7 +448,8 @@ async def test_stage_a_pipe_then_a_locking_shaper_load_end_to_end(
     service._get_client = _client  # type: ignore[method-assign]
 
     write = _change(org, ctl, SHAPER_PIPE, 0, status="pending")
-    write.payload = {"bandwidth": 1, "bandwidthMetric": "Kbit", "description": "proof"}
+    pipe = {"bandwidth": 1, "bandwidthMetric": "Kbit", "description": "proof"}
+    write.payload = dict(pipe)
     load = _change(org, ctl, SHAPER_LOAD, 0, status="pending")
     db_session.add_all([write, load])
     await db_session.flush()
@@ -446,7 +458,7 @@ async def test_stage_a_pipe_then_a_locking_shaper_load_end_to_end(
     done = await staging.apply_change(write.id, force=True, applier=service.build_applier(write))
     assert done.status == "applied"
     assert done.applied_response[RESTORE_POINT_KEY] == FIRST
-    client.add_shaper_pipe.assert_awaited_once_with(write.payload, force=True)
+    client.add_shaper_pipe.assert_awaited_once_with(pipe, force=True)
 
     with pytest.raises(HTTPException) as caught:
         await staging.apply_change(load.id, force=True, applier=service.build_applier(load))
@@ -486,7 +498,7 @@ async def test_a_staged_shaper_load_with_nothing_to_put_back_does_not_load(
     client.apply_shaper_changes = AsyncMock(
         side_effect=FirewallSavepointError("No entry to put back.")
     )
-    client.close = AsyncMock()
+    _nothing_else_known(client)
     service = GatewayOpnsenseShaperService(db_session)
 
     async def _resolve(*_a: Any, **_k: Any) -> Any:
@@ -628,11 +640,10 @@ async def test_a_locking_load_end_to_end_names_the_other_writes(
     client = MagicMock()
     client.config_restore_point = AsyncMock(return_value=point)
     client.add_firewall_rule = AsyncMock(return_value={"result": "saved", "uuid": "r-1"})
-    client.apply_alias_changes = AsyncMock(return_value={"status": "ok"})
     client.apply_firewall_changes = AsyncMock(
         side_effect=FirewallLockoutReverted("FreeSDN put it back.", adapter_id="opnsense")
     )
-    client.close = AsyncMock()
+    _nothing_else_known(client)
     service = GatewayOpnsenseFirewallService(db_session)
 
     async def _resolve(*_a: Any, **_k: Any) -> Any:
@@ -663,7 +674,7 @@ async def test_a_locking_load_end_to_end_names_the_other_writes(
     assert caught.value.status_code == 502
     detail = caught.value.detail
     assert "staged rule, alias and NAT changes applied since the last load (1)" in detail
-    assert "It also took out 1 other staged OPNsense changes saved since then" in detail
+    assert "It also took out 1 other OPNsense changes saved since then" in detail
 
     rows = await _rows(db_session)
     assert rows[load.id].status == "failed"

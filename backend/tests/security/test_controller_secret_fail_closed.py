@@ -13,14 +13,12 @@ from app.core import crypto
 HELPERS = [
     ("app.services.adapter_factory", "_decrypt_secret"),
     ("app.services.radius", "_safe_decrypt"),
-    # app.services.roaming builds its adapter with build_adapter_for_controller
-    # (5878a071), so it decrypts through adapter_factory._decrypt_secret above.
+    # app.services.roaming and the PoE, access point and switch endpoints build their
+    # adapter with build_adapter_for_controller, so they decrypt through
+    # adapter_factory._decrypt_secret above.
     ("app.services.vpn_orchestration", "_safe_decrypt"),
     ("app.api.v1.endpoints.unifi_deps", "_decrypt_if_needed"),
-    ("app.api.v1.endpoints.poe", "_decrypt_if_needed"),
     ("app.api.v1.endpoints.network", "_decrypt_if_needed"),
-    ("app.api.v1.endpoints.access_points", "_decrypt_if_needed"),
-    ("app.api.v1.endpoints.switches", "_decrypt_if_needed"),
 ]
 SAFE_ERROR = "Stored controller credential could not be decrypted"
 
@@ -119,9 +117,12 @@ async def test_adapter_construction_stops_before_using_corrupt_secret(monkeypatc
         monkeypatch.setattr(module, "get_adapter", build)
     else:
         module = importlib.import_module("app.api.v1.endpoints." + path)
-        monkeypatch.setattr(
-            module, "UniFiAdapter" if path == "unifi_deps" else "get_adapter", build
-        )
+        if path in ("unifi_deps", "network"):
+            monkeypatch.setattr(
+                module, "UniFiAdapter" if path == "unifi_deps" else "get_adapter", build
+            )
+        else:  # the device pages build with the shared builder
+            monkeypatch.setattr(adapter_factory, "get_adapter", build)
     with pytest.raises(ValueError, match=SAFE_ERROR):
         if path == "factory":
             adapter_factory.build_adapter_for_controller(controller)

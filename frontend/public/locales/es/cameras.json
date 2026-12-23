@@ -148,9 +148,8 @@
       "control": "Control PTZ",
       "zoom": "Zoom",
       "speed": "Velocidad",
-      "presets": "Posiciones predefinidas",
-      "presetName": "Posición {{id}}",
-      "noPresets": "No hay posiciones predefinidas configuradas",
+      "presets": "Preajustes",
+      "presetName": "Preajuste {{id}}",
       "commandFailed": "El comando PTZ falló"
     },
     "image": {
@@ -201,7 +200,7 @@
       },
       "notReported": "No informado",
       "withLevel": "{{value}}, nivel {{level}}",
-      "readFailed": "La cámara no devolvió su configuración de imagen. Puede estar desconectada u ocupada; inténtelo de nuevo.",
+      "readFailed": "La cámara no devolvió su configuración de imagen. Puede estar desconectada u ocupada; inténtalo de nuevo.",
       "wdrMode": {
         "open": "Activado",
         "close": "Desactivado",
@@ -221,7 +220,7 @@
         "duration": "Duración",
         "maxHours": "(máx. 4 horas)",
         "watermark": "Grabar marca de cadena de custodia",
-        "custodyHint": "Con la marca activada, el operador y la hora de exportación se graban en el clip y la exportación queda registrada en la auditoría. Desactívela para descargar la grabación original del NVR sin cambios."
+        "custodyHint": "Con la marca activada, el operador y la hora de exportación se graban en el clip y la exportación queda registrada en la auditoría. Desactívala para descargar la grabación original del NVR sin cambios."
       },
       "evidence": {
         "title": "Retenciones de evidencia",
@@ -359,7 +358,7 @@
       "noMatchTitle": "Ninguna cámara coincide con los filtros",
       "noMatchDescription": "Intenta ajustar tu búsqueda o los criterios de filtro.",
       "selectColor": "Seleccionar color {{color}}",
-      "description": "Asigne un nombre al grupo y elija las cámaras que pertenecen a él."
+      "description": "Asigna un nombre al grupo y elige las cámaras que pertenecen a él."
     },
     "saveViewDialog": {
       "title": "Guardar vista personalizada",
@@ -448,16 +447,6 @@
     "events": {
       "eventTypePlaceholder": "Tipo de evento",
       "allTypes": "Todos los tipos",
-      "types": {
-        "motion": "Movimiento",
-        "lineCross": "Cruce de línea",
-        "intrusion": "Intrusión",
-        "tamper": "Manipulación",
-        "videoLoss": "Pérdida de video",
-        "faceDetect": "Detección de rostro",
-        "audioDetect": "Detección de audio",
-        "face": "Rostro"
-      },
       "unacknowledged": "Sin confirmar",
       "acknowledged": "Confirmado",
       "acknowledgeN": "Confirmar {{count}}",
@@ -465,7 +454,9 @@
       "emptyTitle": "Sin eventos",
       "emptyDescription": "Los eventos de las cámaras aparecerán aquí cuando se detecten.",
       "ack": "Conf.",
-      "acknowledge": "Confirmar"
+      "acknowledge": "Confirmar",
+      "allSites": "Esta lista muestra los eventos de todos los sitios.",
+      "cameraAtSite": "{{camera}}, {{site}}"
     },
     "health": {
       "loadFailed": "No se pudieron cargar los datos de estado de la flota.",
@@ -476,23 +467,40 @@
       "healthy": "Saludable",
       "degraded": "Degradada",
       "emptyTitle": "Sin cámaras",
-      "emptyDescription": "Agrega cámaras para ver las métricas de estado."
+      "emptyDescription": "Agrega cámaras para ver las métricas de estado.",
+      "noReading": "Sin lectura"
     },
     "templates": {
       "title": "Plantillas de grabación",
       "newTemplate": "Nueva plantilla",
-      "namePrompt": "Nombre de la plantilla:",
-      "descriptionPrompt": "Descripción (opcional):",
       "empty": "No hay plantillas de grabación. Crea una para aplicar horarios a las cámaras de forma masiva.",
       "builtIn": "Integrada",
       "applyToSelected": "Aplicar a {{count}} seleccionadas",
       "deleteTemplateAria": "Eliminar plantilla {{name}}",
       "createDialogTitle": "Nueva plantilla de grabación",
-      "createDialogDescription": "Cree una plantilla que pueda aplicar a las cámaras de forma masiva.",
+      "createDialogDescription": "Crea una plantilla que puedas aplicar a varias cámaras a la vez.",
       "nameLabel": "Nombre de la plantilla",
       "namePlaceholder": "p. ej. 24/7 continuo",
       "descriptionLabel": "Descripción",
-      "descriptionPlaceholder": "Breve descripción…"
+      "descriptionPlaceholder": "Breve descripción…",
+      "says": {
+        "line": "{{what}}, {{days}}, {{hours}}",
+        "continuous": "Graba de forma continua",
+        "motion": "Graba al detectar movimiento",
+        "alarm": "Graba con las alarmas",
+        "manual": "Graba al iniciarla a mano",
+        "none": "No graba",
+        "other": "Graba ({{type}})",
+        "everyDay": "todos los días",
+        "weekdays": "de lunes a viernes",
+        "allDay": "todo el día",
+        "hours": "de {{from}} a {{to}}"
+      },
+      "newRecords": "{{schedule}}. Aquí no se puede crear una plantilla con otro horario.",
+      "applyTitle": "¿Reemplazar el horario de grabación por \"{{name}}\"?",
+      "applyDescription": "{{schedule}}. No se conserva el horario que tienen ahora las cámaras.",
+      "applyDescriptionDays": "{{schedule}}. En esos días no se conserva el horario que tienen ahora las cámaras. Los demás días conservan el que tienen.",
+      "applyConfirm": "Reemplazar horarios"
     },
     "bulk": {
       "openInLiveWall": "Abrir en el muro en vivo",
@@ -513,7 +521,6 @@
       "tamper": "Manipulación de cámara",
       "videoLoss": "Señal de video perdida",
       "faceDetect": "Rostro detectado",
-      "audioDetect": "Audio detectado",
       "genericEvent": "Evento de cámara"
     },
     "toasts": {
@@ -539,7 +546,9 @@
       "scheduleApplied_one": "Horario aplicado a {{count}} cámara",
       "scheduleApplied_other": "Horario aplicado a {{count}} cámaras",
       "applyScheduleFailed": "No se pudo aplicar el horario",
-      "groupMembersUnknown": "No se pudieron leer las cámaras del grupo, así que no se añadió nada."
+      "groupMembersUnknown": "No se pudieron leer las cámaras del grupo, así que no se añadió nada.",
+      "scheduleAppliedPartial": "Horario aplicado a {{succeeded}} de {{total}} cámaras; {{failed}} con error",
+      "scheduleAppliedPartial_one": "Horario aplicado a {{succeeded}} de {{total}} cámara; {{failed}} con error"
     },
     "deleteDialog": {
       "groupTitle": "¿Eliminar grupo?",
@@ -582,8 +591,8 @@
       "loadFailed": "Error al cargar las cámaras."
     },
     "empty": {
-      "title": "Seleccione cámaras para comenzar",
-      "description": "Elija hasta 4 cámaras de la barra lateral para iniciar la reproducción sincronizada"
+      "title": "Selecciona cámaras para comenzar",
+      "description": "Elige hasta 4 cámaras de la barra lateral para iniciar la reproducción sincronizada"
     },
     "status": {
       "online": "En línea",
@@ -592,7 +601,8 @@
     "cell": {
       "cameraOffline": "Cámara desconectada",
       "streamError": "Error de transmisión",
-      "noRecording": "Sin grabación en este momento"
+      "noRecording": "Sin grabación en este momento",
+      "notSearchable": "No se pueden buscar las grabaciones de esta cámara"
     },
     "picker": {
       "title": "Cámaras",
@@ -604,7 +614,9 @@
       "back1Minute": "Retroceder 1 minuto",
       "back10Seconds": "Retroceder 10 segundos",
       "forward10Seconds": "Avanzar 10 segundos",
-      "forward1Minute": "Avanzar 1 minuto"
+      "forward1Minute": "Avanzar 1 minuto",
+      "speed": "Velocidad: {{speed}}x",
+      "speedSmooth": "La reproducción fluida siempre va a velocidad normal. Elige Fotogramas para cambiar la velocidad."
     },
     "timeline": {
       "shared": "Línea de tiempo compartida"
@@ -738,7 +750,7 @@
       "firmware": "Firmware",
       "serialNumber": "Número de serie",
       "macAddress": "Dirección MAC",
-      "channelCapacity": "Capacidad de canales",
+      "channelCapacity": "Canales encontrados",
       "deviceType": "Tipo de dispositivo",
       "deviceId": "ID de dispositivo",
       "hardwareVer": "Ver. de hardware",
@@ -768,10 +780,18 @@
         "seconds": "{{s}} s",
         "minutes": "{{m}} min",
         "minutesSeconds": "{{m}} min {{s}} s",
-        "warnHint": "Ajuste la hora del grabador (NTP). Las grabaciones llevan su reloj, así que las horas de FreeSDN fallan por esta diferencia y los últimos minutos no se reproducen."
+        "warnHint": "Ajusta la hora del grabador (NTP). Las grabaciones llevan su reloj, así que las horas de FreeSDN fallan por esta diferencia y los últimos minutos no se reproducen."
       }
     },
     "tracks": {
+      "recordingsTitle": "Grabaciones del grabador ({{n}})",
+      "recording": "Grabación",
+      "name": "Nombre",
+      "source": "Origen",
+      "tracks": "Pistas",
+      "kindVideo": "Vídeo",
+      "kindAudio": "Audio",
+      "kindMetadata": "Metadatos",
       "title": "Pistas de grabación ({{n}})",
       "trackId": "ID de pista",
       "channel": "Canal",
@@ -800,11 +820,11 @@
       "title": "Cifrado de transmisión",
       "configured": "Configurado",
       "description": "Clave de cifrado compartida por todas las cámaras de este NVR. Se aplica a las URL de transmisión RTSP.",
-      "placeholder": "Introduzca la clave de cifrado hexadecimal",
+      "placeholder": "Introduce la clave de cifrado hexadecimal",
       "saveKey": "Guardar clave",
       "remove": "Quitar",
       "saved": "Guardado",
-      "saveError": "No se pudo guardar la clave de cifrado. Inténtelo de nuevo.",
+      "saveError": "No se pudo guardar la clave de cifrado. Inténtalo de nuevo.",
       "removeConfirm": {
         "title": "¿Quitar la clave de cifrado?",
         "description": "FreeSDN elimina la clave que guardó para este NVR. El NVR no se modifica.",
@@ -812,7 +832,7 @@
       }
     },
     "channels": {
-      "empty": "No se encontraron canales. Intente sincronizar el NVR.",
+      "empty": "No se encontraron canales. Intenta sincronizar el NVR.",
       "syncNow": "Sincronizar ahora",
       "chShort": "CH {{n}}",
       "audio": "Audio",
@@ -833,7 +853,7 @@
       "exportSelected": "Exportar seleccionados (CSV)",
       "selectedCount": "{{n}} seleccionados",
       "clearSelection": "Borrar",
-      "selectHint": "Seleccione canales para exportar, o use el menú de acciones de cada fila.",
+      "selectHint": "Selecciona canales para exportar, o usa el menú de acciones de cada fila.",
       "selectAllAria": "Seleccionar todos los canales",
       "selectRowAria": "Seleccionar canal {{name}}",
       "actions": "Acciones",
@@ -847,7 +867,7 @@
       "realtimeTitle": "Almacenamiento y salud en tiempo real",
       "disksDetected_one": "{{count}} disco detectado",
       "disksDetected_other": "{{count}} discos detectados",
-      "disksNeedAttention_one": "· {{count}} disco requieren atención",
+      "disksNeedAttention_one": "· {{count}} disco requiere atención",
       "disksNeedAttention_other": "· {{count}} discos requieren atención",
       "refresh": "Actualizar",
       "totalCapacity": "Capacidad total",
@@ -870,10 +890,15 @@
       "utilisationRemaining": "{{pct}}% de uso · {{remaining}} restante",
       "usedCached": "{{value}} usado (en caché)",
       "totalValue": "{{value}} en total",
-      "cachedNote": "Valores en caché · haga clic en Actualizar para datos en vivo",
+      "cachedNote": "Valores en caché · haz clic en Actualizar para datos en vivo",
       "unavailableOffline": "Datos de almacenamiento no disponibles. El NVR puede estar desconectado.",
       "notAvailable": "Datos de almacenamiento no disponibles.",
-      "liveError": "No se pudieron cargar los datos de almacenamiento en vivo: las cifras siguientes pueden estar en caché o no disponibles."
+      "liveError": "No se pudieron cargar los datos de almacenamiento en vivo: las cifras siguientes pueden estar en caché o no disponibles.",
+      "notKnown": "No se sabe",
+      "noStatusFor_one": "El grabador no dice si {{count}} disco está en buen estado.",
+      "noStatusFor_other": "El grabador no dice si {{count}} discos están en buen estado.",
+      "noDisks": "El grabador no ha indicado ningún disco.",
+      "reading": "Leyendo los discos…"
     },
     "forecast": {
       "title": "Previsión de almacenamiento",
@@ -883,17 +908,18 @@
       "daysRemainingValue": "~{{n}} días",
       "daysRemainingValue_one": "~{{n}} día",
       "criticalTitle": "Almacenamiento críticamente bajo",
-      "criticalBody": "Considere habilitar la grabación solo por movimiento o ampliar la capacidad de almacenamiento.",
-      "mediumTip": "Consejo: Habilite la grabación solo por movimiento para extender la vida del almacenamiento a aproximadamente {{n}} días.",
-      "mediumTip_one": "Consejo: Habilite la grabación solo por movimiento para extender la vida del almacenamiento a aproximadamente {{n}} día.",
+      "criticalBody": "Considera habilitar la grabación solo por movimiento o ampliar la capacidad de almacenamiento.",
+      "mediumTip": "Consejo: Habilita la grabación solo por movimiento para extender la vida del almacenamiento a aproximadamente {{n}} días.",
+      "mediumTip_one": "Consejo: Habilita la grabación solo por movimiento para extender la vida del almacenamiento a aproximadamente {{n}} día.",
       "estimateBadge": "Estimación",
-      "estimateDisclaimer": "Estimado a partir de una sola muestra de uso, no de una tendencia medida. Tómelo como una guía aproximada.",
-      "fullNoEstimate": "Sin estimación mientras los discos están llenos. Un NVR que sobrescribe las grabaciones más antiguas sigue lleno; compruebe que graba, no cuánto dura el espacio.",
+      "estimateDisclaimer": "Estimado a partir de una sola muestra de uso, no de una tendencia medida. Tómalo como una guía aproximada.",
+      "fullNoEstimate": "Sin estimación mientras los discos están llenos. Un NVR que sobrescribe las grabaciones más antiguas sigue lleno; comprueba que graba, no cuánto dura el espacio.",
       "daysRemainingValueEstimate": "~{{n}} días",
       "daysRemainingValueEstimate_one": "~{{n}} día",
-      "watchBody": "El espacio libre estimado se está agotando. Vigile la utilización durante los próximos días antes de actuar."
+      "watchBody": "El espacio libre estimado se está agotando. Vigila la utilización durante los próximos días antes de actuar."
     },
     "disks": {
+      "noNumber": "Disco sin número",
       "title": "Discos individuales ({{n}})",
       "diskN": "Disco {{n}}",
       "hddN": "HDD n.º {{n}}",
@@ -943,9 +969,10 @@
       "empty": "No hay configuración de red disponible."
     },
     "playback": {
+      "searchNotOffered": "Este grabador no permite buscar grabaciones por canal y hora.",
       "offline": "El NVR está desconectado. Reproducción no disponible.",
       "searchTitle": "Búsqueda de grabaciones",
-      "searchDescription": "Busque material grabado por canal, fecha y rango de tiempo.",
+      "searchDescription": "Busca material grabado por canal, fecha y rango de tiempo.",
       "channel": "Canal",
       "selectChannel": "Seleccionar canal",
       "chPrefix": "CH {{n}} · ",
@@ -956,7 +983,7 @@
       "streamTitle": "Transmisión de reproducción",
       "rtspUrl": "URL de reproducción RTSP",
       "copyUrl": "Copiar URL",
-      "vlcHint": "Abra esta URL en VLC o en cualquier reproductor compatible con RTSP para ver el material grabado.",
+      "vlcHint": "Abre esta URL en VLC o en cualquier reproductor compatible con RTSP para ver el material grabado.",
       "segmentsTitle": "Segmentos de grabación ({{n}})",
       "noRecordings": "No se encontraron grabaciones para el rango de tiempo seleccionado.",
       "startTime": "Hora de inicio",
@@ -975,7 +1002,7 @@
       "play": "Reproducir",
       "exportCsv": "Exportar CSV",
       "jumpNow": "Ir a ahora",
-      "selectChannelPrompt": "Seleccione un canal para iniciar la reproducción",
+      "selectChannelPrompt": "Selecciona un canal para iniciar la reproducción",
       "advancedTitle": "Búsqueda de grabaciones, segmentos y URL de transmisión",
       "back1m": "Atrás 1 minuto",
       "back10s": "Atrás 10 segundos",
@@ -983,7 +1010,9 @@
       "fwd1m": "Adelante 1 minuto",
       "inlinePlayerTitle": "Reproducción grabada",
       "inlinePlayerFrom": "Reproduciendo desde {{time}}",
-      "inlinePlayerUnavailable": "Reproducción integrada no disponible: {{reason}}. Use la URL RTSP de abajo en VLC u otro reproductor."
+      "inlinePlayerUnavailable": "Reproducción integrada no disponible: {{reason}}. Usa la URL RTSP de abajo en VLC u otro reproductor.",
+      "searchFull": "La búsqueda se detiene en {{count}} partes, así que puede haber más grabaciones que estas. Elige un periodo más corto para ver el resto.",
+      "searchFull_one": "La búsqueda se detiene en {{count}} parte, así que puede haber más grabaciones que esta. Elige un periodo más corto para ver el resto."
     },
     "channelStatus": {
       "error": "Error al cargar el estado de los canales. El NVR puede estar inaccesible.",
@@ -994,8 +1023,10 @@
       "channelN": "Canal {{n}}"
     },
     "settings": {
+      "password": "Contraseña del NVR",
+      "passwordHint": "Para cambiar el puerto, vuelve a introducir la contraseña del NVR. Sustituye a la guardada.",
       "title": "Ajustes del NVR",
-      "description": "Actualice la configuración del NVR. Los cambios de dirección IP requieren eliminar y volver a importar.",
+      "description": "Actualiza la configuración del NVR. Los cambios de dirección IP requieren eliminar y volver a importar.",
       "name": "Nombre",
       "descriptionLabel": "Descripción",
       "descriptionPlaceholder": "Descripción opcional",
@@ -1025,7 +1056,6 @@
     },
     "confirmDelete": {
       "title": "¿Eliminar NVR?",
-      "description": "Esto elimina permanentemente \"{{name}}\" y sus asociaciones de canales de FreeSDN. Esta acción no se puede deshacer.",
       "cancel": "Cancelar",
       "confirm": "Eliminar"
     },
@@ -1048,13 +1078,10 @@
       "colEnabled": "Habilitado",
       "unnamed": "Día festivo {{n}}",
       "toggleAria": "Alternar día festivo {{name}}",
-      "descriptionEditable": "Agregue, edite o elimine entradas del calendario de días festivos, luego guarde para aplicarlas al NVR.",
-      "add": "Agregar día festivo",
-      "emptyEditable": "No hay entradas de días festivos configuradas. Agregue una para comenzar.",
-      "newHolidayName": "Nuevo día festivo",
+      "descriptionEditable": "Edita los nombres, las fechas y qué días festivos están activos, y luego guarda. FreeSDN no puede agregar ni eliminar días festivos ni cambiar su modo: hazlo en el NVR.",
+      "emptyEditable": "Este NVR no tiene días festivos. Agrégalos en el propio NVR.",
       "colStart": "Inicio (M/D)",
       "colEnd": "Fin (M/D)",
-      "colActions": "Acciones",
       "namePlaceholder": "Nombre del día festivo",
       "nameAria": "Nombre del día festivo {{n}}",
       "mode": {
@@ -1066,8 +1093,7 @@
       "startDayAria": "Día de inicio del día festivo {{n}}",
       "endMonthAria": "Mes de fin del día festivo {{n}}",
       "endDayAria": "Día de fin del día festivo {{n}}",
-      "deleteAria": "Eliminar día festivo {{name}}",
-      "unsavedNote": "Tiene cambios sin guardar. Haga clic en Guardar para aplicarlos al NVR."
+      "unsavedNote": "Tienes cambios sin guardar. Haz clic en Guardar para aplicarlos al NVR."
     },
     "csv": {
       "name": "Nombre",
@@ -1172,25 +1198,29 @@
     },
     "bulk": {
       "itemName": "NVR",
-      "syncAll": "Sincronizar todo",
-      "deleteToast": {
-        "title": "Eliminación masiva",
-        "description": "Por seguridad, elimina los NVR de forma individual."
-      }
+      "syncAll": "Sincronizar todo"
     },
     "deleteDialog": {
-      "title": "Eliminar NVR",
-      "confirmPrefix": "¿Seguro que deseas eliminar",
-      "confirmSuffix": "Esto eliminará el NVR y todos los registros de cámaras asociados. Esta acción no se puede deshacer.",
       "cancel": "Cancelar",
       "deleting": "Eliminando…",
-      "delete": "Eliminar"
+      "delete": "Eliminar",
+      "title_one": "¿Eliminar {{count}} NVR?",
+      "title_other": "¿Eliminar {{count}} NVR?",
+      "camerasDeleted_one": "También se elimina de FreeSDN la {{count}} cámara que graba ahí.",
+      "camerasDeleted_other": "También se eliminan de FreeSDN las {{count}} cámaras que graban ahí.",
+      "camerasAll": "También se eliminan de FreeSDN todas las cámaras que graban ahí.",
+      "camerasNone": "Ninguna cámara graba ahí.",
+      "recorderStays": "El grabador y sus grabaciones no cambian. No se puede deshacer."
     },
     "toasts": {
       "syncSuccess": "{{count}} canales sincronizados",
       "syncSuccess_one": "{{count}} canal sincronizado",
       "syncFailed": "No se pudo sincronizar el NVR",
-      "deleteFailed": "No se pudo eliminar el NVR"
+      "deleteFailed": "No se pudo eliminar el NVR",
+      "deleted_one": "{{count}} NVR eliminado",
+      "deleted_other": "{{count}} NVR eliminados",
+      "deletedPartial": "{{succeeded}} de {{total}} NVR eliminados; {{failed}} con error",
+      "deletedPartial_one": "{{succeeded}} de {{total}} NVR eliminado; {{failed}} con error"
     }
   },
   "HLSPlayer": {
@@ -1227,8 +1257,7 @@
       "line": "Cruce de línea",
       "intrusion": "Intrusión",
       "face": "Rostro",
-      "tamper": "Sabotaje",
-      "audio": "Audio"
+      "tamper": "Sabotaje"
     },
     "push": {
       "enable": "Activar alertas",
@@ -1246,14 +1275,6 @@
       "reviewed": "Revisados",
       "allStatus": "Todos"
     },
-    "types": {
-      "motion": "Movimiento",
-      "lineCross": "Cruce de línea",
-      "intrusion": "Intrusión",
-      "face": "Rostro",
-      "tamper": "Sabotaje",
-      "videoLoss": "Pérdida de vídeo"
-    },
     "range": {
       "h1": "Última hora",
       "h24": "Últimas 24 horas",
@@ -1264,7 +1285,7 @@
     "loading": "Cargando eventos…",
     "empty": {
       "title": "Sin eventos",
-      "description": "Los eventos aparecen aquí a medida que sus NVR detectan movimiento, eventos inteligentes o alarmas en el período seleccionado."
+      "description": "Los eventos aparecen aquí a medida que tus NVR detectan movimiento, eventos inteligentes o alarmas en el período seleccionado."
     },
     "unknownCamera": "Cámara desconocida",
     "new": "Nuevo",
@@ -1276,21 +1297,25 @@
       "ackFailed": "No se pudo marcar como revisado",
       "bulkAcked": "{{count}} eventos marcados como revisados",
       "bulkAcked_one": "{{count}} evento marcado como revisado"
-    }
+    },
+    "unreviewedAllSites": "{{count}} sin revisar en todos los sitios",
+    "newestOnly": "Solo se han comprobado los {{n}} eventos más recientes de {{total}}.",
+    "namesFailed": "No se pudieron cargar los nombres de las cámaras.",
+    "newestOnly_one": "Solo se ha comprobado el evento más reciente ({{n}} de {{total}})."
   },
   "RegionEditor": {
     "snapshotAlt": "Instantánea de la cámara",
-    "lineHint": "{{count}}/2 puntos, haga clic para colocar la línea",
+    "lineHint": "{{count}}/2 puntos, haz clic para colocar la línea",
     "polygonHint": "{{count}}/{{max}} puntos, clic para añadir, arrastrar para mover",
     "removePoint": "Quitar punto",
     "undo": "Deshacer",
     "clear": "Borrar"
   },
   "RegionEditDialog": {
-    "lineDesc": "Haga clic en dos puntos de la imagen para colocar la línea.",
-    "polygonDesc": "Haga clic para añadir puntos y arrastre para ajustar. Se necesitan al menos 3 puntos.",
+    "lineDesc": "Haz clic en dos puntos de la imagen para colocar la línea.",
+    "polygonDesc": "Haz clic para añadir puntos y arrastra para ajustar. Se necesitan al menos 3 puntos.",
     "loadingSnapshot": "Cargando instantánea de la cámara…",
-    "snapshotFailed": "No se pudo cargar la instantánea de la cámara. Aún puede dibujar la región; se ubica por su posición en la imagen.",
+    "snapshotFailed": "No se pudo cargar la instantánea de la cámara. Aún puedes dibujar la región; se ubica por su posición en la imagen.",
     "cancel": "Cancelar",
     "save": "Guardar área"
   }

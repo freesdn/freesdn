@@ -17,11 +17,16 @@ on your tailnet — adopt?". See docs.freesdn.org.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from typing import Any, cast
 
 from app.core.config import settings
-from app.services.vpn_integration import TailscaleService, get_vpn_manager
+from app.services.vpn_integration import (
+    TailscaleService,
+    _tailscaled_answers,
+    get_vpn_manager,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +86,18 @@ def classify_overlay_peer(
     return "unknown", "low"
 
 
+async def overlay_off() -> bool:
+    """Whether there is no overlay to read here: VPN mode is "off" and no Tailscale
+    daemon answers on its socket.
+
+    The mode alone does not say so. The shipped stack has it "off" and runs Tailscale in
+    a container of its own, whose socket the api and the workers have: with the node
+    connected, discovery still said that no overlay was. A connect to the socket takes
+    milliseconds, unlike the CLIs of a daemon that is not there.
+    """
+    return settings.resolved_vpn_mode == "off" and not await _tailscaled_answers()
+
+
 async def discover_overlay_devices() -> list[dict[str, Any]]:
     """Enumerate + classify adoptable devices across the connected overlays.
 
@@ -88,16 +105,30 @@ async def discover_overlay_devices() -> list[dict[str, Any]]:
     block fails gracefully and contributes nothing — the result is just []. The
     controller's own node (self) is excluded; you don't adopt yourself.
     """
-    devices: list[dict[str, Any]] = []
+    return (await read_overlay())[0]
 
-    # The api can only enumerate the overlay when IT has overlay access (sidecar
-    # mode shares the daemon sockets; userspace runs in-process). When VPN is off
-    # there is no overlay reachable from the api — return [] immediately rather
-    # than invoking the tailscale/netbird CLIs (which would block ~10s on retry
-    # timeouts). The capless "Tailscale access" ingress addon runs in a SEPARATE
-    # container whose daemon the api can't see, so it doesn't enable api discovery.
-    if settings.resolved_vpn_mode == "off":
-        return devices
+
+#: What tailscaled answers for a node that is off the tailnet: its user's Disconnect or
+#: Logout, or a login that is not finished.
+_TAILSCALE_OFF = {"Stopped", "NeedsLogin", "NeedsMachineAuth"}
+#: NetBird's own words for the same. With its management server away it says "Connecting".
+_NETBIRD_OFF = {"Idle", "NeedsLogin"}
+
+
+async def read_overlay() -> tuple[list[dict[str, Any]], set[str], set[str]]:
+    """The adoptable devices on the connected overlays, the providers whose mesh could
+    not be read (daemon stopped or not answering), and those whose daemon answers that it
+    is disconnected or logged out: nothing failed there, somebody took it down.
+
+    Neither lists peers, which says nothing about them: read as "no peers", one restart
+    of tailscaled was an offline event for every peer.
+    """
+    devices: list[dict[str, Any]] = []
+    unread = {"tailscale", "netbird"}
+    off: set[str] = set()
+
+    if await overlay_off():
+        return devices, unread, off
 
     # A page's read waits briefly for the daemon's turn, or is answered with its
     # last response (app/services/device_live_read.py); no-op in a poller.
@@ -110,6 +141,11 @@ async def discover_overlay_devices() -> list[dict[str, Any]]:
     try:
         ts = TailscaleService()
         status = await ts.get_status(refresh=True)
+        if status.is_connected:
+            unread.discard("tailscale")
+        elif status.backend_state in _TAILSCALE_OFF:
+            unread.discard("tailscale")
+            off.add("tailscale")
         for node in status.peers:  # peers excludes self
             ip = node.primary_ip
             if not ip:
@@ -133,8 +169,15 @@ async def discover_overlay_devices() -> list[dict[str, Any]]:
 
     # ── NetBird peers (hostname/ip only; no os/tags in status) ──────────────────
     try:
-        nb = get_vpn_manager().netbird
-        for peer in await nb.list_peers():
+        nb = await get_vpn_manager().netbird.get_status(refresh=True)
+        nb_peers = nb.get("peers", [])
+        # Its peers stay connected to each other while its management server is away
+        if nb.get("daemon_status") in _NETBIRD_OFF:
+            unread.discard("netbird")
+            off.add("netbird")
+        elif nb.get("connected") or nb_peers:
+            unread.discard("netbird")
+        for peer in nb_peers:
             ip = peer.get("ip")
             if not ip:
                 continue
@@ -156,15 +199,42 @@ async def discover_overlay_devices() -> list[dict[str, Any]]:
     except Exception as e:  # noqa: BLE001
         logger.debug("netbird overlay discovery skipped: %s", e)
 
-    return devices
+    return devices, unread, off
 
 
-# Process-local set of overlay peers already announced as discovered, keyed by
-# (organization_id, source, address). Keeps a request-driven (or future periodic)
-# discovery poll from re-announcing the same peer on every run — so a Connection
-# wired to ``overlay.peer.discovered → notify`` fires on first sighting, not every
-# page load. Bounded by the live peer count (dozens); never persisted.
+# Overlay peers already announced as discovered, keyed by (organization_id, source,
+# address). Keeps a request-driven or periodic discovery poll from re-announcing the
+# same peer on every run, so a Connection wired to ``overlay.peer.discovered →
+# notify`` fires on first sighting, not every page load. Bounded by the live peer
+# count (dozens). Kept in Valkey, shared by the api's and the workers' processes and
+# over restarts: with this set alone each process announced every peer again.
 _announced_peers: set[str] = set()
+_ANNOUNCED_KEY = "overlay:announced_peers"
+#: Renewed by every poll that has peers, so only an overlay gone this long is new again.
+_ANNOUNCED_TTL = 30 * 24 * 3600
+
+
+def _load_announced() -> None:
+    """Add what any process announced to this process's set."""
+    from app.core.celery_app import _get_solo_redis
+
+    try:
+        client = _get_solo_redis()
+        _announced_peers.update(cast(set[str], client.smembers(_ANNOUNCED_KEY)))
+        client.expire(_ANNOUNCED_KEY, _ANNOUNCED_TTL)
+    except Exception:  # noqa: BLE001 - without Valkey this process's own set stands
+        logger.debug("could not read the announced overlay peers", exc_info=True)
+
+
+def _store_announced(keys: list[str]) -> None:
+    from app.core.celery_app import _get_solo_redis
+
+    try:
+        client = _get_solo_redis()
+        client.sadd(_ANNOUNCED_KEY, *keys)
+        client.expire(_ANNOUNCED_KEY, _ANNOUNCED_TTL)
+    except Exception:  # noqa: BLE001
+        logger.debug("could not store the announced overlay peers", exc_info=True)
 
 
 async def emit_overlay_discovery(
@@ -196,7 +266,8 @@ async def emit_overlay_discovery(
     from app.core.events import Event, EventCategory, get_event_bus
 
     bus = bus or get_event_bus()
-    emitted = 0
+    await asyncio.to_thread(_load_announced)
+    announced: list[str] = []
     for d in devices:
         if d.get("already_adopted"):
             continue
@@ -216,8 +287,10 @@ async def emit_overlay_discovery(
             logger.debug("overlay.peer.discovered emit failed for %s: %s", key, exc)
             continue
         _announced_peers.add(key)
-        emitted += 1
-    return emitted
+        announced.append(key)
+    if announced:
+        await asyncio.to_thread(_store_announced, announced)
+    return len(announced)
 
 
 def annotate_already_adopted(

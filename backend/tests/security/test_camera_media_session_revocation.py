@@ -182,9 +182,9 @@ async def test_a_running_fmp4_feed_ends_when_its_session_is_signed_out(
         camera.id,
         request,
         service,
-        None,
+        SimpleNamespace(close=AsyncMock()),  # type: ignore[arg-type]
         quality="sub",
-        token=None,  # type: ignore[arg-type]
+        token=None,
     )
     chunks = response.body_iterator
     first = [await anext(chunks) for _ in range(3)]

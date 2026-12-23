@@ -28,6 +28,7 @@ import { useTranslation } from 'react-i18next';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   DropdownMenu,
@@ -88,6 +89,8 @@ interface DiscoveredDeviceCardProps {
   selectionMode?: boolean;
   selected?: boolean;
   onSelectionChange?: (device: DiscoveredDevice, checked: boolean) => void;
+  /** The site the device would be added to; without it, the page's own. */
+  siteId?: string;
 }
 
 function getConfidenceLabel(conf: number) {
@@ -117,9 +120,12 @@ export default function DiscoveredDeviceCard({
   selectionMode,
   selected,
   onSelectionChange,
+  siteId,
 }: DiscoveredDeviceCardProps) {
   const { t } = useTranslation('common');
   const { toast } = useToast();
+  // The server's own rule for adopting (discovery.py).
+  const mayAdopt = useMayWrite('discovery:write', siteId);
   const { copy } = useCopyToClipboard();
   const copyIp = async () => {
     if (await copy(device.ip)) {
@@ -132,7 +138,6 @@ export default function DiscoveredDeviceCard({
   const statusInfo = getStatusInfo(device);
   const StatusIcon = statusInfo.icon;
   const isAdopted = device.is_adopted || device.status === 'adopted';
-  const hasDriver = !!device.driver_match;
   const conf = device.driver_match?.confidence ?? device.confidence;
   const confInfo = conf != null ? getConfidenceLabel(conf) : null;
 
@@ -253,19 +258,17 @@ export default function DiscoveredDeviceCard({
               <Button
                 size="sm"
                 className="flex-1 text-xs"
-                disabled={!hasDriver}
+                // Without a match the dialog asks for the driver; the generic one only tracks the device.
+                disabled={!mayAdopt}
                 onClick={() => onAdopt?.(device)}
               >
                 {t('DiscoveredDeviceCard.actions.adoptDevice')}
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="text-xs"
-                onClick={() => onViewDetails?.(device)}
-              >
-                {t('DiscoveredDeviceCard.actions.details')}
-              </Button>
+              {onViewDetails && (
+                <Button size="sm" variant="outline" className="text-xs" onClick={() => onViewDetails(device)}>
+                  {t('DiscoveredDeviceCard.actions.details')}
+                </Button>
+              )}
             </>
           ) : (
             <div className="flex items-center gap-2 text-xs text-success w-full">

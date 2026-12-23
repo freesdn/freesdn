@@ -24,6 +24,7 @@ import {
 } from 'date-fns';
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { TIMELINE_LIMIT } from '@/lib/recordingSegments';
 import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/ui/empty-state';
 import { camerasApi } from '@/lib/api';
@@ -52,10 +53,12 @@ export function RecordingCalendar({ cameraId, value, onPick }: RecordingCalendar
   const [viewMonth, setViewMonth] = useState(() => startOfMonth(value));
   const ref = useRef<HTMLDivElement>(null);
 
-  // Re-centre on the selected day each time the popover opens.
-  useEffect(() => {
-    if (open) setViewMonth(startOfMonth(value));
-  }, [open, value]);
+  // Re-centre on the selected day each time the popover opens, and only then: while a recording plays the day keeps
+  // changing under it, and the month jumped back.
+  const toggle = () => {
+    if (!open) setViewMonth(startOfMonth(value));
+    setOpen(!open);
+  };
 
   // Close on outside-click / Escape.
   useEffect(() => {
@@ -114,7 +117,7 @@ export function RecordingCalendar({ cameraId, value, onPick }: RecordingCalendar
 
   return (
     <div className="relative" ref={ref}>
-      <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => setOpen((o) => !o)}>
+      <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={toggle}>
         <CalendarIcon className="h-3.5 w-3.5" />
         {formatDateTime(value, 'date')}
       </Button>
@@ -167,7 +170,13 @@ export function RecordingCalendar({ cameraId, value, onPick }: RecordingCalendar
               );
             })}
           </div>
-          {/* Unmarked days after a failed read do not mean "no footage". */}
+          {/* Unmarked days after a failed read, or without a recording search, do not mean "no footage". */}
+          {!error && data?.supported === false && (
+            <p role="status" className="mt-2 text-xs text-muted-foreground">{t('common:recordingLimit.notSupported')}</p>
+          )}
+          {!error && (data?.segments?.length ?? 0) >= TIMELINE_LIMIT && (
+            <p className="mt-2 text-xs text-muted-foreground">{t('common:recordingLimit.month', { count: TIMELINE_LIMIT })}</p>
+          )}
           {error && <ErrorState variant="compact" className="mt-2" error={error} onRetry={() => void refetch()} />}
         </div>
       )}

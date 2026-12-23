@@ -22,6 +22,7 @@ import {
   Server,
   Timer,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -41,6 +42,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
 import { ErrorState } from '@/components/ui/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage, mikrotikApi } from '@/lib/api';
@@ -88,6 +90,8 @@ export function MikroTikSystemTab({
   gatewayName,
 }: MikroTikSystemTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_system.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const ctx = gatewayName ? `${gatewayName}: ` : '';
@@ -96,6 +100,8 @@ export function MikroTikSystemTab({
   const [identityName, setIdentityName] = useState('');
   const [ntpPrimary, setNtpPrimary] = useState('');
   const [ntpSecondary, setNtpSecondary] = useState('');
+  // The router's servers are not read here, and the change replaces its whole list: it takes a yes to that.
+  const [ntpReplace, setNtpReplace] = useState(false);
 
   const {
     data: infoResp,
@@ -144,6 +150,7 @@ export function MikroTikSystemTab({
     },
   });
 
+  const canSaveNtp = ntpReplace && ntpPrimary.trim().length > 0;
   const ntpMutation = useMutation({
     mutationFn: ({ primary, secondary }: { primary: string; secondary: string }) =>
       mikrotikApi.stageNtpUpdate(
@@ -233,7 +240,7 @@ export function MikroTikSystemTab({
               </CardTitle>
               <CardDescription>{t('MikroTikSystemTab.identity.description')}</CardDescription>
             </div>
-            <Button size="sm" variant="outline" onClick={openIdentity}>
+            <Button disabled={!mayWrite} size="sm" variant="outline" onClick={openIdentity}>
               <Pencil className="h-3.5 w-3.5 mr-1" aria-hidden="true" /> {t('MikroTikSystemTab.actions.editName')}
             </Button>
           </div>
@@ -281,7 +288,11 @@ export function MikroTikSystemTab({
             <div>
               <dt className="text-muted-foreground">{t('MikroTikSystemTab.identity.fields.upgradeAvailable')}</dt>
               <dd className="font-medium">
-                {asString(routerboard['upgrade-firmware'])}
+                {/* RouterOS fills this in also when that firmware is the one installed. Both are the RouterBOARD's boot
+                    firmware, not the RouterOS version. */}
+                {routerboard['upgrade-firmware'] && routerboard['upgrade-firmware'] === routerboard['current-firmware']
+                  ? t('MikroTikSystemTab.identity.noUpgrade')
+                  : asString(routerboard['upgrade-firmware'])}
               </dd>
             </div>
           </dl>
@@ -299,11 +310,13 @@ export function MikroTikSystemTab({
               <CardDescription>{t('MikroTikSystemTab.time.description')}</CardDescription>
             </div>
             <Button
+              disabled={!mayWrite}
               size="sm"
               variant="outline"
               onClick={() => {
                 setNtpPrimary('');
                 setNtpSecondary('');
+                setNtpReplace(false);
                 setNtpOpen(true);
               }}
             >
@@ -490,7 +503,7 @@ export function MikroTikSystemTab({
               {t('MikroTikSystemTab.ntpDialog.description')}
             </DialogDescription>
           </DialogHeader>
-          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); ntpMutation.mutate({ primary: ntpPrimary, secondary: ntpSecondary }); }}>
+          <form className="contents" noValidate onSubmit={(e) => { e.preventDefault(); if (canSaveNtp) ntpMutation.mutate({ primary: ntpPrimary, secondary: ntpSecondary }); }}>
           <div className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="mikrotik-ntp-primary">{t('MikroTikSystemTab.ntpDialog.primaryLabel')}</Label>
@@ -511,6 +524,18 @@ export function MikroTikSystemTab({
                 placeholder="1.pool.ntp.org"
               />
             </div>
+            <div className="space-y-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-sm">
+              <p id="mikrotik-ntp-replace-note">{t('MikroTikSystemTab.ntpDialog.replaceNote')}</p>
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="mikrotik-ntp-replace"
+                  checked={ntpReplace}
+                  onCheckedChange={(v) => setNtpReplace(v === true)}
+                  aria-describedby="mikrotik-ntp-replace-note"
+                />
+                <Label htmlFor="mikrotik-ntp-replace">{t('MikroTikSystemTab.ntpDialog.replaceConfirm')}</Label>
+              </div>
+            </div>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setNtpOpen(false)}>
@@ -518,7 +543,7 @@ export function MikroTikSystemTab({
             </Button>
             <Button
               type="submit"
-              disabled={ntpMutation.isPending || ntpPrimary.trim().length === 0}
+              disabled={ntpMutation.isPending || !canSaveNtp}
             >
               {ntpMutation.isPending && (
                 <Loader2 className="h-4 w-4 animate-spin mr-1" />

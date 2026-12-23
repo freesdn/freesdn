@@ -203,7 +203,7 @@ async def test_plugin_alert_owner_persists_its_post_commit_notification_transact
     sender = AsyncMock(side_effect=RuntimeError(CANARY) if mode == "dispatch_failed" else None)
     monkeypatch.setattr(notification_helpers, "dispatch_notifications", sender)
     owner = SimpleNamespace(_db=db, _org_id=uuid4(), _plugin_id="owned-fixture")
-    alert = SimpleNamespace(title="owned", message="private")
+    alert = SimpleNamespace(title="owned", message="private", severity="critical", site_id=None)
     rule = SimpleNamespace(notification_channels={} if mode == "empty" else {"in_app": {}})
     await AlertSDK._notify(owner, alert, rule)
     assert sender.await_count == int(mode != "empty")

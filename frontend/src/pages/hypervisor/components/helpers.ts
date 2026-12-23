@@ -6,6 +6,7 @@
 import { formatSpan } from '@/lib/duration';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
+import { reviewedDiskBytes } from '@/lib/api/hypervisor';
 
 /** A snapshot name Proxmox takes: a letter, then letters, digits, "-" or "_", at least 2 characters (its configid). */
 export function snapshotNameOk(name: string): boolean {
@@ -90,3 +91,44 @@ export function clearableCloudInit(value: string, current: unknown): string | un
   if (v) return v;
   return typeof current === 'string' && current.trim() ? '' : undefined;
 }
+
+/** What a guest is called in a title or question, as Proxmox names it. */
+export const guestKind = (vmType: string | undefined): 'CT' | 'VM' => (vmType === 'lxc' ? 'CT' : 'VM');
+
+/** The disks of a guest's configuration that can grow: those with a known size, an EFI disk last (it never needs it). */
+export function resizableDisks(config: Record<string, unknown>): string[] {
+  const rank = (disk: string) => (disk.startsWith('efidisk') ? 1 : 0);
+  return Object.keys(config)
+    .filter((key) => /^(scsi|virtio|ide|sata|efidisk|mp)\d+$|^rootfs$/.test(key) && reviewedDiskBytes(config, key) !== null)
+    .sort((a, b) => rank(a) - rank(b) || Number(b === 'rootfs') - Number(a === 'rootfs') || a.localeCompare(b, 'en', { numeric: true }));
+}
+
+/** A disk's own verdict as Proxmox passes it on: smartctl says "PASSED" for ATA and NVMe, "OK" for SAS. */
+export function diskHealth(health: string | null | undefined): 'passed' | 'failed' | 'unknown' {
+  const v = (health ?? '').trim().toUpperCase();
+  if (!v || v === 'UNKNOWN') return 'unknown';
+  return v === 'PASSED' || v === 'OK' ? 'passed' : 'failed';
+}
+
+/**
+ * One SMART attribute. Proxmox passes smartctl's own verdict in `fail` ("-" never, "NOW", "Past"); without it, the
+ * attribute fails at or below its threshold, and a threshold of 0 means the maker set none.
+ */
+export function smartVerdict(attr: { fail?: unknown; value?: unknown; threshold?: unknown }): 'passed' | 'failingNow' | 'failedPast' | 'unknown' {
+  const fail = typeof attr.fail === 'string' ? attr.fail.trim().toLowerCase() : '';
+  if (fail) return fail === '-' ? 'passed' : fail.includes('past') ? 'failedPast' : 'failingNow';
+  const number = (raw: unknown) => (raw === null || raw === undefined || raw === '' ? NaN : Number(raw));
+  const value = number(attr.value);
+  const threshold = number(attr.threshold);
+  if (Number.isNaN(value) || Number.isNaN(threshold)) return 'unknown';
+  return threshold > 0 && value <= threshold ? 'failingNow' : 'passed';
+}
+
+/** Proxmox's guest OS codes, by the names its own console gives them. */
+const OS_TYPES: Record<string, string> = {
+  l24: 'Linux 2.4', l26: 'Linux', solaris: 'Solaris', wxp: 'Windows XP/2003', w2k: 'Windows 2000', w2k3: 'Windows 2003',
+  w2k8: 'Windows Vista/2008', wvista: 'Windows Vista/2008', win7: 'Windows 7/2008 R2', win8: 'Windows 8/2012',
+  win10: 'Windows 10/2016/2019', win11: 'Windows 11/2022/2025',
+};
+export const osTypeLabel = (code: string): string =>
+  OS_TYPES[code.toLowerCase()] ?? code.charAt(0).toUpperCase() + code.slice(1);

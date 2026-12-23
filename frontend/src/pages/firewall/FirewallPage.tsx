@@ -18,9 +18,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { hostPort } from '@/lib/hostUrl';
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { gatewayHostValid, gatewayPortValid } from './gatewayAddress';
+import { InsecureTlsWarning } from './InsecureTlsWarning';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
@@ -54,6 +55,7 @@ import {
   GitMerge,
   Loader2,
 } from 'lucide-react';
+import { useMayWrite, useMayWriteAt, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -97,7 +99,6 @@ import {
   firewallApi,
   gatewayApi,
   throwIfSyncFailed,
-  sitesApiV2,
   type GatewayConnection,
   type GatewayConnectionCreate,
   type GatewayTestRequest,
@@ -110,6 +111,7 @@ import {
   defaultGatewayAuthMode,
   gatewayAuthModes,
   gatewayCredentialPayload,
+  gatewayCredentialsComplete,
   gatewayMoveSecretField,
   gatewayMoves,
   type GatewayAuthMode,
@@ -126,6 +128,9 @@ import { vpnTypeLabel } from '@/lib/vpnType';
 import { Checkbox } from '@/components/ui/checkbox';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
+import { everySite } from '@/lib/api/everyRow';
+import { useSyncFloor } from '@/hooks/useSyncFloor';
+import { GATEWAY_SYNC_FLOOR, shortestIntervalText } from '@/lib/syncFloor';
 // =============================================================================
 // Types
 // =============================================================================
@@ -321,7 +326,7 @@ const INITIAL_GATEWAY_FORM = {
   password: '',
   description: '',
   sync_enabled: true,
-  sync_interval_seconds: '300',
+  sync_interval_seconds: String(GATEWAY_SYNC_FLOOR),
   site_id: '',
 };
 
@@ -333,9 +338,10 @@ function AddGatewayDialog({
   isSubmitting,
   testResult,
   isTesting,
-  sites,
+  sites: allSites,
 }: AddGatewayDialogProps) {
   const { t } = useTranslation('firewall');
+  const sites = useWritableSites(allSites);
 
   const [form, setForm] = useState(INITIAL_GATEWAY_FORM);
   const [authMode, setAuthMode] = useState<GatewayAuthMode | null>(null);
@@ -409,7 +415,7 @@ function AddGatewayDialog({
       ...credentials(),
       description: form.description || undefined,
       sync_enabled: form.sync_enabled,
-      sync_interval_seconds: parseInt(form.sync_interval_seconds, 10) || 300,
+      sync_interval_seconds: parseInt(form.sync_interval_seconds, 10) || GATEWAY_SYNC_FLOOR,
       site_id: form.site_id || undefined,
     } as any);
   };
@@ -483,7 +489,7 @@ function AddGatewayDialog({
 
           {/* Connection */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-            <div className="col-span-2 grid gap-2">
+            <div className="sm:col-span-2 grid gap-2">
               <Label htmlFor="gw_host">{t('FirewallPage.fields.hostIp')}</Label>
               <Input
                 id="gw_host"
@@ -499,7 +505,7 @@ function AddGatewayDialog({
               <Input
                 id="gw_port"
                 inputMode="numeric"
-                placeholder={form.vendor === 'mikrotik' ? '8728' : '443'}
+                placeholder="443"
                 value={form.port}
                 onChange={(e) => updateField('port', e.target.value)}
                 aria-invalid={!isValidPort}
@@ -519,13 +525,7 @@ function AddGatewayDialog({
               />
               <Label htmlFor="gw_ssl">{t('FirewallPage.fields.verifySsl')}</Label>
             </div>
-            {!form.verify_ssl && (
-              <p id="gw_tls_warning" role="alert" className="text-sm text-warning">
-                {t('FirewallPage.fields.insecureTlsWarning', {
-                  defaultValue: 'Certificate verification is disabled. The gateway identity will not be checked, exposing credentials to interception. Prefer a trusted certificate or install the device CA in the backend trust store.',
-                })}
-              </p>
-            )}
+            {!form.verify_ssl && <InsecureTlsWarning id="gw_tls_warning" />}
           </div>
 
           {/* Credential set (pfSense: API key alone, or username + password) */}
@@ -712,25 +712,33 @@ interface EditGatewayDialogProps {
   onOpenChange: (open: boolean) => void;
   gateway: GatewayConnection;
   onSubmit: (id: string, data: import('@/lib/api').GatewayConnectionUpdate) => void;
-  onTestConnection: (id: string, overrides?: { verify_ssl?: boolean; host?: string; port?: number }) => Promise<any>;
+  /** The saved gateway: its stored credentials, at its saved address. */
+  onTestSaved: (id: string, overrides: { verify_ssl: boolean }) => Promise<{ data: GatewayTestResponse }>;
+  /** What the form says: its address, with the credentials typed in it. */
+  onTestForm: (data: GatewayTestRequest) => Promise<{ data: GatewayTestResponse }>;
   isSubmitting: boolean;
-  testResult: GatewayTestResponse | null;
-  isTesting: boolean;
   sites: Site[];
 }
+
+/** Vendors whose adapter takes `settings.parent_interface` (adapter_settings.py), and the names it accepts. A name it
+ *  does not accept is ignored without an answer, so the form checks it. */
+const PARENT_INTERFACE_VENDORS = ['opnsense', 'pfsense', 'mikrotik', 'openwrt'];
+const PARENT_INTERFACE_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+const storedParentInterface = (gateway: GatewayConnection): string =>
+  typeof gateway.settings?.parent_interface === 'string' ? gateway.settings.parent_interface : '';
 
 function EditGatewayDialog({
   open,
   onOpenChange,
   gateway,
   onSubmit,
-  onTestConnection,
+  onTestSaved,
+  onTestForm,
   isSubmitting,
-  testResult,
-  isTesting,
   sites,
 }: EditGatewayDialogProps) {
   const { t } = useTranslation('firewall');
+  const syncFloor = useSyncFloor('gateway');
   const [form, setForm] = useState({
     name: gateway.name,
     host: gateway.host,
@@ -744,6 +752,7 @@ function EditGatewayDialog({
     sync_enabled: gateway.sync_enabled,
     sync_interval_seconds: String(gateway.sync_interval_seconds),
     site_id: gateway.site_id || '',
+    parent_interface: storedParentInterface(gateway),
   });
 
   // Reset form when gateway changes
@@ -764,6 +773,7 @@ function EditGatewayDialog({
       sync_enabled: gateway.sync_enabled,
       sync_interval_seconds: String(gateway.sync_interval_seconds),
       site_id: gateway.site_id || '',
+      parent_interface: storedParentInterface(gateway),
     });
   }
 
@@ -775,18 +785,64 @@ function EditGatewayDialog({
     ? chosenAuthMode
     : defaultGatewayAuthMode(gateway.vendor);
 
-  const updateField = (field: string, value: string | boolean) =>
-    setForm((prev) => ({ ...prev, [field]: value }));
-
-  const handleTest = () => {
-    // Send the CURRENT form values so a toggled Verify SSL / changed host:port
-    // is honored against the stored creds, without forcing a Save first.
-    onTestConnection(gateway.id, {
-      verify_ssl: form.verify_ssl,
-      host: form.host.trim() || undefined,
-      port: parseInt(form.port, 10) || undefined,
-    });
+  // The result of the test this dialog started, for what the form says now. A result of another gateway, of an
+  // earlier visit or of values changed since is never shown as this one's.
+  const [test, setTest] = useState<{ pending: boolean; result: GatewayTestResponse | null }>({ pending: false, result: null });
+  const testRun = useRef(0);
+  const forgetTest = () => {
+    testRun.current += 1;
+    setTest({ pending: false, result: null });
   };
+
+  const updateField = (field: string, value: string | boolean) => {
+    forgetTest();
+    setForm((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const changeAuthMode = (mode: GatewayAuthMode) => {
+    forgetTest();
+    setAuthMode(mode);
+  };
+
+  const typedCredentials = {
+    apiKey: form.api_key,
+    apiSecret: form.api_secret,
+    username: form.username,
+    password: form.password,
+  };
+  const moves = gatewayMoves(gateway, form.host, form.port);
+  // The stored credentials are only ever sent to the saved address. A new address, or new credentials, is tested with
+  // what is typed here, and that takes the whole set.
+  const testsForm = moves || Object.keys(gatewayCredentialPayload(authMode, typedCredentials)).length > 0;
+  const testNeedsCredentials = testsForm && !gatewayCredentialsComplete(authMode, typedCredentials);
+
+  const handleTest = async () => {
+    const run = testRun.current + 1;
+    testRun.current = run;
+    setTest({ pending: true, result: null });
+    let result: GatewayTestResponse | null = null;
+    try {
+      const response = testsForm
+        ? await onTestForm({
+          vendor: gateway.vendor as GatewayTestRequest['vendor'],
+          host: form.host.trim(),
+          port: Number(form.port) || gateway.port,
+          verify_ssl: form.verify_ssl,
+          ...gatewayCredentialPayload(authMode, typedCredentials),
+        })
+        : await onTestSaved(gateway.id, { verify_ssl: form.verify_ssl });
+      result = response.data;
+    } catch {
+      // The page's mutation reports the request error in a toast.
+    }
+    if (testRun.current === run) setTest({ pending: false, result });
+  };
+
+  const hasParentInterface = PARENT_INTERFACE_VENDORS.includes(gateway.vendor);
+  const parentInterface = form.parent_interface.trim();
+  // One stored before this field existed is left alone until somebody changes it.
+  const parentInterfaceOk = !hasParentInterface || parentInterface === storedParentInterface(gateway)
+    || parentInterface === '' || PARENT_INTERFACE_NAME.test(parentInterface);
 
   const handleSubmit = () => {
     const data: Record<string, any> = {};
@@ -805,13 +861,14 @@ function EditGatewayDialog({
     const oldSiteId = gateway.site_id || null;
     if (newSiteId !== oldSiteId) data.site_id = newSiteId;
 
+    // The API replaces the whole `settings` object, so the other settings go along.
+    if (hasParentInterface && parentInterface !== storedParentInterface(gateway)) {
+      const { parent_interface: _old, ...others } = gateway.settings ?? {};
+      data.settings = parentInterface ? { ...others, parent_interface: parentInterface } : others;
+    }
+
     // Only send credentials if user typed new ones, and only the chosen set
-    Object.assign(data, gatewayCredentialPayload(authMode, {
-      apiKey: form.api_key,
-      apiSecret: form.api_secret,
-      username: form.username,
-      password: form.password,
-    }));
+    Object.assign(data, gatewayCredentialPayload(authMode, typedCredentials));
 
     onSubmit(gateway.id, data);
   };
@@ -819,7 +876,7 @@ function EditGatewayDialog({
   const isValidHost = gatewayHostValid(form.host);
   const isValidPort = gatewayPortValid(form.port);
   // A move to a new host or port needs the chosen set's secret again (the backend answers 409 without it).
-  const moveSecretField = gateway.has_credentials && gatewayMoves(gateway, form.host, form.port)
+  const moveSecretField = gateway.has_credentials && moves
     ? gatewayMoveSecretField(authMode)
     : null;
   const moveSecretMissing = moveSecretField !== null && !({
@@ -828,7 +885,8 @@ function EditGatewayDialog({
     username: form.username.trim(),
     password: form.password,
   })[moveSecretField];
-  const canSubmit = form.name.trim() && form.host.trim() && isValidHost && isValidPort && !moveSecretMissing;
+  const canSubmit = form.name.trim() && form.host.trim() && isValidHost && isValidPort && !moveSecretMissing
+    && parentInterfaceOk;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -867,7 +925,7 @@ function EditGatewayDialog({
 
           {/* Connection */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-            <div className="col-span-2 grid gap-2">
+            <div className="sm:col-span-2 grid gap-2">
               <Label htmlFor="edit_gw_host">{t('FirewallPage.fields.hostIp')}</Label>
               <Input
                 id="edit_gw_host"
@@ -883,7 +941,7 @@ function EditGatewayDialog({
               <Input
                 id="edit_gw_port"
                 inputMode="numeric"
-                placeholder={gateway.vendor === 'mikrotik' ? '8728' : '443'}
+                placeholder="443"
                 value={form.port}
                 onChange={(e) => updateField('port', e.target.value)}
                 aria-invalid={!isValidPort}
@@ -893,13 +951,17 @@ function EditGatewayDialog({
           </div>
 
           {/* SSL */}
-          <div className="flex items-center gap-2">
-            <Checkbox
-              id="edit_gw_ssl"
-              checked={form.verify_ssl}
-              onCheckedChange={(v) => updateField('verify_ssl', v === true)}
-            />
-            <Label htmlFor="edit_gw_ssl">{t('FirewallPage.fields.verifySsl')}</Label>
+          <div className="grid gap-2">
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="edit_gw_ssl"
+                checked={form.verify_ssl}
+                onCheckedChange={(v) => updateField('verify_ssl', v === true)}
+                aria-describedby={!form.verify_ssl ? 'edit_gw_tls_warning' : undefined}
+              />
+              <Label htmlFor="edit_gw_ssl">{t('FirewallPage.fields.verifySsl')}</Label>
+            </div>
+            {!form.verify_ssl && <InsecureTlsWarning id="edit_gw_tls_warning" />}
           </div>
 
           {/* Credential set (pfSense: API key alone, or username + password) */}
@@ -907,7 +969,7 @@ function EditGatewayDialog({
             vendor={gateway.vendor}
             modes={authModes}
             value={authMode}
-            onChange={setAuthMode}
+            onChange={changeAuthMode}
           />
           {authModes.length > 1 && (
             <p className="text-xs text-muted-foreground">{t('GatewayCredentials.editReplaceHint')}</p>
@@ -1038,6 +1100,28 @@ function EditGatewayDialog({
             </div>
           )}
 
+          {/* The port or bridge new VLANs are made on */}
+          {hasParentInterface && (
+            <div className="grid gap-2">
+              <Label htmlFor="edit_gw_parent">{t('FirewallPage.fields.parentInterface')}</Label>
+              <Input
+                id="edit_gw_parent"
+                autoComplete="off"
+                spellCheck={false}
+                value={form.parent_interface}
+                onChange={(e) => updateField('parent_interface', e.target.value)}
+                aria-invalid={!parentInterfaceOk}
+                aria-describedby="edit_gw_parent_hint"
+              />
+              {!parentInterfaceOk && (
+                <p className="text-xs text-destructive">{t('FirewallPage.fields.parentInterfaceError')}</p>
+              )}
+              <p id="edit_gw_parent_hint" className="text-xs text-muted-foreground">
+                {t('FirewallPage.fields.parentInterfaceHint')}
+              </p>
+            </div>
+          )}
+
           {/* Sync settings */}
           <div className="grid gap-4 pt-2 border-t">
             <h3 className="text-sm font-semibold">{t('FirewallPage.fields.syncConfiguration')}</h3>
@@ -1060,24 +1144,29 @@ function EditGatewayDialog({
                 onValueChange={(n) => updateField('sync_interval_seconds', String(n))}
                 disabled={!form.sync_enabled}
               />
+              <p className="text-xs text-muted-foreground">
+                {syncFloor === undefined
+                  ? t('AddGatewayPage.configure.sync.intervalHelper')
+                  : shortestIntervalText(syncFloor, t)}
+              </p>
             </div>
           </div>
 
           {/* Test connection result */}
-          {testResult && (
-            <Card className={cn(testResult.success ? 'border-success/50' : 'border-destructive/50')}>
+          {test.result && (
+            <Card className={cn(test.result.success ? 'border-success/50' : 'border-destructive/50')}>
               <CardContent noOffset className="py-3">
                 <div className="flex items-center gap-2">
-                  {testResult.success ? (
+                  {test.result.success ? (
                     <CheckCircle className="h-5 w-5 text-success" />
                   ) : (
                     <XCircle className="h-5 w-5 text-destructive" />
                   )}
                   <div>
-                    <p className="text-sm font-medium">{testResult.message}</p>
-                    {testResult.hostname && (
+                    <p className="text-sm font-medium">{test.result.message}</p>
+                    {test.result.hostname && (
                       <p className="text-xs text-muted-foreground">
-                        {testResultLine(testResult)}
+                        {testResultLine(test.result)}
                       </p>
                     )}
                   </div>
@@ -1085,11 +1174,22 @@ function EditGatewayDialog({
               </CardContent>
             </Card>
           )}
+          {testNeedsCredentials && (
+            <p id="edit_gw_test_hint" className="text-xs text-muted-foreground">
+              {t(moves ? 'FirewallPage.editDialog.testNeedsCredentials' : 'FirewallPage.editDialog.testNeedsWholeSet')}
+            </p>
+          )}
         </div>
 
         <DialogFooter className="gap-2">
-          <Button type="button" variant="outline" onClick={handleTest} disabled={isTesting || !isValidHost || !isValidPort}>
-            {isTesting ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => { void handleTest(); }}
+            disabled={test.pending || !isValidHost || !isValidPort || testNeedsCredentials}
+            aria-describedby={testNeedsCredentials ? 'edit_gw_test_hint' : undefined}
+          >
+            {test.pending ? (
               <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
             ) : (
               <Zap className="h-4 w-4 mr-2" />
@@ -1155,6 +1255,11 @@ export default function FirewallPage() {
   // Relative times ("5m ago") move on with the clock.
   useMinuteTick();
   const { t } = useTranslation('firewall');
+  // The server's own rules: gateways (modules/firewall/gateway_api.py) and alerts (modules/firewall/api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
+  const mayWriteAlerts = useMayWrite('firewall.manage_ids');
+  // A gateway's row goes by its own site; deleting removes a record, which takes an "admin" level there.
+  const mayWriteAt = useMayWriteAt();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -1221,7 +1326,7 @@ export default function FirewallPage() {
     refetchInterval: pollUntilFinal(15_000),
   });
 
-  const { data: vpnStatsRes, isLoading: vpnStatsLoading, isError: vpnStatsError } = useQuery({
+  const { data: vpnStatsRes, isLoading: vpnStatsLoading, isError: vpnStatsError, refetch: refetchVpnStats } = useQuery({
     queryKey: ['fw-vpn-stats', { siteId: selectedSiteId }],
     queryFn: () => firewallApi.getVPNStats(siteFilter),
     refetchInterval: pollUntilFinal(15_000),
@@ -1234,7 +1339,7 @@ export default function FirewallPage() {
     refetchInterval: showsList('ids') ? 15_000 : false,
   });
 
-  const { data: alertStatsRes, isLoading: alertStatsLoading, isError: alertStatsError } = useQuery({
+  const { data: alertStatsRes, isLoading: alertStatsLoading, isError: alertStatsError, refetch: refetchAlertStats } = useQuery({
     queryKey: ['fw-alert-stats', { siteId: selectedSiteId }],
     queryFn: () => firewallApi.getAlertStats(siteFilter),
     refetchInterval: pollUntilFinal(15_000),
@@ -1250,7 +1355,7 @@ export default function FirewallPage() {
   // Sites (for gateway assignment dropdown)
   const { data: sitesData } = useQuery({
     queryKey: ['sites-list'],
-    queryFn: async () => (await sitesApiV2.list({ page_size: 200 })).data,
+    queryFn: everySite,
     staleTime: 60_000,
   });
   const sites: Site[] = sitesData?.items ?? [];
@@ -1318,7 +1423,7 @@ export default function FirewallPage() {
   });
 
   const testExistingMutation = useMutation({
-    mutationFn: ({ id, overrides }: { id: string; overrides?: { verify_ssl?: boolean; host?: string; port?: number } }) =>
+    mutationFn: ({ id, overrides }: { id: string; overrides?: { verify_ssl?: boolean } }) =>
       gatewayApi.testExisting(id, overrides),
     onSuccess: (res) => {
       const r = res.data;
@@ -1387,6 +1492,21 @@ export default function FirewallPage() {
   // said "no gateways, no rules" about a busy firewall. A read that failed has no answer either (2026-12-08: a
   // failed stats read showed 0 tunnels up and 0 critical alerts).
   const countOrPending = (loading: boolean, value: number): number | string => (loading ? '-' : value);
+  // Rules, NAT, VPN, IDS and logs are FreeSDN's own tables, and no gateway sync fills them: without a single record a
+  // count says nothing about the gateways, so it is no number either.
+  const recordCount = (unknown: boolean, records: number, value: number): number | string =>
+    (unknown || records === 0 ? '-' : value);
+  const ownRecords = t('FirewallPage.records.card');
+  const vpnRecords = vpnStats.total ?? vpnTunnels.length;
+  const alertRecords = alertStats.total ?? alerts.length;
+  const notSynced = (
+    <>
+      {t('FirewallPage.records.notSynced')}{' '}
+      <Button variant="link" className="h-auto p-0 align-baseline whitespace-normal text-left" onClick={() => navigate(TAB_PATHS.gateways)}>
+        {t('FirewallPage.records.gatewaysLink')}
+      </Button>
+    </>
+  );
   const vpnStatsUnknown = vpnStatsLoading || vpnStatsError;
   const alertStatsUnknown = alertStatsLoading || alertStatsError;
 
@@ -1415,7 +1535,7 @@ export default function FirewallPage() {
             <div className="font-medium">{gw.name}</div>
             <div className="text-sm text-muted-foreground">
               {gw.detected_hostname || gw.host}
-              {gw.detected_version && ` · v${gw.detected_version}`}
+              {gw.detected_version && ` · ${/^\d/.test(gw.detected_version) ? 'v' : ''}${gw.detected_version}`}
             </div>
           </div>
         </div>
@@ -1477,18 +1597,19 @@ export default function FirewallPage() {
             <DropdownMenuItem onClick={() => navigate(`/firewall/gateways/${gw.id}`)}>
               <Eye className="h-4 w-4 mr-2" />{t('FirewallPage.actions.viewDetails')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setEditingGateway(gw)}>
+            <DropdownMenuItem disabled={!mayWriteAt('firewall.manage_rules', gw.site_id)} onClick={() => setEditingGateway(gw)}>
               <Edit className="h-4 w-4 mr-2" />{t('FirewallPage.actions.editGateway')}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={syncGatewayMutation.isPending} onClick={() => syncGatewayMutation.mutate(gw.id)}>
+            <DropdownMenuItem disabled={!mayWriteAt('firewall.manage_rules', gw.site_id) || syncGatewayMutation.isPending} onClick={() => syncGatewayMutation.mutate(gw.id)}>
               <RefreshCw className="h-4 w-4 mr-2" />{t('FirewallPage.actions.syncNow')}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={testExistingMutation.isPending} onClick={() => testExistingMutation.mutate({ id: gw.id })}>
+            <DropdownMenuItem disabled={!mayWriteAt('firewall.view', gw.site_id, 'write') || testExistingMutation.isPending} onClick={() => testExistingMutation.mutate({ id: gw.id })}>
               <Zap className="h-4 w-4 mr-2" />{t('FirewallPage.actions.testConnection')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               className="text-destructive focus:text-destructive"
+              disabled={!mayWriteAt('firewall.manage_rules', gw.site_id, 'admin')}
               onClick={async () => {
                 const ok = await confirm({
                   title: t('FirewallPage.confirm.deleteGatewayTitle', { name: gw.name }),
@@ -1807,7 +1928,7 @@ export default function FirewallPage() {
               variant="outline"
               size="sm"
               onClick={() => acknowledgeMutation.mutate(a.id)}
-              disabled={acknowledgeMutation.isPending}
+              disabled={!mayWriteAlerts || acknowledgeMutation.isPending}
             >
               {acknowledgeMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t('FirewallPage.actions.acknowledge')}
             </Button>
@@ -1893,7 +2014,7 @@ export default function FirewallPage() {
                 icon={Server}
                 title={t('FirewallPage.dashboard.emptyTitle')}
                 description={t('FirewallPage.dashboard.emptyDescription')}
-                action={{ label: t('FirewallPage.actions.addGateway'), onClick: () => setShowAddGateway(true) }}
+                action={mayWrite ? { label: t('FirewallPage.actions.addGateway'), onClick: () => setShowAddGateway(true) } : undefined}
               />
             </CardContent>
           </Card>
@@ -1943,17 +2064,19 @@ export default function FirewallPage() {
         <StatsGrid
           columns={4}
           stats={[
-            { title: t('FirewallPage.stats.firewallRules'), value: countOrPending(rulesLoading || rulesError, rulesTotal), icon: Shield, variant: 'primary' },
-            { title: t('FirewallPage.stats.natRules'), value: countOrPending(natLoading || natError, natTotal), icon: Network, variant: 'primary' },
+            { title: t('FirewallPage.stats.firewallRules'), value: recordCount(rulesLoading || rulesError, rulesTotal, rulesTotal), icon: Shield, variant: 'primary', description: ownRecords },
+            { title: t('FirewallPage.stats.natRules'), value: recordCount(natLoading || natError, natTotal, natTotal), icon: Network, variant: 'primary', description: ownRecords },
             {
               title: t('FirewallPage.stats.vpnConnected'),
-              value: countOrPending(vpnStatsUnknown, vpnStats.up ?? vpnTunnels.filter((t) => t.status === 'up').length),
+              value: recordCount(vpnStatsUnknown, vpnRecords, vpnStats.up ?? vpnTunnels.filter((t) => t.status === 'up').length),
+              description: ownRecords,
               icon: Lock,
               variant: 'success',
             },
             {
               title: t('FirewallPage.stats.idsAlerts'),
-              value: countOrPending(alertStatsUnknown, alertStats.unacknowledged ?? 0),
+              value: recordCount(alertStatsUnknown, alertRecords, alertStats.unacknowledged ?? 0),
+              description: ownRecords,
               icon: ShieldAlert,
               variant: (alertStats.critical ?? 0) > 0 ? 'destructive' : 'warning',
             },
@@ -2003,7 +2126,7 @@ export default function FirewallPage() {
     <div className="space-y-6">
       <div className="flex items-center gap-2">
         <Select value={vendorFilter} onValueChange={setVendorFilter}>
-          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-[160px]">
+          <SelectTrigger aria-label={t('common:filterLabels.vendor')} className="w-[220px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -2014,7 +2137,7 @@ export default function FirewallPage() {
             <SelectItem value="openwrt">OpenWrt</SelectItem>
           </SelectContent>
         </Select>
-        <Button onClick={() => setShowAddGateway(true)}>
+        <Button disabled={!mayWrite} onClick={() => setShowAddGateway(true)}>
           <Plus className="h-4 w-4 mr-2" />
           {t('FirewallPage.actions.addGateway')}
         </Button>
@@ -2105,8 +2228,11 @@ export default function FirewallPage() {
   const renderNAT = () => (
     <div className="space-y-6">
       <Card className="border-border/50">
-        <CardHeader className="pb-4 flex flex-row items-center justify-between">
-          <CardTitle>{t('FirewallPage.nat.title')}</CardTitle>
+        <CardHeader className="pb-4 flex flex-row items-center justify-between gap-4">
+          <div>
+            <CardTitle>{t('FirewallPage.nat.title')}</CardTitle>
+            <CardDescription>{notSynced}</CardDescription>
+          </div>
           <Button variant="outline" size="sm" onClick={() => refetchNat()} disabled={natFetching}>
             <RefreshCw className={cn('h-4 w-4 mr-2', natFetching && 'animate-spin')} />
             {t('FirewallPage.actions.refresh')}
@@ -2139,22 +2265,22 @@ export default function FirewallPage() {
         columns={4}
         isLoading={vpnStatsLoading}
         stats={[
-          { title: t('FirewallPage.stats.totalTunnels'), value: countOrPending(vpnStatsUnknown, vpnStats.total ?? vpnTunnels.length), icon: Lock, variant: 'primary' },
+          { title: t('FirewallPage.stats.totalTunnels'), value: recordCount(vpnStatsUnknown, vpnRecords, vpnRecords), icon: Lock, variant: 'primary' },
           {
             title: t('FirewallPage.stats.connected'),
-            value: countOrPending(vpnStatsUnknown, vpnStats.up ?? vpnTunnels.filter((t) => t.status === 'up').length),
+            value: recordCount(vpnStatsUnknown, vpnRecords, vpnStats.up ?? vpnTunnels.filter((t) => t.status === 'up').length),
             icon: CheckCircle,
             variant: 'success',
           },
           {
             title: t('FirewallPage.stats.disconnected'),
-            value: countOrPending(vpnStatsUnknown, vpnStats.down ?? vpnTunnels.filter((t) => t.status === 'down').length),
+            value: recordCount(vpnStatsUnknown, vpnRecords, vpnStats.down ?? vpnTunnels.filter((t) => t.status === 'down').length),
             icon: XCircle,
             variant: 'destructive',
           },
           {
             title: t('FirewallPage.stats.errors'),
-            value: countOrPending(vpnStatsUnknown, vpnStats.error ?? vpnTunnels.filter((t) => t.status === 'error').length),
+            value: recordCount(vpnStatsUnknown, vpnRecords, vpnStats.error ?? vpnTunnels.filter((t) => t.status === 'error').length),
             icon: AlertCircle,
             variant: (vpnStats.error ?? 0) > 0 ? 'destructive' : 'warning',
           },
@@ -2162,10 +2288,11 @@ export default function FirewallPage() {
       />
 
       <Card className="border-border/50">
-        <CardHeader className="pb-4 flex flex-row items-center justify-between">
+        <CardHeader className="pb-4 flex flex-row items-center justify-between gap-4">
           <div>
             <CardTitle>{t('FirewallPage.vpn.title')}</CardTitle>
             <CardDescription>{t('FirewallPage.vpn.description')}</CardDescription>
+            <CardDescription>{notSynced}</CardDescription>
           </div>
           <Button variant="outline" size="sm" onClick={() => refetchVpn()} disabled={vpnFetching}>
             <RefreshCw className={cn('h-4 w-4 mr-2', vpnFetching && 'animate-spin')} />
@@ -2199,24 +2326,25 @@ export default function FirewallPage() {
         columns={5}
         isLoading={alertStatsLoading}
         stats={[
-          { title: t('FirewallPage.stats.totalAlerts'), value: countOrPending(alertStatsUnknown, alertStats.total), icon: ShieldAlert, variant: 'warning' },
+          { title: t('FirewallPage.stats.totalAlerts'), value: recordCount(alertStatsUnknown, alertRecords, alertStats.total), icon: ShieldAlert, variant: 'warning' },
           {
             title: t('FirewallPage.stats.critical'),
-            value: countOrPending(alertStatsUnknown, alertStats.critical ?? 0),
+            value: recordCount(alertStatsUnknown, alertRecords, alertStats.critical ?? 0),
             icon: AlertTriangle,
             variant: (alertStats.critical ?? 0) > 0 ? 'destructive' : 'default',
           },
-          { title: t('FirewallPage.stats.high'), value: countOrPending(alertStatsUnknown, alertStats.high ?? 0), icon: AlertCircle, variant: 'warning' },
-          { title: t('FirewallPage.stats.medium'), value: countOrPending(alertStatsUnknown, alertStats.medium ?? 0), icon: AlertCircle, variant: 'warning' },
-          { title: t('FirewallPage.stats.unacknowledged'), value: countOrPending(alertStatsUnknown, alertStats.unacknowledged ?? 0), icon: Eye, variant: 'primary' },
+          { title: t('FirewallPage.stats.high'), value: recordCount(alertStatsUnknown, alertRecords, alertStats.high ?? 0), icon: AlertCircle, variant: 'warning' },
+          { title: t('FirewallPage.stats.medium'), value: recordCount(alertStatsUnknown, alertRecords, alertStats.medium ?? 0), icon: AlertCircle, variant: 'warning' },
+          { title: t('FirewallPage.stats.unacknowledged'), value: recordCount(alertStatsUnknown, alertRecords, alertStats.unacknowledged ?? 0), icon: Eye, variant: 'primary' },
         ]}
       />
 
       <Card className="border-border/50">
-        <CardHeader className="pb-4 flex flex-row items-center justify-between">
+        <CardHeader className="pb-4 flex flex-row items-center justify-between gap-4">
           <div>
             <CardTitle>{t('FirewallPage.ids.title')}</CardTitle>
             <CardDescription>{t('FirewallPage.ids.description')}</CardDescription>
+            <CardDescription>{notSynced}</CardDescription>
           </div>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => refetchAlerts()} disabled={alertsFetching}>
@@ -2248,8 +2376,11 @@ export default function FirewallPage() {
   const renderLogs = () => (
     <div className="space-y-6">
       <Card className="border-border/50">
-        <CardHeader className="pb-4 flex flex-row items-center justify-between">
-          <CardTitle>{t('FirewallPage.logs.title')}</CardTitle>
+        <CardHeader className="pb-4 flex flex-row items-center justify-between gap-4">
+          <div>
+            <CardTitle>{t('FirewallPage.logs.title')}</CardTitle>
+            <CardDescription>{notSynced}</CardDescription>
+          </div>
           <Button variant="outline" size="sm" onClick={() => refetchLogs()} disabled={logsFetching}>
             <RefreshCw className={cn('h-4 w-4 mr-2', logsFetching && 'animate-spin')} />
             {t('FirewallPage.actions.refresh')}
@@ -2287,8 +2418,11 @@ export default function FirewallPage() {
             refetchGateways(),
             refetchSummary(),
             refetchRules(),
-            refetchAlerts(),
+            refetchNat(),
             refetchVpn(),
+            refetchVpnStats(),
+            refetchAlerts(),
+            refetchAlertStats(),
             refetchLogs(),
           ])
         }
@@ -2297,8 +2431,11 @@ export default function FirewallPage() {
           label: t('FirewallPage.actions.addGateway'),
           icon: Plus,
           onClick: () => setShowAddGateway(true),
+          disabled: !mayWrite,
         }}
       />
+
+      <ViewOnlyNote show={!mayWrite && !mayWriteAlerts} />
 
       {hasQueryError && (
         <Card className="border-destructive">
@@ -2327,19 +2464,22 @@ export default function FirewallPage() {
           },
           {
             title: t('FirewallPage.stats.rules'),
-            value: countOrPending(rulesLoading || rulesError, rulesTotal),
+            value: recordCount(rulesLoading || rulesError, rulesTotal, rulesTotal),
+            description: ownRecords,
             icon: Shield,
             variant: 'primary',
           },
           {
             title: t('FirewallPage.stats.vpnUp'),
-            value: countOrPending(vpnStatsUnknown, vpnStats.up ?? vpnTunnels.filter((t) => t.status === 'up').length),
+            value: recordCount(vpnStatsUnknown, vpnRecords, vpnStats.up ?? vpnTunnels.filter((t) => t.status === 'up').length),
+            description: ownRecords,
             icon: Lock,
             variant: 'success',
           },
           {
             title: t('FirewallPage.stats.idsAlerts'),
-            value: countOrPending(alertStatsUnknown, alertStats.unacknowledged ?? 0),
+            value: recordCount(alertStatsUnknown, alertRecords, alertStats.unacknowledged ?? 0),
+            description: ownRecords,
             icon: ShieldAlert,
             variant: (alertStats.critical ?? 0) > 0 ? 'destructive' : 'warning',
           },
@@ -2422,10 +2562,9 @@ export default function FirewallPage() {
           onOpenChange={(open) => { if (!open) setEditingGateway(null); }}
           gateway={editingGateway}
           onSubmit={(id, data) => updateGatewayMutation.mutate({ id, data })}
-          onTestConnection={(id, overrides) => testExistingMutation.mutateAsync({ id, overrides })}
+          onTestSaved={(id, overrides) => testExistingMutation.mutateAsync({ id, overrides })}
+          onTestForm={(data) => testConnectionMutation.mutateAsync(data)}
           isSubmitting={updateGatewayMutation.isPending}
-          testResult={testExistingMutation.data?.data ?? null}
-          isTesting={testExistingMutation.isPending}
           sites={sites}
         />
       )}

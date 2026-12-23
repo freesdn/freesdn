@@ -20,6 +20,9 @@ from app.models.security_audit import (
     SecurityEventRecord,
 )
 
+#: What the scheduled cleanup empties, in the order of the locks: the audit chain's last.
+RETENTION_KINDS = ("security_events", "failed_logins", "anomalies", "audit_logs")
+
 
 class RetentionProgress(TypedDict):
     complete: bool
@@ -65,8 +68,14 @@ async def delete_security_batch(db: AsyncSession, kind: str, cutoff: datetime) -
     return cast(CursorResult[Any], result).rowcount or 0
 
 
-async def retention_progress(db: AsyncSession, cutoff: datetime) -> RetentionProgress:
-    """One MVCC statement; only table names/flags, never a historical guarantee."""
+async def retention_progress(
+    db: AsyncSession, cutoff: datetime, *, audit_deleted: int | None = None
+) -> RetentionProgress:
+    """One MVCC statement; only table names/flags, never a historical guarantee.
+
+    ``audit_deleted``: what this batch took from the audit log. An old first row with
+    nothing taken is held back (entries from before a change of the audit key that cannot be
+    checked), which the next batch does not change either."""
     head_expired = (
         select(AuditLogRecord.timestamp < cutoff)
         .order_by(
@@ -89,8 +98,9 @@ async def retention_progress(db: AsyncSession, cutoff: datetime) -> RetentionPro
     row = (await db.execute(statement)).one()
     names = ("audit_logs", "security_events", "failed_logins", "anomalies")
     remaining = [name for name in names if getattr(row, name)]
-    blocked = bool(row.audit_logs and not row.audit_prefix_ready)
-    more = bool(row.audit_prefix_ready or row.security_events or row.failed_logins or row.anomalies)
+    prefix_ready = bool(row.audit_prefix_ready and audit_deleted != 0)
+    blocked = bool(row.audit_logs and not prefix_ready)
+    more = bool(prefix_ready or row.security_events or row.failed_logins or row.anomalies)
     return {
         "complete": not remaining,
         "more_available": more,

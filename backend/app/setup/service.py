@@ -19,10 +19,12 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
+from redis.exceptions import RedisError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.device_address import address_with_host, saved_address
 from app.core.login_backoff import operator_login_test
 from app.core.security import get_password_hash
 from app.core.url_secrets import reply_text
@@ -208,14 +210,19 @@ class SetupService:
         ``setup_completed`` flag on the organization.
 
         Used ONLY as the double-finalization (TOCTOU) guard inside
-        ``POST /setup/complete`` — NOT as an authorization gate. Authorization
+        ``POST /setup/complete``, and to end the module step with the wizard
+        (``POST /setup/modules``): NOT as an authorization gate. Authorization
         for the post-admin steps is the authenticated super_admin
         (``require_setup_authorized``); admin creation stays gated on
         super_admin-existence.
         """
         try:
-            org = (await self.db.execute(select(Organization).limit(1))).scalar_one_or_none()
-            return bool(org and (org.settings or {}).get("setup_completed"))
+            # Any organization: with more than one, the first the database gives may be
+            # another than the one setup marked.
+            marked = select(Organization.id).where(
+                Organization.settings.contains({"setup_completed": True})
+            )
+            return await self.db.scalar(marked.limit(1)) is not None
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("is_finalized check failed: %s", exc)
             await self.db.rollback()
@@ -303,7 +310,9 @@ class SetupService:
                 except (ValueError, IndexError):
                     redis_ok = True  # allow if version can't be parsed
                 await r.aclose()
-        except (ConnectionError, TimeoutError, OSError, ImportError):
+        except (RedisError, ConnectionError, TimeoutError, OSError, ImportError):
+            # The client's own errors derive from none of the built-in ones, so with the
+            # cache down the first setup page answered 500 instead of saying so.
             redis_ver = "Connection failed"
         requirements.append(
             SystemRequirement(
@@ -547,10 +556,11 @@ class SetupService:
             # Check for existing user
             existing = await self.db.execute(
                 select(User).where(
-                    (User.email == request.email) | (User.username == request.username)
+                    (func.lower(User.email) == request.email.lower())
+                    | (User.username == request.username)
                 )
             )
-            if existing.scalar_one_or_none():
+            if existing.scalars().first():
                 return AdminCreateResponse(
                     success=False,
                     error="A user with this email or username already exists",
@@ -603,7 +613,7 @@ class SetupService:
 
             user = User(
                 id=uuid4(),
-                email=request.email,
+                email=request.email.lower(),
                 username=request.username,
                 full_name=full_name,
                 hashed_password=get_password_hash(request.password),
@@ -734,7 +744,10 @@ class SetupService:
     # =========================================================================
 
     def get_available_modules(self) -> list[ModuleOption]:
-        """Return the module catalogue — synced with module manifests."""
+        """Return the module catalogue: synced with module manifests.
+
+        Every module that runs, so each gets the operator's answer; not a preview
+        (Access control), which can never be enabled (E485)."""
         return [
             # ── Core ──
             ModuleOption(
@@ -749,12 +762,6 @@ class SetupService:
                 id="cameras",
                 name="Video surveillance",
                 description="IP camera management, live streaming, and recording playback",
-                category="Security",
-            ),
-            ModuleOption(
-                id="access_control",
-                name="Access control",
-                description="Physical access control, door management, and credentials",
                 category="Security",
             ),
             ModuleOption(
@@ -802,17 +809,33 @@ class SetupService:
                 description="Proxmox VE hypervisor and virtual machine management",
                 category="Operations",
             ),
+            ModuleOption(
+                id="storage",
+                name="Storage",
+                description="Pool, dataset and disk health across storage systems",
+                category="Operations",
+            ),
         ]
 
     async def enable_modules(
         self,
         request: ModuleSelectionRequest,
     ) -> ModuleSelectionResponse:
-        """Persist enabled modules for the organization."""
+        """Persist the choice for every offered module, ticked or not.
+
+        A module without a row runs (``app/modules/enablement.py``), so one left
+        unticked needs a row that says off; and a module ticked before the operator
+        went back and unticked it has to be switched off again (E484)."""
         try:
             now = datetime.now(UTC)
+            offered = self.get_available_modules()
+            enabled = set(request.enabled_modules)
+            for option in offered:
+                if option.id in enabled:
+                    enabled.update(option.requires)
 
-            for module_id in request.enabled_modules:
+            for module_id in (option.id for option in offered):
+                is_enabled = module_id in enabled
                 # Upsert via ORM
                 existing = await self.db.execute(
                     select(OrganizationModule).where(
@@ -822,15 +845,18 @@ class SetupService:
                 )
                 om = existing.scalar_one_or_none()
                 if om:
-                    om.is_enabled = True
-                    om.enabled_at = now
+                    om.is_enabled = is_enabled
+                    if is_enabled:
+                        om.enabled_at = now
+                    om.disabled_at = None if is_enabled else now
                 else:
                     om = OrganizationModule(
                         id=uuid4(),
                         organization_id=request.organization_id,
                         module_id=module_id,
-                        is_enabled=True,
-                        enabled_at=now,
+                        is_enabled=is_enabled,
+                        enabled_at=now if is_enabled else None,
+                        disabled_at=None if is_enabled else now,
                         settings={},
                     )
                     self.db.add(om)
@@ -893,15 +919,95 @@ class SetupService:
             )
         return types
 
+    @staticmethod
+    def _controller_from(request: ControllerAddRequest) -> Controller:
+        """The controller a request describes, not saved: the test connects to it and
+        the save stores it. They read the request apart, so the test ignored the cloud
+        account and the save kept port 443 for every type (E483).
+
+        Raises ValueError with the reason, in words for the wizard."""
+        from app.core.crypto import encrypt_credential
+        from app.services.adapter_factory import default_port
+
+        adapter_id = request.adapter_id.lower()
+        mode = (request.connection_mode or "local").lower()
+        config: dict[str, Any] = {"connection_mode": mode}
+        host, port, use_ssl = request.host, request.port, True
+        if mode == "cloud":
+            # The cloud account alone decides where an Omada controller is reached; no
+            # other type has a cloud mode, so none may skip the check of its address.
+            if adapter_id not in ("omada", "tplink_omada"):
+                raise ValueError("Only Omada controllers can be added through the cloud")
+            fields = ("client_id", "client_secret", "omada_id", "cloud_region")
+            if missing := [name for name in fields if not getattr(request, name)]:
+                raise ValueError(f"Cloud mode requires: {', '.join(missing)}")
+            if host == "cloud":
+                host = f"{request.cloud_region}-omada-northbound.tplinkcloud.com"
+            port = port or 443
+        else:
+            try:
+                host, port, scheme_ssl = saved_address(adapter_id, request.host, request.port)
+            except ValueError as exc:
+                raise ValueError(f"Invalid controller host: {exc}") from None
+            if port is None:
+                port = default_port(adapter_id)
+                if scheme_ssl is False and port == 443:
+                    port = 80
+            # Not asked for in the wizard: port 80 is plain HTTP.
+            use_ssl = port != 80 if scheme_ssl is None else scheme_ssl
+
+        if request.username:
+            config["username"] = request.username
+        if request.password:
+            config["password"] = encrypt_credential(request.password)
+        if request.client_id:
+            config["client_id"] = request.client_id
+        if request.client_secret:
+            # Encrypt at rest, matching the canonical controllers API
+            # (controllers.py create/update). The model getter auto-decrypts
+            # only when is_encrypted, so reads stay correct.
+            config["client_secret"] = encrypt_credential(request.client_secret)
+        if request.omada_id:
+            config["omada_id"] = request.omada_id
+        if request.cloud_region:
+            config["cloud_region"] = request.cloud_region
+        if request.site_mappings:
+            config["site_mappings"] = request.site_mappings
+
+        return Controller(
+            id=uuid4(),
+            site_id=request.site_id,
+            name=request.name,
+            controller_type=request.adapter_id,
+            host=host,
+            port=port,
+            use_ssl=use_ssl,
+            verify_ssl=request.verify_ssl,
+            status=ControllerStatus.DISCONNECTED,
+            config=config,
+            is_active=True,
+            sync_enabled=True,
+            sync_interval_seconds=300,
+        )
+
     async def test_controller_connection(
         self,
         request: ControllerAddRequest,
     ) -> ControllerTestResult:
         """Test connectivity to a controller before saving."""
+        try:
+            controller = self._controller_from(request)
+        except ValueError as exc:
+            return ControllerTestResult(
+                success=False,
+                adapter_id=request.adapter_id,
+                host=request.host,
+                error=reply_text(exc),
+            )
         # SSRF guard: the pre-setup window is reachable unauthenticated (before
         # the first super_admin exists), so block loopback / link-local / cloud
         # metadata targets. allow_private=True keeps on-prem RFC1918 reachable.
-        from app.core.security_utils import resolve_and_pin_host
+        from app.core.security_utils import resolve_and_pin_host, validate_target_host
 
         try:
             # ALWAYS resolve+validate (rejects a host that
@@ -915,8 +1021,14 @@ class SetupService:
             # loopback/metadata/internal. A pre-setup reachability probe never needs
             # SNI/cert-hostname matching, so pinning the IP for every subchannel is
             # the correct, complete fix.
-            pinned = resolve_and_pin_host(request.host, allow_private=True)
-            host_for_connect = pinned
+            # The cloud is the exception: Omada connects to its own fixed address
+            # for the region, never to this host.
+            if controller.connection_mode == "cloud":
+                host_for_connect = validate_target_host(controller.host)
+            else:
+                host_for_connect = address_with_host(
+                    controller.host, resolve_and_pin_host(controller.host, allow_private=True)
+                )
         except ValueError:
             return ControllerTestResult(
                 success=False,
@@ -926,14 +1038,14 @@ class SetupService:
             )
         try:
             from app.adapters.registry import adapter_registry
+            from app.services.adapter_factory import controller_adapter_settings
 
             adapter = adapter_registry.create_adapter(
                 adapter_id=request.adapter_id,
                 host=host_for_connect,
                 username=request.username,
                 password=request.password,
-                verify_ssl=request.verify_ssl,
-                site_id=None,
+                **controller_adapter_settings(controller),
             )
 
             with operator_login_test():
@@ -975,78 +1087,51 @@ class SetupService:
                     error="site_id is required when adding a controller",
                 )
 
-            from app.core.security_utils import resolve_and_pin_host
+            from app.core.security_utils import resolve_and_pin_host, validate_target_host
 
+            try:
+                controller = self._controller_from(request)
+            except ValueError as exc:
+                return ControllerAddResponse(success=False, error=reply_text(exc))
+
+            cloud = controller.connection_mode == "cloud"
             try:
                 # resolve+validate (rejects rebind-unsafe hosts). The
                 # saved-controller connect path re-pins via _pin_controller_host,
                 # so the stored display hostname is fine to persist.
-                resolve_and_pin_host(request.host, allow_private=True)
+                if cloud:
+                    validate_target_host(controller.host)
+                else:
+                    resolve_and_pin_host(controller.host, allow_private=True)
             except ValueError:
                 return ControllerAddResponse(
                     success=False,
                     error="Target host is not permitted (blocked loopback/link-local/metadata address)",
                 )
 
-            if (request.connection_mode or "").lower() != "cloud":
-                # One box, one spelling of its address (G10-19).
-                from fastapi import HTTPException
+            from fastapi import HTTPException
 
-                from app.services.same_box import refuse_another_spelling
+            from app.api.v1.endpoints.controllers import hold_mapping_targets
+            from app.services.same_box import refuse_another_spelling
 
-                site_org = (
-                    await self.db.execute(
-                        select(Site.organization_id).where(
-                            Site.id == request.site_id, Site.deleted_at.is_(None)
-                        )
+            site_org = (
+                await self.db.execute(
+                    select(Site.organization_id).where(
+                        Site.id == request.site_id, Site.deleted_at.is_(None)
                     )
-                ).scalar_one_or_none()
-                try:
-                    await refuse_another_spelling(self.db, request.host, org_id=site_org)
-                except HTTPException as exc:
-                    return ControllerAddResponse(success=False, error=reply_text(str(exc.detail)))
+                )
+            ).scalar_one_or_none()
+            try:
+                # Its own site and the ones it maps to, as for a controller added later.
+                await hold_mapping_targets(
+                    self.db, request.site_mappings, site_org, own_site=request.site_id
+                )
+                if not cloud:
+                    # One box, one spelling of its address (G10-19).
+                    await refuse_another_spelling(self.db, controller.host, org_id=site_org)
+            except HTTPException as exc:
+                return ControllerAddResponse(success=False, error=reply_text(str(exc.detail)))
 
-            # Build config JSONB payload
-            config: dict[str, Any] = {}
-            if request.username:
-                config["username"] = request.username
-            if request.password:
-                from app.core.crypto import encrypt_credential
-
-                config["password"] = encrypt_credential(request.password)
-            if request.connection_mode:
-                config["connection_mode"] = request.connection_mode
-            if request.client_id:
-                config["client_id"] = request.client_id
-            if request.client_secret:
-                from app.core.crypto import encrypt_credential
-
-                # Encrypt at rest, matching the canonical controllers API
-                # (controllers.py create/update). The model getter auto-decrypts
-                # only when is_encrypted, so reads stay correct.
-                config["client_secret"] = encrypt_credential(request.client_secret)
-            if request.omada_id:
-                config["omada_id"] = request.omada_id
-            if request.cloud_region:
-                config["cloud_region"] = request.cloud_region
-            if request.site_mappings:
-                config["site_mappings"] = request.site_mappings
-
-            controller = Controller(
-                id=uuid4(),
-                site_id=request.site_id,
-                name=request.name,
-                controller_type=request.adapter_id,
-                host=request.host,
-                port=request.port,
-                use_ssl=True,
-                verify_ssl=request.verify_ssl,
-                status=ControllerStatus.DISCONNECTED,
-                config=config,
-                is_active=True,
-                sync_enabled=True,
-                sync_interval_seconds=300,
-            )
             self.db.add(controller)
             await self.db.flush()
 

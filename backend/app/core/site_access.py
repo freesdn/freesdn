@@ -38,7 +38,7 @@ routes that check a grant themselves.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -261,6 +261,24 @@ def reachable_site_ids(
     return {
         site_id for site_id in user.accessible_site_ids or () if _level_allows(user, site_id, level)
     }
+
+
+def own_site_levels(
+    current_user: CurrentUser | Any,
+) -> dict[UUID, Literal["read", "write", "admin"]] | None:
+    """The highest level each grant of a site-limited caller allows, for the pages, by the
+    same rule the requests are judged by. ``None`` when the caller is not site-limited."""
+    if not current_user.is_site_limited:
+        return None
+    levels: dict[UUID, Literal["read", "write", "admin"]] = {}
+    for site_id in current_user.accessible_site_ids:
+        if _level_allows(current_user, site_id, "admin"):
+            levels[site_id] = "admin"
+        elif _level_allows(current_user, site_id, "write"):
+            levels[site_id] = "write"
+        else:
+            levels[site_id] = "read"
+    return levels
 
 
 def site_ids_for_request(current_user: CurrentUser | Any | None = None) -> Any:

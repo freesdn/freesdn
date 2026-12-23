@@ -72,7 +72,8 @@ class _Fake:
     async def upgrade_firmware(self, device_id: str) -> Any:
         return await self._record("upgrade_firmware", device_id)
 
-    async def get_running_config(self, _device_id: str) -> dict[str, Any]:
+    async def get_running_config(self, device_id: str) -> dict[str, Any]:
+        self.box.read.append(device_id)
         return {"hostname": "old"}
 
     async def normalize_config(self, config: dict[str, Any]) -> dict[str, Any]:
@@ -108,11 +109,13 @@ async def world(db_session):
         controller_id=ctrl.id,
         device_type="switch",
         mac_address="aa:bb:cc:00:00:60",
+        # Stamped by FreeSDN's own import; no controller lists it (E626).
+        external_id=f"switch:{uuid4()}",
         status="online",
     )
     db_session.add(device)
     await db_session.commit()
-    box = SimpleNamespace(entered=0, calls=[], answer=AdapterResult.ok({"ok": True}))
+    box = SimpleNamespace(entered=0, calls=[], read=[], answer=AdapterResult.ok({"ok": True}))
     return SimpleNamespace(org=org, site=site, ctrl=ctrl, device=device, box=box)
 
 
@@ -266,6 +269,9 @@ async def test_drift_auto_remediation_is_staged(db_session, world, mode, monkeyp
     out = await svc.reconcile_device(world.device, _Fake(world.box))
 
     assert out["push_status"] == "success"
+    # Read, written and read again under the id the controller knows (E626).
+    assert world.box.read == ["aa:bb:cc:00:00:60"] * 2
+    assert [args[0] for _name, args in world.box.calls] == ["aa:bb:cc:00:00:60"]
     (row,) = await _ledger(db_session)
     assert row.feature == "direct.device.config.drift"
     assert row.status == "applied"
@@ -589,7 +595,8 @@ async def test_a_bulk_config_push_is_staged(db_session, world, mode, bulk) -> No
     actor = uuid4()
     await bulk._push_config_to_device(db_session, world.device, None, actor_id=actor)
 
-    assert [c[0] for c in world.box.calls] == ["push_full_config"]
+    assert world.box.calls == [("push_full_config", ("aa:bb:cc:00:00:60", {"hostname": "new"}))]
+    assert world.box.read == ["aa:bb:cc:00:00:60"]
     (row,) = await _ledger(db_session)
     assert row.feature == "direct.bulk.config_push"
     assert row.created_by == actor
@@ -612,11 +619,14 @@ async def test_a_bulk_config_push_that_cannot_apply_contacts_nothing(
 
 
 async def test_a_bulk_firmware_upgrade_is_staged(db_session, world, mode, bulk) -> None:
+    """The record says what is sent: the controller's own choice, also for a job stored
+    with a version before one was refused (E552)."""
     await bulk._firmware_update_device(db_session, world.device, {"firmware_version": "5.1"})
 
+    assert world.box.calls == [("upgrade_firmware", ("aa:bb:cc:00:00:60",))]
     (row,) = await _ledger(db_session)
     assert row.feature == "direct.bulk.firmware"
-    assert row.payload["firmware_version"] == "5.1"
+    assert row.payload["firmware_version"] == "latest"
 
 
 async def test_a_bulk_reboot_is_audited(db_session, world, mode, bulk) -> None:

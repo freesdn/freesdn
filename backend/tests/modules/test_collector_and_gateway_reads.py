@@ -33,12 +33,9 @@ Two features that were wired to keys nothing produced.
    the strings "wireguard" and "openvpn" before failing into the surrounding
    except. Either way nobody ever saw a tunnel.
 
-NOT REPRODUCED, recorded here so it is not re-filed: the report that ring-group
-"Ring Time" is stored and displayed but never sent. ``create_ring_group``
-does send it (``"grptime": data.get("ring_time", 20)``), the staged
-``pbx.ring_group.update`` applier forwards whatever payload it is given, and
-there is no ring-group UPDATE route in the VoIP API or update mutation in the
-UI at all -- only create. There is no path on which the value is dropped.
+Ring-group "Ring Time", first noted here as "not reproduced", was real: the service
+handed the adapter ``grptime``, a name its GraphQL input did not know and left out
+(E183, ``tests/adapters/test_freepbx_transport.py``).
 """
 
 from __future__ import annotations

@@ -2,7 +2,29 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Shared helpers for the per-vendor catastrophic-op preflight gates."""
 
+from collections.abc import Callable
+from enum import StrEnum
 from typing import Any
+
+from fastapi import HTTPException, status
+
+
+class ConfirmationRequiredError(HTTPException):
+    """409: allowed, but only with ``confirmed=true`` in the request.
+
+    Its own class so ``app.core.middleware`` answers it as it does the adapters'
+    AdapterConfirmationRequiredError, with ``type: "confirmation_required"``: the page
+    asks the operator and sends the same request again, confirmed.
+    """
+
+
+def confirmation_required(text: str) -> HTTPException:
+    """The answer of a check that asks for ``confirmed=true``; ``text`` is what it asks.
+
+    For a staged change, raise it before the change is claimed: refused there it stays
+    pending and is applied again, refused in its applier it has failed.
+    """
+    return ConfirmationRequiredError(status.HTTP_409_CONFLICT, detail=text)
 
 
 def payload_confirmed(payload: dict[str, Any] | None) -> bool:
@@ -17,6 +39,44 @@ def payload_confirmed(payload: dict[str, Any] | None) -> bool:
     ``None``, arbitrary strings) is treated as NOT confirmed.
     """
     return affirmative((payload or {}).get("confirmed"))
+
+
+def change_requires_confirmation(
+    feature: str | None,
+    operation: str | None,
+    payload: dict[str, Any] | None,
+    target_id: str | None = None,
+) -> bool:
+    """Whether a staged change is applied only with ``confirmed=true`` in the apply request.
+
+    The apply path and the pending change's reply both ask here, so the page asks the
+    operator for the confirmation exactly when the apply needs it. The page had a list of
+    its own, and a Proxmox restore or prune, missing from it, could never be applied.
+    """
+    feature, operation = feature or "", operation or ""
+    if operation.lower() == "delete":
+        return True  # every delete, also of a vendor without rules of its own
+    vendor = feature.partition(".")[0]
+    if vendor == "proxmox":
+        from app.services import adapter_proxmox_preflight as proxmox
+
+        return proxmox.requires_confirmation(feature, operation, payload, target_id)
+    if vendor == "unifi":
+        from app.services import adapter_unifi_preflight as unifi
+
+        return unifi._requires_confirmation(feature, operation)
+    from app.services import adapter_mikrotik_preflight as mikrotik
+    from app.services import adapter_omada_preflight as omada
+    from app.services import adapter_opnsense_preflight as opnsense
+    from app.services import adapter_pfsense_preflight as pfsense
+
+    rules: dict[str, Callable[[str, str], StrEnum]] = {
+        "mikrotik": mikrotik.classify,
+        "opnsense": opnsense.classify,
+        "pfsense": pfsense.classify,
+    }
+    # Omada's features carry no vendor name: what no other vendor claims is asked there.
+    return rules.get(vendor, omada.classify)(feature, operation).value == "catastrophic"
 
 
 def affirmative(v: Any) -> bool:

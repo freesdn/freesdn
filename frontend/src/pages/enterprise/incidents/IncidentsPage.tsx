@@ -9,6 +9,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { useSiteStore } from '@/stores/siteStore';
 import { correlationApi, usersApi, type CorrelationRule, type Incident, type IncidentEvent, type UserAccount } from '@/lib/api';
+import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -45,9 +46,13 @@ import {
   PowerOff,
 } from 'lucide-react';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { readAllPages } from '@/lib/api/readAllPages';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatUnit } from '@/lib/duration';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { ListCapNote } from '@/components/ui/list-cap-note';
+import { AssigneeName } from '../components/AssigneeName';
+import { severityRank } from '../components/severityRank';
 
 // ───────────────────────────────────────────────────────────────────
 // Mappings to canonical StatusBadge variants
@@ -70,6 +75,14 @@ const STATUS_VARIANT: Record<string, StatusVariant> = {
 };
 
 const INCIDENT_TABS = ['incidents', 'rules'] as const;
+
+/** The seconds the API takes for a rule's time window (schemas/correlation.py). */
+const WINDOW_MIN = 30;
+const WINDOW_MAX = 86_400;
+
+/** The device or camera an event is about: a status change carries its name in `data`, a camera alert at the top. */
+const eventSubject = (event: IncidentEvent): string | null =>
+  event.event_payload?.data?.name ?? event.event_payload?.camera_name ?? null;
 
 export default function IncidentsPage() {
   const { t } = useTranslation('enterprise');
@@ -102,7 +115,11 @@ export default function IncidentsPage() {
       name: z.string().min(1, t('IncidentsPage.validation.nameRequired')),
       scope: z.string(),
       severity: z.string(),
-      window: z.coerce.number().int().positive(),
+      window: z.coerce
+        .number()
+        .int()
+        .min(WINDOW_MIN, t('IncidentsPage.validation.windowRange'))
+        .max(WINDOW_MAX, t('IncidentsPage.validation.windowRange')),
       patterns: z.string().min(1, t('IncidentsPage.validation.patternsRequired')),
     })
     .superRefine((data, ctx) => {
@@ -164,6 +181,13 @@ export default function IncidentsPage() {
     queryFn: async () => (await correlationApi.getIncidentEvents(selectedIncident!.id)).data,
     enabled: !!selectedIncident,
   });
+
+  // The server's own rule for every change here (correlation.py).
+  const mayWrite = useMayWrite('event:write');
+  // An incident takes "write" at its own site as well.
+  const mayWriteAt = useMayWriteAt();
+  // The rules, and a run of them, cover the whole organization.
+  const mayWriteRules = !useSiteLimited() && mayWrite;
 
   const updateIncidentMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: Partial<Incident> }) =>
@@ -233,7 +257,7 @@ export default function IncidentsPage() {
   // Org users for the bulk-assign picker (small, org-scoped list).
   const usersQuery = useQuery({
     queryKey: ['users', 'incident-assign'],
-    queryFn: async () => (await usersApi.list({ per_page: 100 })).data,
+    queryFn: async () => ({ items: await readAllPages(200, (page) => usersApi.list({ page, per_page: 200 })) }),
     enabled: showAssignDialog,
   });
   const assignableUsers: UserAccount[] = usersQuery.data?.items ?? [];
@@ -265,9 +289,9 @@ export default function IncidentsPage() {
     {
       id: 'severity',
       header: t('IncidentsPage.columns.severity'),
-      accessorKey: 'severity',
+      accessorFn: (row) => severityRank(row.severity),
       cell: (row) => (
-        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'} />
+        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'}>{statusText(t, row.severity)}</StatusBadge>
       ),
     },
     { id: 'title', header: t('IncidentsPage.columns.title'), accessorKey: 'title' },
@@ -297,7 +321,7 @@ export default function IncidentsPage() {
       id: 'opened_at',
       header: t('IncidentsPage.columns.opened'),
       accessorKey: 'opened_at',
-      cell: (row) => (row.opened_at ? formatDateTime(new Date(row.opened_at)) : '-'),
+      cell: (row) => <span className="whitespace-nowrap text-sm">{row.opened_at ? formatDateTime(new Date(row.opened_at)) : '-'}</span>,
     },
     {
       id: 'actions',
@@ -309,7 +333,7 @@ export default function IncidentsPage() {
             <Eye className="h-4 w-4" />
           </Button>
           {row.status === 'open' && (
-            <Button disabled={updateIncidentMutation.isPending}
+            <Button disabled={!mayWriteAt('event:write', row.site_id) || updateIncidentMutation.isPending}
               variant="ghost"
               size="sm"
               onClick={() => updateIncidentMutation.mutate({
@@ -341,14 +365,14 @@ export default function IncidentsPage() {
       id: 'scope',
       header: t('IncidentsPage.columns.scope'),
       accessorKey: 'scope',
-      cell: (row) => <TypeBadge type={row.scope} />,
+      cell: (row) => <TypeBadge type={row.scope}>{t(`IncidentsPage.scope.${row.scope === 'device_group' ? 'deviceGroup' : row.scope}`, { defaultValue: row.scope })}</TypeBadge>,
     },
     {
       id: 'severity',
       header: t('IncidentsPage.columns.severity'),
-      accessorKey: 'severity',
+      accessorFn: (row) => severityRank(row.severity),
       cell: (row) => (
-        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'} />
+        <StatusBadge variant={SEVERITY_VARIANT[row.severity] || 'severity_info'}>{statusText(t, row.severity)}</StatusBadge>
       ),
     },
     {
@@ -379,11 +403,12 @@ export default function IncidentsPage() {
             variant="ghost"
             size="sm"
             aria-label={t('edit', { ns: 'common' })} title={t('edit', { ns: 'common' })}
+            disabled={!mayWriteRules}
             onClick={() => openEditRule(row)}
           >
             <Pencil className="h-4 w-4" />
           </Button>
-          <Button disabled={updateRuleMutation.isPending} aria-label={row.status === 'active' ? t('common:disableNamed', { name: row.name }) : t('common:enableNamed', { name: row.name })}
+          <Button disabled={!mayWriteRules || updateRuleMutation.isPending} aria-label={row.status === 'active' ? t('common:disableNamed', { name: row.name }) : t('common:enableNamed', { name: row.name })}
             variant="ghost"
             size="sm"
             // Icon-only enable/disable toggle (mirrors AlertRulesPage): the
@@ -403,6 +428,7 @@ export default function IncidentsPage() {
             size="sm"
             aria-label={t('delete', { ns: 'common' })} title={t('delete', { ns: 'common' })}
             className="text-destructive hover:text-destructive"
+            disabled={!mayWriteRules}
             onClick={async () => {
               const ok = await confirm({
                 title: t('IncidentsPage.confirm.deleteRule.title', { name: row.name }),
@@ -513,10 +539,12 @@ export default function IncidentsPage() {
         onRefresh={() => { statsQuery.refetch(); incidentsQuery.refetch(); rulesQuery.refetch(); }}
         refreshing={statsQuery.isFetching || incidentsQuery.isFetching}
         secondaryActions={[
-          { label: t('IncidentsPage.actions.runCorrelation'), icon: Play, onClick: () => setShowTriggerDialog(true) },
+          { label: t('IncidentsPage.actions.runCorrelation'), icon: Play, onClick: () => setShowTriggerDialog(true), disabled: !mayWriteRules },
         ]}
-        primaryAction={{ label: t('IncidentsPage.actions.newRule'), icon: Plus, onClick: openCreateRule }}
+        primaryAction={{ label: t('IncidentsPage.actions.newRule'), icon: Plus, onClick: openCreateRule, disabled: !mayWriteRules }}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       {/* When /correlation/stats errors, the cards would otherwise show
           misleading all-zeros. Dim them and surface a small inline indicator
@@ -534,6 +562,7 @@ export default function IncidentsPage() {
         <StatsGrid
           columns={4}
           isLoading={statsQuery.isLoading}
+          unavailable={statsQuery.isError && !stats}
           stats={[
             { title: t('IncidentsPage.stats.activeRules.title'), value: stats?.active_rules ?? 0, icon: Zap, variant: 'default', description: t('IncidentsPage.stats.activeRules.description') },
             { title: t('IncidentsPage.stats.openIncidents.title'), value: stats?.open_incidents ?? 0, icon: AlertTriangle, variant: 'destructive', description: t('IncidentsPage.stats.openIncidents.description') },
@@ -546,10 +575,10 @@ export default function IncidentsPage() {
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="incidents">
-            {t('IncidentsPage.tabs.incidents')}<TabCount>{incidents.length}</TabCount>
+            {t('IncidentsPage.tabs.incidents')}{incidentsQuery.data && <TabCount>{incidents.length}</TabCount>}
           </TabsTrigger>
           <TabsTrigger value="rules">
-            {t('IncidentsPage.tabs.rulesLabel')}<TabCount>{rules.length}</TabCount>
+            {t('IncidentsPage.tabs.rulesLabel')}{rulesQuery.data && <TabCount>{rules.length}</TabCount>}
           </TabsTrigger>
         </TabsList>
 
@@ -563,7 +592,7 @@ export default function IncidentsPage() {
               className="w-full sm:w-auto"
             />
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('IncidentsPage.filters.allStatuses')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.status')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('IncidentsPage.filters.allStatuses')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('IncidentsPage.filters.allStatuses')}</SelectItem>
                 <SelectItem value="open">{t('IncidentsPage.status.open')}</SelectItem>
@@ -574,7 +603,7 @@ export default function IncidentsPage() {
               </SelectContent>
             </Select>
             <Select value={severityFilter} onValueChange={setSeverityFilter}>
-              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-full sm:w-[160px]"><SelectValue placeholder={t('IncidentsPage.filters.allSeverities')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('common:filterLabels.severity')} className="w-full sm:w-[200px]"><SelectValue placeholder={t('IncidentsPage.filters.allSeverities')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('IncidentsPage.filters.allSeverities')}</SelectItem>
                 <SelectItem value="critical">{t('IncidentsPage.severity.critical')}</SelectItem>
@@ -590,6 +619,7 @@ export default function IncidentsPage() {
             )}
           </PageToolbar>
 
+          <ListCapNote shown={allIncidents.length} total={incidentsQuery.data?.total} />
           {/* Inline per-tab error so a single failing query is honest about
               the failure instead of masking as an empty table. */}
           {incidentsQuery.isError ? (
@@ -602,7 +632,7 @@ export default function IncidentsPage() {
               data={incidents} searchQuery={searchQuery}
               columns={incidentColumns}
               isLoading={incidentsQuery.isLoading}
-              selectable
+              selectable={mayWrite}
               onSelectionChange={setSelectedIncidents}
               searchable={false}
               itemName={t('IncidentsPage.itemNames.incidents')}
@@ -646,7 +676,9 @@ export default function IncidentsPage() {
         <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <StatusBadge variant={SEVERITY_VARIANT[selectedIncident?.severity || 'info'] || 'severity_info'} />
+              <StatusBadge variant={SEVERITY_VARIANT[selectedIncident?.severity || 'info'] || 'severity_info'}>
+                {statusText(t, selectedIncident?.severity)}
+              </StatusBadge>
               {selectedIncident?.title}
             </DialogTitle>
           </DialogHeader>
@@ -662,6 +694,11 @@ export default function IncidentsPage() {
                 <div><span className="text-muted-foreground">{t('IncidentsPage.detail.openedLabel')}</span> {selectedIncident.opened_at ? formatDateTime(new Date(selectedIncident.opened_at)) : '-'}</div>
                 <div><span className="text-muted-foreground">{t('IncidentsPage.detail.eventsLabel')}</span> {selectedIncident.event_count}</div>
                 <div><span className="text-muted-foreground">{t('IncidentsPage.detail.devicesLabel')}</span> {selectedIncident.affected_devices?.length || 0}</div>
+                {selectedIncident.assigned_to && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-muted-foreground">{t('IncidentsPage.detail.assignedLabel')}</span> <AssigneeName userId={selectedIncident.assigned_to} />
+                  </div>
+                )}
               </div>
               {selectedIncident.description && (
                 <pre className="text-sm bg-muted p-3 rounded-md whitespace-pre-wrap">{selectedIncident.description}</pre>
@@ -674,13 +711,25 @@ export default function IncidentsPage() {
                 <Label className="mb-2 block">{t('IncidentsPage.detail.linkedEvents')}</Label>
                 {incidentEventsQuery.isLoading ? (
                   <p className="text-sm text-muted-foreground">{t('IncidentsPage.detail.loading')}</p>
+                ) : incidentEventsQuery.isError && !incidentEventsQuery.data ? (
+                  <ErrorState
+                    variant="compact"
+                    message={t('IncidentsPage.detail.linkedEventsFailed')}
+                    onRetry={() => void incidentEventsQuery.refetch()}
+                  />
+                ) : !incidentEventsQuery.data?.length ? (
+                  <p className="text-sm text-muted-foreground">{t('IncidentsPage.detail.noLinkedEvents')}</p>
                 ) : (
                   <div className="space-y-2 max-h-60 overflow-y-auto">
-                    {(incidentEventsQuery.data || []).map((ev: IncidentEvent) => (
-                      <div key={ev.id} className="flex items-center gap-2 text-sm border rounded p-2">
+                    {incidentEventsQuery.data.map((ev: IncidentEvent) => (
+                      <div key={ev.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm border rounded p-2">
                         <Badge variant="outline">{ev.event_type || t('IncidentsPage.detail.unknownEventType')}</Badge>
+                        {eventSubject(ev) && <span className="min-w-0 break-words">{eventSubject(ev)}</span>}
+                        {ev.event_payload?.data?.new_status && (
+                          <span className="text-muted-foreground">{statusText(t, ev.event_payload.data.new_status)}</span>
+                        )}
                         <span className="text-muted-foreground">{ev.event_timestamp ? formatDateTime(new Date(ev.event_timestamp)) : ''}</span>
-                        {ev.matched_pattern && <span className="ml-auto text-xs text-muted-foreground">{t('IncidentsPage.detail.patternPrefix', { pattern: ev.matched_pattern })}</span>}
+                        {ev.matched_pattern && ev.matched_pattern !== ev.event_type && <span className="ml-auto text-xs text-muted-foreground">{t('IncidentsPage.detail.patternPrefix', { pattern: ev.matched_pattern })}</span>}
                       </div>
                     ))}
                   </div>
@@ -690,12 +739,12 @@ export default function IncidentsPage() {
               <DialogFooter>
                 <div className="flex gap-2">
                   {selectedIncident.status === 'open' && (
-                    <Button disabled={updateIncidentMutation.isPending} onClick={() => { updateIncidentMutation.mutate({ id: selectedIncident.id, data: { status: 'investigating' } }); setSelectedIncident(null); }}>
+                    <Button disabled={!mayWriteAt('event:write', selectedIncident.site_id) || updateIncidentMutation.isPending} onClick={() => { updateIncidentMutation.mutate({ id: selectedIncident.id, data: { status: 'investigating' } }); setSelectedIncident(null); }}>
                       {t('IncidentsPage.actions.startInvestigation')}
                     </Button>
                   )}
                   {['open', 'investigating', 'mitigating'].includes(selectedIncident.status) && (
-                    <Button disabled={updateIncidentMutation.isPending} variant="outline" onClick={() => { updateIncidentMutation.mutate({ id: selectedIncident.id, data: { status: 'resolved' } }); setSelectedIncident(null); }}>
+                    <Button disabled={!mayWriteAt('event:write', selectedIncident.site_id) || updateIncidentMutation.isPending} variant="outline" onClick={() => { updateIncidentMutation.mutate({ id: selectedIncident.id, data: { status: 'resolved' } }); setSelectedIncident(null); }}>
                       {t('IncidentsPage.actions.resolve')}
                     </Button>
                   )}
@@ -795,7 +844,8 @@ export default function IncidentsPage() {
                 <FormItem>
                   <FormLabel>{t('IncidentsPage.form.timeWindow')}</FormLabel>
                   <FormControl>
-                    <Input type="number" min={1} {...field} />
+                    {/* No min or max here: the browser would refuse the save itself, in its own language. */}
+                    <Input type="number" {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -810,7 +860,7 @@ export default function IncidentsPage() {
                   <FormControl>
                     <textarea spellCheck={false}
                       className="w-full h-32 rounded-md border p-3 font-mono text-sm bg-background"
-                      placeholder='[{"event_type": "device.offline", "min_count": 1}]'
+                      placeholder='[{"event_type": "device.status.changed", "min_count": 3}]'
                       {...field}
                     />
                   </FormControl>
@@ -845,21 +895,30 @@ export default function IncidentsPage() {
       <Dialog open={showAssignDialog} onOpenChange={(open) => { setShowAssignDialog(open); if (!open) setAssignUserId(''); }}>
         <DialogContent>
           <DialogHeader><DialogTitle>{t('IncidentsPage.actions.assign')}</DialogTitle></DialogHeader>
-          <div className="space-y-2">
-            <Label>{t('CameraAccessPanel.form.userLabel', { ns: 'common' })}</Label>
-            <Select value={assignUserId} onValueChange={setAssignUserId}>
-              <SelectTrigger aria-label={t('CameraAccessPanel.form.userLabel', { ns: 'common' })}>
-                <SelectValue placeholder={t('CameraAccessPanel.form.userPlaceholder', { ns: 'common' })} />
-              </SelectTrigger>
-              <SelectContent>
-                {assignableUsers.map((u) => (
-                  <SelectItem key={u.id} value={u.id}>
-                    {u.full_name || u.username || u.email}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          {usersQuery.isError && !usersQuery.data ? (
+            // Only an administrator may list the users: the reason comes with the answer.
+            <ErrorState
+              variant="compact"
+              message={getApiErrorMessage(usersQuery.error, t('IncidentsPage.errors.usersFailed'))}
+              onRetry={() => void usersQuery.refetch()}
+            />
+          ) : (
+            <div className="space-y-2">
+              <Label>{t('CameraAccessPanel.form.userLabel', { ns: 'common' })}</Label>
+              <Select value={assignUserId} onValueChange={setAssignUserId}>
+                <SelectTrigger aria-label={t('CameraAccessPanel.form.userLabel', { ns: 'common' })}>
+                  <SelectValue placeholder={t('CameraAccessPanel.form.userPlaceholder', { ns: 'common' })} />
+                </SelectTrigger>
+                <SelectContent>
+                  {assignableUsers.map((u) => (
+                    <SelectItem key={u.id} value={u.id}>
+                      {u.full_name || u.username || u.email}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => { setShowAssignDialog(false); setAssignUserId(''); }}>
               {t('cancel', { ns: 'common' })}

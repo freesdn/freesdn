@@ -453,7 +453,11 @@ class TestRestore:
         org = uuid4()
         site = uuid4()
         pbx_id = uuid4()
-        existing = SimpleNamespace(id=pbx_id, site_id=site, deleted_at=None, name="OLD", ip_address="0.0.0.0")
+        existing = SimpleNamespace(
+            id=pbx_id, site_id=site, deleted_at=None, name="OLD", ip_address="0.0.0.0",
+            settings={}, ami_secret_enc=None, ari_password_enc=None, web_password_enc=None,
+            api_client_secret_enc=None,
+        )
 
         session = FakeAsyncSession(
             execute_results=[[site]],
@@ -471,6 +475,7 @@ class TestRestore:
         )
 
         assert result.updated["pbx"] == 1
+        assert not result.warnings  # another address, but no login to lose
         # The existing row WAS mutated in place.
         assert existing.name == "NEW"
         assert existing.ip_address == "10.0.0.5"

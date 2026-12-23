@@ -174,16 +174,16 @@ class GatewayProxmoxSnapshotService(GatewayServiceBase):
                         c.operation,
                         {**payload, "node": node, "vmid": vmid, "snapname": snapname},
                     )
-                    from app.services.adapter_preflight_common import payload_confirmed
+                    from app.services.adapter_preflight_common import (
+                        confirmation_required,
+                        payload_confirmed,
+                    )
 
                     if not payload_confirmed(payload):
-                        raise HTTPException(
-                            status_code=409,
-                            detail=(
-                                f"{c.feature} is irreversible (removes the only "
-                                "restore path for this snapshot); re-stage with "
-                                "confirmed=true to proceed"
-                            ),
+                        raise confirmation_required(
+                            f"{c.feature} is irreversible (removes the only "
+                            "restore path for this snapshot); re-apply with confirmed=true "
+                            "(the Pending-Changes drawer's typed-APPLY step)"
                         )
                     return await method(node, vmid, snapname, vm_type, force=True)
                 if f == "proxmox.snapshot.rollback":

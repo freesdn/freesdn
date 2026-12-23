@@ -31,7 +31,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["GATEWAY_ADAPTER_SETTINGS", "gateway_adapter_settings"]
+__all__ = ["GATEWAY_ADAPTER_SETTINGS", "gateway_adapter_settings", "refuse_unusable_parent"]
 
 _DROP = object()
 
@@ -61,6 +61,18 @@ def _pfsense_api_version(value: Any) -> Any:
 
 def _interface_name(value: Any) -> Any:
     return value if isinstance(value, str) and _INTERFACE_NAME.fullmatch(value) else _DROP
+
+
+def refuse_unusable_parent(settings: Mapping[str, Any] | None) -> None:
+    """Refuse to save a ``parent_interface`` that would be dropped: the VLANs then went on
+    the port the adapter picks, and only a log line said so (E637). None and "" name none."""
+    value = (settings or {}).get("parent_interface")
+    if value not in (None, "") and _interface_name(value) is _DROP:
+        raise ValueError(
+            "parent_interface is not a name FreeSDN can use: 1 to 64 letters, digits and "
+            "_ . : - (no spaces). Give the interface such a name on the gateway, or leave the "
+            "setting out and FreeSDN picks the port"
+        )
 
 
 #: vendor -> {setting key -> value check}. Keys are matched exactly.

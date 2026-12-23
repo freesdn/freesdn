@@ -9,9 +9,13 @@
  * A write whose answer was lost is unresolved, not failed: the limb may have the VLAN. The backend counts it under
  * `failed` and leaves its limb out of `failed_devices` (no retry until someone checks the limb and discards its
  * pending change), so an unresolved write is a failed detail whose limb is not in `failed_devices` (row 47).
+ *
+ * The reply is also a 200 when nothing could be sent at all ("No limb devices assigned"): no write is counted and
+ * only `errors` says so.
  */
 export interface LimbDistributionOutcome {
-  kind: 'complete' | 'partial' | 'failed';
+  /** `nothingSent`: the run stopped before any write, for the reason in `errors`. */
+  kind: 'complete' | 'partial' | 'failed' | 'nothingSent';
   distributed: number;
   /** Writes that failed: the limb does not have the VLAN. */
   failed: number;
@@ -49,7 +53,10 @@ export function readLimbDistribution(value: unknown): LimbDistributionOutcome {
         : typeof d.device_id === 'string' && !failedDevices.includes(d.device_id)).length;
   const failed = Math.max(0, failedWrites - unresolved);
   const incomplete = failedWrites > 0 || body.partial_failure === true || (failedDevices?.length ?? 0) > 0;
-  if (!incomplete) return { kind: 'complete', distributed, failed, unresolved, errors, failedDevices };
+  if (!incomplete) {
+    const kind = errors.length === 0 ? 'complete' : distributed > 0 ? 'partial' : 'nothingSent';
+    return { kind, distributed, failed, unresolved, errors, failedDevices };
+  }
   return {
     // "None took" only when no write landed and none may have.
     kind: distributed > 0 || unresolved > 0 ? 'partial' : 'failed',
@@ -59,4 +66,26 @@ export function readLimbDistribution(value: unknown): LimbDistributionOutcome {
     errors,
     failedDevices: failedDevices && failedDevices.length > 0 ? failedDevices : null,
   };
+}
+
+/** What "Import from brain" (POST /firewall/reconciliation/{site}/import) did. It also answers 200 with only `errors`
+ *  when the brain could not be read or the site has none. Since E528 `errors` also names what was left alone (a tag the
+ *  brain has twice, a VLAN whose address was not read), beside VLANs it did read: that import is incomplete, not failed. */
+export interface BrainImportOutcome {
+  kind: 'complete' | 'partial' | 'failed';
+  created: number;
+  updated: number;
+  unchanged: number;
+  errors: string[];
+}
+
+export function readBrainImport(value: unknown): BrainImportOutcome {
+  const raw = (typeof value === 'object' && value !== null ? value : {}) as Dict;
+  const body = (typeof raw.data === 'object' && raw.data !== null ? raw.data : raw) as Dict;
+  const created = count(body.created);
+  const updated = count(body.updated);
+  const errors = Array.isArray(body.errors) ? body.errors.filter((e): e is string => typeof e === 'string' && !!e.trim()) : [];
+  const unchanged = count(body.unchanged);
+  const kind = errors.length === 0 ? 'complete' : created + updated + unchanged > 0 ? 'partial' : 'failed';
+  return { kind, created, updated, unchanged, errors };
 }

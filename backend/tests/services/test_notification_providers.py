@@ -64,6 +64,7 @@ import json
 import time
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -535,7 +536,7 @@ def test_the_retry_task_loads_providers_before_dead_lettering() -> None:
     from app.tasks import notification_retry
 
     src = inspect.getsource(notification_retry)
-    load_at = src.index("load_providers_from_db")
+    load_at = src.index("service.enabled_providers(")
     dead_at = src.index("_mark_dead_letter(\n", load_at - 4000)
     assert load_at < src.index("No provider available"), (
         "the dead-letter still fires before any attempt to load providers"
@@ -543,16 +544,33 @@ def test_the_retry_task_loads_providers_before_dead_lettering() -> None:
     assert dead_at >= 0
 
 
-def test_the_dispatcher_still_enqueues_without_a_provider_id() -> None:
+async def test_the_dispatcher_still_enqueues_without_a_provider_id(monkeypatch) -> None:
     """
-    Premise check. If the dispatch path ever starts passing a real provider_id,
-    the load in the worker becomes belt-and-braces rather than the whole fix,
-    and this test says so out loud.
+    Premise check: a failed message is queued with no provider's id, so the load in the
+    worker is still needed. (One whose end is not known names its provider, E547:
+    test_notification_provider_order.)
     """
-    from app.services import notification_helpers
+    from app.services import notification_helpers as helpers
+    from app.tasks import notification_retry
 
-    src = inspect.getsource(notification_helpers)
-    assert "provider_id=None" in src
+    failed = nt.DeliveryResult(
+        False, nt.NotificationChannel.WEBHOOK, nt.DeliveryStatus.FAILED, error="timeout"
+    )
+    failed.delivery_id = uuid4()
+    service = SimpleNamespace(
+        load_providers_from_db=AsyncMock(),
+        send=AsyncMock(return_value=failed),
+    )
+    queued = MagicMock(return_value=True)
+    monkeypatch.setattr(helpers, "NotificationService", lambda _db: service)
+    monkeypatch.setattr(helpers, "turned_off_by_user", AsyncMock(return_value=None))
+    monkeypatch.setattr(notification_retry, "schedule_retry", queued)
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+
+    await helpers.dispatch_notifications(db, {"webhook": {}}, "s", "b", uuid4())
+
+    assert queued.call_args.kwargs["provider_id"] is None
 
 
 # ── 4. verify must not bless a broken endpoint ───────────────────
@@ -601,6 +619,13 @@ class _Redis:
 
     async def expire(self, key: str, ttl: int) -> None:
         self.expires[key] = ttl
+
+    async def eval(self, script: str, _keys: int, key: str) -> int:
+        """The one script a send uses: a count given back."""
+        assert script == NotificationService._GIVE_BACK_LUA
+        if self.counts.get(key, 0) > 0:
+            self.counts[key] -= 1
+        return self.counts.get(key, 0)
 
 
 @pytest.fixture
@@ -696,4 +721,4 @@ def test_the_limits_survive_the_trip_through_the_in_memory_registry() -> None:
 
 def test_the_send_path_checks_before_it_sends() -> None:
     src = inspect.getsource(NotificationService.send)
-    assert src.index("_rate_limit_exceeded") < src.index("await provider.send(")
+    assert src.index("_rate_limit_exceeded") < src.index("await self.try_provider(")

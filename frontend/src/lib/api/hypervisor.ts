@@ -711,9 +711,11 @@ export const hypervisorApi = {
   //    applied on the direct path; stage it via the staged adapter endpoints
   //    (which run the pre-flight and require confirmed=true) to proceed."
   //
-  // The guard is correct — restore overwrites a live guest, prune deletes
-  // archives permanently, and the direct path had neither the pre-flight nor
-  // the archive-volid allowlist. What was missing was the other half: the
+  // The guard is correct — prune deletes archives permanently, a restore
+  // writes a whole guest, and the direct path had neither the pre-flight nor
+  // the archive-volid allowlist. (The refusal's wording is wrong: FreeSDN does
+  // not send Proxmox's overwrite flag, so a restore to a VMID in use is
+  // refused.) What was missing was the other half: the
   // staged endpoints it names were never reachable from the UI, so the
   // disaster-recovery action the product advertises could not be performed
   // from the product.

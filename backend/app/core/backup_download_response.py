@@ -195,7 +195,7 @@ class _SnapshotDownloadResponse(Response):
                 try:
                     await self._prepare_owned()
                 except BackupArtifactError as error:
-                    raise HTTPException(409, reply_text(str(error))) from None
+                    raise HTTPException(409, reply_text(error)) from None
                 except DownloadCapacityError:
                     raise HTTPException(
                         503,

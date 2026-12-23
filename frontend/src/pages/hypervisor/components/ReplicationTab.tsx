@@ -33,15 +33,15 @@ interface ReplicationJob {
   target?: string;
   guest?: number;
   schedule?: string;
-  rate?: number;
-  disable?: boolean;
-  comment?: string;
-  last_sync?: number | string;
-  last_try?: number | string;
-  next_sync?: number | string;
-  duration?: number;
-  fail_count?: number;
-  error?: string;
+  rate?: number | null;
+  disable?: boolean | null;
+  comment?: string | null;
+  last_sync?: number | string | null;
+  last_try?: number | string | null;
+  next_sync?: number | string | null;
+  duration?: number | null;
+  fail_count?: number | null;
+  error?: string | null;
 }
 
 interface ReplicationLogEntry {
@@ -49,10 +49,17 @@ interface ReplicationLogEntry {
   n?: number;
 }
 
+/** Proxmox answers 0 for a job that has not synced yet; null is a state that was not read. */
+const isNever = (lastSync: ReplicationJob['last_sync']) => lastSync === 0 || lastSync === '0';
+
 function statusBadge(job: ReplicationJob, t: (key: string) => string) {
   if (job.disable) return <Badge variant="secondary">{t('ReplicationTab.status.disabled')}</Badge>;
   if (job.error) return <Badge variant="destructive">{t('ReplicationTab.status.error')}</Badge>;
   if (job.fail_count && job.fail_count > 0) return <Badge className="bg-warning text-warning-foreground">{t('ReplicationTab.status.degraded')}</Badge>;
+  // The cluster's job list is configuration. The state comes from the node the guest runs on: null when that node could
+  // not be read, and without a fail count nothing says that the last run went well.
+  if (job.fail_count == null) return <Badge variant="secondary" title={t('ReplicationTab.status.unknownHint')}>{t('ReplicationTab.status.unknown')}</Badge>;
+  if (isNever(job.last_sync)) return <Badge variant="secondary">{t('ReplicationTab.status.notRunYet')}</Badge>;
   return <Badge className="bg-success text-success-foreground">{t('ReplicationTab.status.ok')}</Badge>;
 }
 
@@ -157,7 +164,7 @@ export function ReplicationTab({ controllerId }: ReplicationTabProps) {
                         <TableCell className="font-mono text-xs">{j.schedule || '-'}</TableCell>
                         <TableCell className="text-sm">{formatMeasure(j.rate, 'MB/s')}</TableCell>
                         <TableCell>{statusBadge(j, t)}</TableCell>
-                        <TableCell className="text-sm">{formatTimestamp(j.last_sync as string | number | null | undefined)}</TableCell>
+                        <TableCell className="text-sm">{isNever(j.last_sync) ? t('ReplicationTab.neverSynced') : formatTimestamp(j.last_sync)}</TableCell>
                       </TableRow>
                       {isExpanded && (
                         <TableRow key={`${id}-log`}>

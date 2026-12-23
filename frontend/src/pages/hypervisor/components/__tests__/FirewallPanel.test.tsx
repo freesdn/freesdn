@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { FirewallPanel } from '../FirewallPanel';
 import { hypervisorApi } from '@/lib/api';
@@ -10,7 +10,7 @@ import { useUIStore } from '@/stores';
 import type { FirewallReviewIntent } from '@/lib/api/hypervisor';
 
 vi.mock('@/lib/api', () => ({ hypervisorApi: { getClusterFirewallRules: vi.fn(), getNodeFirewallRules: vi.fn(), getGuestFirewallRules: vi.fn() } }));
-vi.mock('@/components/gateways/PendingChangesDrawer', () => ({ PendingChangesDrawer: () => null }));
+vi.mock('@/components/gateways/PendingChangesDrawer', () => ({ PendingChangesDrawer: ({ gatewayName }: { gatewayName: string }) => <output aria-label="drawer for">{gatewayName}</output> }));
 vi.mock('../dialogs/FirewallOperationDialog', () => ({ FirewallOperationDialog: ({ intent }: { intent: FirewallReviewIntent }) => <output aria-label="selected intent">{JSON.stringify(intent)}</output> }));
 beforeEach(() => {
   vi.resetAllMocks(); useUIStore.setState({ readOnlyMode: false });
@@ -49,4 +49,30 @@ describe('firewall scope selection', () => {
     expect(hypervisorApi.getGuestFirewallRules).not.toHaveBeenCalled();
   });
 
+  // The API sends the macro, protocol, source port, interface and log level; the table left them out, so a rule for
+  // SSH on one bridge read as "everything is allowed in".
+  it('shows what limits a rule: macro, protocol, source port, interface and log', async () => {
+    vi.mocked(hypervisorApi.getClusterFirewallRules).mockResolvedValue({ data: [
+      { pos: 0, action: 'ACCEPT', type: 'in', enable: true, macro: 'SSH', proto: null, sport: null, iface: 'vmbr1', log: 'warning' },
+      { pos: 1, action: 'DROP', type: 'in', enable: true, macro: null, proto: 'udp', sport: '5353', iface: null, log: null },
+    ] } as never);
+    renderWithProviders(<FirewallPanel controllerId="controller" />);
+    const ssh = (await screen.findByText('SSH')).closest('tr')!;
+    const cell = (row: HTMLElement, header: string) =>
+      within(row).getAllByRole('cell')[screen.getAllByRole('columnheader').findIndex((h) => h.textContent === header)];
+    expect(cell(ssh, 'Service (macro)')).toHaveTextContent('SSH');
+    expect(cell(ssh, 'Interface')).toHaveTextContent('vmbr1');
+    expect(cell(ssh, 'Log')).toHaveTextContent('warning');
+    const mdns = screen.getByText('5353').closest('tr')!;
+    expect(cell(mdns, 'Protocol')).toHaveTextContent('udp');
+    expect(cell(mdns, 'Source port')).toHaveTextContent('5353');
+    expect(cell(mdns, 'Service (macro)')).toHaveTextContent('-');
+  });
+
+  it('opens Pending changes under the cluster name, not its internal ID', async () => {
+    renderWithProviders(<FirewallPanel controllerId="8a1b-uuid" controllerName="Main cluster" />);
+    await userEvent.click(screen.getByRole('button', { name: 'Pending changes' }));
+    expect(screen.getByLabelText('drawer for')).toHaveTextContent('Main cluster');
+    expect(screen.getByLabelText('drawer for')).not.toHaveTextContent('8a1b-uuid');
+  });
 });

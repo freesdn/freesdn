@@ -18,6 +18,7 @@ import {
   Shield,
   Loader2,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -53,6 +54,7 @@ import { hypervisorApi } from '@/lib/api';
 import { formatBytes, formatTimestamp } from './helpers';
 import type { HypervisorNode, HypervisorStorage } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { cn } from '@/lib/utils';
 import { useRememberedState } from '@/hooks/useRememberedState';
 
 import { pollUntilFinal } from '@/lib/api/liveRead';
@@ -63,6 +65,8 @@ interface PBSTabProps {
 
 export function PBSTab({ controllerId, nodes }: PBSTabProps) {
   const { t } = useTranslation('hypervisor');
+  // The server's own rule for a prune (adapter_proxmox_backup.py).
+  const mayWrite = useMayWrite('hypervisor:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -80,7 +84,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
   const [pruneKeepMonthly, setPruneKeepMonthly] = useState('3');
 
   // Fetch storage pools for the selected node to find PBS-type storages
-  const { data: storageResp, isError: storageError, error: storageErr } = useQuery({
+  const { data: storageResp, isLoading: storageLoading, isError: storageError, error: storageErr } = useQuery({
     queryKey: ['hypervisor', 'storage', controllerId, selectedNode],
     queryFn: () => hypervisorApi.getStorage(controllerId, selectedNode),
     enabled: !!controllerId && !!selectedNode,
@@ -126,9 +130,12 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
   });
   const pruneItems: any[] = (pruneResp?.data as any) || [];
 
-  // Counts
-  const keepCount = pruneItems.filter((i: any) => i.mark === 'keep' || i['keep']).length;
-  const removeCount = pruneItems.filter((i: any) => i.mark === 'remove' || i['remove']).length;
+  // Proxmox removes only what it marks "remove". Every other mark (keep, protected, renamed) stays.
+  const isRemoved = (i: any): boolean => i.mark === 'remove' || !!i['remove'];
+  const removeCount = pruneItems.filter(isRemoved).length;
+  const keepCount = pruneItems.length - removeCount;
+  // Without a read there is no number: not while it loads, not after it failed, not for a store that is not PBS.
+  const countsKnown = isPbs && !!pruneResp && !pruneError;
 
   // The dialog's own preview, with the keep values it will stage. The counts above follow the storage's retention
   // (and fail where none is set); the prune deletes by these values, so the dialog shows what they remove before
@@ -156,7 +163,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
     retry: false,
   });
   const dialogItems: any[] = Array.isArray(dialogPreviewResp?.data) ? (dialogPreviewResp?.data as any[]) : [];
-  const dialogRemove = dialogItems.filter((i: any) => i.mark === 'remove' || i['remove']).length;
+  const dialogRemove = dialogItems.filter(isRemoved).length;
   const dialogPreviewReady = anyKeep && !!dialogPreviewResp && !dialogPreviewLoading && !dialogPreviewFailed;
 
   // Prune mutation
@@ -215,7 +222,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
               <SelectValue placeholder={t('PBSTab.controls.storagePlaceholder')} />
             </SelectTrigger>
             <SelectContent>
-              {backupStorages.length === 0 ? (
+              {backupStorages.length === 0 && storageResp ? (
                 <SelectItem value="_none" disabled>
                   {t('PBSTab.controls.noBackupStorage')}
                 </SelectItem>
@@ -248,7 +255,7 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
           variant="destructive"
           size="sm"
           onClick={() => setPruneDialog(true)}
-          disabled={!effectiveStorage || !isPbs}
+          disabled={!mayWrite || !effectiveStorage || !isPbs}
         >
           <Trash2 className="h-3.5 w-3.5 mr-1" /> {t('PBSTab.actions.pruneBackups')}
         </Button>
@@ -260,25 +267,27 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
         <Card>
           <CardContent noOffset className="text-center">
             <p className="text-xs text-muted-foreground mb-1">{t('PBSTab.summary.totalBackups')}</p>
-            <p className="text-2xl font-bold">{pruneItems.length}</p>
+            <p className="text-2xl font-bold">{countsKnown ? pruneItems.length : '-'}</p>
           </CardContent>
         </Card>
         <Card>
           <CardContent noOffset className="text-center">
             <p className="text-xs text-muted-foreground mb-1">{t('PBSTab.summary.keep')}</p>
-            <p className="text-2xl font-bold text-success">{keepCount}</p>
+            <p className={cn('text-2xl font-bold', countsKnown && 'text-success')}>{countsKnown ? keepCount : '-'}</p>
           </CardContent>
         </Card>
         <Card>
           <CardContent noOffset className="text-center">
             <p className="text-xs text-muted-foreground mb-1">{t('PBSTab.summary.remove')}</p>
-            <p className="text-2xl font-bold text-destructive">{removeCount}</p>
+            <p className={cn('text-2xl font-bold', countsKnown && 'text-destructive')}>{countsKnown ? removeCount : '-'}</p>
           </CardContent>
         </Card>
       </div>
 
       {/* Prune Preview Table */}
-      {!effectiveStorage ? (
+      {storageLoading ? (
+        <Skeleton className="h-64" />
+      ) : storageError && !effectiveStorage ? null : !effectiveStorage ? (
         <Card>
           <CardContent noOffset className="py-8 text-center">
             <Archive className="h-10 w-10 mx-auto text-muted-foreground mb-2" />
@@ -335,9 +344,9 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
               </TableHeader>
               <TableBody>
                 {pruneItems.map((item: any, idx: number) => {
-                  const isKeep = item.mark === 'keep' || item['keep'];
+                  const removed = isRemoved(item);
                   return (
-                    <TableRow key={idx} className={isKeep ? '' : 'bg-destructive/5'}>
+                    <TableRow key={idx} className={removed ? 'bg-destructive/5' : ''}>
                       <TableCell className="font-mono text-xs">{item.vmid ?? '-'}</TableCell>
                       <TableCell className="text-xs">{item.type || item.ctype || '-'}</TableCell>
                       <TableCell className="text-xs">
@@ -347,13 +356,13 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
                         {item.size ? formatBytes(item.size) : '-'}
                       </TableCell>
                       <TableCell>
-                        {isKeep ? (
-                          <Badge variant="default" className="gap-1 text-xs">
-                            <Shield className="h-3 w-3" /> {t('PBSTab.mark.keep')}
-                          </Badge>
-                        ) : (
+                        {removed ? (
                           <Badge variant="destructive" className="gap-1 text-xs">
                             <Trash2 className="h-3 w-3" /> {t('PBSTab.mark.remove')}
+                          </Badge>
+                        ) : (
+                          <Badge variant="default" className="gap-1 text-xs">
+                            <Shield className="h-3 w-3" /> {t(item.mark === 'protected' ? 'PBSTab.mark.protected' : 'PBSTab.mark.keep')}
                           </Badge>
                         )}
                       </TableCell>
@@ -429,11 +438,9 @@ export function PBSTab({ controllerId, nodes }: PBSTabProps) {
             </div>
           </div>
 
-          {vmidFilter && (
-            <p className="text-xs text-muted-foreground">
-              {t('PBSTab.dialog.filteringToVmid')} <strong>{vmidFilter}</strong>
-            </p>
-          )}
+          <p className="text-xs text-muted-foreground">
+            {dialogVmid ? <>{t('PBSTab.dialog.filteringToVmid')} <strong>{vmidFilter}</strong></> : t('PBSTab.dialog.allGuests')}
+          </p>
 
           <p className="text-sm" role="status" data-testid="prune-dialog-preview">
             {anyKeepBad

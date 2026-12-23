@@ -11,16 +11,19 @@ distribution via the Distribution Service.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+from collections.abc import Callable, Iterable
 from datetime import UTC
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.site_access import assert_can_access_site, site_scope_filter
+from app.modules.gateway.managed_marker import managed_marker
 from app.modules.gateway.models import (
     AddressGroupType,
     CanonicalAddressGroup,
@@ -31,6 +34,9 @@ from app.modules.gateway.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: What a record made for a VLAN has from it, by the record's own fields.
+_Values = Callable[[CanonicalVLAN], dict[str, Any]]
 
 
 class CanonicalError(Exception):
@@ -46,6 +52,10 @@ class VLANNotFoundError(CanonicalError):
         super().__init__(f"Canonical VLAN not found: {vlan_uuid}")
 
 
+class VLANRangeError(CanonicalError):
+    """A VLAN whose gateway address or DHCP range would not be in its subnet."""
+
+
 class DNSRecordNotFoundError(CanonicalError):
     def __init__(self, record_id: UUID):
         super().__init__(f"DNS record not found: {record_id}")
@@ -54,6 +64,18 @@ class DNSRecordNotFoundError(CanonicalError):
 class SiteNotInOrgError(CanonicalError):
     def __init__(self, site_id: UUID):
         super().__init__(f"Site {site_id} not found in organization")
+
+
+def in_subnet(subnet: str, addresses: Iterable[str]) -> bool:
+    """Whether every one is an address in ``subnet``."""
+    try:
+        network = ipaddress.ip_network(subnet, strict=False)
+        return all(ipaddress.ip_address(address) in network for address in addresses)
+    except ValueError:
+        return False
+
+
+RANGE_ENDS = ("dhcp_range_start", "dhcp_range_end")
 
 
 class CanonicalService:
@@ -206,6 +228,8 @@ class CanonicalService:
             purpose=fields.get("purpose", "general"),
             template_id=fields.get("template_id"),
         )
+        self._refuse_half_a_range(vlan, fields)
+        self._refuse_outside_subnet(vlan, fields)
         self.db.add(vlan)
         await self.db.flush()
 
@@ -215,13 +239,7 @@ class CanonicalService:
                 organization_id=org_id,
                 site_id=site_id,
                 vlan_id=vlan.id,
-                range_start=vlan.dhcp_range_start,
-                range_end=vlan.dhcp_range_end,
-                subnet_mask=self._subnet_to_mask(vlan.subnet),
-                gateway=vlan.gateway_ip,
-                lease_time=vlan.dhcp_lease_time,
-                dns_servers=vlan.dhcp_dns_servers,
-                domain_name=vlan.dhcp_domain,
+                **self._scope_values(vlan),
             )
             self.db.add(scope)
 
@@ -230,9 +248,9 @@ class CanonicalService:
             organization_id=org_id,
             site_id=site_id,
             name=f"FreeSdn_VLAN{vlan.vlan_id}_net",
-            description=f"[FreeSdn:managed] {vlan.name} subnet",
             group_type=AddressGroupType.NETWORK,
-            members=[vlan.subnet],
+            **self._group_label(vlan),
+            **self._group_members(vlan),
             auto_generated=True,
             source_vlan_id=vlan.id,
         )
@@ -263,13 +281,138 @@ class CanonicalService:
             "dhcp_domain",
             "purpose",
         }
-        for key in updatable:
-            if key in fields and fields[key] is not None:
-                setattr(vlan, key, fields[key])
+        sent = {
+            key: fields[key]
+            for key in updatable & fields.keys()
+            if fields[key] is not None or key in RANGE_ENDS
+        }
+        # What comes back as it is stored is no change: a client that sent the whole VLAN to
+        # rename it was refused for a gateway address stored outside the subnet.
+        changes = {
+            key: value
+            for key, value in sent.items()
+            if (value or None) != (getattr(vlan, key) or None)
+        }
+        self._refuse_half_a_range(vlan, changes)
+        self._refuse_outside_subnet(vlan, changes)
+        # None clears the DHCP range.
+        if changes.keys() & set(RANGE_ENDS) and not any(self._range_after(vlan, changes)):
+            changes |= dict.fromkeys(RANGE_ENDS)
+            # Its scope records go too, also one changed by hand: with no range on the VLAN
+            # a distribution takes the record's, and sent the old one.
+            await self.db.execute(
+                delete(CanonicalDHCPScope).where(CanonicalDHCPScope.vlan_id == vlan.id)
+            )
+        await self.change_vlan(vlan, changes)
 
         await self.db.flush()
         await self.db.refresh(vlan)
         return vlan
+
+    async def change_vlan(self, vlan: CanonicalVLAN, changes: dict[str, Any]) -> None:
+        """Set ``changes`` on ``vlan``, and take its DHCP scope and address group along."""
+        followers = await self._made_for(vlan)
+        for key, value in changes.items():
+            setattr(vlan, key, value)
+        for record, values in followers:
+            for key, value in values(vlan).items():
+                setattr(record, key, value)
+
+    @staticmethod
+    def _range_after(vlan: CanonicalVLAN, changes: dict[str, Any]) -> list[str | None]:
+        """The two ends of the DHCP range as ``changes`` leave them on ``vlan``."""
+        return [changes.get(end, getattr(vlan, end)) or None for end in RANGE_ENDS]
+
+    @classmethod
+    def _refuse_half_a_range(cls, vlan: CanonicalVLAN, changes: dict[str, Any]) -> None:
+        """Refuse a new VLAN, or an edit of its DHCP range, that would store one end without
+        the other, whichever of the two was sent: no gateway takes half a range. Half a
+        range stored before holds up no other edit."""
+        ends = cls._range_after(vlan, changes)
+        if changes.keys() & set(RANGE_ENDS) and any(ends) and not all(ends):
+            raise VLANRangeError(
+                "A DHCP range has a start and an end: send both, or null for both to clear "
+                "it. Nothing was saved"
+            )
+
+    @staticmethod
+    def _refuse_outside_subnet(vlan: CanonicalVLAN, changes: dict[str, Any]) -> None:
+        """Refuse a new VLAN, or an edit, that leaves the gateway address or the DHCP range
+        outside the subnet: the gateway took the VLAN's subnet and then refused its range
+        (E605, E635, E648). Each is held to it only by a change of it or of the subnet, the
+        range also by one that turns DHCP on: what was stored so before holds up no other
+        edit. ``changes`` of a new VLAN are the fields it was given."""
+
+        def after(part: str) -> Any:
+            return changes.get(part, getattr(vlan, part))
+
+        subnet = after("subnet")
+        outside: list[str] = []
+        if changes.keys() & {"subnet", "gateway_ip"}:
+            if not in_subnet(subnet, [after("gateway_ip")]):
+                outside.append(f"gateway address ({after('gateway_ip') or 'none'})")
+        ends = [end for end in (after("dhcp_range_start"), after("dhcp_range_end")) if end]
+        if changes.keys() & {"subnet", "dhcp_enabled", "dhcp_range_start", "dhcp_range_end"}:
+            if after("dhcp_enabled") and ends and not in_subnet(subnet, ends):
+                outside.append(f"DHCP range ({' to '.join(ends)})")
+        if outside:
+            raise VLANRangeError(
+                f"Not in the subnet {subnet}: the VLAN's {' and its '.join(outside)}. Nothing "
+                "was saved; send a subnet, gateway address and range that fit together"
+            )
+
+    async def _made_for(self, vlan: CanonicalVLAN) -> list[tuple[Any, _Values]]:
+        """The DHCP scopes and the address group of ``vlan`` that hold its values, each with
+        what gives it them: they go along with an edit. They kept the old ones, and the
+        drift check compared the brain with those (E634). One that holds anything else was
+        changed by hand, and stays; a group's members and its label each by themselves, as
+        older imports renamed the VLAN alone."""
+        scopes = await self.db.scalars(
+            select(CanonicalDHCPScope).where(CanonicalDHCPScope.vlan_id == vlan.id)
+        )
+        groups = await self.db.scalars(
+            select(CanonicalAddressGroup).where(
+                CanonicalAddressGroup.source_vlan_id == vlan.id,
+                CanonicalAddressGroup.auto_generated.is_(True),
+            )
+        )
+        made: list[tuple[Any, _Values]] = [(scope, self._scope_values) for scope in scopes]
+        for group in groups:
+            made += [(group, self._group_members), (group, self._group_label)]
+        return [(record, values) for record, values in made if self._holds(record, values, vlan)]
+
+    @staticmethod
+    def _holds(record: Any, values: _Values, vlan: CanonicalVLAN) -> bool:
+        try:
+            wanted = values(vlan)
+        except ValueError:  # a subnet an older version's edit stored unchecked (E635)
+            return False
+        return all(
+            (getattr(record, key) or None) == (value or None) for key, value in wanted.items()
+        )
+
+    @classmethod
+    def _scope_values(cls, vlan: CanonicalVLAN) -> dict[str, Any]:
+        """What a DHCP scope record has from its VLAN."""
+        return {
+            "range_start": vlan.dhcp_range_start,
+            "range_end": vlan.dhcp_range_end,
+            "subnet_mask": cls._subnet_to_mask(vlan.subnet),
+            "gateway": vlan.gateway_ip,
+            "lease_time": vlan.dhcp_lease_time,
+            "dns_servers": vlan.dhcp_dns_servers,
+            "domain_name": vlan.dhcp_domain,
+        }
+
+    @staticmethod
+    def _group_members(vlan: CanonicalVLAN) -> dict[str, Any]:
+        """What the address group of a VLAN's subnet holds."""
+        return {"members": [vlan.subnet]}
+
+    @staticmethod
+    def _group_label(vlan: CanonicalVLAN) -> dict[str, Any]:
+        """What it is called for."""
+        return {"description": managed_marker(f"{vlan.name} subnet")}
 
     async def delete_vlan(
         self,

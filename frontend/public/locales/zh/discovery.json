@@ -41,6 +41,7 @@
       "scanning": "扫描中…"
     },
     "results": {
+      "adoptsTo": "接管的设备将添加到 {{site}}",
       "discovered": "已发现",
       "manageable": "可管理",
       "status": "状态",
@@ -92,7 +93,7 @@
     },
     "agentScan": {
       "title": "基于代理的深度扫描",
-      "description": "向远程代理派发扫描任务，进行 L2/L3 操作系统级探测，包括 ARP、NDP、LLDP、CDP 和被动监听。提供最完整的设备发现。",
+      "description": "由该网络中的代理从内部扫描：ping、开放端口，以及 ONVIF、mDNS、SSDP、SIP 等设备协议。它可以找到本服务器无法访问的设备。",
       "targetPlaceholder": "例如 192.168.1.0/24",
       "agentLabel": "代理",
       "agentPlaceholder": "选择一个在线代理…",
@@ -135,7 +136,7 @@
       },
       "agentScanStarted": {
         "title": "代理扫描已开始",
-        "description": "深度扫描已派发至代理"
+        "description": "代理已收到扫描任务"
       },
       "agentScanFailed": {
         "title": "代理扫描失败",

@@ -60,9 +60,10 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from app.adapters.proxmox.adapter import ProxmoxAdapter
+from app.adapters.proxmox.adapter import ProxmoxAdapter, split_guest_command
 from app.adapters.validation import validate_id
 from app.core.crypto import decrypt_credential
+from app.core.device_address import reached_address
 from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
@@ -142,11 +143,13 @@ async def build_proxmox_adapter(ctrl: Controller) -> ProxmoxAdapter:
     use_ssl_attr = getattr(ctrl, "use_ssl", None)
     use_ssl = True if use_ssl_attr is None else bool(use_ssl_attr)
 
+    port = ctrl.port or 8006
+    address = reached_address("proxmox", ctrl.host, port, use_ssl)
     adapter = ProxmoxAdapter(
-        host=ctrl.host,
+        host=address.host,
         username=username,
         password=password,
-        port=ctrl.port or 8006,
+        port=address.port or port,
         use_ssl=use_ssl,
         verify_ssl=getattr(ctrl, "verify_ssl", False),
         token_id=token_id,
@@ -250,6 +253,38 @@ def _validate_guest_command(command: Any) -> str:
         raise HTTPException(
             400,
             detail=(f"guest_agent_exec command exceeds the {_GUEST_COMMAND_MAX_BYTES}-byte limit"),
+        )
+    try:
+        words = split_guest_command(command)
+    except ValueError:
+        raise HTTPException(
+            400, detail="guest_agent_exec command has a quote that is not closed"
+        ) from None
+    if not words:
+        raise HTTPException(400, detail="guest_agent_exec requires command")
+    return command
+
+
+def mark_guest_command(payload: dict[str, Any]) -> dict[str, Any]:
+    """A guest command as staged, saying that its line is split into words at apply."""
+    return {**(payload or {}), "command_form": "words"}
+
+
+def _staged_guest_command(payload: dict[str, Any]) -> str:
+    """The command of a staged change, refused when it was staged to run differently.
+
+    Before 27.01 the whole line was sent as the program's name, so
+    ``C:\\Program Files\\App\\run.exe`` ran as reviewed; split, it is another program.
+    """
+    command = _validate_guest_command(payload.get("command", ""))
+    if payload.get("command_form") != "words" and split_guest_command(command) != [command]:
+        raise HTTPException(
+            409,
+            detail=(
+                "This command was staged when FreeSDN sent the whole line as one program "
+                "name; it is now split into the program and its arguments. Stage it again, "
+                "with quotes around a path that has spaces."
+            ),
         )
     return command
 
@@ -386,6 +421,24 @@ _VM_CREATE_ALLOWED_PREFIXES: tuple[str, ...] = (
     "ipconfig",  # ipconfig0..31 (also explicit above)
     "mp",  # LXC mount points; harmless on QEMU
 )
+
+
+#: What a clone takes. The create filter also lets guest settings through (``cores``,
+#: ``net0``), which are not part of a clone.
+_VM_CLONE_KEYS: frozenset[str] = frozenset(
+    {"name", "description", "target", "full", "storage", "pool", "snapname", "format"}
+)
+
+
+def clone_options(options: dict[str, Any], allowed: frozenset[str]) -> dict[str, Any]:
+    """A clone's options, refused with 400 when they hold a setting of the guest itself."""
+    foreign = sorted(set(options) - allowed)
+    if foreign:
+        raise HTTPException(
+            400,
+            detail=f"a clone cannot set {', '.join(foreign)}; change the new guest afterwards",
+        )
+    return options
 
 
 def _filter_vm_create_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -713,7 +766,7 @@ class GatewayProxmoxVmService(GatewayServiceBase):
                     if newid <= 0:
                         raise HTTPException(400, detail="clone payload requires newid")
                     raw = {k: v for k, v in payload.items() if k not in ("node", "vmid", "newid")}
-                    kwargs = _filter_vm_create_payload(raw)
+                    kwargs = clone_options(_filter_vm_create_payload(raw), _VM_CLONE_KEYS)
                     return await method(node, vmid, newid, force=True, **kwargs)
                 if f == "proxmox.vm.convert_to_template":
                     vm_type = payload.get("vm_type", "qemu")
@@ -780,7 +833,7 @@ class GatewayProxmoxVmService(GatewayServiceBase):
                 if f == "proxmox.vm.cloudinit_regenerate":
                     return await method(node, vmid, force=True)
                 if f == "proxmox.vm.guest_agent_exec":
-                    command = _validate_guest_command(payload.get("command", ""))
+                    command = _staged_guest_command(payload)
                     return await method(
                         node,
                         vmid,

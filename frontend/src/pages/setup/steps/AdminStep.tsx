@@ -9,7 +9,9 @@
 import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { setupApi, type AdminCreateRequest } from '@/lib/setup-api';
-import { getApiErrorMessage } from '@/lib/api';
+import { getApiErrorMessage, sitesApi } from '@/lib/api';
+import { useToastHelpers } from '@/components/ui/toast';
+import { PASSWORD_SPECIAL } from '@/lib/passwordRules';
 import { useSetupStore } from '@/stores/setupStore';
 import { useAuthStore } from '@/stores/authStore';
 import { Button } from '@/components/ui/button';
@@ -38,7 +40,7 @@ const PASSWORD_RULES = [
   { id: 'lower',     labelKey: 'rules.lower',   test: (p: string) => /[a-z]/.test(p) },
   { id: 'upper',     labelKey: 'rules.upper',   test: (p: string) => /[A-Z]/.test(p) },
   { id: 'digit',     labelKey: 'rules.digit',   test: (p: string) => /[0-9]/.test(p) },
-  { id: 'special',   labelKey: 'rules.special', test: (p: string) => /[!@#$%^&*()_+\-=[\]{}|;:,.<>?]/.test(p) },
+  { id: 'special',   labelKey: 'rules.special', test: (p: string) => PASSWORD_SPECIAL.test(p) },
 ] as const;
 
 function getPasswordStrength(password: string): { score: number; labelKey: string; color: string } {
@@ -67,7 +69,9 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
     setOrganizationInfo,
     organizationName,
     organizationSlug,
+    region,
   } = useSetupStore();
+  const toast = useToastHelpers();
   const login = useAuthStore((s) => s.login);
   const [submitting, setSubmitting] = useState(false);
   const [showPasswords, setShowPasswords] = useState(false);
@@ -148,6 +152,8 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
         ...formData,
         organization_name: organizationName || undefined,
         organization_slug: organizationSlug || undefined,
+        organization_timezone: region?.timezone,
+        organization_locale: region?.locale,
       };
       const response = await setupApi.createAdmin(payload);
       if (response.success) {
@@ -169,6 +175,17 @@ export function AdminStep({ onNext, onPrevious }: AdminStepProps) {
           await login({ login: formData.email, password: formData.password });
         } catch {
           /* auto-login best-effort; manual login remains available */
+        }
+        // The formats belong to the site, and /setup/admin does not take them.
+        if (region && response.default_site_id) {
+          try {
+            await sitesApi.update(response.default_site_id, {
+              time_format: region.timeFormat,
+              date_format: region.dateFormat,
+            });
+          } catch {
+            toast.warning(t('AdminStep.formatsNotSaved.title'), t('AdminStep.formatsNotSaved.description'));
+          }
         }
         onNext();
       } else {

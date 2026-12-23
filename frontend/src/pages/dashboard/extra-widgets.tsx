@@ -6,7 +6,8 @@
  * dense · they live INSIDE a DashboardWidgetCard, so no header/icon here.
  *
  * Every widget gets a ready-to-use React node from the analytics object.
- * If `analytics` is undefined, render a skeleton placeholder.
+ * If `analytics` is undefined it is still loading: a skeleton. A failed read never gets here, the page shows
+ * WidgetLoadFailed instead.
  */
 
 import { Link } from 'react-router-dom';
@@ -20,6 +21,7 @@ import { cn } from '@/lib/utils';
 import type { EnterpriseAnalytics, SiteHealthSummary } from '@/lib/api';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 import { formatDecimal, formatPercent } from '@/lib/number';
+import { useAuthStore } from '@/stores/authStore';
 
 // ─── Helpers ─────────────────────────────────────────────────────────
 
@@ -34,16 +36,31 @@ function utilColor(pct: number): string {
   return 'bg-success';
 }
 
+/** In place of a widget whose data could not be read: neither "none" nor a skeleton that never ends. */
+export function WidgetLoadFailed() {
+  const { t } = useTranslation('dashboard');
+  return <p role="alert" className="py-6 text-center text-sm text-muted-foreground">{t('extraWidgets.loadFailed')}</p>;
+}
+
+/** Under a widget that the server counts for the whole organization while a site is selected. */
+export function AllSitesNote() {
+  const { t } = useTranslation('dashboard');
+  return <p className="mt-3 text-center text-xs text-muted-foreground">{t('extraWidgets.allSites')}</p>;
+}
+
 /** Compact horizontal bar with right-aligned numeric label. */
 function MiniBar({
   label,
   pct,
   rightLabel,
+  share = false,
   to,
 }: {
   label: string;
   pct: number;
   rightLabel: string;
+  /** The bar is a share (clients, vendors), not a load: one colour, high is not bad. */
+  share?: boolean;
   /** The page the bar opens: a real link, so Ctrl/middle-click open it in a new tab. */
   to?: string;
 }) {
@@ -57,7 +74,7 @@ function MiniBar({
       </div>
       <div className="h-1.5 rounded-full bg-muted overflow-hidden">
         <div
-          className={cn('h-full transition-all', utilColor(pct))}
+          className={cn('h-full transition-all', share ? 'bg-primary' : utilColor(pct))}
           style={{ width: `${Math.max(2, Math.min(100, pct))}%` }}
         />
       </div>
@@ -179,6 +196,7 @@ export function ManufacturerMixWidget({ analytics }: { analytics?: EnterpriseAna
             key={m.name}
             label={m.name}
             pct={pct}
+            share
             rightLabel={`${m.count} (${formatPercent(pct)})`}
           />
         );
@@ -256,6 +274,7 @@ export function TopSsidsWidget({ analytics }: { analytics?: EnterpriseAnalytics 
           key={s.ssid}
           label={s.ssid}
           pct={Math.round((s.clients / max) * 100)}
+          share
           rightLabel={
             s.clients === 1
               ? t('extraWidgets.ssids.clientCount', { count: s.clients })
@@ -299,36 +318,43 @@ export function PoeBudgetWidget({ analytics }: { analytics?: EnterpriseAnalytics
 
 export function SecurityPostureWidget({ analytics }: { analytics?: EnterpriseAnalytics }) {
   const { t } = useTranslation('dashboard');
+  const seesPlatform = useAuthStore((st) => st.user?.is_superuser === true);
   if (!analytics) return <Skeleton className="h-[200px] w-full rounded-lg" />;
   const s = analytics.security;
-  const failedLogins = s?.failed_logins_window ?? 0;
-  const ipBlocks = s?.active_ip_blocks ?? 0;
-  const anomalies = s?.unresolved_anomalies ?? 0;
-  const secEvents = s?.total_security_events ?? 0;
+  // The server keeps these two from everyone but platform admins and sends 0 or null for them.
+  const failedLogins = seesPlatform ? s?.failed_logins_window ?? null : null;
+  const ipBlocks = seesPlatform ? s?.active_ip_blocks ?? null : null;
+  // null: the server could not count them.
+  const anomalies = s?.unresolved_anomalies ?? null;
+  const secEvents = s?.total_security_events ?? null;
   const hours = analytics.hours ?? 24;
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-2">
         <StatTile
           label={t('extraWidgets.security.failedLogins')}
-          value={failedLogins}
-          tone={failedLogins > 10 ? 'destructive' : 'success'}
+          value={failedLogins ?? '-'}
+          tone={failedLogins === null ? 'default' : failedLogins > 10 ? 'destructive' : 'success'}
         />
         <StatTile
           label={t('extraWidgets.security.ipBlocks')}
-          value={ipBlocks}
-          tone={ipBlocks > 0 ? 'warning' : 'success'}
+          value={ipBlocks ?? '-'}
+          tone={ipBlocks === null ? 'default' : ipBlocks > 0 ? 'warning' : 'success'}
         />
         <StatTile
           label={t('extraWidgets.security.anomalies')}
-          value={anomalies}
-          tone={anomalies > 0 ? 'destructive' : 'success'}
+          value={anomalies ?? '-'}
+          tone={anomalies === null ? 'default' : anomalies > 0 ? 'destructive' : 'success'}
         />
-        <StatTile label={t('extraWidgets.security.secEvents')} value={secEvents} tone="info" />
+        <StatTile label={t('extraWidgets.security.secEvents')} value={secEvents ?? '-'} tone={secEvents === null ? 'default' : 'info'} />
       </div>
-      <p className="text-[10px] text-muted-foreground text-center uppercase tracking-wide">
+      {/* Only these two have a window; blocks and anomalies are what stands open now. */}
+      <p className="text-xs text-muted-foreground text-center">
         {t('extraWidgets.security.lastHours', { hours })}
       </p>
+      {!seesPlatform && (
+        <p className="text-xs text-muted-foreground text-center">{t('extraWidgets.security.platformOnly')}</p>
+      )}
     </div>
   );
 }
@@ -344,14 +370,14 @@ export function AuditActivityWidget({ analytics }: { analytics?: EnterpriseAnaly
   if (total === 0) {
     return <p className="text-sm text-muted-foreground text-center py-6">{t('extraWidgets.audit.empty')}</p>;
   }
-  const levels = Object.entries(byLevel)
-    .map(([level, count]) => ({ level, count }))
+  // The server fills `by_level` with the result of each event: success, failure.
+  const results = Object.entries(byLevel)
+    .map(([result, count]) => ({ result, count }))
     .sort((a, b) => b.count - a.count);
-  const max = Math.max(...levels.map((l) => l.count), 1);
-  const toneFor = (level: string): string => {
-    if (/critical|error|fatal/i.test(level)) return 'bg-destructive';
-    if (/warn/i.test(level)) return 'bg-warning';
-    if (/info/i.test(level)) return 'bg-info';
+  const max = Math.max(...results.map((r) => r.count), 1);
+  const toneFor = (result: string): string => {
+    if (/^(success|ok)/i.test(result)) return 'bg-success';
+    if (/fail|error|denied/i.test(result)) return 'bg-destructive';
     return 'bg-muted-foreground';
   };
   return (
@@ -361,16 +387,16 @@ export function AuditActivityWidget({ analytics }: { analytics?: EnterpriseAnaly
         <span className="text-xs text-muted-foreground">{t('extraWidgets.audit.totalEvents')}</span>
       </div>
       <div className="space-y-1.5">
-        {levels.map((l) => (
-          <div key={l.level}>
+        {results.map((r) => (
+          <div key={r.result}>
             <div className="flex items-baseline justify-between text-xs mb-0.5">
-              <span className="text-foreground font-medium">{statusText(t, l.level)}</span>
-              <span className="tabular-nums text-muted-foreground">{l.count}</span>
+              <span className="text-foreground font-medium">{statusText(t, r.result)}</span>
+              <span className="tabular-nums text-muted-foreground">{r.count}</span>
             </div>
             <div className="h-1.5 rounded-full bg-muted overflow-hidden">
               <div
-                className={cn('h-full', toneFor(l.level))}
-                style={{ width: `${(l.count / max) * 100}%` }}
+                className={cn('h-full', toneFor(r.result))}
+                style={{ width: `${(r.count / max) * 100}%` }}
               />
             </div>
           </div>
@@ -391,7 +417,7 @@ export function IncidentOverviewWidget({ analytics }: { analytics?: EnterpriseAn
       <div className="flex flex-col items-center justify-center py-6">
         <CheckCircle2 className="h-10 w-10 text-success/60 mb-2" />
         <p className="text-sm font-medium">{t('extraWidgets.incidents.allClear')}</p>
-        <p className="text-xs text-muted-foreground">{t('extraWidgets.incidents.noneInWindow')}</p>
+        <p className="text-xs text-muted-foreground">{t('extraWidgets.incidents.none')}</p>
       </div>
     );
   }
@@ -481,8 +507,12 @@ export function SiteHealthWidget({ sites }: { sites?: SiteHealthSummary[] }) {
             <div title={site.site_name} className="text-xs font-medium truncate">{site.site_name}</div>
             <div className="flex items-baseline justify-between mt-1">
               <span className="text-lg font-bold tabular-nums">
-                {site.avg_health_score == null ? t('common:Value.notAvailable') : Math.round(site.avg_health_score)}
-                <span className="text-xs text-muted-foreground">/ 100</span>
+                {site.avg_health_score == null ? '-' : (
+                  <>
+                    {Math.round(site.avg_health_score)}
+                    <span className="text-xs text-muted-foreground">/ 100</span>
+                  </>
+                )}
               </span>
               <Badge variant="outline" className="text-[9px] px-1 py-0 h-4">
                 {t('extraWidgets.siteHealth.deviceCount', { count: site.device_count })}

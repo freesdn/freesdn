@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2024-2026 FreeSDN
 import { api } from './client';
+import { deleteParams, type DeleteOptions } from './asked';
 import type {
-  SwitchSummary, SwitchPort, SwitchPortProfile, SwitchLAG,
+  SwitchSummary, SwitchPort, PortUpdate, SwitchPortProfile, SwitchLAG,
   STPConfig, ACLRule, IGMPConfig, MirrorConfig, StaticRoute,
   DHCPSnoopingConfig, QoSConfig, MACTableEntry, LLDPNeighbor,
   SwitchEvent, SwitchClient, BandwidthControl, StormControl,
@@ -137,7 +138,7 @@ export const switchesApi = {
   getPort: (switchId: string, portIndex: number) =>
     api.get<SwitchPort>(`/switches/${switchId}/ports/${portIndex}`),
 
-  updatePort: (switchId: string, portIndex: number, data: Partial<SwitchPort>) =>
+  updatePort: (switchId: string, portIndex: number, data: PortUpdate) =>
     api.patch<SwitchPort>(`/switches/${switchId}/ports/${portIndex}`, data),
 
   bulkUpdatePorts: (switchId: string, data: {
@@ -164,6 +165,8 @@ export const switchesApi = {
   applyProfile: (switchId: string, data: {
     profile_id: string;
     port_ids: string[];
+    /** Needed for a profile that switches PoE or spanning tree off. A server before 27.01 ignores it. */
+    confirm_switch_off?: boolean;
   }) => api.post(`/switches/${switchId}/apply-profile`, data),
 
   // LAGs
@@ -256,8 +259,8 @@ export const switchesApi = {
     api.post(`/switches/${switchId}/ports/${portIndex}/lldp`, { enabled }),
 
   // Port Flow Control
-  setPortFlowControl: (switchId: string, portIndex: number, enabled: boolean) =>
-    api.post(`/switches/${switchId}/ports/${portIndex}/flow-control`, { enabled }),
+  setPortFlowControl: (switchId: string, portIndex: number, enabled: boolean, confirmSwitchOff = false) =>
+    api.post(`/switches/${switchId}/ports/${portIndex}/flow-control`, { enabled, ...(confirmSwitchOff ? { confirm_switch_off: true } : {}) }),
 
   // Port Speed/Duplex
   setPortSpeedDuplex: (switchId: string, portIndex: number, speed: string, duplex: string) =>
@@ -312,8 +315,9 @@ export const switchesApi = {
     api.post<CLIProfileApplyResult>(`/switches/${switchId}/cli-profile/apply`, data),
 
   // Bulk VLAN port assignments
-  bulkVlanAssignment: (switchId: string, data: { assignments: Array<{ port_index: number; native_vlan: number | null; tagged_vlans: number[] }> }) =>
-    api.put(`/switches/${switchId}/vlans/port-assignments`, data),
+  bulkVlanAssignment: (switchId: string, data: { assignments: Array<{ port_index: number; native_vlan?: number; tagged_vlans?: number[]; changed_fields: ('native_vlan' | 'tagged_vlans')[] }> }) =>
+    api.put<{ success: boolean; failed?: number; results?: { port: number; success: boolean; error?: string }[] }>(
+      `/switches/${switchId}/vlans/port-assignments`, data),
 };
 
 export const poeApi = {
@@ -344,7 +348,6 @@ export const poeApi = {
     poe_enabled?: boolean;
     poe_mode?: string;
     power_limit?: number;
-    priority?: number;
   }) => api.patch(`/poe/ports/${portId}`, data),
 
   // Cycle PoE port (reset)
@@ -357,7 +360,7 @@ export const poeApi = {
     poe_enabled?: boolean;
     poe_mode?: string;
     power_limit?: number;
-  }) => api.post('/poe/ports/bulk', data),
+  }) => api.post<{ success: boolean; ports_updated?: number; warnings?: string[] }>('/poe/ports/bulk', data),
 
   // Schedules
   listSchedules: (siteId?: string) =>
@@ -389,8 +392,8 @@ export const networkApi = {
     update: (id: string, data: VlanUpdate) =>
       api.patch<Vlan>(`/network/vlans/${id}`, data),
 
-    delete: (id: string) =>
-      api.delete(`/network/vlans/${id}`),
+    delete: (id: string, options?: DeleteOptions) =>
+      api.delete(`/network/vlans/${id}`, deleteParams(options)),
 
     /** The step "manage this VLAN": which controller VLAN with this tag could be taken over (live read). */
     managePreview: (id: string) =>
@@ -415,8 +418,8 @@ export const networkApi = {
     update: (id: string, data: WifiNetworkUpdate) =>
       api.patch<WifiNetwork>(`/network/wifi/${id}`, data),
 
-    delete: (id: string) =>
-      api.delete(`/network/wifi/${id}`),
+    delete: (id: string, options?: DeleteOptions) =>
+      api.delete(`/network/wifi/${id}`, deleteParams(options)),
 
     toggle: (id: string, enabled: boolean) =>
       api.post<WifiNetwork>(`/network/wifi/${id}/toggle`, { enabled }),

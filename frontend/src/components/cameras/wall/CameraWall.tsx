@@ -7,7 +7,7 @@
  *  - Adaptive snapshot refresh (fewer cameras → faster refresh)
  *  - Live MJPEG mode (all cells stream simultaneously)
  *  - Staggered request scheduling (prevents burst loading)
- *  - Focus mode (click enlarge → MJPEG live stream)
+ *  - Enlarge (opens the camera's live view)
  *  - Event-triggered cell highlighting (pulsing red border + badge)
  *  - Drag-and-drop camera placement from sidebar
  *  - Right-click context menu with instant replay
@@ -16,7 +16,7 @@
  *  - Fullscreen with dark theme enforcement
  *  - Layout presets: 1×1, 1+5, 2×2, 3×3, 4×4, 5×5, 6×6, 8×8
  *  - Display controls: labels, status indicators, stream quality
- *  - Keyboard shortcuts: Esc = exit focus, F = fullscreen, arrows = page
+ *  - Keyboard shortcuts: F = fullscreen, L = live, arrows = page
  *
  * Inspired by UniFi Protect, Hikvision iVMS-4200, and Blue Iris.
  */
@@ -27,6 +27,8 @@ import { cn } from '@/lib/utils';
 import { getApiErrorMessage } from '@/lib/api';
 import { useToastHelpers } from '@/components/ui/toast';
 import { camerasApi, type StreamStats } from '@/lib/api/cameras';
+import { clampPage } from '@/lib/paging';
+import { CameraLiveViewModal } from '../CameraLiveViewModal';
 import {
   type WallLayout,
   type WallCamera,
@@ -57,12 +59,17 @@ interface CameraWallProps {
   initialStreamMode?: 'snapshot' | 'live';
   /** Called when user double-clicks a cell for detail view */
   onOpenDetail?: (cameraId: string) => void;
-  /** Called when user clicks "enlarge" to open the full live view modal */
+  /** Called when user clicks "enlarge"; without it the wall opens the live view itself */
   onOpenLiveView?: (cameraId: string) => void;
   /** Sync layout changes back to parent (e.g. for save-view) */
   onLayoutChange?: (layout: WallLayout) => void;
   /** Sync camera IDs back to parent (e.g. for save-view) */
   onCameraIdsChange?: (ids: string[]) => void;
+  /**
+   * The cameras on the wall, also while it fills itself (e.g. for save-view). Not onCameraIdsChange: that is a list the
+   * user chose, which the pages keep in the URL, and it would stop the wall from filling itself.
+   */
+  onShownIdsChange?: (ids: string[]) => void;
   /** Height of the wall container (default: fills available viewport) */
   height?: string;
   /** CSS class for the root wrapper */
@@ -104,10 +111,10 @@ export function CameraWall({
   onOpenLiveView,
   onLayoutChange,
   onCameraIdsChange,
+  onShownIdsChange,
   height,
   className,
 }: CameraWallProps) {
-  const wallRef = useRef<HTMLDivElement>(null);
   const { t } = useTranslation('cameras');
   const toast = useToastHelpers();
 
@@ -140,32 +147,33 @@ export function CameraWall({
     [cameras],
   );
 
-  const pageCount = useMemo(
-    () => Math.max(1, Math.ceil(onlineCameras.length / cellCount)),
-    [onlineCameras.length, cellCount],
-  );
+  // The wall shows a list the user chose (tiles changed by hand, "Fill", a saved view), or fills itself with the online
+  // cameras. The pages are those of the list that is shown.
+  const hasOwnList = state.cameraIds.length > 0 && !state.autoCycle;
+  const pageCount = Math.max(1, Math.ceil((hasOwnList ? state.cameraIds : onlineCameras).length / cellCount));
   const pageCountRef = useRef(pageCount);
   pageCountRef.current = pageCount;
+  // Cameras going offline can shorten the list under the page.
+  const page = clampPage(state.page, pageCount);
 
   // Build the camera ID array for current page
   const currentCameraIds = useMemo(() => {
-    // If we have explicit camera IDs (user-populated or from saved view), use them
-    if (state.cameraIds.length > 0 && !state.autoCycle) {
-      const result: (string | null)[] = [];
-      for (let i = 0; i < cellCount; i++) {
-        result.push(state.cameraIds[i] || null);
-      }
-      return result;
-    }
-
-    // Auto-fill from online cameras (paginated)
-    const start = state.page * cellCount;
-    const pageOnline = onlineCameras.slice(start, start + cellCount);
-    const result: (string | null)[] = pageOnline.map((c) => c.id);
+    const list = hasOwnList ? state.cameraIds : onlineCameras.map((c) => c.id);
+    const start = page * cellCount;
+    const result: (string | null)[] = list.slice(start, start + cellCount);
     // Pad with nulls for empty slots
     while (result.length < cellCount) result.push(null);
     return result;
-  }, [state.cameraIds, state.autoCycle, state.page, cellCount, onlineCameras]);
+  }, [hasOwnList, state.cameraIds, page, cellCount, onlineCameras]);
+
+  // What a saved view or a pop-out of this wall holds
+  const wallIds = useMemo(
+    () => (hasOwnList ? state.cameraIds : currentCameraIds).filter((id): id is string => !!id),
+    [hasOwnList, state.cameraIds, currentCameraIds],
+  );
+  const onShownIdsChangeRef = useRef(onShownIdsChange);
+  onShownIdsChangeRef.current = onShownIdsChange;
+  useEffect(() => { onShownIdsChangeRef.current?.(wallIds); }, [wallIds]);
 
   // Count active (non-null) cells for adaptive refresh & FPS
   const activeCellCount = useMemo(
@@ -241,11 +249,11 @@ export function CameraWall({
     return () => { cancelled = true; clearInterval(timer); };
   }, [state.streamMode]);
 
-  // ── Snapshot engine (paused when live mode or focused) ──
+  // ── Snapshot engine (paused in live mode) ──
   const snapshotEngine = useSnapshotEngine(
     currentCameraIds,
     activeCellCount,
-    state.streamMode === 'live' || !!state.focusedCameraId,
+    state.streamMode === 'live',
     cameraMap,
   );
 
@@ -287,18 +295,32 @@ export function CameraWall({
     revokeAllReplayUrls();
   }, [updateState, revokeAllReplayUrls]);
 
+  // Keeps the online cameras of the shown page on the wall. They are one page of their own then.
   const handleFillWall = useCallback(() => {
-    const start = state.page * cellCount;
-    const pageCams = onlineCameras.slice(start, start + cellCount);
-    const ids = pageCams.map((c) => c.id);
-    setState((prev) => ({
-      ...prev,
-      cameraIds: ids,
-      focusedCameraId: null,
-    }));
+    const start = hasOwnList ? 0 : page * cellCount;
+    const ids = onlineCameras.slice(start, start + cellCount).map((c) => c.id);
+    updateState({ cameraIds: ids, page: 0, autoCycle: false, focusedCameraId: null });
     revokeAllReplayUrls();
     onCameraIdsChange?.(ids);
-  }, [state.page, cellCount, onlineCameras, onCameraIdsChange, revokeAllReplayUrls]);
+  }, [hasOwnList, page, cellCount, onlineCameras, onCameraIdsChange, revokeAllReplayUrls, updateState]);
+
+  // Back from a chosen list to the wall that fills itself with every online camera.
+  const handleShowAll = useCallback(() => {
+    updateState({ cameraIds: [], page: 0, focusedCameraId: null });
+    revokeAllReplayUrls();
+    onCameraIdsChange?.([]);
+  }, [onCameraIdsChange, revokeAllReplayUrls, updateState]);
+
+  // Changes one tile. The wall that fills itself has no list yet: it starts from the cameras it is showing, or one
+  // change would empty every other tile.
+  const changeTile = useCallback((index: number, change: (ids: (string | null)[], at: number) => void) => {
+    const ids = hasOwnList ? [...state.cameraIds] : [...currentCameraIds];
+    const at = hasOwnList ? page * cellCount + index : index;
+    while (ids.length <= at) ids.push(null);
+    change(ids, at);
+    updateState({ cameraIds: ids, autoCycle: false, page: hasOwnList ? page : 0 });
+    onCameraIdsChange?.(ids.filter((id): id is string => !!id));
+  }, [hasOwnList, state.cameraIds, currentCameraIds, page, cellCount, onCameraIdsChange, updateState]);
 
   const handleFocusCamera = useCallback((cameraId: string) => {
     if (onOpenLiveView) {
@@ -309,15 +331,7 @@ export function CameraWall({
   }, [updateState, onOpenLiveView]);
 
   const handleRemoveCell = useCallback((index: number) => {
-    let nextIds: (string | null)[] = [];
-    setState((prev) => {
-      const next = [...prev.cameraIds];
-      while (next.length <= index) next.push(null);
-      next[index] = null;
-      nextIds = next;
-      return { ...prev, cameraIds: next };
-    });
-    onCameraIdsChange?.(nextIds.filter(Boolean) as string[]);
+    changeTile(index, (ids, at) => { ids[at] = null; });
     // Revoke replay blob URL for removed cell
     setReplayState((prev) => {
       const entry = prev[index];
@@ -326,7 +340,7 @@ export function CameraWall({
       delete copy[index];
       return copy;
     });
-  }, [onCameraIdsChange]);
+  }, [changeTile]);
 
   const handleOpenDetail = useCallback(
     (cameraId: string) => onOpenDetail?.(cameraId),
@@ -357,40 +371,24 @@ export function CameraWall({
   const handlePopOut = useCallback(() => {
     const params = new URLSearchParams({
       layout: state.layout,
-      cameras: currentCameraIds.filter(Boolean).join(','),
+      cameras: wallIds.join(','),
       quality: state.streamQuality,
       mode: state.streamMode,
     });
     window.open(`/cameras/wall/popout?${params}`, 'freesdn-wall', 'width=1920,height=1080');
-  }, [state.layout, currentCameraIds, state.streamQuality, state.streamMode]);
+  }, [state.layout, wallIds, state.streamQuality, state.streamMode]);
 
   // ── Drag-drop camera assignment ──
   const handleCameraAssign = useCallback((cellIndex: number, cameraId: string) => {
-    let nextIds: (string | null)[] = [];
-    let changed = false;
-    setState((prev) => {
-      const next = [...prev.cameraIds];
-      // Ensure array is large enough
-      while (next.length <= cellIndex) next.push(null);
-
-      // Drag-to-same-cell: no-op
-      if (next[cellIndex] === cameraId) return prev;
-
-      // Check if camera was in another cell · swap
-      const sourceIndex = next.indexOf(cameraId);
-      if (sourceIndex !== -1 && sourceIndex !== cellIndex) {
-        // Swap: put the camera from target cell into source cell
-        next[sourceIndex] = next[cellIndex];
-      }
-      next[cellIndex] = cameraId;
-      nextIds = next;
-      changed = true;
-      return { ...prev, cameraIds: next };
+    // Drag-to-same-cell: no-op
+    if (currentCameraIds[cellIndex] === cameraId) return;
+    changeTile(cellIndex, (ids, at) => {
+      // Already in another cell: swap the two
+      const source = ids.indexOf(cameraId);
+      if (source !== -1) ids[source] = ids[at];
+      ids[at] = cameraId;
     });
-    if (changed) {
-      onCameraIdsChange?.(nextIds.filter(Boolean) as string[]);
-    }
-  }, [onCameraIdsChange]);
+  }, [changeTile, currentCameraIds]);
 
   // ── Instant replay ──
   const handleReplay = useCallback(async (cellIndex: number, seconds: number) => {
@@ -531,35 +529,39 @@ export function CameraWall({
   }, [state.autoCycle, state.autoCycleInterval, pageCount, revokeAllReplayUrls]);
 
   // ── Fullscreen ──
+  // The whole document goes fullscreen, not the wall element: menus, dialogs and messages are attached to the body, and
+  // only what is inside the fullscreen element is painted.
   const toggleFullscreen = useCallback(() => {
-    if (!wallRef.current) return;
     if (!document.fullscreenElement) {
-      wallRef.current.requestFullscreen().then(() => updateState({ isFullscreen: true })).catch(() => {});
+      document.documentElement.requestFullscreen().catch(() => {});
     } else {
-      document.exitFullscreen().then(() => updateState({ isFullscreen: false })).catch(() => {});
+      document.exitFullscreen().catch(() => {});
     }
-  }, [updateState]);
+  }, []);
 
   useEffect(() => {
     const onFsChange = () => {
-      updateState({ isFullscreen: !!document.fullscreenElement });
+      const element = document.fullscreenElement;
+      // The live view opened from the wall can go fullscreen by itself; the wall under it stays as it was.
+      setState((prev) => ({ ...prev, isFullscreen: element === document.documentElement || (!!element && prev.isFullscreen) }));
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, [updateState]);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      // Leaving the wall leaves its fullscreen
+      if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
+    };
+  }, []);
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA') return;
 
+      // The live view on top has its own keys
+      if (state.focusedCameraId) return;
+
       switch (e.key) {
-        case 'Escape':
-          if (state.focusedCameraId) {
-            e.preventDefault();
-            updateState({ focusedCameraId: null });
-          }
-          break;
         case 'f':
         case 'F':
           if (!e.ctrlKey && !e.metaKey) {
@@ -570,13 +572,13 @@ export function CameraWall({
         case 'ArrowLeft':
           if (pageCount > 1) {
             e.preventDefault();
-            handlePageChange(Math.max(0, state.page - 1));
+            handlePageChange(Math.max(0, page - 1));
           }
           break;
         case 'ArrowRight':
           if (pageCount > 1) {
             e.preventDefault();
-            handlePageChange(Math.min(pageCount - 1, state.page + 1));
+            handlePageChange(Math.min(pageCount - 1, page + 1));
           }
           break;
         case 'l':
@@ -590,12 +592,14 @@ export function CameraWall({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [state.focusedCameraId, state.page, state.streamMode, pageCount, updateState, toggleFullscreen, handlePageChange, handleStreamModeChange]);
+  }, [state.focusedCameraId, page, state.streamMode, pageCount, toggleFullscreen, handlePageChange, handleStreamModeChange]);
 
   // ── Compute wall height ──
+  // Fullscreen: the grid takes what the toolbar leaves
   const wallHeight = state.isFullscreen
-    ? '100vh'
+    ? undefined
     : height || 'calc(100vh - 290px)';
+  const enlargedCamera = state.focusedCameraId ? cameraMap.get(state.focusedCameraId) : undefined;
 
   // ── Determine if using special 1+5 layout ──
   const isAsymmetric = state.layout === '1+5';
@@ -606,7 +610,6 @@ export function CameraWall({
 
   return (
     <div
-      ref={wallRef}
       className={cn(
         'flex flex-col',
         state.isFullscreen && 'on-dark bg-black fixed inset-0 z-50 p-2',
@@ -616,7 +619,7 @@ export function CameraWall({
       {/* Toolbar */}
       <div className={cn('mb-2', state.isFullscreen && 'px-2 py-1')}>
         <WallToolbar
-          state={state}
+          state={page === state.page ? state : { ...state, page }}
           totalCameras={cameras.length}
           onlineCameras={onlineCameras.length}
           pageCount={pageCount}
@@ -632,6 +635,7 @@ export function CameraWall({
           onToggleLabels={() => updateState({ showLabels: !state.showLabels })}
           onToggleStatus={() => updateState({ showStatus: !state.showStatus })}
           onFillWall={handleFillWall}
+          onShowAll={hasOwnList ? handleShowAll : undefined}
           onStreamModeChange={handleStreamModeChange}
           onToggleSidebar={handleToggleSidebar}
           onToggleAlertSound={handleToggleAlertSound}
@@ -640,7 +644,7 @@ export function CameraWall({
       </div>
 
       {/* Content: Sidebar + Grid */}
-      <div className="flex flex-1 gap-2 overflow-hidden">
+      <div className="flex flex-1 min-h-0 gap-2 overflow-hidden">
         {/* Camera sidebar for drag-and-drop */}
         {state.showSidebar && (
           <WallCameraSidebar
@@ -664,7 +668,7 @@ export function CameraWall({
               ? {
                   display: 'grid',
                   gridTemplateColumns: '2fr 1fr 1fr',
-                  gridTemplateRows: '1fr 1fr 1fr',
+                  gridTemplateRows: 'repeat(3, minmax(0, 1fr))',
                 }
               : {}),
           }}
@@ -686,7 +690,6 @@ export function CameraWall({
                   snapshotLoading={snapshotEngine.isLoading(cameraId)}
                   snapshotError={snapshotEngine.hasError(cameraId)}
                   index={i}
-                  focused={camera?.id === state.focusedCameraId}
                   streamQuality={state.streamQuality}
                   streamMode={state.streamMode}
                   showLabel={state.showLabels}
@@ -703,12 +706,21 @@ export function CameraWall({
                   targetFps={targetFps}
                   staggerMs={i * 150}
                   withinLiveBudget={i < liveBudget && i < MAX_LIVE_CELLS}
+                  liveLimit={state.streamMode === 'live' && i >= MAX_LIVE_CELLS ? MAX_LIVE_CELLS : undefined}
                 />
               </div>
             );
           })}
         </div>
       </div>
+
+      {enlargedCamera && (
+        <CameraLiveViewModal
+          camera={{ ...enlargedCamera, has_ptz: enlargedCamera.has_ptz ?? false, has_audio: enlargedCamera.has_audio ?? false }}
+          open
+          onOpenChange={(open) => { if (!open) updateState({ focusedCameraId: null }); }}
+        />
+      )}
     </div>
   );
 }

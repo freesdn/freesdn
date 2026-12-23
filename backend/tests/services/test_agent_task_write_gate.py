@@ -279,3 +279,57 @@ async def test_read_only_switched_on_during_a_polled_audit_write_stops_the_hand_
     assert await PersistentAgentService(world.db).get_pending_tasks(world.agent.id) == []
     await world.db.refresh(task)
     assert task.status == "failed" and "Read-only" in (task.error_message or "")
+
+
+# ── the scan routes' refusals hold for every task (E312) ─────────────────────
+
+_TARGET_TASKS = [
+    (AgentTaskType.SCAN_NETWORK, {"targets": ["169.254.169.254"]}),
+    (AgentTaskType.SCAN_NETWORK, {"targets": ["127.0.0.0/8"]}),
+    (AgentTaskType.SCAN_NETWORK, {"targets": ["10.0.0.0/8"]}),
+    (AgentTaskType.SCAN_NETWORK, {"targets": [f"10.{i}.0.0/16" for i in range(5)]}),
+    (AgentTaskType.SCAN_NETWORK, {"targets": "10.0.0.0/24"}),
+    (AgentTaskType.FINGERPRINT_DEVICE, {"ip_address": "127.0.0.1"}),
+    (AgentTaskType.FINGERPRINT_DEVICE, {"ip_address": "10.0.0.0/8"}),
+    (AgentTaskType.GET_DEVICE_STATUS, {"ip_address": "169.254.169.254"}),
+    (AgentTaskType.COLLECT_METRICS, {"ip_address": "10.0.0.1-10.0.0.200"}),
+]
+
+
+@pytest.mark.parametrize(("task_type", "task_data"), _TARGET_TASKS)
+def test_a_task_never_scans_what_the_scan_routes_refuse(task_type, task_data) -> None:
+    """E312: ``POST /agents/{id}/tasks`` sent any target to the agent, so the refusal of
+    the scan route (loopback, cloud metadata, a /8) was one route away."""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        TaskCreate(task_type=task_type, task_data=task_data)
+
+
+@pytest.mark.parametrize(
+    ("task_type", "task_data"),
+    [
+        (AgentTaskType.PROBE_API, {"ip_address": "nas.branch.example", "targets": "storage"}),
+        (AgentTaskType.PUSH_CONFIG, {"targets": ["lan", "wan"]}),
+        (AgentTaskType.SCAN_NETWORK, {"ip_address": "gateway"}),
+        (AgentTaskType.FINGERPRINT_DEVICE, {"ip_address": "10.0.0.5", "targets": "phones"}),
+    ],
+)
+def test_a_task_that_scans_neither_keeps_its_data(task_type, task_data) -> None:
+    """E312: the agent's handler of such a task does not scan the field, so it is no
+    target, and what an automation puts there is not refused."""
+    assert TaskCreate(task_type=task_type, task_data=task_data).task_data == task_data
+
+
+async def test_an_allowed_target_reaches_the_agent(world) -> None:
+    """E312, the control: also with no targets, when the agent scans its own networks."""
+    for data in ({"targets": ["10.0.0.0/24", " 10.1.0.5 "], "scan_type": "quick"}, {}):
+        await agents_mod.create_task(
+            agent_id=world.agent.id,
+            data=TaskCreate(task_type=AgentTaskType.SCAN_NETWORK, task_data=data),
+            current_user=world.principal,
+            session=world.db,
+        )
+    first, second = [c.args[0].payload for c in world.connection.send_command.await_args_list]
+    assert first == {"targets": ["10.0.0.0/24", "10.1.0.5/32"], "scan_type": "quick"}
+    assert second == {}

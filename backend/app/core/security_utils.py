@@ -295,6 +295,10 @@ def _is_ip_safe(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return _ip_block_reason(ip, trusted=False) is None
 
 
+class HostNotResolvedError(ValueError):
+    """The host's name could not be looked up. Nothing was refused: a later try may work."""
+
+
 def _resolve_and_validate(hostname: str, allow_hosts: frozenset[str] = frozenset()) -> str:
     """Resolve a hostname and return the first SAFE IP string.
 
@@ -309,16 +313,17 @@ def _resolve_and_validate(hostname: str, allow_hosts: frozenset[str] = frozenset
     cloud-metadata block is never bypassed (handled by the caller).
 
     Raises:
-        ValueError: if the hostname cannot be resolved, resolves to no
-            addresses, or resolves to any blocked IP (when not trusted).
+        HostNotResolvedError: a ValueError, if the hostname cannot be resolved or
+            resolves to no addresses.
+        ValueError: if it resolves to any blocked IP (when not trusted).
     """
     try:
         info = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
     except socket.gaierror as e:
-        raise ValueError(f"Cannot resolve hostname: {hostname}") from e
+        raise HostNotResolvedError(f"Cannot resolve hostname: {hostname}") from e
 
     if not info:
-        raise ValueError(f"No addresses for hostname: {hostname}")
+        raise HostNotResolvedError(f"No addresses for hostname: {hostname}")
 
     trusted = hostname in allow_hosts
     resolved_ips: list[str] = []

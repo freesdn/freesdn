@@ -16,6 +16,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -158,6 +159,8 @@ export function UniFiFirewallTab({
   isActive,
 }: UniFiFirewallTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_unifi_firewall.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [view, setView] = useRememberedState<FirewallView>('unifiFirewallView', 'policies');
@@ -344,7 +347,7 @@ export function UniFiFirewallTab({
                 onClick={() =>
                   setConfirm({ kind: 'create', resource, name, groupType: resource === 'groups' ? groupType : undefined })
                 }
-                disabled={!canStage}
+                disabled={!mayWrite || !canStage}
               >
                 <Plus className="h-4 w-4 mr-1" />{' '}
                 {t('UniFiFirewallTab.actions.stageCreate')}
@@ -440,7 +443,7 @@ export function UniFiFirewallTab({
                           label,
                         })
                       }
-                      disabled={stageMut.isPending}
+                      disabled={!mayWrite || stageMut.isPending}
                       className="text-destructive hover:bg-destructive/10"
                     >
                       <Trash2 className="h-4 w-4" />

@@ -11,23 +11,32 @@
  * for 500. Each list now has one definition here, at the backend's maximum.
  */
 import { voipApi } from '@/lib/api';
+import { wholeList } from '@/lib/api/readAllPages';
+import type { Extension, PBXSystem, RingGroup } from './types';
 
 const site = (siteId: string | null | undefined) => (siteId ? { site_id: siteId } : {});
 
-/** PBX systems of the selected site (the backend caps a page at 100). */
+/** The most rows the server sends at once (voip/api.py). */
+const MOST = 500;
+
+/** Every PBX system of the selected site (the server sends at most 100 at once). */
 export const pbxListQuery = (siteId: string | null | undefined) => ({
   queryKey: ['voip-pbx', { siteId }] as const,
-  queryFn: () => voipApi.getPBXSystems({ limit: 100, ...site(siteId) }),
+  queryFn: () => wholeList<PBXSystem>(100, (offset) => voipApi.getPBXSystems({ limit: 100, offset, ...site(siteId) })),
 });
 
-/** Every extension of the selected site (backend maximum 500). */
+/** Every extension of the selected site. */
 export const allExtensionsQuery = (siteId: string | null | undefined) => ({
   queryKey: ['voip-all-extensions', { siteId }] as const,
-  queryFn: () => voipApi.getAllExtensions({ limit: 500, ...site(siteId) }),
+  queryFn: () => wholeList<Extension>(MOST, (offset) => voipApi.getAllExtensions({ limit: MOST, offset, ...site(siteId) })),
 });
 
-/** Every ring group of the selected site (backend maximum 500). */
+/** Every ring group of the selected site. */
 export const ringGroupsQuery = (siteId: string | null | undefined) => ({
   queryKey: ['voip-ring-groups', { siteId }] as const,
-  queryFn: () => voipApi.getRingGroups({ limit: 500, ...site(siteId) }),
+  queryFn: () => wholeList<RingGroup>(MOST, (offset) => voipApi.getRingGroups({ limit: MOST, offset, ...site(siteId) })),
 });
+
+/** Every phone template; those of a site, or of every site. */
+export const everyPhoneTemplate = (siteId?: string | null) =>
+  wholeList<any>(MOST, (offset) => voipApi.getTemplates({ limit: MOST, offset, ...site(siteId) }));

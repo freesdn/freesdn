@@ -81,7 +81,7 @@ def _high_conf_host(**overrides):
         "mac_address": "AA:BB:CC:DD:EE:01",
         "vendor": "Ubiquiti",
         "recommended_driver": "unifi",
-        "vendor_confidence": 0.9,
+        "vendor_confidence": 90,
         "device_type": "access_point",
         "hostname": "ap-floor-3",
     }
@@ -189,7 +189,7 @@ class TestAutoAdoptGating:
             db_session,
             site_id=site.id,
             organization_id=site.organization_id,
-            hosts=[_high_conf_host(vendor_confidence=0.5)],
+            hosts=[_high_conf_host(vendor_confidence=50)],
         )
         assert promoted == 0
 
@@ -208,12 +208,15 @@ class TestAutoAdoptGating:
         )
         assert promoted == 0
 
-    @pytest.mark.asyncio
+    @pytest.mark.parametrize("a_module_s", [False, True])
     async def test_skipped_when_already_managed(
-        self, db_session: AsyncSession, site_with_auto_adopt
+        self, db_session: AsyncSession, site_with_auto_adopt, a_module_s: bool
     ) -> None:
         """A second auto-adopt pass with the same MAC must not create
-        a duplicate device row."""
+        a duplicate device row, nor one of a device whose MAC is in lower case."""
+        from sqlalchemy import select
+
+        from app.models.devices import Device
         from app.services.discovered_hosts import _maybe_auto_adopt_for_site
 
         site = site_with_auto_adopt["site"]
@@ -226,6 +229,12 @@ class TestAutoAdoptGating:
         )
         await db_session.flush()
         assert p1 == 1
+        if a_module_s:
+            device = (
+                await db_session.scalars(select(Device).where(Device.site_id == site.id))
+            ).one()
+            device.mac_address = device.mac_address.lower()
+            await db_session.flush()
 
         # Second pass — same host, should be a no-op
         p2 = await _maybe_auto_adopt_for_site(
@@ -238,11 +247,41 @@ class TestAutoAdoptGating:
         assert p2 == 0
 
     @pytest.mark.asyncio
+    async def test_skipped_when_a_user_deleted_it(
+        self, db_session: AsyncSession, site_with_auto_adopt
+    ) -> None:
+        """Review of the merged sync round, point 1: a deleted device came back with the next
+        scan. Adopted by the user, it is a device again."""
+        from datetime import UTC, datetime
+
+        from sqlalchemy import select
+
+        from app.models.devices import Device
+        from app.services.discovered_hosts import _maybe_auto_adopt_for_site
+
+        site = site_with_auto_adopt["site"]
+
+        async def scan() -> int:
+            return await _maybe_auto_adopt_for_site(
+                db_session,
+                site_id=site.id,
+                organization_id=site.organization_id,
+                hosts=[_high_conf_host()],
+            )
+
+        assert await scan() == 1
+        device = (await db_session.scalars(select(Device).where(Device.site_id == site.id))).one()
+        device.deleted_at = datetime.now(UTC)
+        await db_session.flush()
+
+        assert await scan() == 0
+
+    @pytest.mark.asyncio
     async def test_custom_threshold_respected(
         self, db_session: AsyncSession, site_with_auto_adopt
     ) -> None:
         """A site that bumps the min-confidence to 0.9 should not
-        accept a 0.75-confidence host even though it'd clear the
+        accept a host with a confidence of 75 even though it'd clear the
         default 0.7."""
         from app.services.discovered_hosts import _maybe_auto_adopt_for_site
 
@@ -257,9 +296,47 @@ class TestAutoAdoptGating:
             db_session,
             site_id=site.id,
             organization_id=site.organization_id,
-            hosts=[_high_conf_host(vendor_confidence=0.75)],
+            hosts=[_high_conf_host(vendor_confidence=75)],
         )
         assert promoted == 0
+
+
+class TestOneScaleOfConfidence:
+    """E524: a host's confidence is 0 to 100, the site's setting 0.0 to 1.0. Compared as
+    they are, a confidence of 1 of 100 passed the limit of 0.7."""
+
+    @pytest.mark.parametrize(
+        ("limit", "confidence", "promoted"),
+        [
+            (0.7, 1, 0),
+            (0.7, 69, 0),
+            (0.7, 70, 1),
+            (1.0, 99, 0),
+            (1, 100, 1),
+            (85, 80, 0),
+            (85, 90, 1),
+            ("high", 60, 0),
+            ("high", 70, 1),
+        ],
+    )
+    async def test_a_host_is_measured_on_the_settings_scale(
+        self, db_session: AsyncSession, site_with_auto_adopt, limit, confidence, promoted
+    ) -> None:
+        from app.services.discovered_hosts import _maybe_auto_adopt_for_site
+
+        site = site_with_auto_adopt["site"]
+        site.settings = {"auto_adopt_known_vendors": True, "auto_adopt_min_confidence": limit}
+        await db_session.flush()
+
+        assert (
+            await _maybe_auto_adopt_for_site(
+                db_session,
+                site_id=site.id,
+                organization_id=site.organization_id,
+                hosts=[_high_conf_host(vendor_confidence=confidence)],
+            )
+            == promoted
+        )
 
 
 class TestAgentObservationLiveness:

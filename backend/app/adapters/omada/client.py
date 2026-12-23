@@ -18,17 +18,30 @@ import logging
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from typing import Any, NoReturn
 
 import httpx
 
 from app.adapters import io_policy
-from app.adapters.apply_context import count_device_read, count_device_write, in_apply_window
+from app.adapters.apply_context import (
+    count_device_read,
+    count_device_write,
+    in_apply_window,
+    write_refused,
+)
 from app.adapters.circuit_breaker import CircuitBreaker, CircuitOpenError
-from app.adapters.exceptions import AdapterOutcomeUnknownError
+from app.adapters.exceptions import (
+    AdapterAuthenticationError,
+    AdapterConnectionError,
+    AdapterError,
+    AdapterOutcomeUnknownError,
+    AdapterRateLimitError,
+    AdapterTimeoutError,
+)
 from app.adapters.omada.constants import (
     CACHE_TTL_CLIENTS,
     CACHE_TTL_CONFIG,
@@ -46,9 +59,11 @@ from app.adapters.omada.constants import (
     LOCAL_PAGE_SIZE_PARAM,
     LOCAL_SESSION_SUSPECT_CODES,
     MIN_SUPPORTED_MAJOR,
+    OMADA_ERROR_ACL_DESTINATION_TYPE,
     OMADA_ERROR_GENERIC,
     OMADA_ERROR_INVALID_REQUEST,
     OMADA_ERROR_PERMISSION_DENIED,
+    OMADA_ERROR_PRO_ONLY,
     OMADA_ERROR_QUEUE_PROFILE_NAME_EXISTS,
     OMADA_ERROR_QUEUE_PROFILE_NOT_FOUND,
     OMADA_ERROR_TO_DOMAIN,
@@ -74,9 +89,18 @@ from app.adapters.omada.exceptions import (
     OmadaConnectionError,
     OmadaInvalidRequestError,
     OmadaNotFoundError,
+    OmadaNotKeptError,
+    OmadaNotReadBackError,
+    OmadaNotSentError,
+    OmadaOwnTimeoutError,
+    OmadaPartialListError,
+    OmadaPortUnknownError,
+    OmadaProOnlyError,
     OmadaRateLimitError,
     OmadaReadOnlyError,
+    OmadaRefusedError,
     OmadaSessionExpiredError,
+    OmadaSiteNotNamedError,
     OmadaSiteSectionMissing,
     OmadaTimeoutError,
     OmadaUnsettledConnectionError,
@@ -90,6 +114,7 @@ from app.adapters.omada.utils import (
     SimpleCache,
     TokenBucketRateLimiter,
     is_version_below_fully_supported,
+    normalize_mac,
     parse_version,
 )
 from app.adapters.sent_secrets import own_secrets, without_sent_secrets
@@ -241,6 +266,12 @@ def _pmf_for_key(psk: Any, pmf_mode: Any) -> Any:
     return pmf_mode
 
 
+#: The keys by which an answer says that it is a page of a list, or how long the list is.
+_PAGING_KEYS = frozenset(
+    ("totalRows", "totalCount", "currentPage", "currentSize", "page", "pageSize")
+)
+
+
 def _before_6_3(version: str | None) -> bool:
     """True only for a controller version known to be before 6.3; one FreeSDN could not
     read is taken as 6.3, whose rules are the recorded ones. The version may carry a
@@ -248,6 +279,49 @@ def _before_6_3(version: str | None) -> bool:
     such a 6.2 for 6.3 and refused its SSID on/off (12-17 evening review, Low)."""
     found = re.search(r"(\d+)\.(\d+)", version or "")
     return found is not None and (int(found[1]), int(found[2])) < (6, 3)
+
+
+def _on_5(version: str | None) -> bool:
+    """True only for a controller version known to be 5.x."""
+    found = re.search(r"(\d+)\.(\d+)", version or "")
+    return found is not None and int(found[1]) == 5
+
+
+def ssid_vlan(row: dict[str, Any]) -> int | None:
+    """The one VLAN of an SSID as the controller holds it, else None: also for several
+    VLANs, a range or a VLAN chosen by network, which are not one number.
+
+    ``vlanSetting`` names a custom VLAN twice: as ``customConfig.vlanId`` and in the texts
+    ``vlanPoolIds`` and ``currentVlanIds``, and the texts are what is in force. They can
+    differ: FreeSDN changed the first alone up to 27.01.0-beta.2 (lab 6.3.0.111)."""
+    if row.get("vlanEnable") and row.get("vlanId"):
+        return int(row["vlanId"])
+    setting = row.get("vlanSetting") or {}
+    if setting.get("mode") != 1:
+        return None
+    custom = setting.get("customConfig") or {}
+    in_force = str(setting.get("currentVlanIds") or custom.get("vlanPoolIds") or "").strip()
+    if in_force:
+        return int(in_force) if in_force.isdigit() else None
+    vlan_id = setting.get("currentVlanId") or setting.get("vlanId") or custom.get("vlanId")
+    return int(vlan_id) if vlan_id else None
+
+
+def _ssid_vlan_change(stored: dict[str, Any], change: dict[str, Any]) -> dict[str, Any]:
+    """``change`` (``_ssid_form``) with a new VLAN named in every place the controller has
+    it: named in ``vlanId`` alone, the old one stayed in the texts and in force, and the
+    write was answered "Success"."""
+    if not change.get("vlanEnable"):
+        return change
+    vlan_id = change["vlanSetting"]["customConfig"]["vlanId"]
+    setting = stored.get("vlanSetting") or {}
+    custom: dict[str, Any] = {"vlanId": vlan_id}
+    if "vlanPoolIds" in (setting.get("customConfig") or {}):
+        custom["vlanPoolIds"] = str(vlan_id)
+    named: dict[str, Any] = {"mode": 1, "customConfig": custom}
+    if "currentVlanIds" in setting:
+        named["currentVlanIds"] = str(vlan_id)
+    return {**change, "vlanSetting": named}
 
 
 def _ssid_form(config: dict[str, Any]) -> dict[str, Any]:
@@ -636,7 +710,10 @@ def _port_forward_whole(config: dict[str, Any], *, keep_limited: bool = False) -
 #: ``metric`` 0-15. 6.3 drops the interface of a next-hop route (and keeps the next hop of
 #: an interface route as ""), answers "Success" to another key and drops it, -33006 for a
 #: name the site has, -34256 for a destination a route with the same next hop has, and no
-#: id for a new route; it changes a route only whole, by PUT (PATCH -1600).
+#: id for a new route; it changes a route only whole, by PUT (PATCH -1600). An interface
+#: route carries ``nextHopIp`` "": without it 6.3 refuses it on a WAN port with a dynamic
+#: or static address ("Next Hop is required ..."). 5.15 refuses the "" (-1001 "Parameter
+#: [nextHopIp] Invalid.") and takes the route without the key (both lab, 2026-12-22).
 _STATIC_ROUTE_KEYS = (
     "name",
     "status",
@@ -660,7 +737,7 @@ def _refuse_other_static_route_keys(config: dict[str, Any]) -> None:
         raise OmadaApiError("A change to a static route names what to change. Nothing was sent.")
 
 
-def _static_route_whole(config: dict[str, Any]) -> dict[str, Any]:
+def _static_route_whole(config: dict[str, Any], version: str | None) -> dict[str, Any]:
     """A whole static route in 6.3's form: refused when 6.3 would refuse it or drop part
     of it."""
 
@@ -712,11 +789,22 @@ def _static_route_whole(config: dict[str, Any]) -> dict[str, Any]:
         return {
             **body,
             "routeType": 1,
-            "nextHopIp": "",
+            **({} if _on_5(version) else {"nextHopIp": ""}),
             "interfaceId": interface,
             "interfaceType": 0,
         }
     refuse(f"A static route's routeType is 0 (next hop) or 1 (interface), not {route_type!r}.")
+
+
+def _static_route_unkept(body: dict[str, Any], row: dict[str, Any]) -> list[str]:
+    """What a static route read back does not hold of what was sent; a next hop left on
+    an interface route is named too."""
+    unkept = {key for key, value in body.items() if row.get(key) != value}
+    if body["routeType"] == 1:
+        unkept.discard("nextHopIp")
+        if row.get("nextHopIp"):
+            unkept.add("nextHopIp")
+    return sorted(unkept)
 
 
 #: 6.3's gateway ACL (``setting/firewall/acls``, read paged with ``type=0``; lab
@@ -1301,19 +1389,21 @@ def _radius_body(config: dict[str, Any]) -> dict[str, Any]:
 
 def _radius_unkept(body: dict[str, Any], row: dict[str, Any]) -> list[str]:
     """What a RADIUS profile read back does not hold of what was sent (6.3 reads no
-    certificate back, and sends none here)."""
+    certificate back, and sends none here). 5.15 has no RadSec and reads no
+    ``radSecEnable`` back: missing, it is off, as sent."""
     unkept = []
     for key, sent in body.items():
         if key == "radiusProfileId":
             continue
         if key in _RADIUS_SERVERS:
             after = row.get(key)
-            fields = (*_RADIUS_SERVERS[key], "radSecEnable")
             if not (
                 isinstance(after, list)
                 and len(after) == len(sent)
                 and all(
-                    isinstance(a, dict) and all(a.get(f) == s[f] for f in fields)
+                    isinstance(a, dict)
+                    and all(a.get(f) == s[f] for f in _RADIUS_SERVERS[key])
+                    and a.get("radSecEnable", False) == s["radSecEnable"]
                     for a, s in zip(after, sent, strict=True)
                 )
             ):
@@ -1723,6 +1813,667 @@ def _setting_kept(after: Any, sent: Any) -> bool:
     return bool(after == sent)
 
 
+#: One switch port as 5.15, 6.2 and 6.3 take it, at ``PATCH switches/{mac}/ports/{port}``:
+#: ONE FLAT object, always sent whole (read 2026-12-22 from the request classes and web
+#: pages of lab controllers 5.15.24.18, 6.2.14.11 and 6.3.0.111; no switch hangs on the
+#: lab, so no write was recorded). A key the controller does not know is dropped and
+#: answered "Success": ``profileOverrides``, ``enable`` and ``{"poe": {"enable": x}}``
+#: changed nothing and were shown as done (E571).
+#:
+#: A port follows its port profile until ``profileOverrideEnable`` is on; from then on
+#: every setting of ``_PORT_OWN`` is the port's own and goes along with each change.
+#: ``profileVlanOverrideEnable`` is the same for ``_PORT_VLANS``. 5.15 has neither that
+#: flag nor a VLAN on a port: there the VLANs are the profile's.
+_PORT_OWN = (
+    "poe",
+    "flowControlEnable",
+    "eeeEnable",
+    "bandWidthCtrlType",
+    "bandCtrl",
+    "stormCtrl",
+    "dot1x",
+    "portIsolationEnable",
+    "lldpMedEnable",
+    "topoNotifyEnable",
+    "loopbackDetectEnable",
+    "loopbackDetectVlanBasedEnable",
+    "spanningTreeEnable",
+    "spanningTreeSetting",
+    "igmpSnoopingEnable",
+    "igmpFastLeaveEnable",
+    "mldFastLeaveEnable",
+    "fastLeaveEnable",
+    "dhcpL2RelaySettings",
+    "qosQueueEnable",
+    "queueId",
+)
+_PORT_LINK = ("linkSpeed", "duplex", "fecMode", "fecLinkPeerApplyEnable")
+_PORT_QOS = ("dot1pPriority", "trustMode")
+_PORT_VLANS = (
+    "nativeNetworkId",
+    "nativeBridgeVlan",
+    "networkTagsSetting",
+    "tagNetworkIds",
+    "tagBridgeVlanMap",
+    "untagNetworkIds",
+    "untagBridgeVlanMap",
+    "voiceNetworkEnable",
+    "voiceNetworkId",
+    "voiceBridgeVlan",
+    "voiceDscpEnable",
+    "voiceDscp",
+)
+_PORT_VLAN_LISTS = ("tagNetworkIds", "tagBridgeVlanMap", "untagNetworkIds", "untagBridgeVlanMap")
+#: Every field of a read port that a write of it needs.
+_PORT_READ = (
+    "name",
+    "disable",
+    "tagIds",
+    "portAlertEnable",
+    "profileId",
+    "profileOverrideEnable",
+    "profileVlanOverrideEnable",
+    "operation",
+    "supportPoe",
+    "configStack",
+    "configMlagPeerLink",
+    "configMlagDad",
+    "fecSupport",
+    *_PORT_OWN,
+    *_PORT_LINK,
+    *_PORT_QOS,
+    *_PORT_VLANS,
+)
+#: The keys of a port's nested settings (a read carries more, such as ``limitRange``) and
+#: the value the page sends where the port has none; no value: the key is left out.
+_PORT_NESTED: dict[str, dict[str, Any]] = {
+    "bandCtrl": {
+        "egressEnable": False,
+        "egressLimit": None,
+        "egressUnit": 1,
+        "ingressEnable": False,
+        "ingressLimit": None,
+        "ingressUnit": 1,
+    },
+    "stormCtrl": {
+        "rateMode": None,
+        "unknownUnicastEnable": False,
+        "unknownUnicast": None,
+        "multicastEnable": False,
+        "multicast": None,
+        "broadcastEnable": False,
+        "broadcast": None,
+        "action": 0,
+        "recoverTime": 3600,
+    },
+    "spanningTreeSetting": {
+        "priority": 128,
+        "extPathCost": 0,
+        "intPathCost": 0,
+        "edgePort": False,
+        "p2pLink": 0,
+        "loopProtect": None,
+        "rootProtect": None,
+        "tcGuard": None,
+        "bpduProtect": None,
+        "bpduFilter": None,
+        "bpduForward": None,
+        "instanceEnable": None,
+        "instances": None,
+    },
+    "dhcpL2RelaySettings": dict.fromkeys(("enable", "format", "circuitId", "remoteId")),
+}
+#: FreeSDN's words for what is on or off on a port, and the controller's.
+_PORT_SWITCHES = {
+    "spanning_tree": "spanningTreeEnable",
+    "loopback_detection": "loopbackDetectEnable",
+    "port_isolation": "portIsolationEnable",
+    "lldp_med": "lldpMedEnable",
+    "flow_control": "flowControlEnable",
+    "eee": "eeeEnable",
+}
+#: FreeSDN's words for a port's numbers, the controller's, and the highest of each.
+_PORT_NUMBERS = {
+    "dot1x": ("dot1x", 2),
+    "link_speed": ("linkSpeed", 9),
+    "duplex": ("duplex", 2),
+}
+_PORT_VLAN_WORDS = ("native_network_id", "tagged_network_ids", "voice_network_id")
+#: Every word a change can have, and the fields a read has to show it in afterwards.
+_PORT_WORDS: dict[str, tuple[str, ...]] = {
+    "name": ("name",),
+    "enabled": ("disable",),
+    "profile_id": ("profileId",),
+    "native_network_id": ("nativeNetworkId",),
+    "tagged_network_ids": ("networkTagsSetting", "tagNetworkIds"),
+    "voice_network_id": ("voiceNetworkEnable", "voiceNetworkId"),
+    "poe_enabled": ("poe",),
+    **{word: (key,) for word, key in _PORT_SWITCHES.items()},
+    **{word: (key,) for word, (key, _) in _PORT_NUMBERS.items()},
+    "rate_limit": ("bandWidthCtrlType", "bandCtrl"),
+    "storm_control": ("bandWidthCtrlType",),
+    "follow_again": ("profileOverrideEnable",),
+}
+_PORT_NAME = re.compile(r'[^ ?"]|[^ ?"][^?"]{0,126}[^ ?"]')
+#: How long to wait before each read of a changed port, until it shows the change (seconds).
+_PORT_READ_BACK_WAITS = (0, 0.5, 0.5)
+#: How many ports are written from one read of the switch's list. With one request a
+#: second the 48th was written from a read 40 seconds old, and a VLAN somebody had
+#: changed on the controller meanwhile was put back.
+_PORTS_A_READ = 5
+#: Nor is a port written from a read, of it or of its profile, that is older (seconds): a
+#: slow controller takes longer for five ports.
+_PORT_READ_AGE = 5.0
+#: What a port still has to have of a time limit to be begun, and what is kept of it to
+#: read the written ones back (seconds).
+_PORT_WRITE_SECONDS = 4.0
+_PORTS_READ_BACK_SECONDS = 4.0
+#: A logout inside a time limit, which may be over by then.
+_LOGOUT_SECONDS = 3.0
+
+
+@dataclass
+class SwitchPorts:
+    """Ports of one switch as read for a change, by number, and their profiles."""
+
+    rows: dict[int, Any]
+    #: They came with the switch's list, which has every setting of a port.
+    whole: bool
+    #: The port profiles asked for so far, by id; an error where there was no answer.
+    profiles: dict[str, Any] = dataclass_field(default_factory=dict)
+    #: When each of those was answered (``time.monotonic``), and the rows.
+    profiles_read_at: dict[str, float] = dataclass_field(default_factory=dict)
+    read_at: float = dataclass_field(default_factory=time.monotonic)
+    #: How many ports were written since the rows were read.
+    written: int = 0
+    #: The port that was read alone last.
+    alone: int | None = None
+
+
+@contextlib.asynccontextmanager
+async def _in_time() -> AsyncIterator[None]:
+    """End what is done inside with the time limit of the page request or the schedule it
+    is for (``io_policy.time_limit``), as a request that timed out."""
+    try:
+        async with asyncio.timeout(io_policy.time_left()) as limit:
+            yield
+    except TimeoutError as exc:
+        kind = OmadaOwnTimeoutError if limit.expired() else OmadaTimeoutError
+        raise kind("Request timed out", adapter_id="omada") from exc
+
+
+def controller_gone(exc: BaseException | None) -> bool:
+    """Whether what comes after ``exc`` would fail the same way: the controller does not
+    answer, or does not let FreeSDN in."""
+    return isinstance(
+        exc,
+        (
+            AdapterConnectionError,
+            AdapterTimeoutError,
+            AdapterRateLimitError,
+            AdapterAuthenticationError,
+        ),
+    )
+
+
+#: An access point's radios, as ``radioSetting<band>``, and their number in its list of
+#: channels. A width goes as a code, and so does how the power is chosen (E571: the
+#: request classes of 5.15.24.18 and 6.3.0.111).
+_RADIO_IDS = {"2g": 0, "5g": 1, "5g2": 2, "6g": 3}
+RADIO_WIDTHS = {20: "2", 40: "3", 80: "5", 160: "7", 240: "9", 320: "10"}
+_RADIO_POWER = {"custom": 3, "auto": 4}
+#: What the controller's page sends of a radio.
+_RADIO_FIELDS = (
+    "radioEnable",
+    "wirelessMode",
+    "channelRange",
+    "channelWidth",
+    "channel",
+    "txPowerLevel",
+    "txPower",
+    "freq",
+)
+
+
+def radio_channel(radio: dict[str, Any]) -> Any:
+    """The channel a radio's settings name. ``channel`` is a number in the controller's
+    own list of channels (E571: shown as the channel, and sent back as one); the
+    frequency in MHz beside it says which channel that is, and 0 is automatic."""
+    freq = radio.get("freq")
+    if type(freq) is not int or freq < 2412:
+        return radio.get("channel")
+    if freq == 2484:
+        return 14
+    base = 2407 if freq < 5000 else 5000 if freq < 5950 else 5950
+    return (freq - base) // 5
+
+
+def radio_width(code: Any) -> int | None:
+    """``channelWidth`` of a radio's settings in MHz. None for 4, 6 and 8, with which the
+    access point chooses a width up to 40, 80 or 160 MHz, and for a code not known."""
+    return next((mhz for mhz, known in RADIO_WIDTHS.items() if str(code) == known), None)
+
+
+def _refuse_write(why: str) -> NoReturn:
+    """Refuse a write to a switch port or an access point before it is sent."""
+    raise OmadaRefusedError(f"{why} Nothing was sent.")
+
+
+def _refuse_bad_port_change(change: dict[str, Any]) -> None:
+    """A change ``change_switch_port`` cannot make, refused before anything is read."""
+
+    def is_id(value: Any) -> bool:
+        return isinstance(value, str) and bool(value)
+
+    def is_rate(value: Any) -> bool:
+        return value is None or (type(value) is int and value >= 64)
+
+    other = sorted(set(change) - set(_PORT_WORDS))
+    if other or not change:
+        _refuse_write(
+            f"A change to a switch port can name {', '.join(_PORT_WORDS)}; it named "
+            f"{', '.join(other) or 'nothing'}."
+        )
+    for key in ("enabled", "poe_enabled", *_PORT_SWITCHES):
+        if key in change and not isinstance(change[key], bool):
+            _refuse_write(f"The {key} of a switch port is true or false.")
+    for key, (_, highest) in _PORT_NUMBERS.items():
+        if key in change and not (type(change[key]) is int and 0 <= change[key] <= highest):
+            _refuse_write(f"The {key} of a switch port is a whole number from 0 to {highest}.")
+    name = change.get("name", "-")
+    if not isinstance(name, str) or not _PORT_NAME.fullmatch(name):
+        _refuse_write(
+            "The name of a switch port has 1 to 128 characters, no question or quotation "
+            "mark, and no space at either end."
+        )
+    for key in ("profile_id", "native_network_id"):
+        if key in change and not is_id(change[key]):
+            _refuse_write(f"The {key} of a switch port is an id the controller gave.")
+    voice = change.get("voice_network_id")
+    if voice is not None and not is_id(voice):
+        _refuse_write("The voice_network_id of a switch port is a network's id, or null for none.")
+    tagged = change.get("tagged_network_ids", "all")
+    if tagged != "all" and not (isinstance(tagged, list) and all(map(is_id, tagged))):
+        _refuse_write('The tagged_network_ids of a switch port are a list of ids, or "all".')
+    limit = change.get("rate_limit")
+    if limit is not None and not (
+        isinstance(limit, dict)
+        and limit
+        and set(limit) <= {"ingress_kbps", "egress_kbps"}
+        and all(map(is_rate, limit.values()))
+    ):
+        _refuse_write(
+            "The rate_limit of a switch port is null for none, or ingress_kbps and egress_kbps: "
+            "64 or more, or null for no limit that way."
+        )
+    if change.get("storm_control") is not None:
+        _refuse_write("The storm_control of a switch port can only be null, which turns it off.")
+    if "follow_again" in change and not (
+        isinstance(change["follow_again"], dict)
+        and set(change) == {"follow_again", "poe_enabled"}
+        and change["poe_enabled"]
+    ):
+        _refuse_write("A switch port follows its profile again only when its PoE comes back.")
+
+
+def _port_has_vlans(port: dict[str, Any]) -> bool:
+    """Whether this controller keeps VLANs on a port (6.x), not only in its profile."""
+    return any(port.get(k) is not None for k in ("profileVlanOverrideEnable", "networkTagsSetting"))
+
+
+def _has_own_vlans(port: dict[str, Any], profile: dict[str, Any]) -> bool:
+    """Whether a port's own VLANs are in force, and not its profile's: the flag says so,
+    or (6.x) the profile has none. 5.15 has neither the flag nor VLANs on a port."""
+    own = port.get("profileVlanOverrideEnable")
+    if own is None:
+        own = port.get("networkTagsSetting") is not None
+    return bool(own) or profile.get("vlanConfigEnable") is False
+
+
+def tagged_mode(values: dict[str, Any]) -> str | None:
+    """Which networks a port or a port profile carries tagged: "all", "none", or those
+    of its "list"; None when the read does not say. An empty list beside "all" is not
+    "none" (E571: such a port was recorded as one without tagged VLANs)."""
+    setting = values.get("networkTagsSetting")
+    if type(setting) is int:
+        return {0: "all", 1: "none", 2: "list"}.get(setting)
+    return "list" if values.get("tagNetworkIds") else None
+
+
+def profile_tagged_mode(profile: dict[str, Any]) -> str | None:
+    """:func:`tagged_mode` of a port profile; None for one without VLANs (6.x).
+
+    5.15 has lists and no setting. Its built-in profile for all networks has the type 0,
+    by which its page knows it."""
+    if profile.get("vlanConfigEnable") is False:
+        return None
+    mode = tagged_mode(profile)
+    if mode or {"networkTagsSetting", "vlanConfigEnable"} & set(profile):
+        return mode
+    if str(profile.get("type")) == "0":
+        return "all"
+    return "none" if profile.get("tagNetworkIds") == [] else None
+
+
+def port_as_in_force(port: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
+    """A port as read, with the VLANs in force on it and its ``taggedMode``: its own, or
+    its profile's while it follows that, as the controller's page shows them."""
+    own = _has_own_vlans(port, profile)
+    vlans = port if own else profile
+    mode = tagged_mode(port) if own else profile_tagged_mode(profile)
+    # Never the list of the one beside the setting of the other.
+    tags = (vlans.get("tagNetworkIds") or []) if mode == "list" else []
+    return {**port, **_held(vlans, _PORT_VLANS), "tagNetworkIds": tags, "taggedMode": mode}
+
+
+def _refuse_port_not_sent_whole(port: Any, port_id: int, change: dict[str, Any]) -> None:
+    """A port whose whole object FreeSDN cannot build, or that cannot take the change.
+
+    The object is replaced whole, so a LAG, mirror or stack port sent without its group
+    could leave it."""
+    if isinstance(port, AdapterError):
+        raise port
+    if not isinstance(port, dict) or not port.get("profileId"):
+        _refuse_write(f"The controller did not answer all settings of port {port_id}.")
+    operation = str(port.get("operation") or "switching").lower()
+    kind = {"switching": "", "aggregating": "part of a LAG", "mirroring": "a mirror port"}.get(
+        operation, f"in the mode {operation}"
+    )
+    if port.get("configStack"):
+        kind = "a stack port"
+    if port.get("configMlagPeerLink") or port.get("configMlagDad"):
+        kind = "a link between M-LAG switches"
+    if kind:
+        _refuse_write(
+            f"Port {port_id} is {kind}, and FreeSDN writes only ordinary switch ports. Change "
+            "it on the controller."
+        )
+    if not _port_has_vlans(port) and set(_PORT_VLAN_WORDS) & set(change):
+        _refuse_write(
+            "On this controller version a switch port has no VLANs of its own: they come from "
+            "its port profile. Give the port another profile, or change the profile."
+        )
+    if change.get("poe_enabled") and port.get("supportPoe") is False:
+        _refuse_write(f"Port {port_id} cannot supply PoE.")
+
+
+def _port_now(
+    port: dict[str, Any], profile: dict[str, Any], *, own: bool, own_vlans: bool
+) -> dict[str, Any]:
+    """The settings in force on a port: its profile's where the port follows it, as the
+    controller's page fills them in (what the profile has no value for is the port's)."""
+    now = {k: port.get(k) for k in (*_PORT_OWN, *_PORT_LINK, *_PORT_QOS, *_PORT_VLANS)}
+    followed: tuple[str, ...] = () if own else (*_PORT_OWN, *_PORT_QOS)
+    if not own_vlans:
+        followed = (*followed, *_PORT_VLANS)
+        # Never the profile's networks next to the lists the port had before.
+        now |= dict.fromkeys((*_PORT_VLAN_LISTS, "nativeBridgeVlan", "voiceBridgeVlan"))
+    now |= {k: profile[k] for k in followed if profile.get(k) is not None}
+    if not own and profile.get("poe") == 2:  # "as set on the device"
+        now["poe"] = port.get("poe")
+    if port.get("supportPoe") is False:
+        now["poe"] = None
+    return now
+
+
+def _port_changed(now: dict[str, Any], change: dict[str, Any]) -> dict[str, Any]:
+    """``now`` with ``change`` made; refused where that would switch something else off.
+
+    Off, for what the port has no value for (its switch cannot do it), is nothing to do."""
+    new = dict(now)
+    for word, key in _PORT_SWITCHES.items():
+        if word in change and (change[word] or now[key] is not None):
+            new[key] = change[word]
+    for word, (key, _) in _PORT_NUMBERS.items():
+        if word in change:
+            new[key] = change[word]
+    if "poe_enabled" in change and (now["poe"] is not None or change["poe_enabled"]):
+        new["poe"] = int(change["poe_enabled"])
+
+    # Port based or VLAN based: FreeSDN's switch is one for both.
+    if change.get("loopback_detection") is False and now["loopbackDetectVlanBasedEnable"]:
+        new["loopbackDetectVlanBasedEnable"] = False
+    elif change.get("loopback_detection") and now["loopbackDetectVlanBasedEnable"]:
+        new["loopbackDetectEnable"] = now["loopbackDetectEnable"]
+
+    def both(values: dict[str, Any]) -> bool:
+        loops = values["loopbackDetectEnable"] or values["loopbackDetectVlanBasedEnable"]
+        return bool(values["spanningTreeEnable"] and loops)
+
+    if both(new) and not both(now):
+        # One choice on the controller's page: off, loopback detection or spanning tree.
+        other = "spanning tree" if now["spanningTreeEnable"] else "loopback detection"
+        _refuse_write(
+            "A port can have spanning tree or loopback detection on, not both. Switch "
+            f"{other} off in the same change."
+        )
+
+    if change.get("link_speed") == 0 and "duplex" not in change:
+        new["duplex"] = 0
+    if {"link_speed", "duplex"} & set(change) and bool(new["linkSpeed"]) != bool(new["duplex"]):
+        _refuse_write(
+            "A port with a fixed speed needs a duplex of half or full, and one with automatic "
+            "speed has an automatic duplex. Give both."
+        )
+
+    if limit := change.get("rate_limit"):
+        # Off, a rate limit or storm control: one choice on the controller.
+        if now["bandWidthCtrlType"] == 2 and "storm_control" not in change:
+            _refuse_write(
+                "This port has storm control on, and a port can have only that or a rate limit. "
+                "Switch storm control off in the same change."
+            )
+        band = dict(now["bandCtrl"] or {}) if now["bandWidthCtrlType"] == 1 else {}
+        for way in ("ingress", "egress"):
+            if f"{way}_kbps" in limit:
+                rate = limit[f"{way}_kbps"]
+                band[f"{way}Enable"] = rate is not None
+                if rate is not None:
+                    band |= {f"{way}Limit": rate, f"{way}Unit": 1}
+        on = bool(band.get("ingressEnable") or band.get("egressEnable"))
+        new |= {"bandCtrl": band, "bandWidthCtrlType": int(on)}
+    elif "rate_limit" in change and now["bandWidthCtrlType"] == 1:
+        new["bandWidthCtrlType"] = 0
+    if "storm_control" in change and new["bandWidthCtrlType"] == 2:
+        new["bandWidthCtrlType"] = 0
+    return new | _port_vlans_changed(now, change)
+
+
+def _port_vlans_changed(now: dict[str, Any], change: dict[str, Any]) -> dict[str, Any]:
+    """The VLAN settings ``change`` changes.
+
+    When the native network changes, the controller's page leaves the one before in the
+    list of untagged networks, in sight of who edits it. Here it is taken out: the port
+    would go on sending the old VLAN's traffic, and nobody was shown."""
+    new: dict[str, Any] = {}
+    before = now["nativeNetworkId"]
+    native = change.get("native_network_id", before)
+    custom = now["networkTagsSetting"] == 2
+    untagged = [n for n in now["untagNetworkIds"] or [] if n != before] if custom else []
+    if native != before:
+        new |= {"nativeNetworkId": native, "nativeBridgeVlan": None, "untagNetworkIds": untagged}
+    tagged = change.get("tagged_network_ids")
+    if tagged == "all":
+        new["networkTagsSetting"] = 0
+    elif tagged is not None:
+        tags = [n for n in dict.fromkeys(tagged) if n != native]
+        untagged = [n for n in untagged if n not in (native, *tags)]
+        new |= {"tagNetworkIds": tags, "untagNetworkIds": untagged}
+        new["networkTagsSetting"] = 2 if tags or untagged else 1
+    if "voice_network_id" in change:
+        voice = change["voice_network_id"]
+        if voice is not None or now["voiceNetworkEnable"] is not None:
+            new["voiceNetworkEnable"] = voice is not None
+        if voice is not None and voice != now["voiceNetworkId"]:
+            new |= {"voiceNetworkId": voice, "voiceBridgeVlan": None}
+    return new
+
+
+def _can_follow_again(
+    port: dict[str, Any], profile: dict[str, Any] | None, left: dict[str, Any] | None
+) -> bool:
+    """Whether a port whose PoE FreeSDN had switched off can follow its profile again.
+
+    ``left`` is what the port had from the profile then (``settings_from_profile``). A port
+    that shows something else was changed by somebody meanwhile and keeps its own settings.
+    The profile has to supply PoE: 1 is on, 2 leaves it as the port has it."""
+    if left is None or not profile or port.get("profileOverrideEnable") is not True:
+        return False
+    if profile.get("poe") != 1 and not (profile.get("poe") == 2 and port.get("poe") == 1):
+        return False
+    return all(_port_shows(v, port.get(k)) for k, v in left.items())
+
+
+def _held(values: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {k: values[k] for k in keys if values.get(k) is not None}
+
+
+def _port_own_part(values: dict[str, Any]) -> dict[str, Any]:
+    """The settings the controller takes with ``profileOverrideEnable`` on."""
+    part = _held(values, _PORT_OWN)
+    if part.get("spanningTreeEnable"):
+        part.setdefault("spanningTreeSetting", {})
+    for key, fields in _PORT_NESTED.items():
+        if key in part:
+            whole = {k: part[key].get(k) for k in fields}
+            whole = {k: fields[k] if v is None else v for k, v in whole.items()}
+            part[key] = {k: v for k, v in whole.items() if v is not None}
+    if part.get("bandWidthCtrlType") != 1:
+        part.pop("bandCtrl", None)
+    if part.get("bandWidthCtrlType") != 2:
+        part.pop("stormCtrl", None)
+    if not part.get("lldpMedEnable"):
+        part.pop("topoNotifyEnable", None)
+    return part
+
+
+def _port_vlan_part(values: dict[str, Any]) -> dict[str, Any]:
+    """The VLAN fields as the controller's page sends them: the lists only with custom
+    tags (``networkTagsSetting`` 2; 0 tags every network, 1 none), the native network
+    among the untagged ones and never among the tagged ones."""
+    part = _held(values, _PORT_VLANS)
+    native = part.get("nativeNetworkId")
+    if part.get("networkTagsSetting") == 2:
+        part["tagNetworkIds"] = [n for n in part.get("tagNetworkIds", []) if n != native]
+        others = [n for n in part.get("untagNetworkIds", []) if n != native]
+        part["untagNetworkIds"] = [*others, *([native] if native else [])]
+        for ids, vlans in (
+            ("tagNetworkIds", "tagBridgeVlanMap"),
+            ("untagNetworkIds", "untagBridgeVlanMap"),
+        ):
+            if left := {n: v for n, v in part.pop(vlans, {}).items() if n in part[ids]}:
+                part[vlans] = left
+    else:
+        for key in _PORT_VLAN_LISTS:
+            part.pop(key, None)
+    if not part.get("voiceNetworkEnable"):
+        for key in ("voiceNetworkId", "voiceBridgeVlan", "voiceDscpEnable"):
+            part.pop(key, None)
+    if not part.get("voiceDscpEnable"):
+        part.pop("voiceDscp", None)
+    return part
+
+
+def _port_body(
+    port: dict[str, Any], profile: dict[str, Any], change: dict[str, Any]
+) -> dict[str, Any]:
+    """The whole object of a port with ``change`` made, as the controller's page builds it.
+
+    The port goes on following its profile unless the change needs a value of its own."""
+    has_vlans = _port_has_vlans(port)
+    own = port.get("profileOverrideEnable") is True
+    own_vlans = _has_own_vlans(port, profile)
+    now = _port_now(port, profile, own=own, own_vlans=own_vlans)
+    new = _port_changed(now, change)
+
+    def link(values: dict[str, Any]) -> dict[str, Any]:
+        part = _held(values, _PORT_LINK)
+        if not part.get("fecMode") or port.get("fecSupport") is False:
+            part.pop("fecMode", None)
+            part.pop("fecLinkPeerApplyEnable", None)
+        return part
+
+    settings = _port_own_part(new)
+    asked = [k for word in change for k in _PORT_WORDS[word] if k in _PORT_OWN and k != "bandCtrl"]
+    own = (
+        own
+        or not _port_kept(settings, _port_own_part(now))
+        # The profile says it is so, the port shows otherwise: asked for, it is written.
+        or any(port.get(k) is not None and port[k] != new[k] for k in asked)
+    )
+    if not has_vlans:  # a speed is the profile's too there
+        own = own or link(new) != link(now)
+
+    body = _held(port, ("name", "disable", "tagIds", "portAlertEnable"))
+    if "name" in change:
+        body["name"] = change["name"]
+    if "enabled" in change:
+        body["disable"] = not change["enabled"]
+    body["profileId"] = change.get("profile_id", port["profileId"])
+    body["profileOverrideEnable"] = own
+    if has_vlans:
+        vlans = _port_vlan_part(new)
+        own_vlans = own_vlans or not _port_kept(vlans, _port_vlan_part(now))
+        body |= {"profileVlanOverrideEnable": own_vlans, **vlans}
+    if has_vlans or own:
+        body |= {"operation": "switching", **link(new), **_held(new, _PORT_QOS)}
+    if own:
+        body |= settings
+    return body
+
+
+def _port_kept(sent: Any, held: Any) -> bool:
+    """Whether ``held`` has every value of ``sent``; a list of ids in any order."""
+    if isinstance(sent, dict):
+        return isinstance(held, dict) and all(_port_kept(v, held.get(k)) for k, v in sent.items())
+    if isinstance(sent, list) and isinstance(held, list) and len(sent) == len(held):
+        if any(isinstance(item, dict) for item in sent):
+            return all(map(_port_kept, sent, held))
+        return sorted(sent, key=repr) == sorted(held, key=repr)
+    return bool(sent == held)
+
+
+def _port_shows(sent: Any, shown: Any) -> bool:
+    """:func:`_port_kept`, but for what a read has no value for: a profile names settings
+    its switch does not have."""
+    if shown is None:
+        return True
+    if isinstance(sent, dict) and isinstance(shown, dict):
+        sent = {k: v for k, v in sent.items() if shown.get(k) is not None}
+    return _port_kept(sent, shown)
+
+
+def _port_unkept(body: dict[str, Any], port: dict[str, Any], change: dict[str, Any]) -> list[str]:
+    """What a port read back does not have of what was sent.
+
+    What it follows its profile for is not compared: the profile decides that, not the
+    body. Nor is what the read has no value for, unless ``change`` asked for it: a
+    profile names settings its switch does not have."""
+    asked = {k for word in change for k in _PORT_WORDS[word]}
+    followed: tuple[str, ...] = ()
+    if not body["profileOverrideEnable"]:
+        followed = _PORT_QOS
+    if not body.get("profileVlanOverrideEnable"):
+        followed = (*followed, *_PORT_VLANS)
+    held = dict(port)
+    held["operation"] = str(port["operation"]).lower() if port.get("operation") else None
+    if "untagNetworkIds" in body:
+        # Whether a read lists the native network there is not proven for every version.
+        native = body.get("nativeNetworkId")
+        others = [n for n in port.get("untagNetworkIds") or [] if n != native]
+        held["untagNetworkIds"] = [*others, *([native] if native else [])]
+
+    lost = {
+        k
+        for k, v in body.items()
+        if k not in followed and not (_port_kept if k in asked else _port_shows)(v, held.get(k))
+    }
+    if "follow_again" in change and not body["profileOverrideEnable"]:
+        # The profile gives it its PoE back; where the port says otherwise it has none.
+        lost |= set() if _port_shows(1, port.get("poe")) else {"poe"}
+    return sorted(lost)
+
+
 #: The 6.x automatic backups (``autoBackup/*``): one memory per operation (the list,
 #: the export, the delete, the restore), so a firmware that lacks one keeps the others.
 _AUTO_BACKUP_FILES = "auto_backup_files"
@@ -1993,6 +2744,9 @@ class OmadaApiClient:
         self._csrf_token: str | None = None
         self._http: httpx.AsyncClient | None = None
         self._logged_in = False
+        #: The first of the controller's several sites, which pages show when nobody named
+        #: one (``OmadaAdapter._ensure_site_id``). Nothing is changed in it.
+        self.assumed_site: str | None = None
 
         # --- Cloud OAuth2 state ---
         self._access_token: str | None = None
@@ -2079,11 +2833,12 @@ class OmadaApiClient:
             )
 
             try:
-                if self.config.is_cloud:
-                    result = await self._login_cloud()
-                else:
-                    result = await self._login_local()
-            except Exception:
+                async with _in_time():
+                    if self.config.is_cloud:
+                        result = await self._login_cloud()
+                    else:
+                        result = await self._login_local()
+            except BaseException:
                 # Close the httpx client if login fails to avoid resource leak
                 if self._http and not self._http.is_closed:
                     await self._http.aclose()
@@ -2358,7 +3113,7 @@ class OmadaApiClient:
                     )
                     try:
                         await self._login_local(http=fresh)
-                    except Exception:
+                    except BaseException:
                         await fresh.aclose()
                         # The old session is gone too; the next request starts over.
                         self._logged_in = False
@@ -2555,7 +3310,9 @@ class OmadaApiClient:
                 headers: dict[str, str] = {}
                 if self._csrf_token:
                     headers["Csrf-Token"] = self._csrf_token
-                await self._http.post(path, headers=headers)
+                limited = io_policy.time_left() is not None
+                async with asyncio.timeout(_LOGOUT_SECONDS if limited else None):
+                    await self._http.post(path, headers=headers)
             # Cloud mode: no explicit logout needed — tokens expire
         except Exception as exc:
             logger_auth.debug("Logout failed (non-critical): %s", exc)
@@ -2622,9 +3379,13 @@ class OmadaApiClient:
         quote it, and it went as it came into the adapter's log.
         """
         sent = secret_values(kwargs.get("json_data")) | _own_secrets(self)
-        send = without_sent_secrets(
-            self._request_uncounted(method, path, *args, **kwargs), sent, "The Omada controller"
-        )
+
+        async def in_time() -> dict[str, Any]:
+            # Inside the count: a write that is cut may have been made.
+            async with _in_time():
+                return await self._request_uncounted(method, path, *args, **kwargs)
+
+        send = without_sent_secrets(in_time(), sent, "The Omada controller")
         if method.upper() not in _WRITE_METHODS:
             return await count_device_read(send)
         return await count_device_write(send)
@@ -2656,13 +3417,15 @@ class OmadaApiClient:
         if method.upper() in _WRITE_METHODS and _is_adapter_read_only() and not in_apply_window():
             _record_metric(method.upper(), "read_only_blocked")
             raise OmadaReadOnlyError(
-                "ADAPTER_READ_ONLY (or OMADA_READ_ONLY) is set — Omada write "
-                "refused outside an approved staged apply. Route the change "
-                "through AdapterStagingService (stage → apply), or set both "
-                "ADAPTER_READ_ONLY=false and OMADA_READ_ONLY=false to permit "
-                "direct live writes.",
+                "Read-only mode is on: this Omada write was refused and not sent. "
+                "Switch the mode off in Settings; ADAPTER_READ_ONLY=true in the "
+                "environment wins over that switch and has to be changed there.",
                 adapter_id="omada",
             )
+
+        if method.upper() in _WRITE_METHODS and self.assumed_site in path.split("/"):
+            _record_metric(method.upper(), "site_not_named")
+            raise OmadaSiteNotNamedError
 
         # Path-traversal guard (chokepoint for ALL endpoint wrappers). Path
         # segments are built from caller-supplied values (MAC, site_id,
@@ -2683,6 +3446,14 @@ class OmadaApiClient:
             _record_metric(method.upper(), "invalid_path")
             raise OmadaValidationError(
                 "Refusing Omada request with unsafe path segment (possible path traversal)",
+            )
+
+        # No site id: the controller answers such a path as one it does not serve
+        # (-1600), and the endpoint was then remembered as missing for every site.
+        if path.startswith(("/sites//", "/sites/None/")):
+            _record_metric(method.upper(), "invalid_path")
+            raise OmadaValidationError(
+                "This request names no site of the Omada controller; nothing was sent.",
             )
 
         # Circuit breaker: fail-fast if we've seen N consecutive
@@ -3070,7 +3841,11 @@ class OmadaApiClient:
             self._error_count += 1
             # "Unsupported request path." is an expected answer while probing for
             # the endpoint a firmware serves, so it is not worth a warning.
-            log_level = logging.INFO if code == OMADA_ERROR_UNSUPPORTED_PATH else logging.WARNING
+            log_level = (
+                logging.INFO
+                if code in (OMADA_ERROR_UNSUPPORTED_PATH, OMADA_ERROR_PRO_ONLY)
+                else logging.WARNING
+            )
             logger_http.log(
                 log_level,
                 "non-zero errorCode",
@@ -3095,6 +3870,10 @@ class OmadaApiClient:
             if code == OMADA_ERROR_UNSUPPORTED_PATH:
                 raise OmadaUnsupportedEndpointError(
                     envelope.msg or "Unsupported request path.", error_code=code
+                )
+            if code == OMADA_ERROR_PRO_ONLY:
+                raise OmadaProOnlyError(
+                    "This controller offers this function on Omada Pro only.", error_code=code
                 )
             if code in LOCAL_SESSION_SUSPECT_CODES and method_upper in _WRITE_METHODS:
                 # Neither "general error" nor -1002 (unverified on real hardware) says a
@@ -3214,6 +3993,7 @@ class OmadaApiClient:
         max_total_rows: int = 5000,
         cache_ttl: int | None = None,
         whole: bool = False,
+        in_one_piece: bool = False,
         counted: list[int] | None = None,
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
@@ -3224,7 +4004,9 @@ class OmadaApiClient:
 
         ``whole``: a list that stops at a bound before the controller's ``totalRows``
         raises instead of returning part of it (a write checked against part of a list
-        could miss its own row).
+        could miss its own row). ``in_one_piece``: a list that is not paged and always has
+        a row. A first answer that names no count and no page, and has room left on the page,
+        is then all of it.
 
         Defaults are bounded so a runaway controller (or a hostile
         cloud response) can't push us into an unbounded accumulate-
@@ -3265,6 +4047,16 @@ class OmadaApiClient:
                     f"The controller answered the list at {path} without its rows; FreeSDN "
                     "does not act on that."
                 )
+            if (
+                whole
+                and in_one_piece
+                and current_page == 1
+                and 0 < len(result["data"]) < page_size
+                and not _PAGING_KEYS & result.keys()
+            ):
+                rows = list(result["data"])
+                total = len(rows)
+                break
             if whole:
                 # Checked before the page is parsed: a page number the parser cannot
                 # read is refused as the controller's, not raised from the parser.
@@ -3472,12 +4264,12 @@ class OmadaApiClient:
     # API endpoint wrappers
     # ------------------------------------------------------------------
 
-    async def get_sites(self) -> list[dict[str, Any]]:
+    async def get_sites(self, *, fresh: bool = False) -> list[dict[str, Any]]:
         return await self._paginated_request(
             "GET",
             "/sites",
             page_size=100,
-            cache_ttl=CACHE_TTL_SITES,
+            cache_ttl=0 if fresh else CACHE_TTL_SITES,
         )
 
     async def get_site(self, site_id: str) -> dict[str, Any]:
@@ -3499,7 +4291,11 @@ class OmadaApiClient:
         )
 
     async def adopt_device(self, site_id: str, mac: str) -> dict[str, Any]:
-        result = await self._request("POST", f"/sites/{site_id}/cmd/devices/{mac}/adopt")
+        # The device is named in the body (E571: no version has a ``{mac}/adopt``), in the
+        # controller's own form of a MAC: only the one in a path is brought into it.
+        result = await self._request(
+            "POST", f"/sites/{site_id}/cmd/devices/adopt", json_data={"mac": _omada_mac(mac)}
+        )
         self._invalidate_on_write()
         return result
 
@@ -3508,50 +4304,406 @@ class OmadaApiClient:
         self._invalidate_on_write()
         return result
 
-    async def reboot_device(self, site_id: str, mac: str, device_type: str) -> dict[str, Any]:
-        if device_type == "ap":
-            paths = [
-                f"/sites/{site_id}/eaps/{mac}/reboot",
-                f"/sites/{site_id}/devices/{mac}/reboot",
-            ]
-        elif device_type == "gateway":
-            paths = [
-                f"/sites/{site_id}/gateways/{mac}/reboot",
-                f"/sites/{site_id}/devices/{mac}/reboot",
-            ]
-        else:
-            paths = [
-                f"/sites/{site_id}/switches/{mac}/reboot",
-                f"/sites/{site_id}/devices/{mac}/reboot",
-            ]
-        result = await self._request_with_fallback("POST", paths)
+    async def reboot_device(self, site_id: str, mac: str) -> dict[str, Any]:
+        """Restart a device of any type.
+
+        One address for all of them in 5.15.24.18, 6.2.14.11 and 6.3.0.111 (E571: none
+        has the ``eaps/{mac}/reboot`` and the like this was sent to)."""
+        result = await self._request("POST", f"/sites/{site_id}/cmd/devices/{mac}/reboot")
         self._invalidate_on_write()
         return result
 
-    async def get_switch_ports(self, site_id: str, mac: str) -> list[dict[str, Any]]:
+    async def get_switch_ports(
+        self, site_id: str, mac: str, *, fresh: bool = False
+    ) -> list[dict[str, Any]]:
         data = await self._request(
             "GET",
             f"/sites/{site_id}/switches/{mac}/ports",
-            cache_ttl=self.config.cache_ttl_ports,
+            cache_ttl=0 if fresh else self.config.cache_ttl_ports,
         )
         if isinstance(data, list):
             return data
         return data.get("data", [])
 
-    async def update_switch_port(
+    async def change_switch_port(
+        self, site_id: str, mac: str, port_id: int, change: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Change settings of one switch port and return the port read back.
+
+        ``change`` is in FreeSDN's words, each optional:
+        ``name``; ``enabled``; ``profile_id``; ``native_network_id``;
+        ``tagged_network_ids`` (a list, or "all"); ``voice_network_id`` (None for off);
+        ``poe_enabled``, ``spanning_tree``, ``loopback_detection``, ``port_isolation``,
+        ``lldp_med``, ``flow_control``, ``eee`` (true or false); ``dot1x`` (0 nobody gets
+        through, 1 everybody, 2 by login); ``link_speed`` (0 auto, 1 10M, 2 100M, 3 1G,
+        4 2.5G, 5 10G, 6 5G, 7 25G, 8 100G, 9 40G); ``duplex`` (0 auto, 1 half, 2 full);
+        ``rate_limit`` (None for off, or ``ingress_kbps`` and ``egress_kbps``);
+        ``storm_control`` (None: off); ``follow_again`` with ``poe_enabled`` true: what
+        :meth:`settings_from_profile` said before FreeSDN switched the PoE off, to put the
+        port back to following its profile. Another key is refused, as the controller
+        would drop it and answer "Success".
+
+        The port is read fresh and sent whole. A port that follows its profile gets
+        settings of its own only when the change needs one, and then all of them as they
+        are in force. Nothing is sent when the port already is as asked. A new
+        ``profile_id`` leaves the settings the port has of its own, as on the
+        controller's page. A value the port does not show afterwards is a failure.
+        """
+        after = (await self.change_switch_ports(site_id, mac, {port_id: change}))[port_id]
+        if isinstance(after, OmadaNotSentError) and isinstance(after.__cause__, AdapterError):
+            raise after.__cause__  # of one port, what happened says more
+        if isinstance(after, AdapterError):
+            raise after
+        return after
+
+    async def change_switch_ports(
         self,
         site_id: str,
         mac: str,
-        port_id: int,
-        config: dict[str, Any],
-    ) -> dict[str, Any]:
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/switches/{mac}/ports/{port_id}",
-            json_data=config,
+        changes: dict[int, dict[str, Any]],
+        seen: SwitchPorts | None = None,
+    ) -> dict[int, dict[str, Any] | AdapterError]:
+        """:meth:`change_switch_port` for ports of one switch: each port read back, or why
+        it was not changed. The one place ports are written.
+
+        The ports and their profiles are read together, only a port that is not as asked is
+        written, and all are read back together. A controller gets 60 requests a minute:
+        with four for every port, 48 ports took three minutes, and the request or the
+        schedule was stopped half way. ``seen`` is what was read just before; it is read
+        again as it gets old (``_PORTS_A_READ``).
+
+        When the controller stops answering, or the time of the request is over
+        (``io_policy.time_limit``), no further port is begun: each of them has an
+        :class:`OmadaNotSentError`. A port whose answer was lost has an
+        ``AdapterOutcomeUnknownError``."""
+        if not changes:
+            return {}
+        for change in changes.values():
+            _refuse_bad_port_change(change)
+        if seen is None:
+            seen = await self._list_ports(site_id, mac, changes)
+        done: dict[int, dict[str, Any] | AdapterError] = {}
+        sent: dict[int, dict[str, Any]] = {}
+        stopped: OmadaNotSentError | None = None
+        for port_id, change in changes.items():
+            left = io_policy.time_left()
+            if stopped is None and left is not None:
+                if left < _PORT_WRITE_SECONDS + _PORTS_READ_BACK_SECONDS:
+                    stopped = OmadaNotSentError(
+                        "The time for one request was over before its turn. Nothing was sent to it."
+                    )
+            if stopped is not None:
+                done[port_id] = stopped
+                continue
+            with io_policy.leaving_time(_PORTS_READ_BACK_SECONDS):
+                try:
+                    await self._read_ports_again(site_id, mac, seen, port_id, changes)
+                    body = await self._port_to_send(site_id, seen, port_id, change)
+                except AdapterError as exc:
+                    if controller_gone(exc):
+                        stopped = self._not_sent(exc)
+                    done[port_id] = stopped or exc
+                    continue
+                if body is None:
+                    done[port_id] = seen.rows[port_id]
+                    continue
+                sent[port_id] = body
+                try:
+                    await self._request(
+                        "PATCH", f"/sites/{site_id}/switches/{mac}/ports/{port_id}", json_data=body
+                    )
+                except AdapterError as exc:
+                    if controller_gone(exc):
+                        stopped = self._not_sent(exc)
+                    if write_refused(exc):
+                        done[port_id] = stopped or exc
+                    elif isinstance(exc, AdapterOutcomeUnknownError):
+                        done[port_id] = exc
+                    else:
+                        lost = OmadaPortUnknownError(
+                            f"The controller did not answer the change of port {port_id}: it may "
+                            "have been made"
+                        )
+                        lost.__cause__ = exc
+                        done[port_id] = lost
+            seen.written += 1
+            self._invalidate_on_write()
+
+        rows = dict(seen.rows)
+        unkept = {port_id: ["all of it"] for port_id in sent if port_id not in done}
+        gone: AdapterError | None = None
+        # After a request without an answer, the next one is not waited for as long again.
+        silent = stopped is not None and stopped.__cause__ is not None
+        for wait in _PORT_READ_BACK_WAITS:
+            if not unkept:
+                break
+            await asyncio.sleep(wait)
+            # Read alone, those answered before the controller had gone count.
+            for part in [list(unkept)] if seen.whole else [[port_id] for port_id in unkept]:
+                try:
+                    if gone is None:
+                        limit = io_policy.time_limit(_PORTS_READ_BACK_SECONDS)
+                        with limit if silent else contextlib.nullcontext():
+                            rows |= await self._read_ports(site_id, mac, part, listed=seen.whole)
+                except AdapterError as exc:
+                    gone = exc
+                if gone is not None:
+                    rows |= dict.fromkeys(part, gone)
+            for port_id in list(unkept):
+                row = rows[port_id]
+                if isinstance(row, AdapterError):
+                    failure = OmadaNotReadBackError(
+                        f"The controller took the change of port {port_id}, but the port could "
+                        "not be read back"
+                    )
+                    failure.__cause__ = row
+                    done[port_id] = failure
+                    del unkept[port_id]
+                    continue
+                row = row if isinstance(row, dict) else {}
+                unkept[port_id] = _port_unkept(sent[port_id], row, changes[port_id])
+                if not unkept[port_id]:
+                    done[port_id] = row
+                    del unkept[port_id]
+        for port_id, keys in unkept.items():
+            done[port_id] = OmadaNotKeptError(
+                f"The controller answered the change of port {port_id} but did not keep: "
+                f"{', '.join(keys)}"
+            )
+        again = self._ports_to_change_again(changes, sent, done, seen)
+        if again:
+            # From a new read: not every one of them was read back.
+            known = SwitchPorts(
+                rows, seen.whole, seen.profiles, seen.profiles_read_at, written=_PORTS_A_READ
+            )
+            second = (
+                dict.fromkeys(again, stopped)
+                if stopped is not None
+                else await self.change_switch_ports(site_id, mac, again, known)
+            )
+            for port_id, after in second.items():
+                if isinstance(done[port_id], AdapterError):
+                    # What went wrong at the first step says more than that there was no second.
+                    if not isinstance(after, OmadaNotSentError):
+                        done[port_id] = after
+                    continue
+                if isinstance(after, AdapterError) and not isinstance(
+                    after, (AdapterOutcomeUnknownError, OmadaNotKeptError)
+                ):
+                    # The first step was made: neither "refused" nor "not sent".
+                    half = OmadaPortUnknownError(
+                        f"Port {port_id} has PoE power again, but does not follow its port "
+                        "profile yet"
+                    )
+                    half.__cause__ = after
+                    after = half
+                done[port_id] = after
+        return {port_id: done[port_id] for port_id in changes}
+
+    @staticmethod
+    def _not_sent(why: AdapterError) -> OmadaNotSentError:
+        """What a port has whose turn did not come, as the controller had gone before."""
+        failure = OmadaNotSentError(
+            "The controller had stopped answering before its turn. Nothing was sent to it."
         )
-        self._invalidate_on_write()
-        return result
+        failure.__cause__ = why
+        return failure
+
+    @staticmethod
+    def _ports_to_change_again(
+        changes: dict[int, dict[str, Any]],
+        sent: dict[int, dict[str, Any]],
+        done: dict[int, dict[str, Any] | AdapterError],
+        seen: SwitchPorts,
+    ) -> dict[int, dict[str, Any]]:
+        """The second step of the ports that are to follow their profile again.
+
+        One the controller does not let back gets its PoE switched on as a setting of its
+        own: power comes first. One whose profile leaves the PoE to the port had to be
+        switched on before it can go back."""
+        again: dict[int, dict[str, Any]] = {}
+        for port_id, body in sent.items():
+            change, after = changes[port_id], done[port_id]
+            if "follow_again" not in change:
+                continue
+            if body["profileOverrideEnable"] is False:
+                if isinstance(after, AdapterError):
+                    again[port_id] = {"poe_enabled": True}
+            elif not isinstance(after, AdapterError):
+                profile = seen.profiles.get(str(after.get("profileId")))
+                if _can_follow_again(after, profile, change["follow_again"]):
+                    again[port_id] = change
+        return again
+
+    async def read_switch_ports(
+        self, site_id: str, mac: str, port_ids: Iterable[int]
+    ) -> SwitchPorts:
+        """Read ports of one switch for a change: one alone, more with the switch's list
+        where it has all of a port (:meth:`_list_ports`), else each alone. A port that
+        could not be read has the error in its place."""
+        wanted = list(port_ids)
+        seen = await self._list_ports(site_id, mac, wanted)
+        if not seen.whole and len(wanted) > 1:
+            left = [n for n in wanted if n not in seen.rows]
+            seen.rows |= await self._read_ports(site_id, mac, left, listed=False)
+            seen.alone = None
+        return seen
+
+    async def _list_ports(self, site_id: str, mac: str, port_ids: Iterable[int]) -> SwitchPorts:
+        """The switch's list of its ports, if a port can be written from it.
+
+        A port is written as a whole object, so a setting the list left out would be lost.
+        Its rows are of the class one port is answered in (5.15.24.18, 6.3.0.111), and one
+        port read alone makes sure of it. If the list has less, only that port is given:
+        the others are read alone, each before its turn."""
+        wanted = list(port_ids)
+        if not wanted:
+            return SwitchPorts({}, True)
+        if len(wanted) == 1:
+            rows = await self._read_ports(site_id, mac, wanted, listed=False)
+            if isinstance(rows[wanted[0]], AdapterError):
+                raise rows[wanted[0]]
+            return SwitchPorts(rows, False, alone=wanted[0])
+        rows = await self._read_ports(site_id, mac, wanted, listed=True)
+        read_at = time.monotonic()  # what is read below makes the list no newer
+        readable = [n for n in wanted if isinstance(rows[n], dict)]
+        for number in readable[:3]:  # one that cannot be read alone says nothing of the list
+            alone = (await self._read_ports(site_id, mac, [number], listed=False))[number]
+            if not isinstance(alone, dict):
+                continue
+            if all(alone.get(k) is None or rows[number].get(k) is not None for k in _PORT_READ):
+                return SwitchPorts(rows, True, read_at=read_at)
+            refused = {n: row for n, row in rows.items() if isinstance(row, AdapterError)}
+            return SwitchPorts({**refused, number: alone}, False, alone=number)
+        refused = {n: row for n, row in rows.items() if n not in readable}
+        return SwitchPorts(refused, not readable)
+
+    async def _read_ports_again(
+        self,
+        site_id: str,
+        mac: str,
+        seen: SwitchPorts,
+        port_id: int,
+        port_ids: Iterable[int],
+    ) -> None:
+        """Make sure ``port_id`` is written from a new read: the switch's list, again after
+        every ``_PORTS_A_READ`` ports or ``_PORT_READ_AGE``, or the port alone just before."""
+        if isinstance(seen.rows.get(port_id), OmadaRefusedError):
+            return
+        fresh = time.monotonic() - seen.read_at < _PORT_READ_AGE
+        if seen.whole:
+            if fresh and seen.written < _PORTS_A_READ:
+                return
+            seen.rows |= await self._read_ports(site_id, mac, port_ids, listed=True)
+        else:
+            if fresh and seen.alone == port_id and not seen.written:
+                return
+            seen.rows |= await self._read_ports(site_id, mac, [port_id], listed=False)
+            seen.alone = port_id
+        seen.written, seen.read_at = 0, time.monotonic()
+
+    async def _read_ports(
+        self, site_id: str, mac: str, port_ids: Iterable[int], *, listed: bool
+    ) -> dict[int, Any]:
+        """Each port as the controller answers it now, or why it cannot be read. Raises when
+        the controller is gone."""
+        rows: dict[int, Any] = {}
+        if not listed:
+            for number in port_ids:
+                try:
+                    rows[number] = await self.get_switch_port_overrides(
+                        site_id, mac, number, fresh=True
+                    )
+                except AdapterError as exc:
+                    if controller_gone(exc):
+                        raise
+                    rows[number] = exc
+            return rows
+        found: dict[Any, list[dict[str, Any]]] = {}
+        for row in await self.get_switch_ports(site_id, mac, fresh=True):
+            found.setdefault(row.get("port"), []).append(row)
+        for number in port_ids:
+            there = found.get(number, [None])
+            rows[number] = there[0]
+            if len(there) > 1:
+                rows[number] = OmadaRefusedError(
+                    f"The controller lists port {number} {len(there)} times, as the switches of "
+                    "a stack do, and FreeSDN cannot tell which one is meant. Nothing was sent. "
+                    "Change it on the controller."
+                )
+        return rows
+
+    async def _profile_of(self, site_id: str, seen: SwitchPorts, profile_id: str) -> dict[str, Any]:
+        """A port profile, asked for once a change, also when the controller has no answer,
+        and again when that is older than ``_PORT_READ_AGE``."""
+        read_at = seen.profiles_read_at.get(profile_id)
+        if read_at is None or time.monotonic() - read_at >= _PORT_READ_AGE:
+            try:
+                profile = await self.get_port_profile(site_id, profile_id, fresh=True)
+            except AdapterError as exc:
+                seen.profiles[profile_id] = exc
+            else:
+                seen.profiles[profile_id] = profile
+            seen.profiles_read_at[profile_id] = time.monotonic()
+        profile = seen.profiles[profile_id]
+        if isinstance(profile, AdapterError):
+            raise profile
+        return profile if isinstance(profile, dict) else {}
+
+    async def settings_from_profile(
+        self, site_id: str, seen: SwitchPorts, port_id: int
+    ) -> dict[str, Any] | None:
+        """What a port that follows its profile has from it, but for the PoE. None for a
+        port with settings of its own. Kept by who switches the PoE off for a while: the
+        port then gets all of this as settings of its own, and ``follow_again`` with it
+        puts the port back, unless somebody changed one of them meanwhile."""
+        port = seen.rows.get(port_id)
+        if not isinstance(port, dict) or not port.get("profileId"):
+            return None
+        if port.get("profileOverrideEnable") is True:
+            return None
+        profile = await self._profile_of(site_id, seen, port["profileId"])
+        now = _port_now(port, profile, own=False, own_vlans=_has_own_vlans(port, profile))
+        left = {"profileId": port["profileId"], **_port_own_part(now), **_held(now, _PORT_QOS)}
+        if not _port_has_vlans(port):  # a speed is a setting of the same kind there
+            left |= _held(port, ("linkSpeed", "duplex"))
+        left.pop("poe", None)
+        return left
+
+    async def _port_to_send(
+        self, site_id: str, seen: SwitchPorts, port_id: int, change: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """The whole object that makes ``change`` on a port; None when it is as asked."""
+        port = seen.rows.get(port_id)
+        _refuse_port_not_sent_whole(port, port_id, change)
+        profile_id = change.get("profile_id", port["profileId"])
+        own_vlans = _has_own_vlans(port, {}) or not _port_has_vlans(port)
+        profile: dict[str, Any] = {}
+        if (
+            profile_id != port["profileId"]
+            or not own_vlans
+            or port.get("profileOverrideEnable") is not True
+            or "follow_again" in change
+        ):
+            profile = await self._profile_of(site_id, seen, profile_id)
+            if not profile:
+                _refuse_write(f"The controller did not answer the profile of port {port_id}.")
+        if (
+            profile_id != port["profileId"]
+            and not own_vlans
+            and profile.get("vlanConfigEnable") is False
+            and not {"native_network_id", "tagged_network_ids"} <= set(change)
+        ):
+            _refuse_write(
+                "This port profile has no VLANs, and the port has none of its own. Give the "
+                "native and the tagged networks in the same change."
+            )
+        if _can_follow_again(port, profile, change.get("follow_again")):
+            return _port_body({**port, "profileOverrideEnable": False}, profile, {})
+        body = _port_body(port, profile, change)
+        if profile_id == port["profileId"] and _port_kept(body, _port_body(port, profile, {})):
+            return None
+        return body
 
     async def get_port_statistics(self, site_id: str, mac: str, port_id: int) -> dict[str, Any]:
         return await self._request(
@@ -3559,27 +4711,6 @@ class OmadaApiClient:
             f"/sites/{site_id}/switches/{mac}/ports/{port_id}/stats",
             cache_ttl=self.config.cache_ttl_ports,
         )
-
-    async def set_port_poe(
-        self, site_id: str, mac: str, port_id: int, enabled: bool
-    ) -> dict[str, Any]:
-        return await self.update_switch_port(
-            site_id=site_id,
-            mac=mac,
-            port_id=port_id,
-            config={"poe": {"enable": enabled}},
-        )
-
-    async def cycle_port_poe(
-        self,
-        site_id: str,
-        mac: str,
-        port_id: int,
-        delay: int = 5,
-    ) -> dict[str, Any]:
-        await self.set_port_poe(site_id, mac, port_id, False)
-        await asyncio.sleep(delay)
-        return await self.set_port_poe(site_id, mac, port_id, True)
 
     async def _read_first_supported(
         self,
@@ -3602,6 +4733,8 @@ class OmadaApiClient:
                 continue
             try:
                 return await call()
+            except OmadaProOnlyError:
+                raise
             except OmadaUnsupportedEndpointError as exc:
                 self._mark_endpoint_unsupported(endpoint, exc)
                 last_exc = exc
@@ -3637,13 +4770,17 @@ class OmadaApiClient:
                 return value
         return []
 
-    async def get_networks(self, site_id: str) -> list[dict[str, Any]]:
+    async def get_networks(self, site_id: str, *, whole: bool = False) -> list[dict[str, Any]]:
         """LAN networks (VLANs) of a site.
 
         The list is paged. An OC300 on 6.3 answers the unpaged path with -1001
         "Invalid request parameters." and the paged one with every network, and
         the 5.x reference client pages it as well, so the paged form goes first.
         The unpaged path and ``/setting/lan`` (-1600 on 6.3) stay as fallbacks.
+
+        ``whole``: a list that failed, or has fewer rows than the controller counts,
+        raises instead of answering as if there were no (other) networks. The sync takes
+        a network that is not in the list for a removed one.
         """
         ttl = self.config.cache_ttl_config
         networks = f"/sites/{site_id}/setting/lan/networks"
@@ -3653,7 +4790,7 @@ class OmadaApiClient:
                     (
                         "lan_networks_paged",
                         lambda: self._paginated_request(
-                            "GET", networks, page_size=100, cache_ttl=ttl
+                            "GET", networks, page_size=100, cache_ttl=ttl, whole=whole
                         ),
                     ),
                     ("lan_networks", lambda: self._request("GET", networks, cache_ttl=ttl)),
@@ -3667,8 +4804,16 @@ class OmadaApiClient:
                 "LAN networks",
             )
         except OmadaApiError:
+            if whole:
+                raise
             return []
-        return self._rows_of(data, "networks")
+        rows = self._rows_of(data, "networks")
+        if whole and isinstance(data, dict) and (data.get("totalRows") or 0) > len(rows):
+            raise OmadaApiError(
+                f"the controller's network list could not be read whole ({len(rows)} rows read)",
+                adapter_id="omada",
+            )
+        return rows
 
     async def create_network(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
         result = await self._request(
@@ -3756,20 +4901,33 @@ class OmadaApiClient:
         self._invalidate_on_write()
         return result
 
-    async def get_wlan_groups(self, site_id: str) -> list[dict[str, Any]]:
-        """Get WLAN groups (not individual SSIDs)."""
+    async def get_wlan_groups(self, site_id: str, *, whole: bool = False) -> list[dict[str, Any]]:
+        """Get WLAN groups (not individual SSIDs). ``whole``: all of them, or it raises.
+
+        6.3, 6.2 and 5.15 give this list in one piece, with no row count (recorded); the
+        primary group is always in it."""
         rows = await self._paginated_request(
             "GET",
             f"/sites/{site_id}/setting/wlans",
             page_size=100,
             cache_ttl=self.config.cache_ttl_config,
+            whole=whole,
+            in_one_piece=True,
         )
         return rows
 
     async def get_ssids(self, site_id: str) -> list[dict[str, Any]]:
-        """Get ALL SSIDs across all WLAN groups."""
-        groups = await self.get_wlan_groups(site_id)
+        """Get ALL SSIDs across all WLAN groups.
+
+        A group that could not be read raises once the others were: a list without its
+        SSIDs read as those being gone, and the sync removed them from FreeSDN. So does a
+        group whose list this controller does not serve (-1600 or HTTP 404): the SSIDs are
+        there, only not told. The error (:class:`OmadaPartialListError`) holds the SSIDs of
+        the groups that were.
+        """
+        groups = await self.get_wlan_groups(site_id, whole=True)
         all_ssids: list[dict[str, Any]] = []
+        failures: list[tuple[str, Exception]] = []
         for group in groups:
             group_id = group.get("id")
             if not group_id:
@@ -3780,14 +4938,49 @@ class OmadaApiClient:
                     f"/sites/{site_id}/setting/wlans/{group_id}/ssids",
                     page_size=100,
                     cache_ttl=self.config.cache_ttl_config,
+                    whole=True,
                 )
                 for s in ssids:
                     s["_wlanGroupId"] = group_id
                     s["_wlanGroupName"] = group.get("name", "")
                 all_ssids.extend(ssids)
-            except Exception:
-                pass  # skip groups that don't support nested SSIDs
+            except (OmadaApiError, OmadaTimeoutError) as exc:
+                failures.append((str(group.get("name") or group_id), exc))
+        if failures:
+            unserved = [n for n, e in failures if isinstance(e, OmadaUnsupportedEndpointError)]
+            failed = [e for _, e in failures if not isinstance(e, OmadaUnsupportedEndpointError)]
+            raise OmadaPartialListError(
+                f"the SSIDs of {len(failures)} of {len(groups)} WLAN groups could not be read: "
+                + "; ".join(f"{name}: {exc}" for name, exc in failures),
+                all_ssids,
+                not_served=unserved,
+                read_failed=bool(failed),
+            ) from (failed or [failures[0][1]])[0]
         return all_ssids
+
+    async def _wlan_of_ssid(self, site_id: str, ssid_id: str) -> str:
+        """The WLAN group that holds an SSID.
+
+        A group that could not be read raises its failure when no other group holds the
+        SSID: answered as "not found", a delete was reported done with the SSID on air.
+        """
+        failure: Exception | None = None
+        for group in await self.get_wlan_groups(site_id):
+            group_id = group.get("id")
+            if not group_id:
+                continue
+            try:
+                ssids = await self._paginated_request(
+                    "GET", f"/sites/{site_id}/setting/wlans/{group_id}/ssids", page_size=100
+                )
+            except Exception as exc:  # noqa: BLE001 - raised below unless another group has it
+                failure = failure or exc
+                continue
+            if any(s.get("id") == ssid_id for s in ssids):
+                return str(group_id)
+        if failure is not None:
+            raise failure
+        raise OmadaApiError("WLAN group not found for SSID", adapter_id="omada")
 
     async def create_ssid(
         self,
@@ -3848,25 +5041,7 @@ class OmadaApiClient:
         wlan_id: str | None = None,
     ) -> dict[str, Any]:
         if not wlan_id:
-            # Resolve wlan_id by finding the SSID across groups
-            groups = await self.get_wlan_groups(site_id)
-            for g in groups:
-                gid = g.get("id")
-                if not gid:
-                    continue
-                try:
-                    ssids = await self._paginated_request(
-                        "GET",
-                        f"/sites/{site_id}/setting/wlans/{gid}/ssids",
-                        page_size=100,
-                    )
-                    if any(s.get("id") == ssid_id for s in ssids):
-                        wlan_id = gid
-                        break
-                except Exception:
-                    continue
-        if not wlan_id:
-            raise OmadaApiError("WLAN group not found for SSID", adapter_id="omada")
+            wlan_id = await self._wlan_of_ssid(site_id, ssid_id)
         # 6.3 takes an SSID only whole (lab 6.3.0.111, 2026-12-15: a partial PATCH answers
         # -1001 "rateLimit should not be null | wlanScheduleEnable ..."): the change is
         # merged onto the SSID read fresh and read back. Its on/off is not a site-wide
@@ -3876,7 +5051,7 @@ class OmadaApiClient:
         # SSID carries ``enable`` gets it sent and read back (unrecorded; tracked Medium 10).
         path = f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids/{ssid_id}"
         stored = await self._ssid_row(site_id, wlan_id, ssid_id)
-        change = _ssid_form(config)
+        change = _ssid_vlan_change(stored, _ssid_form(config))
         site_wide = _before_6_3(self._controller_version) and "enable" in stored
         enable = None if site_wide else change.pop("enable", None)
         if enable is not None and bool(enable) != bool(stored.get("ssidEnable", True)):
@@ -3910,24 +5085,7 @@ class OmadaApiClient:
         wlan_id: str | None = None,
     ) -> dict[str, Any]:
         if not wlan_id:
-            groups = await self.get_wlan_groups(site_id)
-            for g in groups:
-                gid = g.get("id")
-                if not gid:
-                    continue
-                try:
-                    ssids = await self._paginated_request(
-                        "GET",
-                        f"/sites/{site_id}/setting/wlans/{gid}/ssids",
-                        page_size=100,
-                    )
-                    if any(s.get("id") == ssid_id for s in ssids):
-                        wlan_id = gid
-                        break
-                except Exception:
-                    continue
-        if not wlan_id:
-            raise OmadaApiError("WLAN group not found for SSID", adapter_id="omada")
+            wlan_id = await self._wlan_of_ssid(site_id, ssid_id)
         result = await self._request(
             "DELETE",
             f"/sites/{site_id}/setting/wlans/{wlan_id}/ssids/{ssid_id}",
@@ -3935,7 +5093,7 @@ class OmadaApiClient:
         self._invalidate_on_write()
         return result
 
-    async def get_clients(self, site_id: str) -> list[dict[str, Any]]:
+    async def get_clients(self, site_id: str, *, or_raise: bool = False) -> list[dict[str, Any]]:
         """Connected clients of a site.
 
         The first form asks for active clients only. On 6.2 and later the
@@ -3945,6 +5103,9 @@ class OmadaApiClient:
         every connected client with its Wi-Fi fields. ha-omada has long sent the
         same filter to pre-6.0 controllers. The unfiltered list and the known-clients history
         (which also lists offline clients and carries few fields) are fallbacks.
+
+        ``or_raise``: when no form is answered, raise what the controller said instead of
+        answering as if nobody were connected.
         """
         clients_path = f"/sites/{site_id}/clients"
         forms: list[tuple[str, str, dict[str, str] | None]] = [
@@ -3960,6 +5121,8 @@ class OmadaApiClient:
             forms = [f for f in forms if f[0] == working] + [f for f in forms if f[0] != working]
 
         last_exc: Exception | None = None
+        refused: Exception | None = None  # by a form this firmware does serve
+        answered = False
         for i, (label, path, params) in enumerate(forms):
             try:
                 # Disable inner-retry on non-primary forms so each
@@ -3979,6 +5142,8 @@ class OmadaApiClient:
                 return rows
             except (OmadaSessionExpiredError, OmadaApiError, OmadaNotFoundError) as exc:
                 last_exc = exc
+                if refused is None and not isinstance(exc, OmadaUnsupportedEndpointError):
+                    refused = exc
                 if i < len(forms) - 1:
                     logger_http.debug(
                         "client endpoint fallback",
@@ -3998,6 +5163,7 @@ class OmadaApiClient:
                     retry=False,
                 )
                 if isinstance(data, dict):
+                    answered = True
                     rows = data.get("data") or data.get("result") or data.get("clientList") or []
                     if isinstance(rows, list) and rows:
                         logger_http.info(
@@ -4013,6 +5179,9 @@ class OmadaApiClient:
             "all client endpoint paths failed",
             extra={"last_error": str(last_exc)},
         )
+        failure = refused or last_exc
+        if or_raise and failure is not None and not answered:
+            raise failure
         return []
 
     async def get_clients_enriched(
@@ -4028,8 +5197,10 @@ class OmadaApiClient:
         not fetched again. Enriching all of them cost one read per wireless
         client on every sync, and that fan-out is what timed out on the rate
         limiter.
+
+        Raises when no form of the list was answered.
         """
-        clients = await self.get_clients(site_id)
+        clients = await self.get_clients(site_id, or_raise=True)
         if not clients:
             return clients
 
@@ -4147,93 +5318,6 @@ class OmadaApiClient:
         )
         return port
 
-    async def update_switch_port_profile(
-        self,
-        site_id: str,
-        mac: str,
-        port_id: int,
-        profile_overrides: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Apply port-profile overrides (STP, LLDP, port isolation, bandwidth, etc.)."""
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/switches/{mac}/ports/{port_id}",
-            json_data={"profileOverrides": profile_overrides},
-        )
-        self._invalidate_on_write()
-        return result
-
-    async def set_switch_port_stp(
-        self, site_id: str, mac: str, port_id: int, enabled: bool
-    ) -> dict[str, Any]:
-        """Enable / disable spanning tree on a single switch port."""
-        return await self.update_switch_port_profile(
-            site_id,
-            mac,
-            port_id,
-            {"spanningTreeEnable": enabled},
-        )
-
-    async def set_switch_port_lldp(
-        self, site_id: str, mac: str, port_id: int, enabled: bool
-    ) -> dict[str, Any]:
-        """Enable / disable LLDP-MED on a single switch port."""
-        return await self.update_switch_port_profile(
-            site_id,
-            mac,
-            port_id,
-            {"lldpMedEnable": enabled},
-        )
-
-    async def set_switch_port_isolation(
-        self, site_id: str, mac: str, port_id: int, enabled: bool
-    ) -> dict[str, Any]:
-        """Enable / disable port isolation on a switch port."""
-        return await self.update_switch_port_profile(
-            site_id,
-            mac,
-            port_id,
-            {"portIsolationEnable": enabled},
-        )
-
-    async def set_switch_port_loopback_detect(
-        self, site_id: str, mac: str, port_id: int, enabled: bool
-    ) -> dict[str, Any]:
-        """Enable / disable loopback detection on a switch port."""
-        return await self.update_switch_port_profile(
-            site_id,
-            mac,
-            port_id,
-            {"loopbackDetectEnable": enabled},
-        )
-
-    async def set_switch_port_flow_control(
-        self, site_id: str, mac: str, port_id: int, enabled: bool
-    ) -> dict[str, Any]:
-        """Enable / disable 802.3x flow control on a switch port."""
-        return await self.update_switch_port_profile(
-            site_id,
-            mac,
-            port_id,
-            {"flowControlEnable": enabled},
-        )
-
-    async def set_switch_port_speed_duplex(
-        self,
-        site_id: str,
-        mac: str,
-        port_id: int,
-        speed: str = "auto",
-        duplex: str = "auto",
-    ) -> dict[str, Any]:
-        """Set link speed / duplex on a switch port (auto | 10M | 100M | 1G etc.)."""
-        return await self.update_switch_port_profile(
-            site_id,
-            mac,
-            port_id,
-            {"linkSpeed": speed, "duplex": duplex},
-        )
-
     async def get_switch_stp_config(self, site_id: str) -> dict[str, Any]:
         """Get site-level STP / RSTP global config."""
         return await self._request(
@@ -4265,30 +5349,6 @@ class OmadaApiClient:
             return data
         return data.get("data", [])
 
-    async def create_switch_lag(
-        self, site_id: str, mac: str, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Create a LAG group on a switch."""
-        result = await self._request(
-            "POST",
-            f"/sites/{site_id}/switches/{mac}/lags",
-            json_data=config,
-        )
-        self._invalidate_on_write()
-        return result
-
-    async def update_switch_lag(
-        self, site_id: str, mac: str, lag_id: int, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Update a LAG group on a switch."""
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/switches/{mac}/lags/{lag_id}",
-            json_data=config,
-        )
-        self._invalidate_on_write()
-        return result
-
     async def delete_switch_lag(
         self,
         site_id: str,
@@ -4310,18 +5370,6 @@ class OmadaApiClient:
             f"/sites/{site_id}/switches/{mac}/mirror",
             cache_ttl=self.config.cache_ttl_config,
         )
-
-    async def update_switch_mirror_config(
-        self, site_id: str, mac: str, config: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Update port mirror config (session, source, destination)."""
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/switches/{mac}/mirror",
-            json_data=config,
-        )
-        self._invalidate_on_write()
-        return result
 
     async def get_switch_igmp_config(self, site_id: str, mac: str) -> dict[str, Any]:
         """Get IGMP snooping config for a switch."""
@@ -4369,25 +5417,75 @@ class OmadaApiClient:
         self._invalidate_on_write()
         return result
 
+    async def _read_ap(self, site_id: str, mac: str) -> dict[str, Any]:
+        ap = await self._request("GET", f"/sites/{site_id}/eaps/{mac}", cache_ttl=0)
+        return ap if isinstance(ap, dict) else {}
+
+    async def _write_ap(
+        self,
+        site_id: str,
+        mac: str,
+        write: tuple[str, str, dict[str, Any]],
+        shows: Callable[[dict[str, Any]], bool],
+        what: str,
+    ) -> dict[str, Any]:
+        """Send one change of an access point (method, path below it, body) and make sure
+        it shows: the controller answers "Success" to a key it drops (E571)."""
+        method, path, body = write
+        result = await self._request(method, f"/sites/{site_id}/eaps/{mac}{path}", json_data=body)
+        self._invalidate_on_write()
+        try:
+            kept = shows(await self._read_ap(site_id, mac))
+        except AdapterError as exc:
+            raise OmadaNotReadBackError(
+                f"The controller took the change of {what}, but it could not be read back"
+            ) from exc
+        if not kept:
+            raise OmadaNotKeptError(
+                f"The controller answered the change of {what} but did not keep it"
+            )
+        return result
+
     async def update_ap_lan_port(
         self, site_id: str, mac: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        """Update AP LAN port (VLAN tagging, PoE passthrough)."""
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/eaps/{mac}",
-            json_data={"lanPortSettings": config},
-        )
-        self._invalidate_on_write()
-        return result
+        """Change the LAN port of an access point: ``localVlanEnable``, ``localVlanId``,
+        ``poeEnable`` (PoE out).
 
-    async def set_ap_led(
-        self, site_id: str, mac: str, enabled: bool, duration: int = 0
-    ) -> dict[str, Any]:
-        payload = {"ledSetting": 1 if enabled else 0, "duration": duration}
-        result = await self._request("POST", f"/sites/{site_id}/eaps/{mac}/led", json_data=payload)
-        self._invalidate_on_write()
-        return result
+        The controller keeps a list of ports, sent whole as its page does; an object in
+        its place was no list to it (E571)."""
+        words = {
+            "localVlanEnable": "localVlanEnable",
+            "localVlanId": "localVlanId",
+            "poeEnable": "poeOutEnable",
+        }
+        ports = (await self._read_ap(site_id, mac)).get("lanPortSettings")
+        if not config or set(config) - set(words):
+            _refuse_write(f"A change to an access point's LAN port can name {', '.join(words)}.")
+        if not isinstance(ports, list) or len(ports) != 1:
+            _refuse_write(
+                "FreeSDN can change the LAN port of an access point that has one, and this has "
+                f"{len(ports) if isinstance(ports, list) else 0}. Change it on the controller."
+            )
+        asked = {words[k]: v for k, v in config.items()}
+        port = _held(ports[0], tuple(ports[0])) | asked
+        if port.get("localVlanId") != ports[0].get("localVlanId"):
+            port.pop("localVlanNetworkId", None)  # the network of the VLAN before
+
+        def shows(ap: dict[str, Any]) -> bool:
+            after = ap.get("lanPortSettings")
+            return isinstance(after, list) and len(after) == 1 and _port_kept(asked, after[0])
+
+        write = ("PATCH", "", {"lanPortSettings": [port]})
+        return await self._write_ap(site_id, mac, write, shows, "the LAN port")
+
+    async def locate_device(self, site_id: str, mac: str) -> dict[str, Any]:
+        """Let a device's LED blink. The controller has on and off, and no duration."""
+        return await self._request(
+            "POST",
+            f"/sites/{site_id}/cmd/devices/{mac}/locate",
+            json_data={"locateEnable": True},
+        )
 
     async def set_device_led(
         self, site_id: str, mac: str, device_type: str, setting: int = 1
@@ -4420,6 +5518,7 @@ class OmadaApiClient:
                 if key in ap and ap[key]:
                     entry = dict(ap[key])
                     entry["band"] = band_name
+                    entry["channel"] = radio_channel(entry)
                     # Also merge traffic stats if available
                     traffic_key = f"radioTraffic{suffix}"
                     if traffic_key in ap and ap[traffic_key]:
@@ -4431,17 +5530,78 @@ class OmadaApiClient:
     async def update_ap_radio(
         self, site_id: str, mac: str, radio_band: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        """Update radio settings (channel, txPower, channelWidth) for a given band.
+        """Change one radio (``"2g"``, ``"5g"``, ``"5g2"``, ``"6g"``) of an access point.
 
-        ``radio_band``: ``"2g"`` | ``"5g"`` | ``"5g2"`` | ``"6g"``.
+        ``config``: ``enabled``; ``channel`` (its number, 0 for automatic);
+        ``channelWidth`` (MHz); ``txPower`` (dBm); ``txPowerMode`` (custom or auto).
+        The page sends the channel and the power with every change: the one that is as
+        it was says nothing, and leaves an automatic power automatic.
+
+        The radio is sent whole with its change, as the controller's page sends it. In
+        ``{"radioSetting": {band: ...}}`` the controller knew nothing, and answered
+        "Success" (E571).
         """
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/eaps/{mac}",
-            json_data={"radioSetting": {radio_band: config}},
-        )
-        self._invalidate_on_write()
-        return result
+        words = ("enabled", "channel", "channelWidth", "txPower", "txPowerMode")
+        if not config or set(config) - set(words):
+            _refuse_write(f"A change to a radio can name {', '.join(words)}.")
+        ap = await self._read_ap(site_id, mac)
+        stored = ap.get(f"radioSetting{radio_band}")
+        if radio_band not in _RADIO_IDS or not isinstance(stored, dict):
+            _refuse_write(f"The controller shows no {radio_band} radio on this access point.")
+        asked: dict[str, Any] = {}
+        if "enabled" in config:
+            asked["radioEnable"] = bool(config["enabled"])
+        if "channelWidth" in config:
+            if config["channelWidth"] not in RADIO_WIDTHS:
+                _refuse_write(f"A channel is {', '.join(map(str, RADIO_WIDTHS))} MHz wide.")
+            asked["channelWidth"] = RADIO_WIDTHS[config["channelWidth"]]
+        if "channel" in config and str(config["channel"]) != str(radio_channel(stored)):
+            asked |= await self._ap_channel(site_id, mac, radio_band, config["channel"])
+        if "txPower" in config and str(config["txPower"]) != str(stored.get("txPower")):
+            asked |= {"txPower": config["txPower"], "txPowerLevel": _RADIO_POWER["custom"]}
+        if "txPowerMode" in config:
+            level = _RADIO_POWER.get(str(config["txPowerMode"]).lower())
+            if level is None or (level == _RADIO_POWER["auto"] and "txPower" in config):
+                _refuse_write(
+                    "A radio's power is a number of dBm (custom), or chosen by itself (auto)."
+                )
+            asked["txPowerLevel"] = level
+        if all(str(stored.get(k)) == str(v) for k, v in asked.items()):
+            return {}  # it is as asked
+
+        radio = {k: v for k, v in _held(stored, _RADIO_FIELDS).items() if v != []} | asked
+        # With a second 5 GHz radio the first one is written as 5g1, and still read as 5g.
+        first_of_two = radio_band == "5g" and isinstance(ap.get("radioSetting5g2"), dict)
+        body = _held(ap, ("afcEnable", "channelLimitType"))
+        body[f"radioSetting{'5g1' if first_of_two else radio_band}"] = radio
+
+        def shows(after: dict[str, Any]) -> bool:
+            held = after.get(f"radioSetting{radio_band}") or {}
+            return all(str(held.get(k)) == str(v) for k, v in asked.items())
+
+        write = ("PUT", "/config/radios", body)
+        return await self._write_ap(site_id, mac, write, shows, f"the {radio_band} radio")
+
+    async def _ap_channel(
+        self, site_id: str, mac: str, radio_band: str, channel: Any
+    ) -> dict[str, Any]:
+        """How the controller names a channel of a radio: its number in the list of the
+        channels this access point can use, and the frequency, which it goes by."""
+        if channel == 0:
+            return {"channel": "0", "freq": 0}
+        answer = await self._request("GET", f"/sites/{site_id}/eaps/{mac}/channelInfo", cache_ttl=0)
+        radios = answer.get("data") if isinstance(answer, dict) else answer
+        rows = [
+            row
+            for radio in radios or []
+            if radio.get("radioId") == _RADIO_IDS[radio_band]
+            for row in radio.get("channelList") or []
+        ]
+        for row in rows:
+            if row.get("channelValue") == channel and row.get("freq"):
+                return {"channel": str(row.get("value")), "freq": row["freq"]}
+        usable = ", ".join(str(row.get("channelValue")) for row in rows) or "none"
+        _refuse_write(f"This radio cannot use channel {channel}. The controller lists: {usable}.")
 
     async def get_ap_ssid_overrides(self, site_id: str, mac: str) -> list[dict[str, Any]]:
         """Get per-AP SSID overrides (which WLANs are enabled/disabled on this AP)."""
@@ -4451,29 +5611,64 @@ class OmadaApiClient:
     async def update_ap_ssid_override(
         self, site_id: str, mac: str, overrides: list[dict[str, Any]]
     ) -> dict[str, Any]:
-        """Set per-AP SSID overrides."""
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/eaps/{mac}",
-            json_data={"ssidOverrides": overrides},
+        """Switch SSIDs on or off on one access point: ``[{"ssidId", "enabled"}]``.
+
+        The controller takes the access point's whole list, by the SSID's number
+        (``index``); an ``ssidId`` in it means nothing there (E571). By name, a change went
+        to every SSID of that name: a WLAN group can have two."""
+        ap = await self._read_ap(site_id, mac)
+        rows = ap.get("ssidOverrides")
+        if not isinstance(rows, list) or not rows or not ap.get("wlanId"):
+            _refuse_write("The controller did not answer the SSIDs of this access point.")
+        ssids = await self._paginated_request(
+            "GET",
+            f"/sites/{site_id}/setting/wlans/{ap['wlanId']}/ssids",
+            page_size=100,
+            cache_ttl=0,
+            whole=True,
         )
-        self._invalidate_on_write()
-        return result
+        known = {str(ssid.get("id")): ssid for ssid in ssids}
+
+        def same(row: dict[str, Any], ssid: dict[str, Any]) -> bool:
+            if row.get("index") is not None and ssid.get("idInt") is not None:
+                return bool(row["index"] == ssid["idInt"])
+            return bool(ssid) and row.get("globalSsid") == ssid.get("name")
+
+        asked: dict[tuple[Any, Any], bool] = {}
+        for override in overrides:
+            ssid = known.get(str(override.get("ssidId")), {})
+            its = [(r.get("index"), r.get("globalSsid")) for r in rows if same(r, ssid)]
+            if not its:
+                _refuse_write("A change names an SSID that this access point does not have.")
+            asked |= dict.fromkeys(its, bool(override.get("enabled")))
+        if not asked:
+            _refuse_write("The change names no SSID.")
+        sent = [_held(row, tuple(row)) for row in rows]
+        for row in sent:
+            which = (row.get("index"), row.get("globalSsid"))
+            row["ssidEnable"] = asked.get(which, row.get("ssidEnable", True))
+            if "vlanPoolIds" not in row:
+                row.setdefault("vlanId", 1)
+
+        def shows(after: dict[str, Any]) -> bool:
+            held = {
+                (r.get("index"), r.get("globalSsid")): r.get("ssidEnable")
+                for r in after["ssidOverrides"] or []
+            }
+            return all(held.get(which) is on for which, on in asked.items())
+
+        body = {"wlanId": ap["wlanId"], "ssidOverrides": sent}
+        return await self._write_ap(
+            site_id, mac, ("PUT", "/config/wlans", body), shows, "the SSIDs"
+        )
 
     async def get_ap_clients(self, site_id: str, mac: str) -> list[dict[str, Any]]:
         """Get clients connected to a specific AP."""
-        all_clients = await self.get_clients(site_id)
-        return [c for c in all_clients if c.get("apMac", "").lower() == mac.lower()]
-
-    async def set_ap_mesh(self, site_id: str, mac: str, enabled: bool) -> dict[str, Any]:
-        """Enable / disable mesh on an AP."""
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/eaps/{mac}",
-            json_data={"meshEnabled": enabled},
-        )
-        self._invalidate_on_write()
-        return result
+        all_clients = await self.get_clients(site_id, or_raise=True)
+        # Compared in one form: the controller writes a MAC with dashes, the caller with
+        # colons. A wired client has no apMac.
+        wanted = normalize_mac(mac)
+        return [c for c in all_clients if normalize_mac(c.get("apMac")) == wanted]
 
     async def set_ap_location(
         self, site_id: str, mac: str, latitude: float, longitude: float
@@ -4533,7 +5728,7 @@ class OmadaApiClient:
         result = await self._request(
             "POST",
             path,
-            json_data={"port": port_number, "enable": connect},
+            json_data={"portId": port_number, "operation": int(connect)},
         )
         self._invalidate_on_write()
         return result
@@ -4573,11 +5768,26 @@ class OmadaApiClient:
         return result
 
     async def get_dhcp_config(self, site_id: str) -> dict[str, Any]:
-        return await self._request(
-            "GET",
-            f"/sites/{site_id}/setting/lan/networks",
-            cache_ttl=self.config.cache_ttl_config,
+        """The site's networks, whose rows hold their DHCP settings.
+
+        Read paged first, as :meth:`get_networks` does: 6.3 answers the unpaged path with
+        -1001. A failed read raises.
+        """
+        ttl = self.config.cache_ttl_config
+        networks = f"/sites/{site_id}/setting/lan/networks"
+
+        async def _paged() -> dict[str, Any]:
+            rows = await self._paginated_request("GET", networks, page_size=100, cache_ttl=ttl)
+            return {"totalRows": len(rows), "data": rows}
+
+        result: dict[str, Any] = await self._read_first_supported(
+            [
+                ("lan_networks_paged", _paged),
+                ("lan_networks", lambda: self._request("GET", networks, cache_ttl=ttl)),
+            ],
+            "the DHCP settings",
         )
+        return result
 
     # ------------------------------------------------------------------
     # Client endpoints (expanded)
@@ -4718,13 +5928,9 @@ class OmadaApiClient:
         )
 
     async def trigger_firmware_upgrade(self, site_id: str, mac: str) -> dict[str, Any]:
-        result = await self._request_with_fallback(
-            "POST",
-            [
-                f"/sites/{site_id}/cmd/devices/{mac}/upgrade",
-                f"/sites/{site_id}/devices/{mac}/firmware/upgrade",
-            ],
-        )
+        # The one of 5.15.24.18, 6.2.14.11 and 6.3.0.111 (E571: no version has a
+        # ``{mac}/upgrade`` or a ``{mac}/firmware/upgrade``).
+        result = await self._request("POST", f"/sites/{site_id}/cmd/devices/{mac}/onlineUpgrade")
         self._invalidate_on_write()
         return result
 
@@ -5098,6 +6304,8 @@ class OmadaApiClient:
                         f"The controller answered the list at {path} without its rows; "
                         "FreeSDN does not act on that."
                     )
+        except OmadaProOnlyError:
+            raise
         except OmadaUnsupportedEndpointError as exc:
             self._mark_endpoint_unsupported(key, exc)
             return None
@@ -5326,6 +6534,23 @@ class OmadaApiClient:
     # Firewall Rules (full CRUD)
     # ------------------------------------------------------------------
 
+    async def _send_gateway_acl(self, method: str, path: str, body: dict[str, Any]) -> Any:
+        """A whole gateway ACL; a destination type the controller refuses in a LAN to LAN
+        rule is answered with what it takes (5.15: networks only, as its web UI offers)."""
+        try:
+            return await self._request(method, path, json_data=body)
+        except OmadaApiError as exc:
+            if (
+                exc.omada_error_code == OMADA_ERROR_ACL_DESTINATION_TYPE
+                and body["direction"]["lanToLan"]
+            ):
+                raise OmadaApiError(
+                    "This controller takes only networks (type 0) as the destination of a LAN "
+                    f"to LAN rule, not type {body['destinationType']}. Nothing was changed.",
+                    error_code=exc.omada_error_code,
+                ) from exc
+            raise
+
     async def create_firewall_rule(self, site_id: str, config: dict[str, Any]) -> dict[str, Any]:
         """6.3's form (``_GATEWAY_ACL_KEYS``) at ``firewall/acls``, found by its name and
         read back; it goes last. The caller's body at ``firewall/rules`` on a firmware
@@ -5341,9 +6566,7 @@ class OmadaApiClient:
             return older
         _refuse_other_gateway_acl_keys(config)
         body = _gateway_acl_whole(config)
-        made = await self._request(
-            "POST", f"/sites/{site_id}/setting/firewall/acls", json_data=body
-        )
+        made = await self._send_gateway_acl("POST", f"/sites/{site_id}/setting/firewall/acls", body)
         self._invalidate_on_write()
         rule_id = await self._made_profile_id(
             site_id, "gateway_acl", made, body["name"], "gateway ACL"
@@ -5390,8 +6613,8 @@ class OmadaApiClient:
             }
         merged.update(change)
         body = _gateway_acl_whole(merged)
-        result = await self._request(
-            "PUT", f"/sites/{site_id}/setting/firewall/acls/{rule_id}", json_data=body
+        result = await self._send_gateway_acl(
+            "PUT", f"/sites/{site_id}/setting/firewall/acls/{rule_id}", body
         )
         self._invalidate_on_write()
         row = await self._profile_now(site_id, "gateway_acl", rule_id)
@@ -5437,7 +6660,7 @@ class OmadaApiClient:
             )
             return older
         _refuse_other_static_route_keys(config)
-        body = _static_route_whole(config)
+        body = _static_route_whole(config, self._controller_version)
         made = await self._request(
             "POST", f"/sites/{site_id}/setting/transmission/staticRoutings", json_data=body
         )
@@ -5446,7 +6669,7 @@ class OmadaApiClient:
             site_id, "static_route", made, body["name"], "static route"
         )
         row = await self._profile_now(site_id, "static_route", route_id)
-        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        unkept = _static_route_unkept(body, row)
         if unkept:
             raise OmadaApiError(
                 f"The controller made static route {route_id} but did not keep: {', '.join(unkept)}"
@@ -5484,7 +6707,7 @@ class OmadaApiClient:
         if merged.get("routeType") == 1 and merged.get("nextHopIp") == "":
             merged.pop("nextHopIp")
         merged.update(config)
-        body = _static_route_whole(merged)
+        body = _static_route_whole(merged, self._controller_version)
         result = await self._request(
             "PUT",
             f"/sites/{site_id}/setting/transmission/staticRoutings/{route_id}",
@@ -5492,7 +6715,7 @@ class OmadaApiClient:
         )
         self._invalidate_on_write()
         row = await self._profile_now(site_id, "static_route", route_id)
-        unkept = sorted(k for k, v in body.items() if row.get(k) != v)
+        unkept = _static_route_unkept(body, row)
         if unkept:
             raise OmadaApiError(
                 "The controller answered the static route write but did not keep: "
@@ -8640,32 +9863,16 @@ class OmadaApiClient:
     async def update_radio_6ghz(
         self, site_id: str, mac: str, config: dict[str, Any]
     ) -> dict[str, Any]:
-        """Configure the 6 GHz radio on an EAP780/AX-style AP. The 5 GHz and
-        2.4 GHz radios already have ``update_ap_radio``; this is the new band.
-
-        ``config``: ``enabled``, ``channel`` (auto|N), ``channelWidth``
-        (20|40|80|160), ``txPower`` (dBm), ``rrm`` (true|false), ``upcMin``.
-        """
-        result = await self._request(
-            "PATCH",
-            f"/sites/{site_id}/eaps/{mac}/radios/6g",
-            json_data=config,
-        )
-        self._invalidate_on_write()
-        return result
+        """:meth:`update_ap_radio` of the 6 GHz radio (it has no address of its own)."""
+        return await self.update_ap_radio(site_id, mac, "6g", config)
 
     # ── AP locate (blink LED for field tech) ────────────────────────────────
 
     async def locate_ap(
         self, site_id: str, mac: str, *, duration_seconds: int = 60
     ) -> dict[str, Any]:
-        """Make the AP's LED flash for ``duration_seconds`` so a field tech
-        can identify it physically."""
-        return await self._request(
-            "POST",
-            f"/sites/{site_id}/cmd/eaps/{mac}/locate",
-            json_data={"duration": duration_seconds},
-        )
+        """:meth:`locate_device`; the controller takes no duration."""
+        return await self.locate_device(site_id, mac)
 
     # =========================================================================
     # MILESTONE E — Firmware management
@@ -11208,7 +12415,11 @@ class OmadaApiClient:
         merged onto the settings read fresh and read back after the write. A firmware
         without ``setting/snmp`` gets the caller's body at ``setting/monitoring/snmp``.
         A contact or location for a controller without them (6.2) is refused unsent.
+
+        A community or password of ``***redacted***`` (what FreeSDN's read shows in its
+        place) is not a new one: it is dropped, so the stored one stays.
         """
+        config = {key: value for key, value in config.items() if value != _REDACTED_PASSWORD}
         setting = f"/sites/{site_id}/setting"
         if not self._endpoint_unsupported("snmp"):
             try:

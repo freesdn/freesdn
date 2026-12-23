@@ -11,6 +11,15 @@
   padding-bottom: 2.5rem;
 }
 
+/* The demo banner is fixed at the bottom of the screen (65 px on a phone, 43 px on a desktop) and covered what floats
+   there, such as the bar with the actions for selected rows, and the notices. */
+.demo-mode :is(.fixed.bottom-4, .fixed.bottom-6) {
+  bottom: 5rem;
+  @media (width >= 640px) {
+    bottom: 3.5rem;
+  }
+}
+
 /* Source detection (replaces content[] in tailwind.config.ts) */
 @source './**/*.{js,ts,jsx,tsx}';
 @source '../index.html';

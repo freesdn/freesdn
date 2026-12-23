@@ -45,8 +45,6 @@ it('keeps IPsec required when the L2TP server is saved', async () => {
   fireEvent.change(screen.getByLabelText('Default profile'), { target: { value: 'l2tp-clients' } });
   fireEvent.click(screen.getByRole('button', { name: /Stage update/i }));
   await waitFor(() => expect(mikrotikApi.updateL2TPServer).toHaveBeenCalled());
-  expect((mikrotikApi.updateL2TPServer as unknown as Mock).mock.calls[0][1]).toMatchObject({
-    'use-ipsec': 'required',
-    'default-profile': 'l2tp-clients',
-  });
+  // Only what was changed is sent: a RouterOS edit leaves what the body does not name, so IPsec stays required.
+  expect((mikrotikApi.updateL2TPServer as unknown as Mock).mock.calls[0][1]).toEqual({ 'default-profile': 'l2tp-clients' });
 });

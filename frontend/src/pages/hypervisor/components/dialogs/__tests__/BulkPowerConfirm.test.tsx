@@ -73,4 +73,18 @@ describe('bulk guest power actions ask before reaching the host', () => {
       ],
     });
   });
+
+  it('gives the reason of a refused target from the answer itself', async () => {
+    vi.mocked(hypervisorApi.bulkAction).mockResolvedValue({
+      status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
+      data: [
+        { vmid: 101, node: 'pve1', success: true, status: 'applied', change_id: 'c1' },
+        { vmid: 102, node: 'pve2', success: false, status: 'failed', change_id: 'c2', failure_reason: 'CT 102 is locked (backup)' },
+      ],
+    } as never);
+    const user = renderBar();
+    await user.click(screen.getByRole('button', { name: /^reboot$/i }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Reboot' }));
+    expect(await screen.findByText('CT 102 is locked (backup)')).toBeInTheDocument();
+  });
 });

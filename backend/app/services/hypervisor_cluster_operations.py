@@ -41,7 +41,7 @@ from app.modules.hypervisor.schemas import (
     HARuleRequest,
 )
 from app.schemas.gateway_vpn import ProviderTaskResponse
-from app.services.adapter_preflight_common import payload_confirmed
+from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
 from app.services.hypervisor_operations import HypervisorOperationService
 
@@ -265,6 +265,7 @@ async def review_state(adapter: Any, action: str, target: str, group: str = "") 
         n["name"] == target and n["online"] == 1 for n in nodes
     ):
         raise HTTPException(409, detail="The reviewed node is not online")
+    online = {n["name"] for n in nodes if n["online"] == 1}
     guests = []
     if not isinstance(raw.get("guests"), list):
         raise HTTPException(502, detail="Guest inventory could not be read")
@@ -275,10 +276,20 @@ async def review_state(adapter: Any, action: str, target: str, group: str = "") 
             or not 100 <= guest["vmid"] <= 999999999
             or guest.get("type") not in ("qemu", "lxc")
             or guest.get("node") not in {n["name"] for n in nodes}
-            or guest.get("status") not in ("running", "stopped", "paused")
+            or guest.get("status") not in ("running", "stopped", "paused", "unknown")
             or not isinstance(guest.get("name", ""), str)
         ):
             raise HTTPException(502, detail="Guest impact inventory is malformed")
+        if guest["status"] == "unknown" and guest["node"] in online:
+            # Every guest of an offline node is unknown. On a node that is up it can be
+            # running, and what the operation would interrupt is not known.
+            raise HTTPException(
+                502,
+                detail=(
+                    f"The status of guest {guest['vmid']} on node {guest['node']} is unknown "
+                    "although the node is online; no write was sent"
+                ),
+            )
         guests.append(
             {
                 k: guest.get(k, "" if k == "name" else 0)
@@ -366,7 +377,7 @@ def _check_options(plan: dict[str, Any], snapshot: dict[str, Any]) -> None:
 async def apply_cluster_operation(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise HTTPException(409, detail="Cluster operations require explicit confirmation")
+        raise confirmation_required("Cluster operations require explicit confirmation")
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -589,7 +600,7 @@ class HypervisorClusterOperationService:
                 403, detail="Cluster operations require ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise HTTPException(409, detail="Cluster operations require explicit confirmation")
+            raise confirmation_required("Cluster operations require explicit confirmation")
         feature, operation = ACTIONS[action]
         change = await self.ops._record(
             controller_id,

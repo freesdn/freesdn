@@ -357,6 +357,8 @@ export function OAuth2AppsTab() {
     onSuccess: (response) => {
       setRotatingId(null);
       setRevealedApp(response.data);
+      // The list shows the start of the secret.
+      queryClient.invalidateQueries({ queryKey: ['oauth2-apps'] });
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     onError: (err: any) => {

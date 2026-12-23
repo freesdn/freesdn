@@ -11,6 +11,7 @@ Pydantic request / response schemas for the Cameras module REST API.
 from __future__ import annotations
 
 import ipaddress
+import logging
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Validators
@@ -59,7 +60,16 @@ if _raw:
     for _cidr in _raw.split(","):
         _cidr = _cidr.strip()
         if _cidr:
-            _ALLOWED_SUBNETS.append(ipaddress.ip_network(_cidr, strict=False))
+            try:
+                _ALLOWED_SUBNETS.append(ipaddress.ip_network(_cidr, strict=False))
+            except ValueError:
+                # Left out, which allows less, never more. A traceback here stopped every
+                # container over one wrong character.
+                logging.getLogger(__name__).error(
+                    "ALLOWED_CAMERA_SUBNETS: %r is not a network such as 192.168.10.0/24 and "
+                    "is ignored. Correct it in the environment file and start FreeSDN again.",
+                    _cidr,
+                )
 
 
 # Cloud metadata endpoints — NEVER reachable (not via the allow-list, not when
@@ -392,6 +402,9 @@ class NVRImportResponse(BaseModel):
     # True when the NVR already existed and was re-synced instead of created
     # fresh (idempotent re-import) — lets the wizard show "Re-synced" vs "Added".
     synced: bool = False
+    # A recorder without a serial number was added, and one with its MAC address was at its
+    # address already, on another port.
+    warnings: list[str] = []
 
 
 class StandaloneCameraImportRequest(BaseModel):
@@ -428,6 +441,9 @@ class NVRSyncResponse(BaseModel):
     added: int
     removed: int
     updated: int
+    # What the added cameras took over from the ones deleted on their channels.
+    grants_taken_over: int = 0
+    groups_taken_over: int = 0
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -646,6 +662,9 @@ class CameraResponse(BaseModel):
             "credentials",
             "private_key",
             "auth_token",
+            # Not a secret, but the sync's own record (the recorder's name for the
+            # channel, E175), not a setting.
+            "source_name",
         }
     )
 
@@ -734,6 +753,7 @@ class NVRUpdateRequest(BaseModel):
     """Partial NVR update."""
 
     name: str | None = Field(None, min_length=1, max_length=255)
+    description: str | None = Field(None, description='null or "" clears it.')
     ip_address: str | None = None
     port: int | None = Field(None, ge=1, le=65535)
     status: str | None = Field(None, max_length=50)

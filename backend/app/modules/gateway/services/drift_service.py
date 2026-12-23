@@ -14,12 +14,14 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, TypeIs
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters import io_policy
 from app.adapters.vlan_tag import vlan_tag
 from app.modules.firewall.gateway_tables import table_rows
 from app.modules.firewall.models import GatewayConnection
@@ -42,12 +44,34 @@ from app.modules.gateway.models import (
 logger = logging.getLogger(__name__)
 
 
-def _drift_key(event: Any) -> tuple[str, str, str, str]:
+_DriftKey = tuple[str, str, str, str]
+
+
+def _drift_key(event: Any) -> _DriftKey:
     """What makes two drift events the same drift: the device, the kind and the
     resource, by its id, or by the message for a drift with no canonical resource
     (DHCP left on where a rule suppresses it names its interface there)."""
     resource = str(event.resource_id) if event.resource_id else str(event.message)
     return (str(event.device_id), str(event.drift_type), str(event.resource_type), resource)
+
+
+def _missing_key(device_id: Any, resource_type: str, resource_id: Any) -> _DriftKey:
+    """The key of "this resource is missing on the device" (``_drift_key``)."""
+    return (str(device_id), str(DriftType.RESOURCE_MISSING), resource_type, str(resource_id))
+
+
+def _still_there_key(device_id: Any, resource_type: str, resource_id: Any) -> _DriftKey:
+    """The key of "the device still has what FreeSDN switched off" (``_drift_key``)."""
+    return (str(device_id), str(DriftType.RESOURCE_ADDED), resource_type, str(resource_id))
+
+
+class DriftEventNotFoundError(ValueError):
+    """No such drift event. Every other ``ValueError`` of ``resolve_event`` refuses an
+    event that is there."""
+
+
+def _suppression_message(scope: dict[str, Any]) -> str:
+    return f"DHCP still active on {scope.get('interface', '?')} despite suppression rule"
 
 
 def _may_contact(gw: GatewayConnection | None) -> TypeIs[GatewayConnection]:
@@ -68,6 +92,36 @@ def _may_contact(gw: GatewayConnection | None) -> TypeIs[GatewayConnection]:
         logger.info("Drift check skipped for gateway %s: polling paused by its breaker", gw.id)
         return False
     return True
+
+
+_NO_BRAIN = "No gateway of this site has the brain role"
+_BUSY = "FreeSDN is already talking to this gateway: try again in a minute"
+_NOT_READABLE = "FreeSDN cannot read this from this type of gateway"
+_NO_ANSWER = "The gateway did not answer"
+
+
+def _why_not_contacted(gw: GatewayConnection | None) -> str:
+    """Why :func:`_may_contact` refused this gateway, for the operator (E446)."""
+    if gw is None or gw.deleted_at is not None:
+        return "The gateway was removed from FreeSDN"
+    if not gw.sync_enabled:
+        return "Sync is switched off for this gateway"
+    return "The gateway did not answer lately: FreeSDN waits before it tries again"
+
+
+def _why_unread(result: Any) -> str:
+    """Why a read of the device failed, for the operator; its own words are in the log."""
+    if getattr(result, "error_code", None) == "NOT_SUPPORTED":
+        return _NOT_READABLE
+    if io_policy.is_device_failure_text(getattr(result, "error", None)):
+        return _NO_ANSWER
+    return "The gateway refused the read"
+
+
+def _why_failed(exc: Exception) -> str:
+    if io_policy.is_device_failure(exc):
+        return _NO_ANSWER
+    return "The check failed: the server log has the reason"
 
 
 def _scope_names(scope: dict[str, Any]) -> set[str]:
@@ -117,11 +171,44 @@ async def _contact(gw: GatewayConnection, adapter: Any, holder: str) -> AsyncIte
         await device_slots.arelease(lease)
 
 
+def _managed_vlans(role_map: SiteRoleMap) -> Select[CanonicalVLAN]:
+    """The VLANs of the map's site that FreeSDN keeps in line (org-scoped)."""
+    return select(CanonicalVLAN).where(
+        CanonicalVLAN.organization_id == role_map.organization_id,
+        CanonicalVLAN.site_id == role_map.site_id,
+        CanonicalVLAN.deleted_at.is_(None),
+        CanonicalVLAN.management_state == ManagementState.MANAGED,
+    )
+
+
 class DriftService:
     """Detects and manages configuration drift."""
 
     def __init__(self, db: AsyncSession):
         self.db = db
+        # The drifts this run looked for and did not find: the device has the resource.
+        self._cleared: set[_DriftKey] = set()
+        # The devices whose DHCP servers this run read: a server a rule keeps off that
+        # is not among its events is off, or gone.
+        self._dhcp_read: set[str] = set()
+        # What the last ``check_site`` could not compare, and why: no events meant "no
+        # drift" just the same when nothing had been read at all (E446).
+        self.not_checked: list[dict[str, Any]] = []
+
+    def _skipped(
+        self, kind: str, reason: str, *, device_id: UUID | None = None, gw: Any = None
+    ) -> list[DriftEvent]:
+        """Note that ``kind`` (a drift event's ``resource_type``) was not compared on a
+        device, and why. Answers the check's events: none."""
+        self.not_checked.append(
+            {
+                "device_id": device_id,
+                "device": getattr(gw, "name", None),
+                "kind": kind,
+                "reason": reason,
+            }
+        )
+        return []
 
     async def _end_read_transaction(self) -> None:
         """Close the read transaction before a gateway is contacted.
@@ -150,7 +237,8 @@ class DriftService:
         """Run a drift check for *site_id*.
 
         Compares canonical models against device state and
-        stores any resulting DriftEvent rows.
+        stores any resulting DriftEvent rows. ``not_checked`` says what this run
+        could not compare.
         """
         from sqlalchemy.orm import selectinload
 
@@ -166,31 +254,70 @@ class DriftService:
             q = q.where(SiteRoleMap.organization_id == org_id)
         result = await self.db.execute(q)
         role_map = result.scalar_one_or_none()
+        self.not_checked = []
         if not role_map:
+            for kind in ("vlan", "dhcp_scope", "dns_record", "dhcp"):
+                self._skipped(kind, "This site has no role map: no gateway has a role in it")
             return []
 
         events: list[DriftEvent] = []
+        self._cleared = set()
+        self._dhcp_read = set()
         events.extend(await self._check_brain_vlans(role_map))
         events.extend(await self._check_brain_dhcp(role_map))
         events.extend(await self._check_brain_dns(role_map))
         events.extend(await self._check_suppressions(role_map))
 
-        # The same drift seen again stays one open event. Every run of the 15-minute
-        # beat used to add another copy of a resource that was still missing.
-        if events:
-            open_rows = await self.db.execute(
+        # The same drift seen again stays one event: every run of the 15-minute beat
+        # used to add another copy of a resource that was still missing. That holds for
+        # one the operator ignored or accepted too: it came back as a new event on the
+        # next run (E114). Once a run finds the resource on the device again that
+        # answer is used up, and the next time it is missing is news.
+        found = {_drift_key(ev) for ev in events}
+        self._cleared -= found
+        if events or self._cleared or self._dhcp_read:
+            standing = await self.db.execute(
                 select(
+                    DriftEvent.id,
                     DriftEvent.device_id,
                     DriftEvent.drift_type,
                     DriftEvent.resource_type,
                     DriftEvent.resource_id,
                     DriftEvent.message,
+                    DriftEvent.resolution,
                 ).where(
                     DriftEvent.site_id == role_map.site_id,
-                    DriftEvent.resolution == DriftResolution.PENDING,
+                    DriftEvent.resolution.in_(
+                        (
+                            DriftResolution.PENDING,
+                            DriftResolution.IGNORED,
+                            DriftResolution.ACCEPTED,
+                        )
+                    ),
                 )
             )
-            seen = {_drift_key(row) for row in open_rows.all()}
+            rows = standing.all()
+            over = [
+                row.id
+                for row in rows
+                if (
+                    _drift_key(row) in self._cleared
+                    or (
+                        row.drift_type == DriftType.SUPPRESSION_VIOLATED
+                        and str(row.device_id) in self._dhcp_read
+                        and _drift_key(row) not in found
+                    )
+                )
+                and row.resolution != DriftResolution.PENDING
+            ]
+            if over:
+                await self.db.execute(
+                    update(DriftEvent)
+                    .where(DriftEvent.id.in_(over))
+                    .values(resolution=DriftResolution.AUTO_FIXED)
+                    .execution_options(synchronize_session=False)
+                )
+            seen = {_drift_key(row) for row in rows}
             fresh: list[DriftEvent] = []
             for ev in events:
                 key = _drift_key(ev)
@@ -211,20 +338,33 @@ class DriftService:
         """Close the open events about a canonical resource that is gone: a deleted
         VLAN, a DHCP scope that was removed or whose VLAN was deleted, a DNS record
         that was removed. They stayed open for good (the lab FreeSDN held 13 for two
-        deleted VLANs): no check sees them again and nothing can fix them. Returns
-        how many were closed; ``site_id`` limits it to one site."""
+        deleted VLANs): no check sees them again and nothing can fix them. So do those
+        about a gateway that was deleted (E120), and about a scope once DHCP was switched:
+        it is missing only with DHCP on, and left over only with it off (E647). Returns how
+        many were closed;
+        ``site_id`` limits it to one site."""
         live_vlans = select(CanonicalVLAN.id).where(CanonicalVLAN.deleted_at.is_(None))
-        live_scopes = (
-            select(CanonicalDHCPScope.id)
-            .join(CanonicalVLAN, CanonicalVLAN.id == CanonicalDHCPScope.vlan_id)
-            .where(CanonicalVLAN.deleted_at.is_(None))
-        )
+
+        def of_no_vlan_with_dhcp(on: bool) -> ColumnElement[bool]:
+            """A DHCP event names a scope record or, for a range on the VLAN itself, the
+            VLAN (``_check_brain_dhcp``)."""
+            vlans = live_vlans.where(CanonicalVLAN.dhcp_enabled.is_(on))
+            scopes = select(CanonicalDHCPScope.id).where(CanonicalDHCPScope.vlan_id.in_(vlans))
+            return and_(DriftEvent.resource_id.not_in(vlans), DriftEvent.resource_id.not_in(scopes))
+
+        left_over = DriftEvent.drift_type == DriftType.RESOURCE_ADDED
         live_records = select(CanonicalDNSRecord.id)
+        deleted_gateways = select(GatewayConnection.id).where(
+            GatewayConnection.deleted_at.is_not(None)
+        )
         gone = or_(
             and_(DriftEvent.resource_type == "vlan", DriftEvent.resource_id.not_in(live_vlans)),
             and_(
                 DriftEvent.resource_type == "dhcp_scope",
-                DriftEvent.resource_id.not_in(live_scopes),
+                or_(
+                    and_(left_over, of_no_vlan_with_dhcp(on=False)),
+                    and_(~left_over, of_no_vlan_with_dhcp(on=True)),
+                ),
             ),
             and_(
                 DriftEvent.resource_type == "dns_record",
@@ -235,8 +375,10 @@ class DriftService:
             update(DriftEvent)
             .where(
                 DriftEvent.resolution == DriftResolution.PENDING,
-                DriftEvent.resource_id.is_not(None),
-                gone,
+                or_(
+                    and_(DriftEvent.resource_id.is_not(None), gone),
+                    DriftEvent.device_id.in_(deleted_gateways),
+                ),
             )
             .values(resolution=DriftResolution.OBSOLETE, resolved_at=datetime.now(UTC))
             .execution_options(synchronize_session=False)
@@ -251,33 +393,18 @@ class DriftService:
 
     async def _check_brain_vlans(self, role_map: SiteRoleMap) -> list[DriftEvent]:
         """Compare canonical VLANs against what the brain device reports."""
-        brain = next(
-            (a for a in role_map.assignments if a.role == NetworkRole.BRAIN),
-            None,
-        )
+        brain, gw = await self._get_brain_gw(role_map)
         if not brain:
-            return []
-
-        # Load the brain gateway
-        gw_result = await self.db.execute(
-            select(GatewayConnection).where(GatewayConnection.id == brain.gateway_id)
-        )
-        gw = gw_result.scalar_one_or_none()
-        if not _may_contact(gw):
-            return []
+            return self._skipped("vlan", _NO_BRAIN)
 
         # Load canonical VLANs for this site (org-scoped for defense-in-depth)
-        cv_result = await self.db.execute(
-            select(CanonicalVLAN).where(
-                CanonicalVLAN.organization_id == role_map.organization_id,
-                CanonicalVLAN.site_id == role_map.site_id,
-                CanonicalVLAN.deleted_at.is_(None),
-                CanonicalVLAN.management_state == ManagementState.MANAGED,
-            )
-        )
+        cv_result = await self.db.execute(_managed_vlans(role_map))
         canonical_vlans = list(cv_result.scalars().all())
         if not canonical_vlans:
             return []
+        skipped = partial(self._skipped, "vlan", device_id=brain.gateway_id, gw=gw)
+        if not _may_contact(gw):
+            return skipped(_why_not_contacted(gw))
 
         events: list[DriftEvent] = []
         await self._end_read_transaction()
@@ -285,7 +412,7 @@ class DriftService:
         try:
             async with _contact(gw, adapter, "drift check (VLANs)") as adapter:
                 if adapter is None:
-                    return []
+                    return skipped(_BUSY)
                 vlan_result = await adapter.get_vlan_devices()
                 if not vlan_result.success:
                     logger.warning(
@@ -293,7 +420,7 @@ class DriftService:
                         gw.id,
                         vlan_result.error,
                     )
-                    return []
+                    return skipped(_why_unread(vlan_result))
                 # OPNsense answers {"vlans": [{"tag": ...}]}; MikroTik and OpenWrt
                 # a list of rows with "vlan_id". Read as OPNsense's alone, a
                 # MikroTik or OpenWrt brain raised "'list' object has no attribute
@@ -306,7 +433,9 @@ class DriftService:
                         device_tags.add(tag)
 
                 for cv in canonical_vlans:
-                    if cv.vlan_id not in device_tags:
+                    if cv.vlan_id in device_tags:
+                        self._cleared.add(_missing_key(brain.gateway_id, "vlan", cv.id))
+                    else:
                         events.append(
                             DriftEvent(
                                 organization_id=cv.organization_id,
@@ -327,6 +456,7 @@ class DriftService:
                         )
         except Exception as exc:
             logger.warning("Drift check failed for brain %s: %s", gw.id, exc)
+            skipped(_why_failed(exc))
 
         return events
 
@@ -334,7 +464,8 @@ class DriftService:
         self,
         role_map: SiteRoleMap,
     ) -> tuple[SiteRoleAssignment | None, GatewayConnection | None]:
-        """Helper: find the brain assignment and its GatewayConnection."""
+        """Helper: find the brain assignment and its GatewayConnection. The caller asks
+        ``_may_contact`` before it opens a connection to it."""
         brain = next(
             (a for a in role_map.assignments if a.role == NetworkRole.BRAIN),
             None,
@@ -344,14 +475,13 @@ class DriftService:
         gw_result = await self.db.execute(
             select(GatewayConnection).where(GatewayConnection.id == brain.gateway_id)
         )
-        gw = gw_result.scalar_one_or_none()
-        return brain, (gw if _may_contact(gw) else None)
+        return brain, gw_result.scalar_one_or_none()
 
     async def _check_brain_dhcp(self, role_map: SiteRoleMap) -> list[DriftEvent]:
         """Compare canonical DHCP scopes against brain device state."""
         brain, gw = await self._get_brain_gw(role_map)
-        if not brain or gw is None:
-            return []
+        if not brain:
+            return self._skipped("dhcp_scope", _NO_BRAIN)
 
         # Load canonical DHCP scopes for this site (org-scoped)
         scope_result = await self.db.execute(
@@ -361,27 +491,40 @@ class DriftService:
             )
         )
         canonical_scopes = list(scope_result.scalars().all())
-        if not canonical_scopes:
-            return []
-
-        # Batch-load parent VLANs for all scopes (avoid N+1 queries)
-        vlan_ids = list({cs.vlan_id for cs in canonical_scopes})
+        # Their VLANs in one query (avoid N+1), and the VLANs with a range and no scope: one
+        # made with a range has a scope record, one given its range later (PATCH) or by a
+        # template has it on the VLAN alone. Those were not looked at, and nothing said so.
+        # With DHCP off, a VLAN that has neither is the gateway's own business (an import
+        # does not know its DHCP).
+        scoped = {cs.vlan_id for cs in canonical_scopes}
         vlan_result = await self.db.execute(
-            select(CanonicalVLAN).where(
-                CanonicalVLAN.id.in_(vlan_ids),
-                CanonicalVLAN.deleted_at.is_(None),
-                CanonicalVLAN.management_state == ManagementState.MANAGED,
+            _managed_vlans(role_map).where(
+                or_(
+                    CanonicalVLAN.id.in_(scoped),
+                    and_(
+                        CanonicalVLAN.dhcp_range_start != "",
+                        CanonicalVLAN.dhcp_range_end != "",
+                    ),
+                ),
             )
         )
-        vlan_map: dict[UUID, CanonicalVLAN] = {v.id: v for v in vlan_result.scalars().all()}
+        vlans = list(vlan_result.scalars().all())
+        if not canonical_scopes and not vlans:
+            return []
+        skipped = partial(self._skipped, "dhcp_scope", device_id=brain.gateway_id, gw=gw)
+        if not _may_contact(gw):
+            return skipped(_why_not_contacted(gw))
+        vlan_map: dict[UUID, CanonicalVLAN] = {v.id: v for v in vlans}
 
         events: list[DriftEvent] = []
         await self._end_read_transaction()
         adapter = build_adapter(gw)
         try:
             async with _contact(gw, adapter, "drift check (DHCP)") as adapter:
-                if adapter is None or not hasattr(adapter, "get_dhcp_leases"):
-                    return []
+                if adapter is None:
+                    return skipped(_BUSY)
+                if not hasattr(adapter, "get_dhcp_leases"):
+                    return skipped(_NOT_READABLE)
                 leases_result = await adapter.get_dhcp_leases()
                 if not leases_result.success:
                     logger.warning(
@@ -389,60 +532,95 @@ class DriftService:
                         gw.id,
                         leases_result.error,
                     )
-                    return []
+                    return skipped(_why_unread(leases_result))
 
                 # The brain's DHCP scopes. Every adapter "has" get_dhcp_scopes (the
                 # base adapter answers NOT_SUPPORTED), so only a read that succeeded
                 # is compared. It used to compare only when some scope was listed: a
                 # brain whose one scope was deleted listed none and went unseen.
-                device_interfaces: set[str] = set()
                 scopes_result = await adapter.get_dhcp_scopes()
-                scopes_read = bool(scopes_result.success)
-                if scopes_read:
-                    for s in table_rows(scopes_result.data or {}, "scopes"):
-                        if s.get("enabled"):
-                            device_interfaces |= _scope_names(s)
+                if not scopes_result.success:
+                    return skipped(_why_unread(scopes_result))
+                serving: dict[str, dict[str, Any]] = {}
+                for s in table_rows(scopes_result.data or {}, "scopes"):
+                    if s.get("enabled"):
+                        serving |= dict.fromkeys(_scope_names(s), s)
 
-                # Check each canonical scope has a matching device scope
-                for cs in canonical_scopes:
-                    vlan = vlan_map.get(cs.vlan_id)
-                    if not vlan:
-                        continue
-
+                # Each canonical scope has a matching device scope, or none with DHCP off:
+                # that one was reported as missing (E647).
+                wanted: list[tuple[Any, CanonicalVLAN, str, str]] = [
+                    (cs, vlan_map[cs.vlan_id], cs.range_start, cs.range_end)
+                    for cs in canonical_scopes
+                    if cs.vlan_id in vlan_map
+                ]
+                wanted += [
+                    (v, v, str(v.dhcp_range_start), str(v.dhcp_range_end))
+                    for v in vlans
+                    if v.id not in scoped
+                ]
+                for cs, vlan, range_start, range_end in wanted:
                     expected_iface = f"vlan{vlan.vlan_id}"
-                    if scopes_read and expected_iface not in device_interfaces:
+                    there = serving.get(expected_iface)
+                    # What was answered to either drift is used up, but for the one this run
+                    # finds (``check_site``).
+                    self._cleared |= {
+                        _missing_key(brain.gateway_id, "dhcp_scope", cs.id),
+                        _still_there_key(brain.gateway_id, "dhcp_scope", cs.id),
+                    }
+                    common = {
+                        "organization_id": cs.organization_id,
+                        "site_id": cs.site_id,
+                        "device_id": brain.gateway_id,
+                        "resource_type": "dhcp_scope",
+                        "resource_id": cs.id,
+                        "severity": DriftSeverity.WARNING,
+                    }
+                    if vlan.dhcp_enabled and there is None:
                         events.append(
                             DriftEvent(
-                                organization_id=cs.organization_id,
-                                site_id=cs.site_id,
-                                device_id=brain.gateway_id,
+                                **common,
                                 drift_type=DriftType.RESOURCE_MISSING,
-                                resource_type="dhcp_scope",
-                                resource_id=cs.id,
                                 expected_value={
                                     "interface": expected_iface,
-                                    "range_start": cs.range_start,
-                                    "range_end": cs.range_end,
+                                    "range_start": range_start,
+                                    "range_end": range_end,
                                 },
                                 actual_value=None,
-                                severity=DriftSeverity.WARNING,
                                 message=(
                                     f"DHCP scope for {expected_iface} "
-                                    f"({cs.range_start}-{cs.range_end}) "
+                                    f"({range_start}-{range_end}) "
                                     f"missing on brain device"
+                                ),
+                            )
+                        )
+                    elif not vlan.dhcp_enabled and there is not None:
+                        events.append(
+                            DriftEvent(
+                                **common,
+                                drift_type=DriftType.RESOURCE_ADDED,
+                                expected_value={"interface": expected_iface, "dhcp_enabled": False},
+                                actual_value={
+                                    key: there.get(key)
+                                    for key in ("interface", "range_start", "range_end")
+                                },
+                                message=(
+                                    f"DHCP is off for VLAN {vlan.vlan_id} ({vlan.name}), and the "
+                                    f"brain device still hands out addresses on {expected_iface}: "
+                                    "switch it off there"
                                 ),
                             )
                         )
         except Exception as exc:
             logger.warning("DHCP drift check failed for brain %s: %s", gw.id, exc)
+            skipped(_why_failed(exc))
 
         return events
 
     async def _check_brain_dns(self, role_map: SiteRoleMap) -> list[DriftEvent]:
         """Compare canonical DNS records against brain device host overrides."""
         brain, gw = await self._get_brain_gw(role_map)
-        if not brain or gw is None:
-            return []
+        if not brain:
+            return self._skipped("dns_record", _NO_BRAIN)
 
         # Load canonical DNS records for this site (org-scoped, only MANAGED)
         dns_result = await self.db.execute(
@@ -455,14 +633,19 @@ class DriftService:
         canonical_dns = list(dns_result.scalars().all())
         if not canonical_dns:
             return []
+        skipped = partial(self._skipped, "dns_record", device_id=brain.gateway_id, gw=gw)
+        if not _may_contact(gw):
+            return skipped(_why_not_contacted(gw))
 
         events: list[DriftEvent] = []
         await self._end_read_transaction()
         adapter = build_adapter(gw)
         try:
             async with _contact(gw, adapter, "drift check (DNS)") as adapter:
-                if adapter is None or not hasattr(adapter, "get_dns_overrides"):
-                    return []
+                if adapter is None:
+                    return skipped(_BUSY)
+                if not hasattr(adapter, "get_dns_overrides"):
+                    return skipped(_NOT_READABLE)
                 dns_data = await adapter.get_dns_overrides()
                 if not dns_data.success:
                     logger.warning(
@@ -470,7 +653,7 @@ class DriftService:
                         gw.id,
                         dns_data.error,
                     )
-                    return []
+                    return skipped(_why_unread(dns_data))
 
                 # The device's DNS entries by name: OPNsense rows carry host and
                 # domain, OpenWrt's a hostname, MikroTik's static entries a
@@ -489,7 +672,9 @@ class DriftService:
                 for cr in canonical_dns:
                     # Canonical hostname may be FQDN or short name
                     canonical_name = cr.hostname.lower()
-                    if canonical_name not in device_hostnames:
+                    if canonical_name in device_hostnames:
+                        self._cleared.add(_missing_key(brain.gateway_id, "dns_record", cr.id))
+                    else:
                         events.append(
                             DriftEvent(
                                 organization_id=cr.organization_id,
@@ -514,6 +699,7 @@ class DriftService:
                         )
         except Exception as exc:
             logger.warning("DNS drift check failed for brain %s: %s", gw.id, exc)
+            skipped(_why_failed(exc))
 
         return events
 
@@ -551,7 +737,9 @@ class DriftService:
 
         for dev_id, rules in rules_by_device.items():
             gw = gw_map.get(dev_id)
+            skipped = partial(self._skipped, "dhcp", device_id=dev_id, gw=gw)
             if not _may_contact(gw):
+                skipped(_why_not_contacted(gw))
                 continue
 
             await self._end_read_transaction()
@@ -559,16 +747,22 @@ class DriftService:
             try:
                 async with _contact(gw, adapter, "drift check (suppressions)") as adapter:
                     if adapter is None or not hasattr(adapter, "get_dhcp_scopes"):
+                        skipped(_BUSY if adapter is None else _NOT_READABLE)
                         continue
                     scope_result = await adapter.get_dhcp_scopes()
-                    if not (scope_result.success and scope_result.data):
+                    if not scope_result.success:
+                        skipped(_why_unread(scope_result))
                         continue
-                    scopes = scope_result.data.get("scopes", [])
+                    # A DHCP server that was removed is in no row: an answer the operator
+                    # gave for it stood for good, so one switched on again there later
+                    # was never reported.
+                    self._dhcp_read.add(str(dev_id))
+                    scopes = (scope_result.data or {}).get("scopes", [])
                     for rule in rules:
                         for scope in scopes:
-                            if _answers_dhcp(scope) and (
-                                rule.scope == "*" or rule.scope in _scope_names(scope)
-                            ):
+                            if rule.scope != "*" and rule.scope not in _scope_names(scope):
+                                continue
+                            if _answers_dhcp(scope):
                                 events.append(
                                     DriftEvent(
                                         organization_id=rule.organization_id,
@@ -577,10 +771,7 @@ class DriftService:
                                         drift_type=DriftType.SUPPRESSION_VIOLATED,
                                         resource_type="dhcp",
                                         severity=DriftSeverity.WARNING,
-                                        message=(
-                                            f"DHCP still active on {scope.get('interface', '?')} "
-                                            f"despite suppression rule"
-                                        ),
+                                        message=_suppression_message(scope),
                                     )
                                 )
             except Exception as exc:
@@ -589,6 +780,7 @@ class DriftService:
                     dev_id,
                     exc,
                 )
+                skipped(_why_failed(exc))
 
         return events
 
@@ -708,7 +900,10 @@ class DriftService:
     async def _vlan_to_reapply(self, event: DriftEvent) -> CanonicalVLAN | None:
         """The live VLAN whose distribution puts back what ``event`` misses: the VLAN
         itself, or the VLAN a DHCP scope belongs to. None for other resources, and for
-        a scope or VLAN that is gone or belongs to another site."""
+        a scope or VLAN that is gone or belongs to another site. None too for DHCP that is
+        still there: a distribution takes no scope away (E647)."""
+        if event.drift_type == DriftType.RESOURCE_ADDED:
+            return None
         vlan_id = event.resource_id
         if event.resource_type == "dhcp_scope":
             scope = (
@@ -716,9 +911,12 @@ class DriftService:
                     select(CanonicalDHCPScope).where(CanonicalDHCPScope.id == event.resource_id)
                 )
             ).scalar_one_or_none()
-            if scope is None or scope.site_id != event.site_id:
-                return None
-            vlan_id = scope.vlan_id
+            if scope is not None:
+                if scope.site_id != event.site_id:
+                    return None
+                vlan_id = scope.vlan_id
+            # Otherwise it names the VLAN, whose range is on itself; no VLAN has the id of a
+            # scope that is gone.
         elif event.resource_type != "vlan":
             return None
         cv = (
@@ -733,6 +931,31 @@ class DriftService:
             return None
         return cv
 
+    async def _refuse_unpushable(self, cv: CanonicalVLAN, *, confirmed: bool) -> None:
+        """Say here why a VLAN's distribution would be refused: the run is a background
+        task, and the event would be marked fixed with nothing sent (E114). One that may
+        cut FreeSDN off from a router raises ``DistributionUnconfirmedError`` for the
+        caller to ask, as nobody can in the background."""
+        from app.modules.gateway.services.distribution_service import (
+            DistributionError,
+            DistributionService,
+            DistributionUnconfirmedError,
+        )
+        from app.modules.gateway.services.role_map_service import RoleMapService
+
+        role_map = await RoleMapService(self.db).get_role_map(cv.site_id)
+        if role_map is None:
+            raise ValueError(
+                "This site has no role map, so FreeSDN has no gateway to send the VLAN to. "
+                "Nothing was sent and the event stays open."
+            )
+        try:
+            await DistributionService(self.db).refuse_unpushable(cv, role_map, confirmed=confirmed)
+        except DistributionUnconfirmedError:
+            raise
+        except DistributionError as exc:
+            raise ValueError(f"{str(exc).rstrip('.')}. The event stays open.") from None
+
     async def resolve_event(
         self,
         event_id: UUID,
@@ -740,13 +963,18 @@ class DriftService:
         user_id: UUID | None = None,
         *,
         org_id: UUID | None = None,
+        confirmed: bool = False,
     ) -> DriftEvent:
         """Resolve a drift event.
 
         Actions:
-          reapply  – push FreeSdn canonical state back to device
+          reapply  – push FreeSdn canonical state back to device; refused, and the
+                     event stays open, where there is nothing FreeSDN can push, and
+                     asked about where that may cut FreeSDN off from a router and it is
+                     not ``confirmed`` (``DistributionUnconfirmedError``)
           accept   – update canonical state to match device
-          ignore   – mark resource as 'monitored' and dismiss
+          ignore   – dismiss: the same drift is not reported again until the device
+                     had the resource in between
         """
         q = select(DriftEvent).where(DriftEvent.id == event_id)
         if org_id is not None:
@@ -754,7 +982,7 @@ class DriftService:
         result = await self.db.execute(q)
         event = result.scalar_one_or_none()
         if event is None:
-            raise ValueError(f"Drift event not found: {event_id}")
+            raise DriftEventNotFoundError(f"Drift event not found: {event_id}")
 
         # Defense in depth: a site-limited caller must not
         # resolve a drift event in a sibling site even if a future non-route
@@ -765,30 +993,39 @@ class DriftService:
         assert_site_access_for_request(event.site_id, detail="Drift event not found")
 
         if action == "reapply":
-            event.resolution = DriftResolution.MANUALLY_FIXED
             # Schedule the VLAN's re-distribution via Celery: it puts back a missing
             # VLAN, and a brain's missing DHCP scope too (the engine makes the scope
-            # with the VLAN). A DHCP scope event used to schedule nothing, so
-            # "reapply" marked it fixed and the router stayed without its scope.
-            if event.resource_id:
-                cv = await self._vlan_to_reapply(event)
-                if cv:
-                    try:
-                        from app.modules.gateway.tasks.distribution_tasks import (
-                            execute_distribution,
-                        )
+            # with the VLAN). Anything else (a DNS record, DHCP a rule keeps off, a
+            # VLAN that is gone) FreeSDN cannot push: it was marked fixed with nothing
+            # sent (E114).
+            cv = await self._vlan_to_reapply(event) if event.resource_id else None
+            if cv is None:
+                raise ValueError(
+                    "FreeSDN cannot put this back: only a VLAN it still has, or the DHCP "
+                    "scope of one, can be sent again. Nothing was sent and the event stays "
+                    "open. Fix it on the device, or accept or ignore the event."
+                )
+            await self._refuse_unpushable(cv, confirmed=confirmed)
+            try:
+                from app.modules.gateway.tasks.distribution_tasks import execute_distribution
 
-                        execute_distribution.delay(
-                            str(cv.id),
-                            str(cv.site_id),
-                            triggered_by=str(user_id) if user_id else None,
-                        )
-                    except Exception:
-                        logger.warning(
-                            "Failed to schedule re-distribution for VLAN %s",
-                            event.resource_id,
-                            exc_info=True,
-                        )
+                execute_distribution.delay(
+                    str(cv.id),
+                    str(cv.site_id),
+                    triggered_by=str(user_id) if user_id else None,
+                    **({"confirmed": True} if confirmed else {}),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to schedule re-distribution for VLAN %s",
+                    event.resource_id,
+                    exc_info=True,
+                )
+                raise ValueError(
+                    "The distribution could not be started: nothing was sent and the "
+                    "event stays open. Try again."
+                ) from exc
+            event.resolution = DriftResolution.MANUALLY_FIXED
         elif action == "accept":
             event.resolution = DriftResolution.ACCEPTED
             # For missing resources, downgrade canonical to MONITORED so

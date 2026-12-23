@@ -30,10 +30,10 @@
       "verifySsl": "Verify SSL"
     },
     "deliveries": {
-      "title": "Delivery history",
       "empty": "No deliveries yet",
       "attempt": "Attempt {{n}}",
-      "response": "Response: {{code}}"
+      "response": "Response: {{code}}",
+      "titleNamed": "Delivery history: {{name}}"
     },
     "toast": {
       "error": "Error",
@@ -130,7 +130,18 @@
         "confirmTitle_other": "Delete {{count}} webhooks?",
         "confirmBody": "FreeSDN stops sending events to them, and their delivery history is deleted. This cannot be undone.",
         "confirmAction": "Delete webhooks"
-      }
+      },
+      "allDone": "{{total}} of {{total}} done",
+      "someFailed": "{{failed}} of {{total}} failed",
+      "noneEnabled": "None of the selected webhooks is enabled."
+    },
+    "integration": {
+      "label": "Integration: {{name}}",
+      "ownedTitle": "Webhook \"{{name}}\" belongs to an integration",
+      "ownedBody": "The integration \"{{name}}\" uses this webhook. Delete the integration instead: its webhook goes with it.",
+      "open": "Open integrations",
+      "leftOut": "Left out, because an integration uses them: {{names}}. Delete the integration instead.",
+      "notChecked": "Whether an integration uses it could not be checked. If one does, it may be deleted too."
     }
   }
 }

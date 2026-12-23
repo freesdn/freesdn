@@ -14,6 +14,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user, get_session
@@ -170,7 +171,7 @@ async def create_webhook(
         # ``http://127.0.0.1`` / metadata-IP URL fell through to an
         # uncaught traceback in the ASGI log.
         logger.info("Webhook create rejected: %s", exc)
-        raise HTTPException(status_code=422, detail=reply_text(str(exc)))
+        raise HTTPException(status_code=422, detail=reply_text(exc))
     await session.commit()
     return wh
 
@@ -194,7 +195,7 @@ async def update_webhook(
         )
     except ValueError as exc:
         logger.info("Webhook update rejected: %s", exc)
-        raise HTTPException(status_code=422, detail=reply_text(str(exc)))
+        raise HTTPException(status_code=422, detail=reply_text(exc))
     if not wh:
         raise HTTPException(status_code=404, detail="Webhook not found")
     await session.commit()
@@ -208,8 +209,23 @@ async def delete_webhook(
     user: Any = Depends(get_current_active_user),
 ) -> None:
     require_admin(user)
+    from app.models.integrations import Integration
     from app.services.webhooks import PersistentWebhookService as svc
 
+    # An integration goes with its webhook (the foreign key cascades), and nothing on
+    # this page said that one was attached (E494).
+    if await svc.get_webhook(session, webhook_id, organization_id=_org_id(user)):
+        integration = await session.scalar(
+            select(Integration.name).where(Integration.webhook_id == webhook_id)
+        )
+        if integration is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f'This webhook belongs to the integration "{integration}". '
+                    "Delete the integration instead; its webhook is deleted with it."
+                ),
+            )
     deleted = await svc.delete_webhook(session, webhook_id, organization_id=_org_id(user))
     if not deleted:
         raise HTTPException(status_code=404, detail="Webhook not found")
@@ -382,7 +398,7 @@ async def list_dead_letters(
                 "webhook_id": str(r.webhook_id),
                 "delivery_id": str(r.delivery_id),
                 "event_type": r.event_type,
-                "failure_reason": r.failure_reason,
+                "failure_reason": reply_text(r.failure_reason),
                 "attempt_count": r.attempt_count,
                 "final_attempt_at": r.final_attempt_at.isoformat() if r.final_attempt_at else None,
                 "replayed_at": r.replayed_at.isoformat() if r.replayed_at else None,
@@ -395,6 +411,16 @@ async def list_dead_letters(
         "per_page": per_page,
         "pages": pages,
     }
+
+
+def _refuse_replay_when_disabled(wh: Any) -> None:
+    """A disabled webhook is sent nothing: its entries were marked replayed and the events
+    were gone (E412)."""
+    if not wh.enabled:
+        raise HTTPException(
+            status_code=409,
+            detail="This webhook is disabled. Enable it first, then replay its dead letters.",
+        )
 
 
 @router.post("/{webhook_id}/dead-letters/{dlq_id}/replay", status_code=202)
@@ -424,6 +450,7 @@ async def replay_dead_letter(
     wh = await _owned_webhook(session, webhook_id, user)
     if not wh:
         raise HTTPException(status_code=404, detail="Webhook not found")
+    _refuse_replay_when_disabled(wh)
 
     dlq = (
         await session.execute(
@@ -502,6 +529,7 @@ async def replay_all_dead_letters(
     wh = await _owned_webhook(session, webhook_id, user)
     if not wh:
         raise HTTPException(status_code=404, detail="Webhook not found")
+    _refuse_replay_when_disabled(wh)
 
     dlq_entries = (
         (

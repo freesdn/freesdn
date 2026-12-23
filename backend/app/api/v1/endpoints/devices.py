@@ -28,6 +28,7 @@ from app.core.dependencies import (
     removes_a_record,
     require_permissions,
 )
+from app.core.redaction import redact_secrets
 from app.core.security_utils import escape_like
 from app.core.site_access import assert_can_access_site, can_reach_site, site_scope_filter
 from app.core.tenancy import tenant_filter
@@ -51,8 +52,13 @@ from app.services.adapter_factory import (
     DEVICE_ID_KIND,
     adapter_device_id,
     build_adapter_for_controller,
+    choose_site_to_adopt,
 )
+from app.services.adapter_opnsense_firewall import refuse_a_held_restart
 from app.services.device_writes import device_action, within, write_device_config
+from app.services.discovered_hosts import free_hosts_of, hold_device, move_device
+from app.services.site_contents import hold_live_sites
+from app.services.ztp import NOT_ADOPTED_AGAIN, note_forgotten
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +187,8 @@ async def list_devices(
                 port_count=total_ports,
                 active_port_count=active_ports,
                 client_count=client_counts.get(device.id, 0),
-                metadata=device.device_metadata or {},
+                # What a controller reported may hold a login; every other way out hides it.
+                metadata=redact_secrets(device.device_metadata or {}),
                 capabilities=device.capabilities or {},
             )
         )
@@ -242,6 +249,12 @@ async def get_device(
     # Calculate stats
     port_count = len(device.ports) if device.ports else 0
     active_port_count = sum(1 for p in device.ports if p.status == "up") if device.ports else 0
+    # Counted as in the list: the device page always showed 0 clients and no details (E419).
+    client_count = await session.scalar(
+        select(func.count())
+        .select_from(DeviceClient)
+        .where(DeviceClient.device_id == device.id, DeviceClient.is_online.is_(True))
+    )
 
     # Build response from ORM model
     base = DeviceResponse.model_validate(device, from_attributes=True)
@@ -249,7 +262,9 @@ async def get_device(
         **base.model_dump(),
         port_count=port_count,
         active_port_count=active_port_count,
-        client_count=0,
+        client_count=int(client_count or 0),
+        metadata=redact_secrets(device.device_metadata or {}),
+        capabilities=device.capabilities or {},
     )
 
 
@@ -269,7 +284,8 @@ async def update_device(
     Update device properties.
 
     Note: Core device data (MAC, IP, etc.) is managed by controller sync.
-    This endpoint allows updating user-editable fields like name, location, notes.
+    This endpoint allows updating user-editable fields like name, location, notes, and the
+    IP address of a device that has no controller and no module to name it.
     """
     result = await session.execute(
         select(Device)
@@ -332,6 +348,10 @@ async def update_device(
         # as credential reads. Organization-wide credentials remain usable.
         assert_can_access_site(current_user, cred.site_id, detail="Credential not found")
 
+    ip_address = update_data.pop("ip_address", None)
+    if ip_address is not None and ip_address != device.ip_address:
+        await _correct_address(session, current_user, device, ip_address)
+
     for field, value in update_data.items():
         setattr(device, field, value)
 
@@ -339,6 +359,44 @@ async def update_device(
     await session.refresh(device)
 
     return device
+
+
+async def _correct_address(
+    session: AsyncSession, current_user: CurrentUser, device: Device, ip_address: str
+) -> None:
+    """The user says that the device has another IP address now. No scan changes it."""
+    from app.services.audit import AuditAction, AuditService, ResourceType
+
+    # The site first, as an adoption holds it, but not shared: two corrections, or one and an
+    # adoption, would both find the address free.
+    held = await hold_live_sites(session, [device.site_id], changes=True)
+    if not held or not await hold_device(session, device, ip_address):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+    if device.controller_id is not None or device.external_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{device.name} gets its IP address from its controller or its module",
+        )
+    before = device.ip_address
+    names = await move_device(session, device, ip_address)
+    if names:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Device with IP {ip_address} already exists in this site: "
+            f"{' and '.join(names)}. If a scan has found {device.name} there, adopt that host "
+            f"with the device_id {device.id}",
+        )
+    await AuditService(db=session).log(
+        action=AuditAction.UPDATE,
+        resource_type=ResourceType.DEVICE,
+        resource_id=device.id,
+        resource_name=device.name,
+        organization_id=device.site.organization_id,
+        site_id=device.site_id,
+        actor_id=current_user.id,
+        previous_state={"ip_address": before},
+        new_state={"ip_address": ip_address},
+    )
 
 
 # ===========================================
@@ -359,7 +417,8 @@ async def delete_device(
     """
     Soft-delete a device.
 
-    Note: Device may be re-created on next controller sync.
+    Note: Device may be re-created on next controller sync. No auto-adoption rule adopts
+    it then: a user does.
     """
     result = await session.execute(
         select(Device)
@@ -391,7 +450,10 @@ async def delete_device(
             detail="Insufficient site access for device deletion",
         )
 
-    # Soft delete
+    # Soft delete. The site is held as a correction of the address holds it: that one may be
+    # giving the device a new host, which would stay adopted.
+    await hold_live_sites(session, [device.site_id])
+    await free_hosts_of(session, device.id)
     device.deleted_at = datetime.now(UTC)
 
     return None
@@ -437,7 +499,7 @@ async def _get_adapter_for_device(device: Device) -> Any:
 
     await take_device_turn(controller_slot_key(ctrl))
     try:
-        return build_adapter_for_controller(ctrl)
+        return build_adapter_for_controller(ctrl, device)
     except AdapterError:
         # Preserve established adapter policy/error handling at the app boundary.
         raise
@@ -556,7 +618,12 @@ async def batch_upgrade_firmware(
 
 
 async def _batch_device_write(
-    session: AsyncSession, device: Device, action: str, method: Any, actor_id: UUID
+    session: AsyncSession,
+    device: Device,
+    action: str,
+    adapter: Any,
+    method: Any,
+    actor_id: UUID,
 ) -> Any:
     """One device of a batch: a reboot is audited, a firmware upgrade is staged.
 
@@ -564,14 +631,22 @@ async def _batch_device_write(
     on, which the batch reports as "rejected" for that device.
     """
     if action == "reboot_device":
+
+        async def _reboot() -> Any:
+            await refuse_a_held_restart(session, device.controller_id, adapter)
+            return await method(device.mac_address)
+
         return await device_action(
             session,
             device,
             actor_id=actor_id,
             action="reboot_device",
             parameters={"batch": True},
-            perform=lambda: method(device.mac_address),
+            perform=_reboot,
         )
+    from app.services.box_row import refuse_another_box
+
+    await refuse_another_box(session, device, actor_id=actor_id)
     return await write_device_config(
         session,
         device,
@@ -603,6 +678,7 @@ async def _batch_action(
         AdapterReadOnlyError,
         CapabilityNotSupportedError,
     )
+    from app.services.box_row import NotTheBoxError, RestartHeldError
 
     # A duplicate identifier must never dispatch the same command twice.
     device_ids = list(dict.fromkeys(device_ids))
@@ -688,11 +764,18 @@ async def _batch_action(
             "message": message,
         }
 
+    def own_site(device: Device) -> str | None:
+        """The Omada controller's own site of a device; None for another vendor's."""
+        return (device.device_metadata or {}).get("_omada_site_id")
+
     unknown_message = "Command outcome is unknown; verify device state before retrying."
     rejected_codes = {
         "READ_ONLY",
         "CONFIRMATION_REQUIRED",
         "CONFIRM",
+        "CONFLICT",
+        "NO_SITE",
+        "RATE_LIMITED",
         "NOT_SUPPORTED",
         "NOT_IMPLEMENTED",
         "INVALID_CONFIG",
@@ -709,16 +792,21 @@ async def _batch_action(
         cleanup_failed = False
         try:
             adapter = await _get_adapter_for_device(group[0])
+            active_site = own_site(group[0])
             async with adapter:
                 entered = True
                 try:
                     for device in group:
                         invoked = False
                         try:
+                            if own_site(device) != active_site:
+                                # One login for all of them, and each in its own site.
+                                active_site = own_site(device)
+                                adapter.set_active_site(active_site)
                             method = getattr(adapter, action)
                             invoked = True
                             result = await _batch_device_write(
-                                session, device, action, method, current_user.id
+                                session, device, action, adapter, method, current_user.id
                             )
                             if isinstance(result, AdapterResult) and result.success is True:
                                 item = outcome(
@@ -737,6 +825,8 @@ async def _batch_action(
                                 )
                             else:
                                 item = outcome(device, "unknown", unknown_message)
+                        except (NotTheBoxError, RestartHeldError) as exc:
+                            item = outcome(device, "rejected", str(exc.detail))
                         except (
                             AdapterReadOnlyError,
                             AdapterConfirmationRequiredError,
@@ -819,6 +909,12 @@ async def reboot_device(
         )
 
     adapter = await _get_adapter_for_device(device)
+
+    async def _reboot() -> Any:
+        async with adapter:
+            await refuse_a_held_restart(session, device.controller_id, adapter)
+            return await adapter.reboot_device(device.mac_address)
+
     try:
         result = await device_action(
             session,
@@ -826,7 +922,7 @@ async def reboot_device(
             actor_id=current_user.id,
             action="reboot_device",
             parameters={},
-            perform=lambda: within(adapter, lambda: adapter.reboot_device(device.mac_address)),
+            perform=_reboot,
         )
     except HTTPException:
         raise
@@ -856,7 +952,8 @@ async def locate_device(
     session: Annotated[AsyncSession, Depends(get_session)],
     duration: int = Query(30, ge=5, le=120),
 ) -> dict[str, Any]:
-    """Flash LEDs to physically locate a device (APs only)."""
+    """Let a device's LED blink, to find it (APs only). No controller takes a
+    ``duration``: it blinks until Locate is ended on the controller."""
     device = await _load_device(device_id, current_user, session, permission="device:action")
     adapter = await _get_adapter_for_device(device)
     # A locate is a write to the controller: its gate acts on read-only mode as it is
@@ -881,7 +978,7 @@ async def locate_device(
     if not result.success:
         logger.error("Device locate failed: %s", result.message)
         raise_for_adapter_result(result)
-    return {"success": True, "device_id": str(device_id), "duration": duration}
+    return {"success": True, "device_id": str(device_id)}
 
 
 @router.patch("/{device_id}/led")
@@ -933,8 +1030,10 @@ async def adopt_device(
     # FOR UPDATE): lock the row + re-read is_adopted so a second concurrent
     # request waits, then bails with 409 — instead of both firing adopt at the
     # controller and causing a duplicate enrollment / ownership conflict.
+    # Its controller is read again, too: reading the row anew forgets it.
     await session.execute(
         select(Device)
+        .options(selectinload(Device.controller))
         .where(Device.id == device.id, Device.deleted_at.is_(None))
         .with_for_update()
         .execution_options(populate_existing=True)
@@ -942,6 +1041,7 @@ async def adopt_device(
     if device.is_adopted:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Device already adopted")
     adapter = await _get_adapter_for_device(device)
+    choose_site_to_adopt(adapter, device.controller, device, device.site_id)
 
     try:
         result = await write_device_config(
@@ -1017,13 +1117,12 @@ async def forget_device(
         logger.error("Device forget failed: %s", result.message)
         raise_for_adapter_result(result)
 
-    device.is_adopted = False
-    device.status = DeviceStatus.UNKNOWN
+    await note_forgotten(session, Device.id == device.id)
     await session.commit()
 
     return {
         "success": True,
-        "message": f"Device {device.name} forgotten",
+        "message": f"Device {device.name} forgotten. {NOT_ADOPTED_AGAIN}",
         "device_id": str(device_id),
     }
 

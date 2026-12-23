@@ -14,9 +14,9 @@ Two behaviours are pinned here:
 
 * the query orders DESC (newest first) and is reversed into chronological order,
   so the window is the newest N;
-* a window whose boundary lands mid-tool-exchange does not emit a ``tool``
-  message whose originating assistant ``tool_calls`` fell outside it, which a
-  provider rejects as an invalid sequence.
+* a window whose boundary lands inside a turn begins with the next question: a
+  ``tool`` message whose originating assistant ``tool_calls`` fell outside it, or an
+  assistant message that comes first, is a sequence a provider rejects.
 
 No DB, no provider: the statement is captured and compiled for assertion.
 """
@@ -32,7 +32,7 @@ import pytest
 from app.modules.ai.service import (
     HISTORY_MESSAGE_LIMIT,
     AIChatService,
-    _drop_orphaned_tool_prefix,
+    _from_first_question,
 )
 
 
@@ -99,28 +99,31 @@ def test_reversing_a_desc_window_yields_chronological_order() -> None:
 
 
 def _msg(role: str, content: str = "x"):
-    return SimpleNamespace(role=role, content=content, tool_calls=None, tool_call_id="c", tool_name="t")
+    return SimpleNamespace(
+        role=role, content=content, tool_calls=None, tool_call_id="c", tool_name="t"
+    )
 
 
-def test_orphaned_tool_results_at_window_head_are_dropped() -> None:
-    """A window starting mid-tool-exchange must not lead with tool results.
+@pytest.mark.parametrize("head", [["tool", "tool", "assistant"], ["assistant"]])
+def test_a_turn_whose_question_is_gone_is_dropped(head) -> None:
+    """A window starting mid-turn must lead neither with tool results nor with an answer.
 
     A provider rejects a ``tool`` message not preceded by the assistant message
-    carrying the matching ``tool_calls``.
+    carrying the matching ``tool_calls``, and Anthropic an assistant message that
+    comes first.
     """
-    history = [_msg("tool"), _msg("tool"), _msg("assistant"), _msg("user")]
-    trimmed = _drop_orphaned_tool_prefix(history)
-    assert [m.role for m in trimmed] == ["assistant", "user"]
+    history = [_msg(role) for role in (*head, "user", "assistant")]
+    trimmed = _from_first_question(history)
+    assert [m.role for m in trimmed] == ["user", "assistant"]
 
 
 def test_intact_history_is_not_trimmed() -> None:
     """A window that already starts on a complete turn is returned unchanged."""
     history = [_msg("user"), _msg("assistant"), _msg("tool"), _msg("assistant")]
-    trimmed = _drop_orphaned_tool_prefix(history)
+    trimmed = _from_first_question(history)
     assert [m.role for m in trimmed] == ["user", "assistant", "tool", "assistant"]
-    assert trimmed is history  # no copy when nothing to drop
 
 
 def test_all_tool_history_collapses_to_empty() -> None:
     """Degenerate window of nothing but orphaned results yields no messages."""
-    assert _drop_orphaned_tool_prefix([_msg("tool"), _msg("tool")]) == []
+    assert _from_first_question([_msg("tool"), _msg("tool")]) == []

@@ -41,7 +41,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.core.stale_rows import changed_keys
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.services.adapter_base import GatewayServiceBase
 from app.services.adapter_redaction import redact_secrets
 
@@ -295,7 +295,8 @@ async def _verify_target_owned(
             502,
             detail=(
                 reply_text(
-                    f"could not fetch live {feature} list to verify target_id={target_id!r}: {exc}"
+                    f"could not fetch live {feature} list to verify target_id={target_id!r}: "
+                    f"{exception_text(exc)}"
                 )
             ),
         ) from exc
@@ -581,6 +582,7 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                     from app.adapters.mikrotik.rule_clears import (
                         apply_rule_edit,
                         edit_problem,
+                        matches_more_midway,
                         split_edit,
                     )
 
@@ -592,7 +594,13 @@ class GatewayMikrotikFirewallService(GatewayServiceBase):
                         if problem:
                             raise HTTPException(400, detail=problem)
                         return await apply_rule_edit(
-                            client, _RULE_MENUS[c.feature], target_id, sets, clears, force=True
+                            client,
+                            _RULE_MENUS[c.feature],
+                            target_id,
+                            sets,
+                            clears,
+                            off_first=matches_more_midway(current, sets, clears),
+                            force=True,
                         )
                     return await method(target_id, payload, force=True)
                 if c.operation == "delete":

@@ -10,6 +10,7 @@ import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { screen } from '@testing-library/react';
 import { api } from '@/lib/api/client';
 import { demoAxiosAdapter } from '@/demo/mockApi';
+import { useAuthStore, type User } from '@/stores/authStore';
 import { renderWithProviders } from '@/test-utils';
 import HealthDashboardPage from '../HealthDashboardPage';
 
@@ -30,8 +31,8 @@ afterEach(() => { api.defaults.adapter = oldAdapter; extra = 1; });
 
 it('says how many devices have no health record, and why', async () => {
   renderWithProviders(<HealthDashboardPage />, { initialPath: '/health', routePath: '/health/:tab?' });
-  expect(await screen.findByText(/1 device has no health record\. FreeSDN measures adopted \(managed\) devices every few minutes; a discovered device is measured once it is adopted\./)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'See devices' })).toBeInTheDocument();
+  expect(await screen.findByText(/1 device has no health record\. FreeSDN measures the devices whose lifecycle state is Managed, every few minutes\./)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'See lifecycle states' })).toBeInTheDocument();
 });
 
 it('says nothing when every device is measured', async () => {
@@ -39,4 +40,16 @@ it('says nothing when every device is measured', async () => {
   renderWithProviders(<HealthDashboardPage />, { initialPath: '/health', routePath: '/health/:tab?' });
   expect(await screen.findByText(/Aggregated health across/)).toBeInTheDocument();
   expect(screen.queryByText(/no health record/)).toBeNull();
+});
+
+it('offers no reconciliation to an account that may only look', async () => {
+  const before = useAuthStore.getState().user;
+  useAuthStore.setState({ user: { id: 'u-1', email: 'viewer@example.com', is_superuser: false, permissions: ['device:read', 'config:read'] } as unknown as User });
+  try {
+    renderWithProviders(<HealthDashboardPage />, { initialPath: '/health', routePath: '/health/:tab?' });
+    expect(await screen.findByRole('button', { name: /^Reconcile/ })).toBeDisabled();
+    expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
+  } finally {
+    useAuthStore.setState({ user: before });
+  }
 });

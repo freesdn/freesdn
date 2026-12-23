@@ -10,13 +10,14 @@ collector configuration, and service status.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +26,7 @@ from app.core.dependencies import (
     get_current_active_user,
     is_unscoped_superuser,
 )
+from app.core.redaction import REDACTED_MARK
 from app.core.security_utils import escape_like
 from app.core.site_access import assert_can_access_site, site_scope_filter
 from app.db import get_session
@@ -75,6 +77,26 @@ class CollectorConfigUpdate(BaseModel):
     flow_retention_days: int | None = Field(default=None, ge=1, le=3650)
     allowed_source_ips: list[str] | None = None
 
+    @field_validator("allowed_source_ips")
+    @classmethod
+    def _networks_only(cls, value: list[str] | None) -> list[str] | None:
+        """Refuse an entry the receivers cannot read (E474).
+
+        It was stored, and skipped with one log line when they started: nothing from that
+        network arrived, and the page showed it as allowed.
+        """
+        if value is None:
+            return None
+        networks = [entry.strip() for entry in value]
+        for network in networks:
+            try:
+                ipaddress.ip_network(network, strict=False)
+            except ValueError:
+                raise ValueError(
+                    f"{network!r} is not an IP address or a network such as 192.168.1.0/24."
+                ) from None
+        return networks
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
@@ -90,6 +112,20 @@ def _require_permission(user: CurrentUser, perm: str) -> None:
     # collector scope still read logs/flows + mutated collector config).
     if not user.has_permission(perm):
         raise HTTPException(status_code=403, detail=f"Requires {perm} permission")
+
+
+def _config_reply(config: CollectorConfig | None) -> dict[str, Any]:
+    """The settings as a reader sees them, or the defaults when none are saved.
+
+    The SNMP community is a device credential and is masked like one everywhere else; it
+    was sent in clear (E473). ``snmp_community_set`` is false when a trap needs none.
+    """
+    settings = CollectorConfigSchema.model_validate(config) if config else CollectorConfigSchema()
+    reply = settings.model_dump()
+    reply["snmp_community_set"] = bool(settings.snmp_community)
+    if settings.snmp_community:
+        reply["snmp_community"] = REDACTED_MARK
+    return reply
 
 
 def _varbinds_map(varbinds: Any) -> Any:
@@ -666,13 +702,7 @@ async def get_config(
             CollectorConfig.organization_id == current_user.organization_id
         )
     )
-    config = result.scalar_one_or_none()
-
-    if not config:
-        # Return defaults
-        return CollectorConfigSchema().model_dump()
-
-    return CollectorConfigSchema.model_validate(config).model_dump()
+    return _config_reply(result.scalar_one_or_none())
 
 
 @router.put("/config")
@@ -700,6 +730,8 @@ async def update_config(
 
     # Apply only provided fields (whitelist prevents mass-assignment)
     for field, value in body.model_dump(exclude_none=True).items():
+        if field == "snmp_community" and value == REDACTED_MARK:
+            continue  # the mask of _config_reply sent back: the stored one stays
         if field in _CONFIG_MUTABLE_FIELDS:
             setattr(config, field, value)
 
@@ -731,7 +763,7 @@ async def update_config(
 
     return {
         "message": "Configuration updated",
-        "config": CollectorConfigSchema.model_validate(config).model_dump(),
+        "config": _config_reply(config),
     }
 
 

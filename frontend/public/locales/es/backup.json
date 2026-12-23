@@ -2,7 +2,7 @@
   "BackupsPage": {
     "header": {
       "title": "Copia de seguridad de configuración",
-      "description": "Instantáneas portátiles de configuración: sitios, controladores, dispositivos, usuarios, reglas de automatización"
+      "description": "Instantáneas de la configuración: sitios, controladores, dispositivos, usuarios y reglas de automatización"
     },
     "actions": {
       "newBackup": "Nueva copia de seguridad",
@@ -35,15 +35,15 @@
       "guideLink": "la guía de copia de seguridad y restauración",
       "title": "Esta es una instantánea de configuración, no una copia de seguridad completa del sistema",
       "part1Before": "Los archivos",
-      "part1After": "que aquí se exportan incluyen sitios, controladores, dispositivos, usuarios y reglas de automatización, diseñados para migrar la configuración entre instancias o mantener una plantilla portátil de ajustes. Para recuperación ante desastres (registro de auditoría + cadena de hash, credenciales cifradas, registro de agentes, estado de instalación de complementos, datos por módulo de VoIP/Cámara/Hipervisor) use la salida del contenedor",
-      "part2": "y siga"
+      "part1After": "que se guardan aquí incluyen sitios, controladores, dispositivos, usuarios y reglas de automatización. Sirven para recuperar la configuración en esta instalación; no la trasladan a otra, porque un archivo cifrado solo se abre aquí. La configuración inicial de una instalación nueva puede abrir una copia completa (.fsdnvault). Para recuperación ante desastres (registro de auditoría + cadena de hash, credenciales cifradas, registro de agentes, estado de instalación de complementos, datos por módulo de VoIP/Cámara/Hipervisor), usa la salida del contenedor",
+      "part2": "y sigue"
     },
     "errors": {
       "partialLoad": "No se pudieron cargar algunos datos. Los resultados pueden estar incompletos."
     },
     "quickActions": {
       "title": "Acciones rápidas",
-      "subtitle": "Exporte o importe su configuración al instante",
+      "subtitle": "Exportar guarda una copia JSON legible. Importar lee un archivo de configuración de esta organización y muestra qué agregaría antes de cambiar nada.",
       "exporting": "Exportando…",
       "exportConfig": "Exportar configuración",
       "reading": "Leyendo…",
@@ -59,7 +59,7 @@
     },
     "storageCta": {
       "noneTitle": "No hay ubicaciones de almacenamiento configuradas",
-      "noneDescription": "Configure dónde se almacenan sus copias de seguridad · disco local, NFS, S3 u otros destinos.",
+      "noneDescription": "Configura dónde se almacenan tus copias de seguridad · disco local, NFS, S3 u otros destinos.",
       "configure": "Configurar almacenamiento",
       "countOne": "{{count}} ubicación de almacenamiento",
       "countMany": "{{count}} ubicaciones de almacenamiento",
@@ -94,24 +94,24 @@
     "empty": {
       "noBackups": {
         "title": "Aún no hay copias de seguridad",
-        "description": "Cree su primera copia de seguridad para proteger las configuraciones de sus dispositivos. Las copias de seguridad pueden activarse manualmente o ejecutarse de forma programada."
+        "description": "Crea tu primera copia de seguridad para proteger las configuraciones de tus dispositivos. Las copias de seguridad pueden activarse manualmente o ejecutarse de forma programada."
       },
       "noSchedules": {
         "title": "Aún no hay programaciones",
-        "description": "Configure copias de seguridad automáticas para que sus configuraciones se capturen con una cadencia recurrente · diaria, semanal o cron personalizado."
+        "description": "Configura copias de seguridad automáticas para que tus configuraciones se capturen con una cadencia recurrente · diaria, semanal o cron personalizado."
       },
       "noHistory": {
         "title": "Sin historial de copias de seguridad",
-        "description": "Las copias de seguridad completadas aparecerán aquí como una línea de tiempo cronológica una vez que finalice cualquier trabajo de copia de seguridad."
+        "description": "Las copias aparecen aquí, primero las más recientes, en cuanto se ejecuta una."
       }
     },
     "rollbackBadge": {
       "label": "Instantánea previa a la restauración",
-      "tooltip": "Capturada automáticamente antes de una restauración. Restaure esta instantánea para deshacer esa restauración."
+      "tooltip": "Capturada automáticamente antes de una restauración. Restaura esta instantánea para deshacer esa restauración."
     },
     "schedules": {
       "heading": "Programaciones de copia de seguridad automáticas",
-      "subheading": "Configure copias de seguridad automatizadas con políticas de retención",
+      "subheading": "Configura copias de seguridad automatizadas con políticas de retención",
       "active": "Activa",
       "paused": "Pausada",
       "keepBackups": "Conservar {{count}} copias de seguridad",
@@ -121,7 +121,8 @@
       "lastRun": "Última ejecución",
       "nextRun": "Próxima ejecución",
       "manualRunName": "{{name}} - Ejecución manual",
-      "manualRunDescription": "Ejecución manual de la programación: {{name}}"
+      "manualRunDescription": "Ejecución manual de la programación: {{name}}",
+      "oneSite": "Un sitio"
     },
     "history": {
       "heading": "Historial de copias de seguridad",
@@ -131,17 +132,14 @@
     "include": {
       "title": "Incluir en la copia de seguridad",
       "devices": "Dispositivos",
-      "vlans": "VLAN",
-      "ssids": "SSID",
       "users": "Usuarios",
       "automation": "Automatización"
     },
     "createDialog": {
       "title": "Crear nueva copia de seguridad",
-      "description": "Cree una copia de seguridad de su configuración",
+      "description": "Crea una copia de seguridad de tu configuración",
       "nameLabel": "Nombre de la copia de seguridad",
       "namePlaceholder": "p. ej., Copia previa a la actualización",
-      "backupTypeLabel": "Tipo de copia de seguridad",
       "descriptionLabel": "Descripción",
       "descriptionPlaceholder": "Descripción opcional",
       "siteLabel": "Sitio (opcional)",
@@ -151,17 +149,12 @@
       "retentionLabel": "Retención (días)",
       "encryptionLabel": "Cifrado",
       "encryptionHelp": "Cifrar los datos de la copia de seguridad",
-      "fullBackupLabel": "Copia completa (incluye todos los secretos)",
-      "fullBackupHelp": "Incluye todas las credenciales, claves VPN e inicios de sesión. Se sella con una frase de contraseña que tú defines y es portable a otra instancia. Desactivado = una instantánea de configuración sin secretos (.fsdn).",
-      "fullBackupWarnLabel": "Este archivo contiene todas tus contraseñas.",
-      "fullBackupWarnText": "Cualquiera con este archivo .fsdnvault y la frase de contraseña puede tomar el control de toda tu implementación: guárdalo como una bóveda de contraseñas. La copia de configuración normal (.fsdn) es la que se puede compartir con seguridad.",
+      "fullBackupLabel": "Copia completa (secretos capturados)",
+      "fullBackupHelp": "Incluye las credenciales y los hashes de contraseñas capturados, sellados con tu frase de contraseña. La recuperación de MFA/SSO y de toda la seguridad de las cuentas aún no está validada; para la recuperación ante desastres usa una copia verificada de la base de datos y del servidor.",
+      "fullBackupWarnLabel": "Este archivo contiene credenciales confidenciales.",
+      "fullBackupWarnText": "Protege por separado el archivo .fsdnvault y su frase de contraseña. Las instantáneas de configuración (.fsdn) también contienen información confidencial de inventario y de cuentas: revísalas y protégelas antes de compartirlas.",
       "passphraseLabel": "Frase de contraseña de la copia",
       "passphrasePlaceholder": "Al menos 12 caracteres; la necesitarás para restaurar"
-    },
-    "backupTypeOptions": {
-      "full": "Copia de seguridad completa",
-      "deviceConfig": "Solo configuración de dispositivos",
-      "siteConfig": "Solo configuración del sitio"
     },
     "backupTypeLabels": {
       "full": "Copia de seguridad completa",
@@ -171,15 +164,10 @@
     },
     "storageOptions": {
       "local": "Almacenamiento local",
-      "s3": "Amazon S3 / compatible con S3",
-      "s3Short": "Amazon S3",
-      "sftp": "Servidor SFTP",
-      "ftp": "Servidor FTP/FTPS",
-      "googleDrive": "Google Drive",
-      "dropbox": "Dropbox",
-      "webdav": "WebDAV (Nextcloud/ownCloud)",
-      "configuredLocations": "Ubicaciones configuradas",
-      "default": "Predeterminada"
+      "default": "Predeterminada",
+      "inactive": "{{name}} (inactiva)",
+      "unknownLocation": "La ubicación guardada",
+      "noLocation": "{{type}} (sin ubicación)"
     },
     "storageTypeLabels": {
       "local": "Disco local",
@@ -193,11 +181,13 @@
     },
     "deleteDialog": {
       "title": "Eliminar copia de seguridad",
-      "description": "¿Seguro que desea eliminar esta copia de seguridad? Esta acción no se puede deshacer.",
+      "description": "¿Eliminar \"{{name}}\" y su archivo? Esta acción no se puede deshacer.",
       "refusedTitle": "No se eliminó",
       "forgetExplain": "Puedes olvidar el registro de la copia: FreeSDN lo quita de esta lista y deja el archivo donde está. Elimina tú el archivo allí si todavía existe."
     },
     "restoreDialog": {
+      "automationKept": "Tus reglas de automatización actuales se quedan como están.",
+      "rulesNotLeftOut": "Desactivaste las reglas de automatización, pero este servidor las restaura de todos modos.",
       "title": "Restaurar desde copia de seguridad",
       "description": "Restaurar la configuración desde \"{{name}}\"",
       "created": "Creada",
@@ -213,26 +203,30 @@
       "schemaBadge": "esquema {{version}}",
       "itemCount": "{{count}} elementos",
       "itemCount_one": "{{count}} elemento",
-      "noRestorableModules": "No hay módulos restaurables en esta copia de seguridad en esta instancia, verifique la compatibilidad del esquema / los módulos instalados.",
+      "noRestorableModules": "No hay módulos restaurables en esta copia de seguridad en esta instancia, verifica la compatibilidad del esquema / los módulos instalados.",
       "whatToRestore": "Qué restaurar",
       "options": "Opciones",
       "overwriteTitle": "Sobrescribir existentes",
       "overwriteHelp": "Reemplazar las configuraciones existentes con los datos de la copia de seguridad",
       "warningLabel": "Advertencia:",
-      "warningText": "La restauración modificará su configuración actual. Considere ejecutar una simulación primero para previsualizar los cambios.",
+      "warningText": "La restauración modificará tu configuración actual. Considera ejecutar una simulación primero para previsualizar los cambios.",
       "credentialNoteLabel": "Los secretos no se incluyen.",
-      "credentialNoteText": "Una instantánea de configuración excluye las contraseñas de controladores, dispositivos, cámaras y PBX, las claves VPN y otros secretos: vuelva a introducirlos tras la restauración para los controladores o dispositivos restaurados. Para una recuperación ante desastres completa con secretos, use la salida del contenedor pg-backup.",
+      "credentialNoteText": "Una instantánea de configuración excluye las contraseñas de controladores, dispositivos, cámaras y PBX, las claves VPN y otros secretos: vuelve a introducirlos tras la restauración para los controladores o dispositivos restaurados. Para una recuperación ante desastres completa con secretos, usa la salida del contenedor pg-backup.",
       "passphraseLabel": "Frase de contraseña (necesaria para una copia completa)",
       "passphrasePlaceholder": "La frase de contraseña con la que se creó este .fsdnvault",
-      "confirmTypePrefix": "Escriba",
+      "confirmTypePrefix": "Escribe",
       "confirmTypeOr": "o",
       "confirmTypeSuffix": "para confirmar",
-      "confirmPlaceholder": "Escriba para confirmar la restauración destructiva",
+      "confirmPlaceholder": "Escribe para confirmar la restauración destructiva",
       "sealedManifest": "Se necesita la frase de contraseña para previsualizar esta copia completa.",
       "integrityVerified": "Se ha verificado la integridad del archivo para esta vista previa.",
       "integrityRecorded": "La identidad del archivo está registrada; el archivo no se ha comprobado para esta vista previa.",
       "integrityUnknown": "No hay una identidad registrada para el archivo; su integridad no está verificada.",
-      "integrityInvalid": "La identidad registrada del archivo no es válida. Revise o sustituya esta copia de seguridad antes de restaurarla."
+      "integrityInvalid": "La identidad registrada del archivo no es válida. Revisa o sustituye esta copia de seguridad antes de restaurarla.",
+      "automationNote": "Las reglas de automatización de la copia se restauran. Con «Sobrescribir existentes» activado, reemplazan tu versión actual de esas reglas.",
+      "usersNote": "Las cuentas de usuario no se restauran desde una instantánea de configuración.",
+      "vaultNote": "Esta copia completa restaura las credenciales y las cuentas de usuario que contiene. Los elementos existentes conservan las suyas, salvo que actives «Sobrescribir existentes».",
+      "selectModule": "Selecciona al menos un módulo."
     },
     "dryRun": {
       "header": "Vista previa de simulación · aún no se ha aplicado nada",
@@ -246,7 +240,7 @@
     "scheduleDialog": {
       "editTitle": "Editar programación de copia de seguridad",
       "createTitle": "Crear programación de copia de seguridad",
-      "description": "Configure copias de seguridad automáticas con políticas de retención",
+      "description": "Configura copias de seguridad automáticas con políticas de retención",
       "nameLabel": "Nombre de la programación",
       "namePlaceholder": "p. ej., Copia de configuración diaria",
       "descriptionLabel": "Descripción (opcional)",
@@ -259,7 +253,7 @@
       "cronExampleLabel": "Ejemplo:",
       "cronExampleValue": "= Todos los días a las 2:00 a. m.",
       "quickPresets": "Ajustes rápidos",
-      "selectPreset": "Seleccione un ajuste…",
+      "selectPreset": "Selecciona un ajuste…",
       "cronExpressionLabel": "Expresión cron",
       "timezone": "Zona horaria",
       "retentionPolicy": "Política de retención",
@@ -269,7 +263,8 @@
       "retentionDaysLabel": "Días de retención",
       "retentionDaysHelp": "Eliminar copias de seguridad con más de {{count}} días",
       "retentionDaysHelp_one": "Eliminar copias de seguridad con más de {{count}} día",
-      "encryptFilesHelp": "Cifrar los archivos de copia de seguridad"
+      "encryptFilesHelp": "Cifrar los archivos de copia de seguridad",
+      "siteLabel": "Sitio"
     },
     "cronPresets": {
       "everyHour": {
@@ -317,7 +312,7 @@
     },
     "deleteScheduleDialog": {
       "title": "Eliminar programación",
-      "description": "¿Seguro que desea eliminar esta programación de copia de seguridad? Las copias de seguridad existentes creadas por esta programación no se verán afectadas."
+      "description": "¿Eliminar la programación \"{{name}}\"? Las copias de seguridad que ya creó se conservan."
     },
     "detailDialog": {
       "title": "Detalles de la copia de seguridad",
@@ -328,25 +323,33 @@
       "includedInBackup": "Incluido en la copia de seguridad"
     },
     "importDialog": {
+      "leftOut_one": "Se omite {{count}} elemento: este, o el sitio o controlador al que pertenece, se eliminó aquí.",
+      "leftOut_other": "Se omiten {{count}} elementos: estos, o el sitio o controlador al que pertenecen, se eliminaron aquí.",
       "title": "Importar configuración",
-      "description": "Revise el archivo de configuración antes de importarlo",
+      "description": "Revisa el archivo de configuración antes de importarlo",
       "contains": "Esta importación contiene:",
       "sites": "Sitios",
       "controllers": "Controladores",
       "metadataCreated": "Creado:",
-      "metadataBy": "Por:",
       "metadataVersion": "Versión:",
       "unknown": "Desconocido",
-      "warning": "La importación agregará o actualizará configuraciones. Los elementos existentes con ID coincidentes pueden sobrescribirse.",
+      "warning": "La importación agrega elementos nuevos. Los elementos existentes se conservan como están.",
       "importing": "Importando…",
-      "importNow": "Importar ahora"
+      "importNow": "Importar ahora",
+      "newAndKept": "{{added}} nuevos, {{kept}} conservados"
     },
     "bulk": {
       "itemName": "copia de seguridad",
       "deleteConfirm_one": "¿Eliminar {{count}} copia de seguridad?",
       "deleteConfirm_other": "¿Eliminar {{count}} copias de seguridad?",
       "deleteBody": "Se eliminan cada copia de seguridad y su archivo. Esta acción no se puede deshacer.",
-      "deleteAction": "Eliminar copias de seguridad"
+      "deleteAction": "Eliminar copias de seguridad",
+      "deleted_one": "{{count}} copia de seguridad eliminada",
+      "deleted_other": "{{count}} copias de seguridad eliminadas",
+      "notDeleted_one": "{{count}} de {{total}} copias de seguridad no se eliminó",
+      "notDeleted_other": "{{count}} de {{total}} copias de seguridad no se eliminaron",
+      "stillListed": "Estas copias de seguridad siguen en la lista.",
+      "forgetNamed": "Olvidar registro: {{name}}"
     },
     "validation": {
       "nameRequired": "El nombre de la copia de seguridad es obligatorio"
@@ -360,9 +363,6 @@
     },
     "cron": {
       "invalid": "Cron no válido",
-      "runWord": "ejecución",
-      "nextDayAt": "Próximo {{day}} a las {{time}}",
-      "dayOfMonthAt": "{{ordinal}} a las {{time}}",
       "everyNHours": "Cada {{n}} horas",
       "everyNHours_one": "Cada hora",
       "dailyAt": "Diariamente a las {{time}}",
@@ -374,7 +374,12 @@
         "thursday": "jueves",
         "friday": "viernes",
         "saturday": "sábado"
-      }
+      },
+      "custom": "Horario personalizado",
+      "everyHour": "Cada hora",
+      "everyHourAt": "Cada hora, en el minuto {{minute}}",
+      "daysAt": "{{days}} a las {{time}}",
+      "monthDayAt": "El día {{day}} de cada mes a las {{time}}"
     },
     "toasts": {
       "error": "Error",
@@ -398,7 +403,7 @@
       "toggleScheduleFailed": "No se pudo alternar la programación",
       "dryRunComplete": {
         "title": "Simulación completada",
-        "message": "Revise los cambios previsualizados a continuación y luego confirme para restaurar."
+        "message": "Revisa los cambios previsualizados a continuación y luego confirma para restaurar."
       },
       "restoreStarted": {
         "title": "Restauración iniciada",
@@ -433,49 +438,107 @@
       },
       "readImportFailed": "No se pudo leer el archivo de importación",
       "importComplete": {
-        "title": "Importación completada",
-        "message": "La configuración se importó correctamente"
+        "title": "Importación completada"
       },
       "importConfigFailed": "No se pudo importar la configuración",
       "dryRunFailed": {
         "title": "La simulación detectó errores",
-        "message": "La vista previa detectó errores. No se aplicó ninguna configuración. Revise el informe antes de restaurar."
+        "message": "La vista previa detectó errores. No se aplicó ninguna configuración. Revisa el informe antes de restaurar."
       },
       "restorePartialFailure": {
         "title": "La restauración terminó con errores",
-        "message": "Una o más secciones fallaron. Es posible que otras secciones se hayan aplicado. Revise el informe antes de volver a intentarlo."
+        "message": "Una o más secciones fallaron. Es posible que otras secciones se hayan aplicado. Revisa el informe antes de volver a intentarlo."
       },
       "restoreComplete": {
         "title": "Restauración completada",
-        "message": "Revise las secciones aplicadas y omitidas a continuación antes de cerrar este resultado."
+        "message": "Revisa las secciones aplicadas y omitidas a continuación antes de cerrar este resultado."
       },
       "restoreUnconfirmed": {
         "title": "El resultado de la restauración no está confirmado",
-        "message": "El servidor no devolvió un informe de recuperación completada. Compruebe la tarea de restauración antes de volver a intentarlo."
+        "message": "El servidor no devolvió un informe de recuperación completada. Comprueba la tarea de restauración antes de volver a intentarlo."
       },
       "backupForgotten": {
         "title": "Registro de la copia olvidado",
         "message": "El archivo quedó donde estaba. Elimínalo allí si todavía existe."
       },
-      "forgetBackupFailed": "No se pudo olvidar el registro de la copia"
+      "forgetBackupFailed": "No se pudo olvidar el registro de la copia",
+      "rulesNotLeftOut": {
+        "title": "No se restauró nada",
+        "message": "Este servidor restaura las reglas de automatización aunque estén desactivadas. La vista previa las muestra. Actívalas u omite el módulo que las contiene."
+      },
+      "importResult": {
+        "added_one": "{{count}} elemento agregado.",
+        "added_other": "{{count}} elementos agregados.",
+        "kept_one": "{{count}} elemento existente conservado.",
+        "kept_other": "{{count}} elementos existentes conservados.",
+        "newUsers_one": "{{count}} cuenta nueva no puede iniciar sesión: está deshabilitada y no tiene contraseña. Elimínala y vuelve a crear el usuario.",
+        "newUsers_other": "{{count}} cuentas nuevas no pueden iniciar sesión: están deshabilitadas y no tienen contraseña. Elimínalas y vuelve a crear los usuarios."
+      },
+      "backupComplete": {
+        "title": "Copia de seguridad completada"
+      },
+      "backupIncomplete": {
+        "title": "La copia de seguridad está incompleta"
+      },
+      "backupFailed": {
+        "title": "La copia de seguridad falló"
+      },
+      "scheduleKept": {
+        "title": "Programación guardada, pero no por completo",
+        "message": "El servidor conservó {{kept}}. Para cambiarlo, crea una programación nueva y elimina esta."
+      },
+      "reasonInList": "Su entrada en la lista indica el motivo."
     },
     "restoreResult": {
-      "header": "Resultado de la restauración · revise las secciones aplicadas y fallidas"
+      "header": "Resultado de la restauración · revisa las secciones aplicadas y fallidas"
     },
     "permissions": {
-      "archiveAuthorityRequired": "Los archivos de configuración requieren un administrador de la organización; las copias completas requieren un superadministrador.",
+      "archiveAuthorityRequired": "Las copias, las programaciones y las exportaciones requieren un administrador de la organización. Restaurar, importar y las copias completas requieren un superadministrador.",
       "fullVaultAuthorityRequired": "Solo un superadministrador puede crear o descargar una copia completa."
+    },
+    "modules": {
+      "core": "Sitios, dispositivos y usuarios",
+      "firewall": "Firewall",
+      "cameras": "Cámaras",
+      "voip": "VoIP",
+      "vpn": "VPN"
+    },
+    "moduleItems": {
+      "sites": "Sitios",
+      "controllers": "Controladores",
+      "credentials": "Credenciales",
+      "devices": "Dispositivos",
+      "users": "Usuarios",
+      "user_site_access": "Acceso a sitios",
+      "automation_rules": "Reglas de automatización",
+      "settings": "Ajustes",
+      "rules": "Reglas",
+      "nat_rules": "Reglas NAT",
+      "vpn_tunnels": "Túneles VPN",
+      "gateway_connections": "Conexiones de gateways",
+      "vpn_connections": "Conexiones VPN",
+      "nvrs": "Grabadores",
+      "cameras": "Cámaras",
+      "camera_groups": "Grupos de cámaras",
+      "camera_group_members": "Miembros de grupos",
+      "camera_views": "Vistas de cámaras",
+      "recording_schedule_templates": "Programaciones de grabación",
+      "pbx": "Sistemas PBX",
+      "extensions": "Extensiones",
+      "ring_groups": "Grupos de timbrado",
+      "config_templates": "Plantillas de teléfonos",
+      "phones": "Teléfonos"
     }
   },
   "StorageLocationsPage": {
     "transport": {
-      "reviewRequired": "Se requiere una revisión de seguridad: actualice este destino antes de ejecutar copias de seguridad. Una prueba de conexión anterior no cumple la nueva política.",
-      "ftp": "FTP sin cifrar está deshabilitado. FTPS requiere TLS para control y datos y un certificado de confianza que coincida con el nombre del servidor. Si es necesario, instale la CA privada en el almacén de confianza del trabajador; no se puede desactivar la verificación del certificado.",
-      "sftp": "SFTP requiere la huella SHA256 de la clave del servidor antes de autenticarse. Obtenga la huella de un administrador o una consola de confianza, no de una primera conexión sin verificar."
+      "reviewRequired": "Se requiere una revisión de seguridad: actualiza este destino antes de ejecutar copias de seguridad. Una prueba de conexión anterior no cumple la nueva política.",
+      "ftp": "FTP sin cifrar está deshabilitado. FTPS requiere TLS para control y datos y un certificado de confianza que coincida con el nombre del servidor. Si es necesario, instala la CA privada en el almacén de confianza del trabajador; no se puede desactivar la verificación del certificado.",
+      "sftp": "SFTP requiere la huella SHA256 de la clave del servidor antes de autenticarse. Obtén la huella de un administrador o una consola de confianza, no de una primera conexión sin verificar."
     },
     "header": {
       "title": "Ubicaciones de almacenamiento",
-      "subtitle": "Configure dónde se guardan las copias de seguridad · disco local, nube o servidores remotos.",
+      "subtitle": "Configura dónde se guardan las copias de seguridad · disco local, nube o servidores remotos.",
       "backToBackups": "Volver a Copias de seguridad"
     },
     "actions": {
@@ -508,16 +571,21 @@
     },
     "empty": {
       "title": "No hay ubicaciones de almacenamiento configuradas",
-      "description": "Agregue una ubicación de almacenamiento para empezar a guardar copias de seguridad en disco local, buckets de S3, servidores SFTP, Google Drive, Dropbox y más.",
-      "action": "Agregar su primera ubicación de almacenamiento"
+      "description": "Agrega una ubicación de almacenamiento para empezar a guardar copias de seguridad en disco local, buckets de S3, servidores SFTP, Google Drive, Dropbox y más.",
+      "action": "Agregar tu primera ubicación de almacenamiento"
     },
     "supportedBackends": {
       "heading": "Backends de almacenamiento compatibles"
     },
     "deleteDialog": {
       "title": "Eliminar ubicación de almacenamiento",
-      "confirmPrefix": "¿Está seguro de que desea eliminar",
-      "confirmSuffix": "? Las copias de seguridad existentes guardadas en esta ubicación no se eliminarán, pero no podrá acceder a ellas a través de FreeSDN."
+      "confirmPrefix": "¿Seguro que quieres eliminar",
+      "confirmSuffix": "? Las copias de seguridad existentes guardadas en esta ubicación no se eliminarán, pero no podrás acceder a ellas a través de FreeSDN.",
+      "usedByChecking": "Comprobando si alguna programación usa esta ubicación…",
+      "usedByUnknown": "FreeSDN no pudo comprobar si alguna programación usa esta ubicación. Revisa las programaciones antes de eliminarla.",
+      "usedBy_one": "{{count}} programación usa esta ubicación: {{names}}.",
+      "usedBy_other": "{{count}} programaciones usan esta ubicación: {{names}}.",
+      "usedByThen": "Elige antes otra ubicación para ellas o elimínalas. Esto incluye las programaciones desactivadas."
     },
     "testResult": {
       "titlePassed": "Prueba de conexión superada",
@@ -533,9 +601,9 @@
     "formDialog": {
       "createTitle": "Agregar ubicación de almacenamiento",
       "editTitle": "Editar ubicación de almacenamiento",
-      "createDescription": "Configure un nuevo destino para sus copias de seguridad.",
-      "editDescription": "Actualice la configuración. Deje los campos de credenciales vacíos para conservar los valores existentes.",
-      "editDescriptionNamed": "Actualice la configuración de {{name}}. Deje los campos de credenciales vacíos para conservar los valores existentes.",
+      "createDescription": "Configura un nuevo destino para tus copias de seguridad.",
+      "editDescription": "Actualiza la configuración. Deja los campos de credenciales vacíos para conservar los valores existentes.",
+      "editDescriptionNamed": "Actualiza la configuración de {{name}}. Deja los campos de credenciales vacíos para conservar los valores existentes.",
       "submitCreate": "Crear",
       "submitSave": "Guardar cambios"
     },
@@ -545,21 +613,24 @@
       "description": "Descripción",
       "descriptionPlaceholder": "Descripción opcional",
       "storageType": "Tipo de almacenamiento",
-      "storageTypePlaceholder": "Seleccione el tipo de almacenamiento…",
+      "storageTypePlaceholder": "Selecciona el tipo de almacenamiento…",
       "loadingTypes": "Cargando tipos de almacenamiento…",
       "loadTypesFailed": "No se pudieron cargar los tipos de almacenamiento",
       "noTypesAvailable": "No hay tipos de almacenamiento disponibles",
       "cannotBeChanged": "(no se puede cambiar)",
       "connectionSettings": "Ajustes de conexión",
       "updateConnectionSettings": "Actualizar ajustes de conexión",
-      "leaveEmptyHint": "Deje los campos vacíos para conservar los valores existentes",
+      "leaveEmptyHint": "Deja los campos vacíos para conservar los valores existentes",
       "showSecrets": "Mostrar secretos",
       "hideSecrets": "Ocultar secretos",
       "setAsDefault": "Establecer como predeterminada",
-      "setAsDefaultHint": "Usar esta ubicación de forma predeterminada para nuevas copias de seguridad"
+      "setAsDefaultHint": "Las copias y programaciones nuevas empiezan con esta ubicación seleccionada.",
+      "loadingControllers": "Cargando controladores…",
+      "loadControllersFailed": "No se pudieron leer los controladores.",
+      "noControllers": "FreeSDN aún no administra ningún controlador de este tipo. Agrégalo primero en Controladores."
     },
     "dynamicField": {
-      "leaveEmptyPlaceholder": "Deje vacío para conservar el valor existente",
+      "leaveEmptyPlaceholder": "Deja vacío para conservar el valor existente",
       "enabled": "Habilitado",
       "disabled": "Deshabilitado"
     },
@@ -591,14 +662,17 @@
         "notIssued": "La prueba de almacenamiento no se envió. Comprueba la cuenta actual y la ubicación.",
         "unconfirmed": "El resultado de la prueba de almacenamiento no está confirmado. Puede que la operación se haya ejecutado; revisa el destino antes de repetirla."
       }
-    }
+    },
+    "adminOnly": "Solo un administrador de la organización puede cambiar las ubicaciones de almacenamiento.",
+    "pathReviewRequired": "Esta ruta está fuera de las carpetas que este servidor permite para copias de seguridad, por lo que aquí se rechazan las copias y restauraciones. Cambia la ruta."
   },
   "vaultConfirmation": {
+    "refused": "El servidor detuvo esta solicitud. Revisa la lista de copias antes de iniciar otra.",
     "title": "Confirmar exportación de la bóveda",
-    "description": "Este archivo contiene secretos. Confirme la cuenta actual para esta única operación. Cerrar no deshace una solicitud enviada.",
-    "legacyWarning": "Este archivo no tiene una identidad original registrada. Comprobar sus bytes actuales no demuestra su autenticidad histórica. Utilice solo un archivo de origen fiable.",
+    "description": "Este archivo contiene secretos. Confirma la cuenta actual para esta única operación. Cerrar no deshace una solicitud enviada.",
+    "legacyWarning": "Este archivo no tiene una identidad original registrada. Comprobar sus bytes actuales no demuestra su autenticidad histórica. Utiliza solo un archivo de origen fiable.",
     "legacyAck": "Entiendo la limitación de este archivo antiguo.",
-    "unconfirmed": "La confirmación terminó o el resultado no está confirmado. Revise el catálogo antes de iniciar otra operación. Una respuesta fallida no demuestra que se haya revertido la copia.",
+    "unconfirmed": "La confirmación terminó o el resultado no está confirmado. Revisa el catálogo antes de iniciar otra operación. Una respuesta fallida no demuestra que se haya revertido la copia.",
     "password": "Contraseña actual de la cuenta",
     "openIdentity": "Confirmar con el proveedor de identidad",
     "callbackMissing": "El administrador debe configurar el retorno OIDC de la bóveda antes de que esta cuenta pueda exportar secretos.",
@@ -607,12 +681,12 @@
     "continue": "Consultar requisitos de confirmación",
     "create": "Confirmar y crear bóveda",
     "download": "Confirmar y descargar bóveda",
-    "alreadyOpen": "Cierre primero la confirmación de bóveda actual.",
-    "cannotStart": "No se puede iniciar la confirmación. Compruebe la cuenta actual y la integridad del archivo, y cierre cualquier confirmación anterior.",
+    "alreadyOpen": "Cierra primero la confirmación de bóveda actual.",
+    "cannotStart": "No se puede iniciar la confirmación. Comprueba la cuenta actual y la integridad del archivo, y cierra cualquier confirmación anterior.",
     "encryptionRequired": "El cifrado de la bóveda es obligatorio.",
-    "individual": "Descargue las bóvedas individualmente. Cada archivo requiere su propia confirmación de cuenta.",
+    "individual": "Descarga las bóvedas individualmente. Cada archivo requiere su propia confirmación de cuenta.",
     "downloadDispatched": "Descarga de bóveda iniciada",
-    "verifySaved": "Compruebe el archivo guardado. Una solicitud de descarga del navegador no demuestra que el archivo se haya guardado."
+    "verifySaved": "Comprueba el archivo guardado. Una solicitud de descarga del navegador no demuestra que el archivo se haya guardado."
   },
   "DatabaseBackupStatus": {
     "title": {
@@ -630,20 +704,20 @@
       "pending": "El cifrado está configurado; el primer volcado aún no ha terminado.",
       "unknown": "FreeSDN no puede leer el estado de pg-backup (el volumen pg_backups no está montado en este servicio o pg-backup no ha arrancado).",
       "disabled": "Este FreeSDN NO tiene copias de la base de datos. pg-backup se niega a escribir volcados sin cifrar y no hay instalada una clave pública GPG utilizable.",
-      "failing": "La última ejecución de pg-backup falló. Revise el registro del contenedor (docker compose logs pg-backup).",
+      "failing": "La última ejecución de pg-backup falló. Revisa el registro del contenedor (docker compose logs pg-backup).",
       "stale": "Ninguna copia de la base de datos se completó en el intervalo esperado. ¿Está en marcha el contenedor pg-backup?"
     },
     "reason": {
       "no_key": "Todavía no hay ninguna clave pública instalada.",
-      "key_path_is_directory": "La ruta de la clave es un directorio que Docker creó porque faltaba el archivo. En el servidor, elimínelo (sudo rmdir), ejecute el comando de abajo y vuelva a crear el contenedor pg-backup.",
+      "key_path_is_directory": "La ruta de la clave es un directorio que Docker creó porque faltaba el archivo. En el servidor, elimínalo (sudo rmdir), ejecuta el comando de abajo y vuelve a crear el contenedor pg-backup.",
       "no_public_key": "El archivo de clave no contiene ninguna clave pública OpenPGP.",
       "import_failed": "No se pudo importar la clave pública.",
-      "ambiguous_key": "El archivo contiene más de una clave: establezca BACKUP_GPG_RECIPIENT con la huella que se debe usar.",
-      "recipient_unusable": "No se puede cifrar para el destinatario configurado (sin clave coincidente, caducada o revocada). Deje BACKUP_GPG_RECIPIENT vacío para usar la clave del archivo."
+      "ambiguous_key": "El archivo contiene más de una clave: establece BACKUP_GPG_RECIPIENT con la huella que se debe usar.",
+      "recipient_unusable": "No se puede cifrar para el destinatario configurado (sin clave coincidente, caducada o revocada). Deja BACKUP_GPG_RECIPIENT vacío para usar la clave del archivo."
     },
     "lastSuccess": "Última copia completada: {{when}}",
-    "setupHint": "Ejecute esto en el servidor de FreeSDN para crear el par de claves. Instala la clave pública para pg-backup, que empieza a hacer copias en menos de un minuto:",
-    "privateKeyWarning": "La clave privada se le entrega una sola vez y FreeSDN nunca la guarda. Manténgala fuera de este servidor: sin ella no se puede restaurar ninguna copia."
+    "setupHint": "Ejecuta esto en el servidor de FreeSDN para crear el par de claves. Instala la clave pública para pg-backup, que empieza a hacer copias en menos de un minuto:",
+    "privateKeyWarning": "La clave privada se te entrega una sola vez y FreeSDN nunca la guarda. Mantenla fuera de este servidor: sin ella no se puede restaurar ninguna copia."
   },
   "DeviceConfigBackups": {
     "title": "Historial de configuración de dispositivos de red",

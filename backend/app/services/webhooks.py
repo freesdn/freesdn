@@ -23,7 +23,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -554,7 +554,9 @@ class PersistentWebhookService:
             # SSRF / URL validation failure — safe_http_request raises ValueError
             elapsed = (time.monotonic() - start_time) * 1000
             delivery.status = DeliveryStatus.FAILED
-            delivery.error_message = reply_text(_sanitize_webhook_error(f"SSRF blocked: {e}"))
+            delivery.error_message = reply_text(
+                _sanitize_webhook_error(f"SSRF blocked: {exception_text(e)}")
+            )
             delivery.response_time_ms = elapsed
             delivery.sent_at = datetime.now(UTC)
             wh.failure_count += 1
@@ -566,7 +568,7 @@ class PersistentWebhookService:
             # URL — querystring tokens + basic-auth-in-URL would land
             # in the delivery log verbatim. Strip URLs + cap length
             # before persisting.
-            delivery.error_message = reply_text(_sanitize_webhook_error(str(e)))
+            delivery.error_message = reply_text(_sanitize_webhook_error(exception_text(e)))
             delivery.response_time_ms = elapsed
             delivery.sent_at = datetime.now(UTC)
             wh.failure_count += 1

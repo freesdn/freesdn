@@ -26,6 +26,7 @@ from app.core.config import settings
 from app.core.dependencies import DEFAULT_ROLE_PERMISSIONS, CurrentUser
 from app.models.core import Organization, Site, User
 from app.modules.cameras import api
+from app.modules.cameras.models import Camera
 from app.modules.cameras.schemas import PTZPatrolAction, PTZPatrolCreateRequest
 
 HOST = "192.0.2.67"
@@ -50,9 +51,13 @@ async def camera(db_session) -> Any:
     await db_session.flush()
     site = Site(name="s", slug=uuid4().hex, organization_id=org.id)
     db_session.add(site)
+    await db_session.flush()
+    # A stored row as well: the routes look up the camera's grant by it.
+    row = Camera(organization_id=org.id, site_id=site.id, name="gate", ip_address=HOST, port=554)
+    db_session.add(row)
     await db_session.commit()
     return SimpleNamespace(
-        id=uuid4(),
+        id=row.id,
         organization_id=org.id,
         site_id=site.id,
         name="gate",

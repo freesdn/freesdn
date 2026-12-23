@@ -21,8 +21,6 @@ client forget) + ALL deletes require explicit confirmation.
 
 from __future__ import annotations
 
-from fastapi import HTTPException
-
 #: UniFi features that are CATASTROPHIC regardless of their staging ``operation``.
 #: This is the SINGLE source of truth for UniFi catastrophic-op confirmation — the
 #: clients service used to carry its own in-place forget gate but it was retired in
@@ -61,13 +59,11 @@ def enforce_unifi_preflight(
     """
     if not (feature or "").startswith("unifi."):
         return
-    from app.services.adapter_preflight_common import payload_confirmed
+    from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 
     if _requires_confirmation(feature or "", operation or "") and not payload_confirmed(payload):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{feature} ({operation}) is a catastrophic / irreversible UniFi "
-                "operation; re-stage the change with confirmed=true to proceed"
-            ),
+        raise confirmation_required(
+            f"{feature} ({operation}) is a catastrophic / irreversible UniFi "
+            "operation; re-apply with confirmed=true "
+            "(the Pending-Changes drawer's typed-APPLY step)"
         )

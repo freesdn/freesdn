@@ -63,7 +63,8 @@ export type DeviceTypeKey =
   | 'iot'
   | 'sensor'
   | 'controller'
-  | 'other';
+  | 'other'
+  | 'unknown';
 
 interface DeviceTypeMeta {
   icon: LucideIcon;
@@ -92,6 +93,8 @@ const DEVICE_TYPE_REGISTRY: Record<DeviceTypeKey, DeviceTypeMeta> = {
   sensor:         { icon: Activity,  label: 'Sensor',         labelKey: 'sensor' },
   controller:     { icon: Server,    label: 'Controller',     labelKey: 'controller' },
   other:          { icon: Server,    label: 'Other',          labelKey: 'other' },
+  // The type could not be found out; "other" is a known type without a picture of its own.
+  unknown:        { icon: Server,    label: 'Unknown type',   labelKey: 'unknown' },
 };
 
 // ============================================================================

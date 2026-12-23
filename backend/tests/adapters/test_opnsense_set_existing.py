@@ -100,6 +100,8 @@ class _Box:
             return httpx.Response(200, json={"filter": {"general": {"snat_mode": mode}}})
         if path == "/api/wireguard/general/get":
             return httpx.Response(200, json={"general": {"enabled": "1"}})
+        if path == "/api/core/backup/backups/this":  # an alias change asks for a way back
+            return httpx.Response(200, json={"items": []})
         spec = self.spec
         got = re.fullmatch(
             re.escape(spec.api) + r"/(get|set)" + re.escape(spec.item) + "/(.+)", path

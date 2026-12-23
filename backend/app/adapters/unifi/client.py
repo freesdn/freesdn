@@ -964,7 +964,13 @@ class UniFiClient:
         # paginate or stream. Hard upper-bound 5000 — even a careless
         # caller can't ask for unbounded.
         bounded = max(1, min(int(limit), 5000))
-        return await self.get(f"/stat/sta?_limit={bounded}")
+        result = await self.get(f"/stat/sta?_limit={bounded}")
+        if len(result.get("data") or []) >= bounded:
+            # Said, not dropped without a word: the rest are missing (E395).
+            logger.warning(
+                "UniFi site %s has %d clients or more; the rest are not read", self.site, bounded
+            )
+        return result
 
     async def get_active_clients(self) -> dict[str, Any]:
         return await self.get("/stat/sta")

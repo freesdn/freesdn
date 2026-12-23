@@ -69,7 +69,8 @@ export default function CameraWallPopout() {
     );
   }
 
-  if (isError) {
+  // A failed refresh keeps the wall and its hand-placed tiles
+  if (isError && !camerasData) {
     return (
       <div className="h-screen w-screen on-dark bg-black flex items-center justify-center">
         <div className="text-destructive text-sm">{t('CameraWallPopout.error')}</div>

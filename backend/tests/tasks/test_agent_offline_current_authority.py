@@ -4,6 +4,7 @@
 
 import asyncio
 import inspect
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -12,6 +13,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from app.core import redis_client
 from app.services import notification_helpers
 from app.services.notification import DeliveryResult, DeliveryStatus, NotificationChannel
 from app.tasks import agents
@@ -90,6 +92,10 @@ def test_worker_uses_current_scope_settings_and_content(worker):
     assert kwargs["title"] == "[FreeSDN] Agent OFFLINE: Current agent name"
     assert "Obsolete" not in kwargs["body"] and "999999999" not in kwargs["body"]
     assert str(f.agent.site_id) in kwargs["body"]
+    # The bell of the people of another site stays quiet.
+    assert kwargs["site_id"] == f.agent.site_id
+    # Stored as "info" it was the last to go out once a limit held messages back (E125).
+    assert kwargs["severity"] == "critical"
     f.session.commit.assert_awaited_once()
 
 
@@ -207,6 +213,7 @@ def test_database_predicates_bind_epoch_and_tenant_lifecycle_on_read_and_mark(wo
             "remote_agents.deleted_at IS NULL",
             "remote_agents.offline_notified_at IS NULL",
             "remote_agents.is_enabled IS true",
+            "remote_agents.is_approved IS true",
             "sites.deleted_at IS NULL",
             "sites.is_active IS true",
             "organizations.deleted_at IS NULL",
@@ -234,6 +241,11 @@ def test_detector_queues_exact_committed_epoch_without_private_broker_errors(
     f.agent.offline_threshold_seconds = 180
     f.agent.offline_notified_at = None
     f.agent.status = "online"
+    f.agent.connected_at = None
+    valkey = MagicMock()
+    up = {"since": "2026-01-01T00:00:00+00:00", "seen": "9999-01-01T00:00:00+00:00"}
+    valkey.get.return_value = json.dumps(up).encode()  # the API is up
+    monkeypatch.setattr(redis_client, "get_sync_redis", lambda: valkey)
     response = MagicMock()
     response.scalars.return_value.all.return_value = [f.agent]
     f.session.execute.side_effect = None

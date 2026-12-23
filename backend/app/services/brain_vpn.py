@@ -31,6 +31,7 @@ from app.core.crypto import decrypt_credential, encrypt_credential, is_encrypted
 from app.models.core import Controller, Site
 from app.models.vpn import SiteVPNConfiguration, VPNSource, VPNStatus, VPNType
 from app.schemas.vpn import _assert_openvpn_config_safe
+from app.services.device_writes import adapter_has
 
 logger = logging.getLogger(__name__)
 
@@ -40,13 +41,14 @@ BRAIN_CAPABLE_TYPES = {"opnsense", "pfsense", "mikrotik", "openwrt"}
 # Maximum subnets per site (prevents unbounded JSONB growth)
 MAX_SITE_SUBNETS = 500
 
-# Allowlist for fields that can be set during brain import (prevents mass-assignment)
+# Allowlist for fields that can be set during brain import (prevents mass-assignment).
+# Never ``health_check_ip``: an import knows only the server's own address, which answers
+# whether the tunnel is up or not, and a user's address inside the tunnel is not replaced.
 _BRAIN_IMPORT_FIELDS = {
     "openvpn_protocol",
     "openvpn_mode",
     "vpn_endpoint",
     "vpn_port",
-    "health_check_ip",
     "remote_subnets",
     "wireguard_interface",
     "wireguard_endpoint",
@@ -62,6 +64,12 @@ def _wg_server_id(row: dict[str, Any]) -> str:
     OPNsense's uuid, the tunnel device on pfSense (``tun_wg0``), the interface or UCI
     section name on MikroTik and OpenWrt."""
     return str(row.get("uuid") or row.get("device") or row.get("name") or "")
+
+
+def _transport(proto: str) -> str:
+    """``tcp`` or ``udp`` of an OpenVPN ``proto``: the column holds 10 characters, and
+    ``tcp4-client`` has 11."""
+    return "tcp" if proto.lower().startswith("tcp") else "udp"
 
 
 def _wg_public_key(row: dict[str, Any]) -> str:
@@ -90,11 +98,6 @@ def _local_wg_name(row: dict[str, Any]) -> str:
         if isinstance(value, str) and _LOCAL_WG_NAME_RE.match(value):
             return value
     return "wg0"
-
-
-def _can(adapter: Any, method: str) -> bool:
-    """The adapter has the method (BaseAdapter has neither import fetch)."""
-    return callable(getattr(adapter, method, None))
 
 
 def _decrypt(val: str | None) -> str:
@@ -371,7 +374,9 @@ class BrainVPNService:
             # Normalize OpenVPN instances (filter to servers). Listed only where the
             # import can fetch one (OPNsense's get_openvpn_instance): a pfSense server
             # was listed and its import failed on a missing method.
-            ovpn_data = data.get("openvpn", {}) if _can(adapter, "get_openvpn_instance") else []
+            ovpn_data = (
+                data.get("openvpn", {}) if adapter_has(adapter, "get_openvpn_instance") else []
+            )
             instances = ovpn_data if isinstance(ovpn_data, list) else ovpn_data.get("instances", [])
             for inst in instances if isinstance(instances, list) else []:
                 if isinstance(inst, dict):
@@ -473,7 +478,8 @@ class BrainVPNService:
         if not _VPN_SERVER_ID_RE.match(vpn_server_id):
             raise ValueError("Invalid VPN server ID format")
 
-        # Verify site access
+        # Verify site access. Held while the brain is asked, so no stronger than two
+        # imports need: rows can still be added to the site.
         site = (
             await self.session.execute(
                 select(Site)
@@ -482,7 +488,7 @@ class BrainVPNService:
                     Site.organization_id == org_id,
                     Site.deleted_at.is_(None),
                 )
-                .with_for_update()
+                .with_for_update(key_share=True)
             )
         ).scalar_one_or_none()
         if not site:
@@ -574,7 +580,7 @@ class BrainVPNService:
     ) -> dict[str, Any]:
         """Fetch config for a specific VPN server from the brain adapter."""
         if vpn_type == VPNType.OPENVPN:
-            if not _can(adapter, "get_openvpn_instance"):
+            if not adapter_has(adapter, "get_openvpn_instance"):
                 raise ValueError(
                     f"OpenVPN import from a {ctrl.controller_type} brain is not supported yet"
                 )
@@ -595,7 +601,6 @@ class BrainVPNService:
                 "openvpn_mode": "client",
                 "vpn_endpoint": ctrl.host,
                 "vpn_port": int(str(inst.get("port") or inst.get("local_port") or 1194)),
-                "health_check_ip": ctrl.host,
                 "remote_subnets": self._extract_subnets(inst),
             }
 
@@ -628,7 +633,6 @@ class BrainVPNService:
                 "wireguard_peer_public_key": public_key,
                 "vpn_endpoint": ctrl.host,
                 "vpn_port": port,
-                "health_check_ip": ctrl.host,
                 "remote_subnets": self._extract_wg_allowed_ips(srv),
             }
 
@@ -636,7 +640,6 @@ class BrainVPNService:
             # IPsec import is informational — actual config is complex
             return {
                 "vpn_endpoint": ctrl.host,
-                "health_check_ip": ctrl.host,
             }
 
         else:
@@ -730,7 +733,7 @@ class BrainVPNService:
                     Site.organization_id == org_id,
                     Site.deleted_at.is_(None),
                 )
-                .with_for_update()
+                .with_for_update(key_share=True)
             )
         ).scalar_one_or_none()
         if not site:
@@ -786,14 +789,14 @@ class BrainVPNService:
         2026-12-10); it also took every network, the uplink's included, and the VPN
         status's peer networks, which are other sites'. A brain whose uplink cannot be
         told apart is refused, so the provider's network never lands in the site."""
-        if not _can(adapter, "get_interfaces"):
+        if not adapter_has(adapter, "get_interfaces"):
             raise ValueError(f"A {controller_type} brain does not list its interfaces")
         result = await adapter.get_interfaces()
         if not result.success:
             raise ValueError(f"Failed to read the brain's interfaces: {result.error}")
         routes: Any = None
         routes_read = False
-        if _can(adapter, "get_static_routes"):
+        if adapter_has(adapter, "get_static_routes"):
             try:
                 got = await adapter.get_static_routes()
             except Exception as exc:
@@ -920,7 +923,7 @@ class BrainVPNService:
                     Site.organization_id == org_id,
                     Site.deleted_at.is_(None),
                 )
-                .with_for_update()
+                .with_for_update(key_share=True)
             )
         ).scalar_one_or_none()
         if not site:
@@ -961,22 +964,20 @@ class BrainVPNService:
                 # returned None for these rows, so "connect this site's OpenVPN
                 # overlay" handed the manager no config at all.
                 openvpn_config_content=encrypt_credential(config_content),
-                openvpn_protocol=meta["protocol"],
+                openvpn_protocol=_transport(meta["protocol"]),
                 openvpn_mode="client",
                 vpn_endpoint=meta["remote"],
                 vpn_port=meta["port"],
-                health_check_ip=meta["remote"],
                 status=VPNStatus.DISCONNECTED,
             )
             self.session.add(vpn_config)
         else:
             vpn_config.vpn_type = VPNType.OPENVPN
             vpn_config.openvpn_config_content = encrypt_credential(config_content)
-            vpn_config.openvpn_protocol = meta["protocol"]
+            vpn_config.openvpn_protocol = _transport(meta["protocol"])
             vpn_config.openvpn_mode = "client"
             vpn_config.vpn_endpoint = meta["remote"]
             vpn_config.vpn_port = meta["port"]
-            vpn_config.health_check_ip = meta["remote"]
 
         await self.session.flush()
         await self.session.refresh(vpn_config)

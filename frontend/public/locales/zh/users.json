@@ -85,9 +85,12 @@
       "updateError": "更新用户失败"
     },
     "siteAccess": {
+      "chooseOne": "请至少选择一个站点。如需取消全部访问权限，请停用该账户。",
+      "deletedSites_one": "此用户仍关联 {{count}} 个已删除的站点。它不提供任何访问权限，将在下次更改时移除。",
+      "deletedSites_other": "此用户仍关联 {{count}} 个已删除的站点。它们不提供任何访问权限，将在下次更改时移除。",
       "title": "站点访问 · {{name}}",
-      "adminDescription": "管理员对所有站点拥有隐式访问权限。这些选择仅供参考。",
-      "userDescription": "选择此用户可以访问的站点。如果未选择任何站点，则该用户没有站点级别的限制（旧版开放访问）。",
+      "adminDescription": "管理员可以使用所有站点，与此处的选择无关。更改角色后，此选择才会生效。",
+      "userDescription": "选择此用户可以使用的站点。",
       "noSites": "没有可用的站点。",
       "selectedCount": "已选择 {{selected}}/{{total}}",
       "selectAll": "全选",
@@ -96,11 +99,49 @@
       "saving": "正在保存…",
       "save": "保存访问权限",
       "saveError": "保存站点访问权限失败",
-      "loadError": "加载站点失败。请重试。"
+      "loadError": "加载站点失败。请重试。",
+      "noOrganization": "此用户不属于任何组织，因此没有可选择的站点。",
+      "notListed_one": "{{count}} 个已授权的站点不在此列表中",
+      "notListed_other": "{{count}} 个已授权的站点不在此列表中",
+      "notListedHint": "通常是已删除的站点。保持勾选时可能无法保存；取消勾选即可移除该访问权限。",
+      "level": {
+        "read": "只读",
+        "write": "读写",
+        "full": "完全访问",
+        "role": "角色的全部权限"
+      },
+      "now": {
+        "label": "当前：",
+        "all": "所有站点。",
+        "some_one": "限于 {{count}} 个站点。",
+        "some_other": "限于 {{count}} 个站点。",
+        "none": "没有任何站点。该用户受站点限制，而其可用的站点均已被删除。"
+      },
+      "choice": {
+        "label": "此用户可以使用的站点",
+        "all": {
+          "title": "所有站点",
+          "description": "组织的所有站点（包括以后添加的站点），权限与其角色相同。"
+        },
+        "only": {
+          "title": "仅限下方勾选的站点",
+          "description": "不包括其他站点，也不包括以后添加的站点。"
+        }
+      },
+      "confirmAll": {
+        "title": "授予 {{name}} 所有站点的访问权限？",
+        "description": "站点限制将被取消。此后，该用户可以使用组织的所有站点（包括以后添加的站点），权限与其角色相同。",
+        "confirm": "授予所有站点"
+      },
+      "confirmLevels": {
+        "title": "重置访问级别？",
+        "description": "保存会替换所有站点访问权限。以下站点仍保持授权，但会失去其级别：用户在这些站点将获得其角色的全部权限。",
+        "confirm": "保存并重置级别"
+      }
     },
     "addUser": {
       "title": "添加新用户",
-      "description": "创建新的用户账户。系统将向他们发送电子邮件以设置密码。",
+      "description": "创建用户账户。系统不会发送电子邮件：请您自行将密码告知用户。",
       "submit": "创建用户",
       "fields": {
         "email": "邮箱",
@@ -109,19 +150,24 @@
         "password": "密码",
         "passwordPlaceholder": "至少 12 个字符",
         "role": "角色",
-        "rolePlaceholder": "选择角色"
+        "rolePlaceholder": "选择角色",
+        "organization": "组织",
+        "passwordHint": "默认至少 12 个字符，并包含大写字母、小写字母、数字和特殊字符。"
       },
       "roleOptions": {
         "super_admin": "超级管理员 - 完全访问",
         "org_admin": "组织管理员 - 组织管理",
         "operator": "操作员 - 管理设备",
-        "viewer": "查看者 - 只读"
+        "viewer": "查看者 - 只读",
+        "site_admin": "站点管理员 - 管理设备和控制器"
       },
       "validation": {
         "email": "需要有效的邮箱",
-        "username": "用户名为必填项",
-        "password": "密码长度至少为 12 个字符"
-      }
+        "username": "用户名至少需要 3 个字符",
+        "password": "密码长度至少为 12 个字符",
+        "organization": "请选择组织"
+      },
+      "siteAdminHint": "管理已授权站点的设备和控制器；未授权任何站点时，则管理所有站点。"
     },
     "deleteDialog": {
       "titleOne": "删除用户？",
@@ -130,6 +176,10 @@
       "more": "以及另外 {{count}} 个",
       "confirmMany": "删除 {{count}} 个用户",
       "cancel": "取消"
+    },
+    "ownAccount": {
+      "skippedTitle": "已跳过您自己的账户",
+      "reason": "您不能禁用或删除自己的账户。"
     }
   }
 }

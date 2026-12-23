@@ -114,6 +114,16 @@ async def test_reports_the_agent_does_not_keep_are_not_acknowledged() -> None:
     assert await _run(frames, handled) == []
 
 
+async def test_the_news_of_an_update_is_acknowledged() -> None:
+    """The agent repeats that it refuses a build until it knows that the server has it."""
+    news = _report("device_event", report_id="u1")
+    news["payload"] = {"event_type": "agent_update", "action": "auto_update"}
+    other = _report("device_event", report_id="e1")
+    other["payload"] = {"event_type": "device_seen"}
+
+    assert await _run([other, news], []) == [{"type": "report_ack", "report_id": "u1"}]
+
+
 @pytest.mark.parametrize("report_id", ["", "x" * 65, "a b", "ä1", 42, None, ["a"]])
 def test_an_id_that_is_not_one_gets_no_acknowledgement(report_id: Any) -> None:
     data = _report("scan_result", report_id=report_id)

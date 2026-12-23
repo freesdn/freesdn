@@ -523,15 +523,15 @@ class CamerasModule(BaseModule):
         }
 
         specs = [
-            # Smart-detection alerts → first-class automation triggers. Each can
-            # carry a freshly-captured snapshot (produces image/jpeg) so the
-            # negotiator can wire "<alert> → cameras.snapshot → notify/store".
+            # Smart-detection alerts → first-class automation triggers. An alert carries
+            # no picture, so it declares none: the builder offered "store file" right
+            # after it, a step that always failed (E563). "<alert> → cameras.snapshot →
+            # notify/store" takes one from the alert's camera.
             EventSpec(
                 event_type=f"camera.alert.{canonical}",
                 title=title,
                 description=description,
                 payload_schema=_alert_payload,
-                produces=("image/jpeg",),
                 tier=OperationTier.NATIVE,
                 provider_id="cameras",
             )

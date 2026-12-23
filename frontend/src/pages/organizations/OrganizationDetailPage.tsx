@@ -31,7 +31,9 @@ import {
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Separator } from '@/components/ui/separator';
@@ -44,6 +46,7 @@ import { DisabledReason } from '@/components/ui/disabled-reason';
 import { useAuthStore } from '@/stores/authStore';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { deviceCounts } from '@/lib/deviceCounts';
 import { api } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
@@ -67,6 +70,7 @@ interface SiteWithStats {
   controller_count: number;
   device_count: number;
   online_device_count: number;
+  unknown_device_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -87,6 +91,7 @@ interface OrgDashboard {
   controller_count: number;
   device_count: number;
   online_device_count: number;
+  unknown_device_count?: number;
   recent_sites: SiteWithStats[];
 }
 
@@ -112,10 +117,8 @@ function StatusDot({ active }: { active: boolean }) {
    ============================================================ */
 
 function RecentSiteRow({ site }: { site: SiteWithStats }) {
-  const healthPct =
-    site.device_count > 0
-      ? Math.round((site.online_device_count / site.device_count) * 100)
-      : null;
+  const { health } = deviceCounts(site);
+  const healthPct = health === null ? null : Math.round(health * 100);
   const healthColor =
     healthPct === null
       ? 'text-muted-foreground'
@@ -242,10 +245,8 @@ function OrgInfoCard({ dashboard }: { dashboard: OrgDashboard }) {
 function OverviewTab({ dashboard }: { dashboard: OrgDashboard }) {
   const { t } = useTranslation('organizations');
   const recentSites = Array.isArray(dashboard.recent_sites) ? dashboard.recent_sites : [];
-  const healthPct =
-    dashboard.device_count > 0
-      ? Math.round((dashboard.online_device_count / dashboard.device_count) * 100)
-      : null;
+  const { health, unknown } = deviceCounts(dashboard);
+  const healthPct = health === null ? null : Math.round(health * 100);
 
   return (
     <div className="space-y-6">
@@ -261,7 +262,10 @@ function OverviewTab({ dashboard }: { dashboard: OrgDashboard }) {
             value: dashboard.device_count,
             icon: Wifi,
             variant: 'primary',
-            description: healthPct !== null ? t('OrganizationDetailPage.stats.percentOnline', { pct: healthPct }) : undefined,
+            description: [
+              healthPct !== null && t('OrganizationDetailPage.stats.percentOnline', { pct: healthPct }),
+              unknown > 0 && t('OrganizationDetailPage.stats.unknownDevices', { count: unknown }),
+            ].filter(Boolean).join(' · ') || undefined,
           },
           { title: t('OrganizationDetailPage.stats.online'), value: dashboard.online_device_count, icon: Activity, variant: 'success' },
         ]}
@@ -306,15 +310,16 @@ function OverviewTab({ dashboard }: { dashboard: OrgDashboard }) {
 
 function SitesTab({ dashboard }: { dashboard: OrgDashboard }) {
   const { t } = useTranslation('organizations');
-  const { data: allSites = [], isLoading } = useQuery<SiteWithStats[]>({
+  const { data, isLoading, isError, error, refetch } = useQuery<{ items: SiteWithStats[]; total?: number }>({
     queryKey: ['org-sites', dashboard.id],
     queryFn: async () => {
       const r = await api.get('/sites/', {
         params: { organization_id: dashboard.id, per_page: 100 },
       });
-      return r.data.items ?? [];
+      return { items: r.data.items ?? [], total: r.data.total };
     },
   });
+  const allSites = data?.items ?? [];
 
   if (isLoading) {
     return (
@@ -326,8 +331,18 @@ function SitesTab({ dashboard }: { dashboard: OrgDashboard }) {
     );
   }
 
+  if (isError && !data) {
+    return (
+      <ErrorState
+        message={getApiErrorMessage(error, t('OrganizationDetailPage.sitesTab.loadFailed'))}
+        onRetry={() => void refetch()}
+      />
+    );
+  }
+
   return (
     <div className="space-y-3">
+      <ListCapNote shown={allSites.length} total={data?.total} />
       {allSites.length === 0 ? (
         <Card>
           <EmptyState
@@ -387,6 +402,20 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
   // admin (deactivating signs every member out), so an org admin gets a
   // disabled switch with the reason instead of a 403 on Save.
   const canChangeStatus = useAuthStore((s) => Boolean(s.user?.is_superuser));
+  const confirm = useConfirm();
+
+  const handleSave = async () => {
+    if (dashboard.is_active && !isActive) {
+      const ok = await confirm({
+        title: t('OrganizationDetailPage.settingsTab.deactivate.title', { name: dashboard.name }),
+        description: t('OrganizationDetailPage.settingsTab.deactivate.description'),
+        confirmLabel: t('OrganizationDetailPage.settingsTab.deactivate.confirm'),
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    mutation.mutate();
+  };
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -466,7 +495,7 @@ function SettingsTab({ dashboard }: { dashboard: OrgDashboard }) {
         </div>
         <div className="flex justify-end">
           <Button
-            onClick={() => mutation.mutate()}
+            onClick={() => void handleSave()}
             disabled={mutation.isPending || name.trim().length === 0}
           >
             {mutation.isPending ? tc('saving') : tc('save')}
@@ -505,9 +534,9 @@ export default function OrganizationDetailPage() {
   });
 
   // Error first, otherwise the `!dashboard` skeleton guard below would
-  // swallow the error case (data is undefined on error) and the ErrorState
-  // would be unreachable.
-  if (isError) {
+  // swallow the error case and the ErrorState would be unreachable. Only when
+  // nothing was read yet: a failed refresh keeps the page and what is typed in it.
+  if (isError && !dashboard) {
     return (
       <div className="space-y-6">
         <Button asChild variant="ghost"><Link to="/organizations">
@@ -558,6 +587,10 @@ export default function OrganizationDetailPage() {
           ? t('OrganizationDetailPage.header.userCount_one', { count: dashboard.user_count })
           : t('OrganizationDetailPage.header.userCount_other', { count: dashboard.user_count })}`}
       />
+
+      {isError && (
+        <p role="status" className="text-sm text-warning">{t('OrganizationDetailPage.error.refreshFailed')}</p>
+      )}
 
       {/* Tabs */}
       <Tabs

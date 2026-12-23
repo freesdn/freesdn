@@ -810,3 +810,30 @@ def release_all_held() -> int:
     for lease in stale:
         device_slots.release(lease)
     return len(stale)
+
+
+async def begin_cooldown(device: str, command: str, seconds: int) -> bool:
+    """Whether ``command`` may be sent to ``device`` now. If so, no process may send it again
+    for ``seconds``. A Valkey outage lets it through, like the slots."""
+
+    def begin() -> bool:
+        key = f"{_PREFIX}cooldown:{command}:{device}"
+        return bool(_default_redis().set(key, "1", nx=True, ex=seconds))
+
+    try:
+        return await asyncio.to_thread(begin)
+    except Exception:  # noqa: BLE001 - fail open, see the module docstring
+        logger.warning("cooldown store unavailable; %s of %s goes ahead", command, device)
+        return True
+
+
+async def end_cooldown(device: str, command: str) -> None:
+    """``device`` did not take ``command``: it may be sent again at once."""
+
+    def end() -> None:
+        _default_redis().delete(f"{_PREFIX}cooldown:{command}:{device}")
+
+    try:
+        await asyncio.to_thread(end)
+    except Exception:  # noqa: BLE001 - it ends by itself
+        logger.warning("cooldown store unavailable for %s", device)

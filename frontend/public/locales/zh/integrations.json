@@ -104,7 +104,10 @@
         "label": "删除",
         "title": "批量删除",
         "description": "为安全起见，请逐个删除集成。"
-      }
+      },
+      "noneEnabled": "所选的集成均未启用。",
+      "allDone": "已完成 {{total}}/{{total}}",
+      "someFailed": "{{total}} 个中有 {{failed}} 个失败"
     },
     "validation": {
       "typeRequired": "请选择集成类型",
@@ -129,15 +132,14 @@
         "url": {
           "label": "Webhook URL",
           "descN8n": "从 n8n 工作流触发节点复制 “Webhook URL”。",
-          "descSlack": "在你的 Slack 应用设置中创建一个传入 webhook。",
-          "descPagerduty": "使用你的 PagerDuty Events API v2 集成 URL。",
+          "descSlack": "在您的 Slack 应用设置中创建一个传入 webhook。",
+          "descPagerduty": "使用您的 PagerDuty Events API v2 集成 URL。",
           "descDefault": "将接收 FreeSDN 事件负载的 HTTPS 端点。"
         },
         "secret": {
           "label": "HMAC 密钥（可选）",
           "placeholder": "用于请求签名验证的共享密钥",
-          "descPrefix": "FreeSDN 使用 HMAC-SHA256 对每次投递进行签名。请在你的端点中验证",
-          "descSuffix": "请求头。"
+          "signed": "设置密钥后，FreeSDN 会使用 HMAC-SHA256 对每次投递进行签名。请在您的端点中验证 <code>X-Webhook-Signature</code> 请求头；签名还涵盖 <code>X-Webhook-Timestamp</code> 中的时间。"
         },
         "description": {
           "label": "描述（可选）",
@@ -151,7 +153,9 @@
         "choosePrefix": "选择要发送到以下目标的事件：",
         "defaultsPreselected": "已预选此集成类型的默认事件。",
         "selectedCount": "已选择 {{count}} 种事件类型",
-        "selectedCountPlural": "已选择 {{count}} 种事件类型"
+        "selectedCountPlural": "已选择 {{count}} 种事件类型",
+        "noneMeansAll": "如果一个都不勾选，将发送除进度更新外的所有事件。",
+        "noneMeansDefaults": "如果一个都不勾选，将使用默认事件：{{events}}。"
       },
       "success": {
         "heading": "{{name}} 已创建！",
@@ -178,6 +182,60 @@
       "replayed": "已重放：{{time}}"
     },
     "needsPlugin": "需要插件",
-    "useNotifications": "使用通知"
+    "useNotifications": "使用通知",
+    "sendsAll": "发送除进度更新外的所有事件。",
+    "types": {
+      "n8n": {
+        "label": "n8n",
+        "description": "通过 Webhook 触发器将 FreeSDN 事件发送到 n8n 工作流。"
+      },
+      "slack": {
+        "label": "Slack",
+        "description": "集成发送的是原始事件负载，Slack 会拒绝。请使用“设置”中的“通知”来连接 Slack，它会正确设置消息格式。"
+      },
+      "teams": {
+        "label": "Microsoft Teams",
+        "description": "集成发送的是原始事件负载，Teams 会拒绝。请使用“设置”中的“通知”来连接 Teams，它会正确设置消息格式。"
+      },
+      "pagerduty": {
+        "label": "PagerDuty",
+        "description": "创建和解决事件需要 PagerDuty 路由密钥及其 Events API 负载，Webhook 两者都无法携带。请安装 PagerDuty 插件。"
+      },
+      "jira": {
+        "label": "Jira",
+        "description": "创建问题需要 Jira 凭据及其专用的问题负载，Webhook 两者都无法携带。请安装 Jira 插件。"
+      },
+      "servicenow": {
+        "label": "ServiceNow",
+        "description": "创建事件需要 ServiceNow 凭据及其 Table API 负载，Webhook 两者都无法携带。请安装 ServiceNow 插件。"
+      },
+      "webhook": {
+        "label": "通用 Webhook",
+        "description": "将 FreeSDN 事件发送到任意 HTTPS 端点。"
+      }
+    },
+    "eventGroups": {
+      "device": "设备事件",
+      "service": "服务事件",
+      "alert": "告警事件",
+      "observability": "可观测性事件",
+      "controller": "控制器事件",
+      "gateway": "网关事件",
+      "discovery": "发现事件",
+      "adoption": "纳管事件",
+      "network": "网络事件",
+      "vpn": "VPN 事件",
+      "security": "安全事件"
+    },
+    "templates": {
+      "n8n-device-monitor": {
+        "name": "n8n 设备监控",
+        "description": "将设备状态变化发送到 n8n 工作流。"
+      },
+      "security-event-stream": {
+        "name": "所有事件",
+        "description": "适用于 SIEM、日志聚合器或任何其他 HTTPS 端点。"
+      }
+    }
   }
 }

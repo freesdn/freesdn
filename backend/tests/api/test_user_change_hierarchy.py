@@ -14,9 +14,11 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.dependencies import validate_role_assignment
 from app.core.security import create_access_token, decode_token, get_password_hash
 from app.db.session import create_test_engine, get_session
 from app.main import app
@@ -348,3 +350,138 @@ async def test_an_api_key_changes_no_email(world, owner, target, scopes, change,
         assert reply.status_code == 403, reply.text
         assert "signed-in session" in reply.json()["error"]["message"]
         assert (after.email, after.token_version) == (before.email, before.token_version)
+
+
+# --- who gives which role ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["site_admin", "org_admin", "super_admin"])
+def test_a_site_admin_gives_no_role_as_high_as_their_own(role):
+    with pytest.raises(HTTPException) as refused:
+        validate_role_assignment("site_admin", role)
+    assert refused.value.status_code == 403
+    validate_role_assignment("site_admin", "operator")
+
+
+async def _create(w, actor, role):
+    login = "owned-change-" + uuid4().hex
+    body = {
+        "email": login + "@example.com",
+        "username": login,
+        "password": secrets.token_urlsafe(18) + "Aa1!",
+        "role": role,
+        "organization_id": str(w.org),
+    }
+    reply = await _call("POST", "/api/v1/users/", token=w.tokens[actor], json=body)
+    async with AsyncSession(w.engine) as db:
+        created = await db.scalar(select(User.id).where(User.username == login))
+    if created:
+        w.ids[login] = created
+    return reply, created
+
+
+@pytest.mark.parametrize(
+    ("actor", "role", "allowed"),
+    [
+        ("super", "super_admin", False),
+        ("super", "org_admin", True),
+        ("orgadmin", "super_admin", False),
+        ("orgadmin", "org_admin", False),
+        ("orgadmin", "site_admin", True),
+        ("siteadmin", "site_admin", False),
+        ("siteadmin", "viewer", False),
+    ],
+)
+async def test_an_account_is_created_only_below_the_callers_role(world, actor, role, allowed):
+    """A site administrator creates no accounts at all, not even a viewer's."""
+    reply, created = await _create(world, actor, role)
+
+    assert reply.status_code == (201 if allowed else 403), reply.text
+    assert (created is not None) is allowed
+
+
+@pytest.mark.parametrize(
+    ("actor", "target", "role", "allowed"),
+    [
+        ("super", "viewer", "super_admin", False),
+        ("super", "viewer", "org_admin", True),
+        ("orgadmin", "viewer", "super_admin", False),
+        ("orgadmin", "viewer", "org_admin", False),
+        ("orgadmin", "viewer", "site_admin", True),
+        ("siteadmin", "viewer", "site_admin", False),
+        ("siteadmin", "viewer", "operator", False),
+        ("siteadmin", "viewer", None, False),
+    ],
+)
+async def test_an_account_is_raised_only_below_the_callers_role(
+    world, actor, target, role, allowed
+):
+    """A site administrator changes no account, neither its role nor its name."""
+    w = world
+
+    reply = await _patch(w, actor, target, {"role": role} if role else {"full_name": "Renamed"})
+
+    assert reply.status_code == (200 if allowed else 403), reply.text
+    after = await _user(w, target)
+    assert str(after.role) == (role if allowed else "viewer")
+    assert after.token_version == (2 if allowed else 1)
+    assert after.full_name != "Renamed"
+
+
+@pytest.mark.parametrize(
+    ("scopes", "role", "allowed"),
+    [
+        (["user:update"], "operator", False),
+        (["user:update"], "site_admin", False),
+        (["site:read"], "operator", False),
+        ([], "operator", True),
+        ([], "org_admin", False),
+    ],
+    ids=[
+        "user:update key, operator",
+        "user:update key, site admin",
+        "a key for something else",
+        "unscoped key, operator",
+        "unscoped key, its owner's role",
+    ],
+)
+async def test_a_key_gives_no_role_with_more_than_it_holds(world, scopes, role, allowed):
+    """Whoever holds the key could have set the account's password: a role above the key's
+    own permissions would hand them out."""
+    w = world
+    raw, prefix, key_hash = generate_api_key()
+    key_id = uuid4()
+    async with AsyncSession(w.engine) as seed:
+        seed.add(
+            APIKey(
+                id=key_id,
+                user_id=w.ids["orgadmin"],
+                name="Owned role key",
+                key_prefix=prefix,
+                key_hash=key_hash,
+                scopes=scopes,
+                is_active=True,
+            )
+        )
+        await seed.commit()
+    try:
+        peer = uuid4().int
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(
+                app=app,
+                raise_app_exceptions=False,
+                client=(f"198.18.{peer >> 8 & 255}.{peer & 255}", 41000),
+            ),
+            base_url="http://test",
+        ) as client:
+            reply = await client.patch(
+                f"/api/v1/users/{w.ids['viewer']}", headers={"X-API-Key": raw}, json={"role": role}
+            )
+    finally:
+        async with AsyncSession(w.engine) as cleanup:
+            await cleanup.execute(delete(APIKey).where(APIKey.id == key_id))
+            await cleanup.commit()
+
+    assert reply.status_code == (200 if allowed else 403), reply.text
+    after = await _user(w, "viewer")
+    assert (str(after.role), after.token_version) == ((role, 2) if allowed else ("viewer", 1))

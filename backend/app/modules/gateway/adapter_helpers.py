@@ -11,7 +11,8 @@ passthrough endpoints, and the legacy firewall gateway API.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -99,3 +100,16 @@ def build_adapter(gw: GatewayConnection) -> BaseAdapter:
         verify_ssl=gw.verify_ssl,
         **gateway_adapter_settings(gw.vendor, gw.settings, gateway_id=gw.id),
     )
+
+
+async def limb_refusal(adapter: Any, name: str, tag: int, *, connected: bool = False) -> str | None:
+    """None when the limb ``name`` can take VLAN ``tag``; otherwise why not, in its
+    adapter's words (``vlan_placement_problem``, which only MikroTik has: a router with
+    several bridges and none named for its VLANs). It was found out at the limb's own
+    step, after the brain or other limbs had the VLAN (E262, E607). An adapter without the
+    check can, and is not connected for it. ``connected``: the caller has it open."""
+    if not hasattr(adapter, "vlan_placement_problem"):
+        return None
+    async with nullcontext() if connected else adapter:
+        reason = await adapter.vlan_placement_problem(tag)
+    return f"{name} cannot take VLAN {tag}: {reason}" if reason else None

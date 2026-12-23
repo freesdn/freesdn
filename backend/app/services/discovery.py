@@ -137,7 +137,7 @@ class DiscoveryService:
                 logger.error("Discovery failed for controller %s: %s", controller.name, e)
                 total_stats["failed_controllers"] += 1
                 total_stats["errors"].append(
-                    {"controller": controller.name, "error": reply_text(str(e))}
+                    {"controller": controller.name, "error": reply_text(e)}
                 )
 
         return total_stats

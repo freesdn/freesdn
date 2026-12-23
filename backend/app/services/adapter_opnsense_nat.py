@@ -47,7 +47,6 @@ from app.core.url_secrets import reply_text
 from app.services.adapter_opnsense_firewall import (
     OpnsenseLoadHistory,
     search_rows,
-    write_with_restore_point,
 )
 
 # (feature, operation) → bound client method name. The applier
@@ -155,6 +154,8 @@ class GatewayOpnsenseNatService(OpnsenseLoadHistory):
     """Live reads + staged writes for OPNsense NAT config."""
 
     SUPPORTED_CONTROLLER_TYPE = "opnsense"
+    # As the port forwards' load: the rules and NAT, not the alias tables.
+    LOAD = "opnsense.nat.source_apply"
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
@@ -164,10 +165,7 @@ class GatewayOpnsenseNatService(OpnsenseLoadHistory):
     async def list_source_rules(self, controller_id: UUID, organization_id: UUID) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            rules = await client.get_nat_rules()
-        finally:
-            await client.close()  # Item 14
+        rules = await client.get_nat_rules()
         return {
             "controller_id": controller_id,
             "items": search_rows(rules),
@@ -179,10 +177,7 @@ class GatewayOpnsenseNatService(OpnsenseLoadHistory):
     ) -> dict[str, Any]:
         ctrl = await self._resolve_controller_or_gateway(controller_id, organization_id)
         client = await self._get_client(ctrl)
-        try:
-            rules = await client.get_port_forward_rules()
-        finally:
-            await client.close()  # Item 14
+        rules = await client.get_port_forward_rules()
         return {
             "controller_id": controller_id,
             "items": search_rows(rules),
@@ -233,9 +228,7 @@ class GatewayOpnsenseNatService(OpnsenseLoadHistory):
                 ):
                     if c.operation == "create":
                         refuse_unknown_nat_fields(c.feature, payload, staged=False)
-                        return await write_with_restore_point(
-                            client, lambda: method(payload, force=True)
-                        )
+                        return await self._save(c, client, lambda: method(payload, force=True))
                     if c.operation == "update":
                         if not target_id:
                             raise HTTPException(
@@ -245,8 +238,8 @@ class GatewayOpnsenseNatService(OpnsenseLoadHistory):
                         # Defense-in-depth: re-validate at apply time.
                         validate_id(str(target_id), label="target_id")
                         refuse_unknown_nat_fields(c.feature, payload, staged=False)
-                        return await write_with_restore_point(
-                            client, lambda: method(target_id, payload, force=True)
+                        return await self._save(
+                            c, client, lambda: method(target_id, payload, force=True)
                         )
                     if c.operation == "delete":
                         if not target_id:
@@ -255,9 +248,7 @@ class GatewayOpnsenseNatService(OpnsenseLoadHistory):
                                 detail=(f"delete on {c.feature} requires target_id"),
                             )
                         validate_id(str(target_id), label="target_id")
-                        return await write_with_restore_point(
-                            client, lambda: method(target_id, force=True)
-                        )
+                        return await self._save(c, client, lambda: method(target_id, force=True))
                 if c.feature in (
                     "opnsense.nat.source_apply",
                     "opnsense.nat.port_forward_apply",
@@ -266,12 +257,10 @@ class GatewayOpnsenseNatService(OpnsenseLoadHistory):
                     async def _load(restore_to: ConfigRestorePoint | None) -> Any:
                         return await method(force=True, restore_to=restore_to)
 
-                    return await self._guarded_load(c.controller_id, _load)
+                    return await self._guarded_load(c.controller_id, _load, client)
                 raise HTTPException(400, detail=f"unhandled feature={c.feature!r}")
             except SourceNatModeError as exc:
                 # Nothing was written: say why, not only the class name.
-                raise HTTPException(409, detail=reply_text(str(exc))) from exc
-            finally:
-                await client.close()  # Item 14
+                raise HTTPException(409, detail=reply_text(exc)) from exc
 
         return _apply

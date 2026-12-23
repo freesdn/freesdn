@@ -2,7 +2,8 @@
 # Copyright (C) 2024-2026 FreeSDN
 """Turning DHCP off for a limb's VLAN leaves another segment's server alone (G10-7).
 
-A MikroTik limb with a bridge gets the VLAN on its first bridge (``create_vlan``). Its
+A MikroTik limb with a bridge gets the VLAN on that bridge (``create_vlan``; with several,
+on the one the gateway's ``parent_interface`` names, ``test_mikrotik_limb_bridge``). Its
 DHCP suppression took the one VLAN interface carrying the tag, wherever it was: an L3
 interface with that tag on another bridge (another segment, which only shares the
 number) had its DHCP server turned off. Only an interface on the limb's bridge is the
@@ -58,6 +59,7 @@ async def test_a_server_on_another_bridge_is_left_alone() -> None:
     adapter, api = _adapter(
         [BRIDGE, OTHER], [_vlan("*V1", "bridge-guest")], [_server("*S1", "vlan20-V1")]
     )
+    adapter.config["parent_interface"] = "bridge"
 
     result = await adapter.suppress_dhcp(20)
 
@@ -72,6 +74,7 @@ async def test_the_server_on_the_limb_s_bridge_is_turned_off() -> None:
         [_vlan("*V1", "bridge-guest"), _vlan("*V2", "bridge")],
         [_server("*S1", "vlan20-V1"), _server("*S2", "vlan20-V2")],
     )
+    adapter.config["parent_interface"] = "bridge"
 
     result = await adapter.suppress_dhcp(20)
 
@@ -486,6 +489,94 @@ async def test_one_segment_on_the_tag_removes_its_named_network_unread() -> None
     assert result.success, result.error
     assert api.delete_dhcp_network.await_args.args[0] == "*N1"
     api.get_ip_addresses.assert_not_awaited()
+
+
+def _scope_named_as_the_engine_does(vlans: Any) -> tuple[MikroTikAdapter, MagicMock]:
+    """The router's interface has the engine's own name, ``vlan3999``, and no address; the
+    LAN has a DHCP server of its own (the lab CHR, 2026-12-22)."""
+    adapter, api = _adapter([], [], [])
+    api.get_vlan_interfaces = (
+        AsyncMock(side_effect=vlans)
+        if isinstance(vlans, Exception)
+        else AsyncMock(return_value=vlans)
+    )
+    api.get_interfaces = AsyncMock(
+        return_value=[
+            {".id": f"*{n}", "name": name}
+            for n, name in enumerate(("bridge", "guest", "vlan3999"), 1)
+        ]
+    )
+    pool = "FreeSdn_vlan3999_pool"
+    api.get_dhcp_servers = AsyncMock(
+        return_value=[
+            {".id": "*S1", "name": "lan", "interface": "bridge", "address-pool": "lan"},
+            {
+                ".id": "*S2",
+                "name": "FreeSdn_vlan3999",
+                "interface": "vlan3999",
+                "address-pool": pool,
+            },
+        ]
+    )
+    api.get_ip_pools = AsyncMock(return_value=[{".id": "*P1", "name": pool}])
+    api.get_ip_addresses = AsyncMock(
+        return_value=[{".id": "*A1", "address": "10.0.0.1/24", "interface": "bridge"}]
+    )
+    api.get_dhcp_networks = AsyncMock(
+        return_value=[
+            {".id": "*N1", "address": "10.0.0.0/24", "comment": "LAN"},
+            {
+                ".id": "*N2",
+                "address": "192.0.2.0/24",
+                "comment": "FreeSdn managed \u2013 vlan3999",
+            },
+        ]
+    )
+    for name in ("delete_dhcp_server", "delete_ip_pool", "delete_dhcp_network"):
+        setattr(api, name, AsyncMock(return_value=[]))
+    return adapter, api
+
+
+_OURS = {".id": "*V1", "name": "vlan3999", "vlan-id": "3999", "interface": "ether2"}
+_THEIRS = {".id": "*V2", "name": "guest", "vlan-id": "3999", "interface": "ether3"}
+
+
+async def test_a_scope_on_an_interface_of_the_engines_name_goes_whole() -> None:
+    """Lab CHR, 2026-12-22: FreeSDN's own network stayed on the router, and the reason
+    given was not so. With the interface found by its name, which others carry the tag was
+    never read, and any other DHCP server counted as one of another segment."""
+    adapter, api = _scope_named_as_the_engine_does([_OURS])
+
+    result = await adapter.delete_dhcp_scope("vlan3999")
+
+    assert result.success, result.error
+    assert [(d["kind"], d["id"]) for d in result.data["deleted"]] == [
+        ("server", "*S2"),
+        ("pool", "*P1"),
+        ("network", "*N2"),
+    ]
+    assert "left_in_place" not in result.data
+
+
+@pytest.mark.parametrize(
+    ("vlans", "reason"),
+    [
+        ([_OURS, _THEIRS], "another interface carries the same VLAN"),
+        (
+            RuntimeError("busy"),
+            "the VLAN interfaces could not be read, and another interface has DHCP",
+        ),
+    ],
+)
+async def test_a_network_it_leaves_there_has_the_true_reason(vlans: Any, reason: str) -> None:
+    """The same removal with another segment on the tag, and with that not known."""
+    adapter, api = _scope_named_as_the_engine_does(vlans)
+
+    result = await adapter.delete_dhcp_scope("vlan3999")
+
+    assert result.success, result.error
+    api.delete_dhcp_network.assert_not_awaited()
+    assert result.data["left_in_place"].endswith(f"(*N2) were left alone: {reason}")
 
 
 async def test_a_removal_leaves_the_pool_another_segment_serves() -> None:

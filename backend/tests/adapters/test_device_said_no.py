@@ -114,6 +114,7 @@ def _adapter_with_ami(resp: _AMIMessage) -> FreePBXAdapter:
         reload_module=_reply,
     )
     adapter._rest = SimpleNamespace(api_available=False)  # type: ignore[assignment]
+    adapter._plain_asterisk = False
     return adapter
 
 
@@ -127,7 +128,6 @@ SUCCESS = _AMIMessage("Success", "Added interface to queue")
         ("queue_add_member", ("support", "SIP/101")),
         ("queue_remove_member", ("support", "SIP/101")),
         ("queue_pause_member", ("support", "SIP/101")),
-        ("reload_pbx_config", ()),
     ],
 )
 async def test_a_refused_ami_write_is_a_failure(method: str, args: tuple) -> None:
@@ -148,7 +148,6 @@ async def test_a_refused_ami_write_is_a_failure(method: str, args: tuple) -> Non
         ("queue_add_member", ("support", "SIP/101")),
         ("queue_remove_member", ("support", "SIP/101")),
         ("queue_pause_member", ("support", "SIP/101")),
-        ("reload_pbx_config", ()),
     ],
 )
 async def test_an_accepted_ami_write_still_succeeds(method: str, args: tuple) -> None:
@@ -156,6 +155,48 @@ async def test_an_accepted_ami_write_still_succeeds(method: str, args: tuple) ->
     adapter = _adapter_with_ami(SUCCESS)
     result = await getattr(adapter, method)(*args, force=True)
     assert result.success is True, result.error
+
+
+async def test_a_reload_without_the_freepbx_api_is_refused_not_reported_as_done() -> None:
+    """E193: without the API the adapter reloaded Asterisk's modules over AMI and answered
+    "reloaded". FreePBX writes its pending changes to Asterisk's files only in its own
+    reload, so nothing was applied, and the "Apply Config" banner went away."""
+    adapter = _adapter_with_ami(SUCCESS)
+    asked: list[str] = []
+
+    async def _reload_module(*_a, **_kw):
+        asked.append("reload_module")
+        return SUCCESS
+
+    adapter._ami.reload_module = _reload_module  # type: ignore[method-assign]
+
+    result = await adapter.reload_pbx_config(force=True)
+
+    assert result.success is False and result.error_code == "NOT_SUPPORTED"
+    assert "Nothing was applied" in (result.error or "")
+    assert asked == []
+
+
+async def test_a_plain_asterisk_is_still_reloaded_over_ami() -> None:
+    """E193: an Asterisk without FreePBX has no FreePBX API and no pending changes in one:
+    its files are the configuration, and the reload that reads them was refused too."""
+    adapter = _adapter_with_ami(SUCCESS)
+    adapter._plain_asterisk = True
+    result = await adapter.reload_pbx_config(force=True)
+    assert result.success is True, result.error
+
+    adapter = _adapter_with_ami(ERROR)
+    adapter._plain_asterisk = True
+    assert (await adapter.reload_pbx_config(force=True)).success is False
+
+
+@pytest.mark.parametrize(("pbx_type", "plain"), [("asterisk", True), ("freepbx", False)])
+def test_the_pbx_type_says_which_reload_it_needs(pbx_type: str, plain: bool) -> None:
+    """E193."""
+    from app.modules.voip.adapter_factory import build_freepbx_adapter_from_pbx
+
+    pbx = SimpleNamespace(pbx_type=pbx_type, settings={}, ip_address="192.0.2.30", api_port=443)
+    assert build_freepbx_adapter_from_pbx(pbx)._plain_asterisk is plain
 
 
 async def test_a_response_less_reply_is_not_treated_as_an_error() -> None:
@@ -173,7 +214,6 @@ def test_the_verdict_helper_is_what_the_queue_writes_use() -> None:
         "queue_add_member",
         "queue_remove_member",
         "queue_pause_member",
-        "reload_pbx_config",
     ):
         code = _code(getattr(FreePBXAdapter, name))
         assert "_ami_write_result" in code, f"{name} bypasses the verdict check"

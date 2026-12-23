@@ -16,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { usePageSite } from '@/components/auth/writeAccess';
 import { useSiteStore } from '@/stores/siteStore';
 import { ErrorState } from '@/components/ui/empty-state';
 import { getApiErrorMessage } from '@/lib/api/errors';
@@ -37,6 +38,8 @@ interface Props {
   /** The controller list failed to load (the thrown value). */
   error?: unknown;
   onRetry?: () => void;
+  /** False for a device whose changes are listed whole: no site to choose. */
+  showSite?: boolean;
 }
 
 export function GatewayControllerSitePicker({
@@ -48,9 +51,13 @@ export function GatewayControllerSitePicker({
   loading = false,
   error,
   onRetry,
+  showSite = true,
 }: Props) {
   const { t } = useTranslation('gateway');
   const sites = useSiteStore((s) => s.sites);
+
+  // Every page with this picker changes the chosen controller.
+  usePageSite(controllers.find((c) => c.id === controllerId)?.site_id);
 
   const failed = !!error && controllers.length === 0;
 
@@ -91,7 +98,7 @@ export function GatewayControllerSitePicker({
         </Select>
       </div>
 
-      <div>
+      {showSite && <div>
         <label className="mb-1 block text-xs font-medium text-muted-foreground">
           {t('GatewayControllerSitePicker.site.label')}
         </label>
@@ -118,7 +125,7 @@ export function GatewayControllerSitePicker({
             )}
           </SelectContent>
         </Select>
-      </div>
+      </div>}
     </div>
     {failed && (
       <ErrorState

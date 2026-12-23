@@ -22,7 +22,8 @@
     "actions": {
       "syncNow": "Sincronizar ahora",
       "testConnection": "Probar conexión",
-      "openWebUi": "Abrir la interfaz web del controlador"
+      "openWebUi": "Abrir la interfaz web del controlador",
+      "openUnifiPage": "Abrir la página de UniFi"
     },
     "test": {
       "successful": "Conexión exitosa",
@@ -60,19 +61,20 @@
       "memory": "Memoria",
       "disk": "Disco",
       "uptime": "Tiempo activo",
-      "unavailable": "Las métricas de estado no están disponibles para esta versión del controlador."
+      "unavailable": "Las métricas de estado no están disponibles para esta versión del controlador.",
+      "loadError": "No se pudo leer el estado del controlador."
     },
     "breakdown": {
       "title": "Desglose de dispositivos",
       "total": "Total",
       "online": "En línea",
-      "offline": "Fuera de línea",
+      "notOnline": "No en línea",
       "switches": "{{count}} switches",
       "switches_one": "{{count}} switch",
       "accessPoints": "{{count}} APs",
       "accessPoints_one": "{{count}} AP",
-      "gateways": "{{count}} gateways",
-      "gateways_one": "{{count}} gateway",
+      "gateways": "{{count}} puertas de enlace",
+      "gateways_one": "{{count}} puerta de enlace",
       "clients": "{{count}} clientes",
       "clients_one": "{{count}} cliente"
     },
@@ -118,6 +120,7 @@
       "title": "Estado del firmware",
       "description": "Versión del firmware y estado de actualización de todos los dispositivos gestionados",
       "upToDateCount": "{{count}} actualizados",
+      "unknownCount": "{{count}} sin comparar con una versión más reciente",
       "needsUpgradeOne": "{{count}} necesita actualización",
       "needsUpgradeOther": "{{count}} necesitan actualización",
       "empty": "No hay datos de firmware disponibles. Ejecuta una sincronización para recopilar la información del firmware.",
@@ -149,6 +152,18 @@
       "updated": "Actualizado"
     },
     "siteMappings": {
+      "edit": "Editar asignación",
+      "none": "Todavía no hay ningún sitio asignado.",
+      "unread": "No se pudo leer la asignación.",
+      "adminOnly": "Solo un administrador de la organización puede cambiar la asignación.",
+      "editTitle": "Editar la asignación de sitios",
+      "editDescription": "Elige el sitio de FreeSDN para cada sitio del controlador. FreeSDN lo usa para enviar un cambio al sitio correcto. Solo se guarda en FreeSDN.",
+      "notMapped": "Sin asignar",
+      "notListed": "El controlador no mostró este sitio.",
+      "unknownSite": "Sitio desconocido ({{id}})",
+      "noSites": "El controlador no mostró ningún sitio.",
+      "savedTitle": "Asignación de sitios guardada",
+      "savedBody": "FreeSDN la usará en el próximo cambio. No se envió nada al controlador.",
       "title": "Asignaciones de sitios",
       "description": "Asigna los sitios del controlador a los sitios de FreeSDN"
     },
@@ -168,7 +183,7 @@
   "ControllersPage": {
     "header": {
       "title": "Controladores",
-      "description": "Administra controladores SDN y gateways (Omada, UniFi, OPNsense, pfSense, MikroTik, OpenWrt). Para cámaras, PBX o hipervisores, usa sus páginas dedicadas."
+      "description": "Administra controladores SDN y puertas de enlace (Omada, UniFi, OPNsense, pfSense, MikroTik, OpenWrt). Para cámaras, PBX o hipervisores, usa sus páginas dedicadas."
     },
     "error": {
       "loadFailed": "No se pudieron cargar los controladores"
@@ -233,11 +248,18 @@
       "allStatuses": "Todos los estados",
       "clearFilters": "Limpiar filtros"
     },
+    "onlineSplit": "{{online}} en línea, {{notOnline}} no en línea",
     "bulkActions": {
       "syncAll": "Sincronizar todo",
       "delete": "Eliminar"
     },
+    "bulkDeleteDialog": {
+      "title_one": "¿Eliminar {{count}} controlador?",
+      "title_other": "¿Eliminar {{count}} controladores?",
+      "body": "FreeSDN deja de gestionar los controladores seleccionados y elimina de FreeSDN todos los dispositivos que gestionan. No se cambia nada en los propios controladores. Esto no se puede deshacer."
+    },
     "toast": {
+      "bulkSyncLeftOut": "Omitidos por estar desactivados: {{skipped}}.",
       "syncStarted": {
         "title": "Sincronización iniciada",
         "description": "Se ha iniciado la sincronización del controlador."
@@ -265,12 +287,18 @@
         "description_other": "Sincronización iniciada para {{count}} controladores."
       },
       "bulkSyncFailed": {
-        "title": "Error de sincronización masiva",
-        "description": "Algunos controladores no se pudieron sincronizar."
+        "title": "Error de sincronización masiva"
+      },
+      "bulkSyncPartial": {
+        "title": "Sincronización masiva iniciada en parte",
+        "description": "Iniciados: {{succeeded}}. No iniciados: {{failed}}."
       },
       "bulkDelete": {
-        "title": "Eliminación masiva",
-        "description": "Por seguridad, elimina los controladores individualmente."
+        "failedTitle": "No se eliminó ningún controlador",
+        "partialTitle": "Algunos controladores no se eliminaron",
+        "counts": "Eliminados: {{succeeded}}. No eliminados: {{failed}}.",
+        "done_one": "{{count}} controlador eliminado",
+        "done_other": "{{count}} controladores eliminados"
       },
       "controllerDeleted": {
         "title": "Controlador eliminado",

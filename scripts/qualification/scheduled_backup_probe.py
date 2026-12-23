@@ -268,9 +268,9 @@ def run_scheduled_backup_acceptance(
     changed = "Changed after backup " + token
     call("PATCH", site_path, json={"description": changed})
     require(site_description() == changed, "Restore sentinel mutation did not persist")
+    # The archive is of this one site; a restore takes no site of its own (E458).
     restore = {
         "backup_id": retained["id"],
-        "target_site_id": site_id,
         "contributors": ["core"],
         "overwrite_existing": True,
         "restore_users": False,

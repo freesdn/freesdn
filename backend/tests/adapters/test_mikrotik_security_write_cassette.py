@@ -247,6 +247,9 @@ async def test_security_staged_writes_replay(name: str, scenario: Any) -> None:
             svc = GatewayMikrotikSecurityService.__new__(GatewayMikrotikSecurityService)
             svc._resolve_controller_or_gateway = AsyncMock(return_value=SimpleNamespace())
             svc._get_client = AsyncMock(return_value=client)
+            # The guard for FreeSDN's own login reads ``/user`` once more than was
+            # recorded; it has its own tests (test_mikrotik_own_access_lockout.py).
+            svc._own_login = lambda _client: None
 
             async def apply(
                 feature: str, operation: str, payload: Any = None, target: str | None = None

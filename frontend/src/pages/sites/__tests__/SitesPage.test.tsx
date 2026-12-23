@@ -4,7 +4,9 @@
  * SitesPage, smoke tests.
  */
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { AxiosError, type AxiosResponse } from 'axios';
 import SitesPage from '@/pages/sites/SitesPage';
 import { sitesApi, api } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
@@ -67,9 +69,90 @@ describe('SitesPage smoke', () => {
     expect(screen.getByText(/^Branch$/)).toBeInTheDocument();
   });
 
+  it('keeps the letter of an accented name in the suggested slug', async () => {
+    const user = userEvent.setup();
+    mockedGetAll.mockResolvedValue({ data: { items: [makeSite({ name: 'HQ', slug: 'hq' })] } });
+    renderWithProviders(<SitesPage />);
+    await user.click((await screen.findAllByRole('button', { name: 'Add site' }))[0]);
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByRole('textbox', { name: /^Name/ }), 'Montréal Nuñez');
+    expect(within(dialog).getByRole('textbox', { name: /^Slug/ })).toHaveValue('montreal-nunez');
+  });
+
+  it('says "not online" for the devices that are not counted as online', async () => {
+    mockedGetAll.mockResolvedValue({ data: { items: [makeSite({ name: 'HQ', slug: 'hq', device_count: 5, online_device_count: 3 })] } });
+    renderWithProviders(<SitesPage />);
+    expect(await screen.findByText('3 online, 2 not online')).toBeInTheDocument();
+  });
+
+  it('counts the devices nobody has asked yet apart', async () => {
+    const counts = { device_count: 5, online_device_count: 3, unknown_device_count: 1 };
+    mockedGetAll.mockResolvedValue({ data: { items: [makeSite({ name: 'HQ', slug: 'hq', ...counts })] } });
+    renderWithProviders(<SitesPage />);
+    expect(await screen.findByText('3 online, 1 not online, 1 unknown')).toBeInTheDocument();
+  });
+
+  it('asks before a bulk delete with the number of sites', async () => {
+    const user = userEvent.setup();
+    mockedGetAll.mockResolvedValue({ data: { items: [makeSite({ name: 'HQ', slug: 'hq' }), makeSite({ name: 'Branch', slug: 'branch' })] } });
+    renderWithProviders(<SitesPage />);
+    await user.click(await screen.findByRole('checkbox', { name: /select all/i }));
+    await user.click(await screen.findByRole('button', { name: 'Delete' }));
+    expect(await screen.findByRole('heading', { name: 'Delete 2 sites?' })).toBeInTheDocument();
+  });
+
+  it('names the site that stayed and the reason of the server', async () => {
+    const user = userEvent.setup();
+    mockedGetAll.mockResolvedValue({ data: { items: [makeSite({ name: 'HQ', slug: 'hq' }), makeSite({ name: 'Branch', slug: 'branch' })] } });
+    const reason = 'This site still has 1 controller and 4 devices. Delete them first.';
+    vi.mocked(sitesApi.delete)
+      .mockRejectedValueOnce(new AxiosError('409', undefined, undefined, null, { status: 409, data: { detail: reason } } as AxiosResponse))
+      .mockResolvedValueOnce({} as never);
+    renderWithProviders(<SitesPage />);
+    await user.click(await screen.findByRole('checkbox', { name: /select all/i }));
+    await user.click(await screen.findByRole('button', { name: 'Delete' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /^Delete/ }));
+    expect(await screen.findByText(new RegExp(`Delete: 1 / 2 · (HQ|Branch): ${reason}`))).toBeInTheDocument();
+  });
+
   it('does not crash when the sites API rejects', async () => {
     mockedGetAll.mockRejectedValueOnce(new Error('boom'));
     renderWithProviders(<SitesPage />);
     expect(await screen.findByRole('heading', { name: /^sites$/i })).toBeInTheDocument();
   });
+});
+
+it('offers an account only what the server takes from it', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  const hq = makeSite({ name: 'HQ', slug: 'hq' });
+  mockedGetAll.mockResolvedValue({ data: { items: [hq] } });
+  const note = 'Your access lets you view this page, but not change anything on it.';
+  try {
+    useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, permissions: ['site:read'] }) });
+    renderWithProviders(<SitesPage />);
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add site' })).toBeDisabled();
+    await user.click(await screen.findByRole('button', { name: 'Actions for HQ' }));
+    expect(await screen.findByRole('menuitem', { name: 'Edit site' })).toHaveAttribute('data-disabled');
+    expect(screen.getByRole('menuitem', { name: 'Delete site' })).toHaveAttribute('data-disabled');
+    await user.keyboard('{Escape}');
+    await user.click(await screen.findByRole('checkbox', { name: /select all/i }));
+    expect(await screen.findByRole('button', { name: 'Delete' })).toBeDisabled();
+    // A site admin changes and deletes a site, and adds none.
+    act(() => useAuthStore.setState({ user: makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['site:read'] }) }));
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Add site' })).toBeDisabled();
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+    // One limited to sites needs the "admin" level at this one.
+    const at = (level: 'write' | 'admin') => act(() => useAuthStore.setState({ user: {
+      ...makeUser({ role: 'site_admin', is_org_admin: false, permissions: ['site:read'] }), site_access: { [hq.id]: level },
+    } }));
+    at('write');
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+    at('admin');
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
 });

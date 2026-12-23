@@ -24,14 +24,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.base import AdapterResult
+from app.adapters.base import AdapterResult, BaseAdapter
+from app.adapters.exceptions import AdapterPartialListError
 from app.models.core import Controller
 from app.models.devices import (
     Device,
@@ -118,6 +121,36 @@ async def _mac_index(session: AsyncSession, controller: Controller) -> dict[str,
     return mac_to_device
 
 
+async def _recorded(session: AsyncSession, controller: Controller) -> set[UUID]:
+    """The ids of the controller's VLAN and SSID records as they are now.
+
+    Only these may be removed after the reads: one that was made while the controller was
+    read is not in its answer, and is not gone.
+    """
+    ids: set[UUID] = set()
+    for model in (Network, WifiNetwork):
+        rows = await session.execute(
+            select(model.id).where(model.controller_id == controller.id, model.deleted_at.is_(None))
+        )
+        ids.update(rows.scalars().all())
+    return ids
+
+
+async def _site_of_records(session: AsyncSession, controller: Controller) -> str | None:
+    """The controller's own site its VLAN records were read from; None before the first
+    sync, and for a vendor whose networks do not name one."""
+    rows = await session.execute(
+        select(Network.network_metadata).where(
+            Network.controller_id == controller.id,
+            Network.deleted_at.is_(None),
+            Network.external_id.is_not(None),
+        )
+    )
+    sites = Counter((meta or {}).get("_omada_site_id") for meta in rows.scalars().all())
+    del sites[None]
+    return sites.most_common(1)[0][0] if sites else None
+
+
 #: Every adapter read the deep sync makes. The replay exposes exactly these
 #: (when the real adapter has them), so ``hasattr`` checks behave as before.
 _DEEP_SYNC_READS = (
@@ -144,6 +177,20 @@ _CONCURRENT_READS = frozenset(
 
 _ReadKey = tuple[str, tuple[Any, ...]]
 
+#: The reads of a whole site whose answer also says what is gone (an SSID, a client, a
+#: link).
+_SITE_LISTS = ("get_vlans", "get_ssids", "get_clients", "get_topology_data")
+#: Those a site can have none of: an empty answer is one. Omada answers a failed topology
+#: read with an empty map, and every site has a network, so an empty one of the others is
+#: "not read".
+_MAY_BE_EMPTY = frozenset({"get_ssids", "get_clients"})
+
+#: How an adapter says it has no such read, as opposed to one that failed.
+_NO_SUCH_READ = frozenset({"NOT_SUPPORTED", "NOT_IMPLEMENTED"})
+
+#: UniFi's radio names, in the band names the clients pages count by.
+_UNIFI_RADIO_BANDS = {"ng": "2.4GHz", "na": "5GHz", "6e": "6GHz"}
+
 
 class _NotReadAhead(LookupError):
     """The write phase asked for a read the read phase did not make."""
@@ -151,6 +198,9 @@ class _NotReadAhead(LookupError):
 
 class _ReplayAdapter:
     """Serves the deep sync's writes from reads already made, never the device."""
+
+    #: The VLAN and SSID records there were before the reads (``_recorded``).
+    recorded: set[UUID] | None = None
 
     def __init__(self, reads: dict[_ReadKey, tuple[bool, Any]], names: set[str]) -> None:
         self._reads = reads
@@ -235,7 +285,13 @@ async def _read_ahead(adapter: Any, plan: list[_ReadKey]) -> dict[_ReadKey, tupl
 
     async def _one(name: str, args: tuple[Any, ...]) -> None:
         try:
-            reads[(name, args)] = (True, await getattr(adapter, name)(*args))
+            value = await getattr(adapter, name)(*args)
+            if name in _MAY_BE_EMPTY and value == []:
+                # BaseAdapter's own answer is no list, which is not an empty one: every
+                # SSID record of a controller that lists none would be removed.
+                own = getattr(type(adapter), name, None)
+                value = None if own is getattr(BaseAdapter, name) else value
+            reads[(name, args)] = (True, value)
         except Exception as exc:  # noqa: BLE001 - replayed to the section, which decides
             reads[(name, args)] = (False, exc)
 
@@ -255,12 +311,61 @@ async def _read_ahead(adapter: Any, plan: list[_ReadKey]) -> dict[_ReadKey, tupl
     return reads
 
 
+def _was_read(name: str, answer: tuple[bool, Any]) -> bool:
+    """Whether a site's list (``_SITE_LISTS``) was read, as far as its answer tells."""
+    ok, value = answer
+    if ok and isinstance(value, AdapterResult):
+        ok, value = value.success, value.data
+    if name in _MAY_BE_EMPTY:
+        return ok and value is not None
+    if ok and name == "get_topology_data" and isinstance(value, dict):
+        value = value.get("devices") or value.get("links")
+    return ok and bool(value)
+
+
+def _merged(parts: list[dict[_ReadKey, tuple[bool, Any]]]) -> dict[_ReadKey, tuple[bool, Any]]:
+    """The reads of several of the controller's sites as one site's: lists are joined, and
+    of a value both give (the controller's own version, its uptime) the first is kept. A
+    read that failed in one of them failed; a site's list (``_SITE_LISTS``) that was not
+    read, or only in part, leaves the others' (``deep_sync_controller`` keeps that site's
+    records)."""
+
+    def _join(first: Any, second: Any) -> Any:
+        if isinstance(first, list) and isinstance(second, list):
+            return [*first, *second]
+        if isinstance(first, dict) and isinstance(second, dict):
+            return {**second, **{k: _join(v, second.get(k)) for k, v in first.items()}}
+        return first
+
+    reads: dict[_ReadKey, tuple[bool, Any]] = {}
+    for part in parts:
+        for key, (ok, value) in part.items():
+            if len(parts) > 1 and isinstance(value, AdapterPartialListError):
+                ok, value = True, value.rows
+            if ok and len(parts) > 1 and isinstance(value, AdapterResult):
+                ok, value = (
+                    (True, value.data)
+                    if value.success
+                    else (False, RuntimeError(value.error or "the adapter reported a failure"))
+                )
+            if key not in reads:
+                reads[key] = (ok, value)
+            elif reads[key][0] and ok:
+                reads[key] = (True, _join(reads[key][1], value))
+            elif key[0] in _SITE_LISTS:
+                reads[key] = (True, value) if ok else reads[key]
+            elif reads[key][0]:
+                reads[key] = (False, value)
+    return reads
+
+
 async def deep_sync_controller(
     session: AsyncSession,
     adapter: Any,  # BaseAdapter (connected)
     controller: Controller,
     site_id: UUID,
     *,
+    upstream_sites: list[str] | None = None,
     sync_ports: bool = True,
     sync_networks: bool = True,
     sync_wifi: bool = True,
@@ -275,6 +380,12 @@ async def deep_sync_controller(
     ``adapter`` must already be connected (inside ``async with adapter:``).
     Returns a summary dict.
 
+    ``upstream_sites`` are the controller's own sites that are ``site_id`` here
+    (``Controller.site_mappings``): only they are read, each for its own devices, and
+    only the records of ``site_id`` are written. Without it the adapter reads the
+    controller's first site, which left the ports, SSIDs and clients of every other
+    site out.
+
     Three phases, and NO database transaction is open during the second:
 
     1. read this controller's devices, then COMMIT;
@@ -288,6 +399,8 @@ async def deep_sync_controller(
     transaction, its row locks and, behind PgBouncer, a server connection the
     whole time.
     """
+    recorded = await _recorded(session, controller)
+    site = await _site_of_records(session, controller)
     flags = {
         "sync_ports": sync_ports,
         "sync_networks": sync_networks,
@@ -297,11 +410,82 @@ async def deep_sync_controller(
         "sync_topology": sync_topology,
         "sync_clients": sync_clients,
     }
-    plan = _planned_reads(adapter, await _mac_index(session, controller), **flags)
-    await session.commit()
-    reads = await _read_ahead(adapter, plan)
+    devices = await _mac_index(session, controller)
+    only: set[str] | None = None
+    unread: dict[str, set[str]] = {}
+    if upstream_sites:
+        own: dict[str, dict[str, Device]] = {upstream: {} for upstream in upstream_sites}
+        for mac, device in devices.items():
+            upstream = (device.device_metadata or {}).get("_omada_site_id")
+            if upstream is None and device.site_id == site_id:
+                upstream = upstream_sites[0]
+            if upstream in own:
+                own[upstream][mac] = device
+        only = {mac for site_devices in own.values() for mac in site_devices}
+        plans = {up: _planned_reads(adapter, own[up], **flags) for up in upstream_sites}
+        await session.commit()
+        parts = []
+        for upstream, plan in plans.items():
+            adapter.set_active_site(upstream)
+            part = await _read_ahead(adapter, plan)
+            parts.append(part)
+            for name in _SITE_LISTS:
+                if (name, ()) in part and not _was_read(name, part[(name, ())]):
+                    unread.setdefault(name, set()).update(own[upstream])
+        reads = _merged(parts)
+    else:
+        plan = _planned_reads(adapter, devices, **flags)
+        await session.commit()
+        if site and hasattr(adapter, "set_active_site"):
+            # An adapter without one reads the first site the controller lists. Another order
+            # of the same sites had every VLAN and SSID record removed and made anew.
+            if any(listed.get("id") == site for listed in await adapter.get_sites()):
+                adapter.set_active_site(site)
+        reads = await _read_ahead(adapter, plan)
+        parts = [reads]
     replay = _ReplayAdapter(reads, {name for name in _DEEP_SYNC_READS if hasattr(adapter, name)})
-    return await _write_deep_sync(session, replay, controller, site_id, **flags)
+    replay.recorded = recorded
+    summary = await _write_deep_sync(
+        session, replay, controller, site_id, only=only, unread=unread, **flags
+    )
+    if not_served := _not_served(parts):
+        summary["wifi"]["note"] = (
+            "The controller does not serve the SSIDs of these WLAN groups, so FreeSDN keeps "
+            f"its records of them as they are: {', '.join(not_served)}"
+        )
+    return summary
+
+
+def _not_served(parts: list[dict[_ReadKey, tuple[bool, Any]]]) -> list[str]:
+    """The WLAN groups that the controller lists and serves no SSIDs of, each named once.
+    It can stay so for good, so it is a note and no failure of the sync."""
+    answers = [value for part in parts for _, value in part.values()]
+    partial = [value for value in answers if isinstance(value, AdapterPartialListError)]
+    return list(dict.fromkeys(name for value in partial for name in value.not_served))
+
+
+async def _move_to_site(
+    session: AsyncSession, controller: Controller, site_id: UUID, model: Any, read: Any
+) -> None:
+    """Put the controller's records of what ``read`` lists in ``site_id``. Those of its
+    first site were kept in the controller's site, whatever site that one is mapped to."""
+    try:
+        rows = _unwrap(await read(), []) or []
+    except Exception:  # noqa: BLE001 - its section reports the failed read
+        return
+    ids = [str(row["id"]) for row in rows if isinstance(row, dict) and row.get("id")]
+    if ids:
+        await session.execute(
+            update(model)
+            .where(
+                model.controller_id == controller.id,
+                model.external_id.in_(ids),
+                model.site_id.is_distinct_from(site_id),
+                model.deleted_at.is_(None),
+            )
+            .values(site_id=site_id)
+            .execution_options(synchronize_session="fetch")
+        )
 
 
 async def _write_deep_sync(
@@ -310,6 +494,8 @@ async def _write_deep_sync(
     controller: Controller,
     site_id: UUID,
     *,
+    only: set[str] | None = None,
+    unread: dict[str, set[str]] | None = None,
     sync_ports: bool,
     sync_networks: bool,
     sync_wifi: bool,
@@ -318,7 +504,12 @@ async def _write_deep_sync(
     sync_topology: bool,
     sync_clients: bool,
 ) -> dict[str, Any]:
-    """Phase 3 of ``deep_sync_controller``: every section's writes."""
+    """Phase 3 of ``deep_sync_controller``: every section's writes. ``only``: the MACs of
+    the devices of ``site_id``, when the controller's sites are read one by one.
+    ``unread``: by read (``_SITE_LISTS``) that one of those sites did not answer, the MACs
+    of that site's devices. Nothing of that site is removed: another site's answer does
+    not say that it is gone."""
+    unread = unread or {}
     summary: dict[str, Any] = {
         "controller_id": str(controller.id),
         "site_id": str(site_id),
@@ -326,6 +517,9 @@ async def _write_deep_sync(
 
     # Build device lookup  mac → Device  for this controller
     mac_to_device = await _mac_index(session, controller)
+    one_site = only is not None
+    if only is not None:
+        mac_to_device = {mac: dev for mac, dev in mac_to_device.items() if mac in only}
 
     # --- Switch Ports -----------------------------------------------
     if sync_ports:
@@ -345,11 +539,17 @@ async def _write_deep_sync(
     if sync_networks:
         try:
             async with session.begin_nested():
+                if one_site:
+                    await vlan_records.lock_controller(session, controller.id)
+                    await _move_to_site(session, controller, site_id, Network, adapter.get_vlans)
                 summary["networks"] = await _sync_networks(
                     session,
                     adapter,
                     controller,
                     site_id,
+                    one_site=one_site,
+                    # A record does not say which of the sites it is of.
+                    partial="get_vlans" in unread,
                 )
         except Exception:
             logger.exception("Deep sync networks failed")
@@ -359,11 +559,18 @@ async def _write_deep_sync(
     if sync_wifi:
         try:
             async with session.begin_nested():
+                if one_site:
+                    await _move_to_site(
+                        session, controller, site_id, WifiNetwork, adapter.get_ssids
+                    )
                 summary["wifi"] = await _sync_wifi_networks(
                     session,
                     adapter,
                     controller,
                     site_id,
+                    one_site=one_site,
+                    # A record does not say which of the sites it is of.
+                    partial="get_ssids" in unread,
                 )
         except Exception:
             logger.exception("Deep sync WiFi failed")
@@ -373,6 +580,10 @@ async def _write_deep_sync(
     if sync_profiles:
         try:
             async with session.begin_nested():
+                if one_site:
+                    await _move_to_site(
+                        session, controller, site_id, PortProfile, adapter.get_port_profiles
+                    )
                 summary["profiles"] = await _sync_port_profiles(
                     session,
                     adapter,
@@ -401,11 +612,12 @@ async def _write_deep_sync(
     if sync_topology:
         try:
             async with session.begin_nested():
+                not_read = unread.get("get_topology_data", set())
                 summary["topology"] = await _sync_topology(
                     session,
                     adapter,
                     controller,
-                    mac_to_device,
+                    {mac: dev for mac, dev in mac_to_device.items() if mac not in not_read},
                 )
         except Exception:
             logger.exception("Deep sync topology failed")
@@ -420,6 +632,7 @@ async def _write_deep_sync(
                     adapter,
                     controller,
                     mac_to_device,
+                    unread=unread.get("get_clients", set()),
                 )
         except Exception:
             logger.exception("Deep sync clients failed")
@@ -440,11 +653,13 @@ async def _write_deep_sync(
 
     # --- Controller Metadata (CPU, memory, version, counts) ---------
     try:
-        summary["controller_meta"] = await _sync_controller_metadata(
-            session,
-            adapter,
-            controller,
-        )
+        # A savepoint, as for the others: a deadlock here took the whole sync with it.
+        async with session.begin_nested():
+            summary["controller_meta"] = await _sync_controller_metadata(
+                session,
+                adapter,
+                controller,
+            )
     except Exception:
         logger.exception("Deep sync controller metadata failed")
         summary["controller_meta"] = {"error": True}
@@ -545,8 +760,11 @@ async def _sync_switch_ports(
             dp.name = p.get("name") or p.get("label") or f"Port {port_num}"
             dp.port_type = _map_port_type(p)
             dp.status = port_status
-            dp.is_enabled = bool(p.get("enabled", True))
-            dp.is_poe_enabled = bool(p.get("poe_enabled", False) or p.get("poeEnabled", False))
+            # What the read does not say (None) stays as recorded; it is not "off" (E571).
+            if (enabled := p.get("enabled", True)) is not None:
+                dp.is_enabled = bool(enabled)
+            if (poe := p.get("poe_enabled", p.get("poeEnabled", False))) is not None:
+                dp.is_poe_enabled = bool(poe)
             _vlan = p.get("native_vlan") or p.get("vlan") or p.get("pvid")
             dp.vlan_id = int(_vlan) if _vlan is not None else None
             dp.speed_mbps = speed
@@ -584,10 +802,16 @@ async def _sync_networks(
     adapter: Any,
     controller: Controller,
     site_id: UUID,
+    *,
+    one_site: bool = False,
+    partial: bool = False,
 ) -> dict[str, Any]:
-    """Import VLANs / networks from the controller."""
+    """Import VLANs / networks from the controller. ``one_site``: what was read is
+    ``site_id``'s, not all the controller has. ``partial``: not all of them were read, so
+    none is taken for gone."""
     raw_vlans = _unwrap(await adapter.get_vlans(), [])
     if not raw_vlans:
+        # Nothing is removed either: a controller always has a network of its own.
         return {"synced": 0}
 
     # Held to this sync's commit: a "manage this VLAN" step does not give a record a
@@ -598,13 +822,26 @@ async def _sync_networks(
         select(Network).where(
             Network.controller_id == controller.id,
             Network.deleted_at.is_(None),
+            *([Network.site_id == site_id] if one_site else []),
         )
     )
     # Of two records with one id (a 26.11.x Distribute kept the id of a VLAN the
     # controller already had), the sync updates the one that may change it (D4).
     ext_map: dict[str, Network] = {}
+    listed = {str(v.get("id") or v.get("networkId") or v.get("vlan_id", "")) for v in raw_vlans}
+    recorded = getattr(adapter, "recorded", None)
+    # With its sites mapped, a controller's records can be of a site that was not read.
+    all_read = one_site or not getattr(controller, "site_mappings", None)
     for n in existing.scalars().all():
+        # A record without the controller's id was never sent there.
         if not n.external_id:
+            continue
+        if n.external_id not in listed:
+            # Gone on the controller. Not so one it never took from FreeSDN, nor one made
+            # while the list was read.
+            before = recorded is None or n.id in recorded
+            if all_read and before and not partial and not vlan_records.not_created(n):
+                n.deleted_at = datetime.now(UTC)
             continue
         held = ext_map.get(n.external_id)
         if held is None or (vlan_records.not_created(held) and not vlan_records.not_created(n)):
@@ -628,7 +865,10 @@ async def _sync_networks(
 
         net.name = v.get("name") or f"VLAN {v.get('vlan_id', '?')}"
         net.vlan_id = v.get("vlan_id") or v.get("vlan") or v.get("vid") or 0
-        net.description = v.get("description") or v.get("purpose")
+        # An adapter whose controller has no VLAN description (Omada) sends none: the one
+        # the operator wrote in FreeSDN stays.
+        if "description" in v or not net.description:
+            net.description = v.get("description") or v.get("purpose")
         net.purpose = v.get("purpose")
         # gatewaySubnet can be "ip/mask" string or {"gateway": ..., "mask": ...} dict
         gw_subnet = v.get("gatewaySubnet")
@@ -643,8 +883,10 @@ async def _sync_networks(
             net.gateway = v.get("gateway")
             net.subnet = v.get("subnet")
         net.subnet_mask = v.get("subnet_mask") or v.get("mask")
-        if not net.cidr:
-            net.cidr = v.get("cidr")
+        # Kept only where the adapter says nothing about it: a subnet changed on the
+        # controller left the first one it ever had here.
+        if "cidr" in v:
+            net.cidr = v["cidr"]
         # dhcpSettings can be a dict with "enable" key
         dhcp_settings = v.get("dhcpSettings")
         if isinstance(dhcp_settings, dict):
@@ -655,14 +897,12 @@ async def _sync_networks(
                 net.dhcp_end = ip_ranges[0].get("end")
         else:
             net.dhcp_enabled = bool(v.get("dhcp_enabled") or v.get("dhcpEnable"))
-            net.dhcp_start = v.get("dhcp_start") or (
-                v.get("dhcpRange", {}).get("start")
-                if isinstance(v.get("dhcpRange"), dict)
-                else None
+            # Omada's adapter names the range dhcp_pool_start and dhcp_pool_end.
+            dhcp_range = v["dhcpRange"] if isinstance(v.get("dhcpRange"), dict) else {}
+            net.dhcp_start = (
+                v.get("dhcp_start") or v.get("dhcp_pool_start") or dhcp_range.get("start")
             )
-            net.dhcp_end = v.get("dhcp_end") or (
-                v.get("dhcpRange", {}).get("end") if isinstance(v.get("dhcpRange"), dict) else None
-            )
+            net.dhcp_end = v.get("dhcp_end") or v.get("dhcp_pool_end") or dhcp_range.get("end")
         net.domain = v.get("domain")
         # FreeSDN's own keys (whether it created this VLAN there) outlive a sync.
         net.network_metadata = {**_safe_meta(v), **vlan_records.kept(net.network_metadata)}
@@ -682,23 +922,40 @@ async def _sync_wifi_networks(
     adapter: Any,
     controller: Controller,
     site_id: UUID,
+    *,
+    one_site: bool = False,
+    partial: bool = False,
 ) -> dict[str, Any]:
-    """Import SSIDs from the controller."""
-    raw_ssids = _unwrap(await adapter.get_ssids(), [])
-    if not raw_ssids:
+    """Import SSIDs from the controller. ``one_site``: what was read is ``site_id``'s,
+    so an SSID of another site is not one that is gone. ``partial``: not all of them were
+    read, so none is taken for gone."""
+    not_read = False
+    try:
+        raw_ssids = _unwrap(await adapter.get_ssids())
+    except AdapterPartialListError as exc:
+        raw_ssids, partial, not_read = exc.rows, True, exc.read_failed
+        if not_read:
+            logger.warning("SSIDs of controller %s not all read: %s", controller.id, exc)
+    if raw_ssids is None:
         return {"synced": 0}
 
     existing = await session.execute(
         select(WifiNetwork).where(
             WifiNetwork.controller_id == controller.id,
             WifiNetwork.deleted_at.is_(None),
+            *([WifiNetwork.site_id == site_id] if one_site else []),
         )
     )
-    ext_map: dict[str, WifiNetwork] = {
-        w.external_id: w for w in existing.scalars().all() if w.external_id
-    }
+    known = list(existing.scalars().all())
+    ext_map: dict[str, WifiNetwork] = {w.external_id: w for w in known if w.external_id}
+    # SSIDs made in FreeSDN whose id the controller did not say (UniFi), by name.
+    without_id = {w.ssid: w for w in known if not w.external_id and w.site_id == site_id}
 
-    seen_ext_ids: set[str] = set()
+    # A record made while the controller was read is not in its answer, and is not gone.
+    recorded = getattr(adapter, "recorded", None)
+    seen_ext_ids: set[str] = {
+        ext_id for ext_id, w in ext_map.items() if recorded is not None and w.id not in recorded
+    }
     synced = 0
     for s in _cap(raw_ssids, _MAX_SSIDS, "ssids"):
         ext_id = str(s.get("id") or s.get("ssidId") or s.get("wlanId") or "")
@@ -708,6 +965,10 @@ async def _sync_wifi_networks(
 
         if ext_id in ext_map:
             wifi = ext_map[ext_id]
+        elif made_here := without_id.pop(s.get("name") or s.get("ssid"), None):
+            # The same SSID: a second record of it was added beside this one (E382).
+            wifi = made_here
+            wifi.external_id = ext_id
         else:
             wifi = WifiNetwork(
                 controller_id=controller.id,
@@ -754,13 +1015,13 @@ async def _sync_wifi_networks(
 
     # Remove stale WiFi networks no longer on the controller
     for ext_id, wifi in ext_map.items():
-        if ext_id not in seen_ext_ids:
+        if ext_id not in seen_ext_ids and not partial:
             from datetime import datetime
 
             wifi.deleted_at = datetime.now(UTC)
 
     await session.flush()
-    return {"synced": synced}
+    return {"synced": synced, "error": True} if not_read else {"synced": synced}
 
 
 # =====================================================================
@@ -777,7 +1038,7 @@ async def _sync_port_profiles(
     """Import port profiles from the controller."""
     try:
         raw_profiles = _unwrap(await adapter.get_port_profiles(), [])
-    except Exception:
+    except AttributeError:  # any other failure is the section's error, not "no profiles"
         logger.debug("Adapter does not support get_port_profiles")
         return {"synced": 0}
 
@@ -815,7 +1076,14 @@ async def _sync_port_profiles(
         prof.profile_type = p.get("type") or p.get("profileType") or "custom"
         prof.native_vlan = p.get("native_vlan") or p.get("nativeNetworkId")
         tagged = p.get("tagged_vlans") or p.get("taggedNetworkIds")
-        if isinstance(tagged, list):
+        if "tagged_mode" in p:
+            # Omada: no ids are all networks, or not known, and an id can have no VLAN here.
+            # An empty or a shorter list would take the others off each port the profile is
+            # applied to (E571).
+            ids = p.get("tagged_network_ids")
+            whole = ids is not None and len(ids) == len(tagged or [])
+            prof.tagged_vlans = list(tagged or []) if whole else None
+        elif isinstance(tagged, list):
             prof.tagged_vlans = [int(v) for v in tagged if str(v).isdigit()]
         prof.voice_vlan = p.get("voice_vlan") or p.get("voiceNetworkId")
         prof.poe_enabled = p.get("poe_enabled") if isinstance(p.get("poe_enabled"), bool) else None
@@ -886,7 +1154,8 @@ async def _sync_lag_groups(
             members = lg.get("member_ports") or lg.get("ports") or lg.get("memberPorts") or []
             lag.member_ports = [int(m) for m in members if str(m).isdigit()]
             lag.lacp_mode = lg.get("lacp_mode") or lg.get("lacpMode") or "active"
-            lag.lacp_timeout = lg.get("lacp_timeout") or "long"
+            # Omada does not tell it: "long" stood here as if it had been read.
+            lag.lacp_timeout = lg.get("lacp_timeout") or "unknown"
             lag.status = lg.get("status") or "up"
             lag.active_ports = lg.get("active_ports") or len(lag.member_ports)
             lag.aggregate_speed = lg.get("aggregate_speed") or 0
@@ -918,24 +1187,39 @@ async def _sync_topology(
     approach when the enriched method is not available.
     """
     links_created = 0
-    client_links_created = 0
-
-    # Clear old topology for this controller's devices
     device_ids = [d.id for d in mac_to_device.values()]
+    kept = {"links_created": 0, "used_enriched": False, "kept": True}
+
+    # ------------------------------------------------------------------
+    # Try enriched topology (Enterprise upgrade) – falls back gracefully
+    # when the adapter has none. One that has it and could not read it says
+    # nothing about the links: those there are stay.
+    # ------------------------------------------------------------------
+    enriched_topology: dict[str, Any] | None = None
+    if device_ids and hasattr(adapter, "get_topology_data"):
+        try:
+            answer = await adapter.get_topology_data()
+        except Exception:
+            logger.warning("Topology of controller %s not read; its links are kept", controller.id)
+            return kept
+        if not isinstance(answer, AdapterResult):
+            enriched_topology = answer
+        elif answer.success:
+            enriched_topology = answer.data
+        elif answer.error_code not in _NO_SUCH_READ:
+            logger.warning("Topology of controller %s not read; its links are kept", controller.id)
+            return kept
+        if isinstance(enriched_topology, dict) and not (
+            enriched_topology.get("devices") or enriched_topology.get("links")
+        ):
+            # No device at all, though it manages some: Omada's answer to a failed read.
+            return kept
+
+    # Clear old topology for this controller's devices, now that there is a new one
     if device_ids:
         await session.execute(
             delete(TopologyLink).where(TopologyLink.source_device_id.in_(device_ids))
         )
-
-    # ------------------------------------------------------------------
-    # Try enriched topology (Enterprise upgrade) – falls back gracefully
-    # ------------------------------------------------------------------
-    enriched_topology: dict[str, Any] | None = None
-    if hasattr(adapter, "get_topology_data"):
-        try:
-            enriched_topology = _unwrap(await adapter.get_topology_data())
-        except Exception:
-            logger.debug("Enriched topology not available; falling back to legacy")
 
     if enriched_topology and enriched_topology.get("links"):
         # Use enriched device-to-device links
@@ -959,28 +1243,8 @@ async def _sync_topology(
             session.add(link)
             links_created += 1
 
-        # Build client → device topology links from enriched client data
-        if enriched_topology.get("clients"):
-            for cl in enriched_topology["clients"]:
-                target_mac = (cl.get("target_device_mac") or "").upper()
-                target_device = mac_to_device.get(target_mac)
-                if not target_device:
-                    continue
-                client_mac = (cl.get("client_mac") or "").upper()
-                if not client_mac:
-                    continue
-                # Store client-device link as topology link with special type
-                link = TopologyLink(
-                    source_device_id=target_device.id,
-                    target_device_id=target_device.id,  # self-ref; client has no device row
-                    source_port=str(cl.get("target_port")) if cl.get("target_port") else None,
-                    target_port=None,
-                    status="up",
-                    link_type=cl.get("connection_type", "wired"),
-                    discovered_via="client_association",
-                )
-                session.add(link)
-                client_links_created += 1
+        # Its clients are no links: a client has no device row, and stored as a link from
+        # its switch to itself it made the switch its own neighbour.
 
     else:
         # ------------------------------------------------------------------
@@ -1055,7 +1319,6 @@ async def _sync_topology(
     await session.flush()
     return {
         "links_created": links_created,
-        "client_links_created": client_links_created,
         "used_enriched": enriched_topology is not None and bool(enriched_topology.get("links")),
     }
 
@@ -1065,20 +1328,48 @@ async def _sync_topology(
 # =====================================================================
 
 
+def client_mac_key(mac: Any) -> str:
+    """A client's MAC in the one form FreeSDN stores it in: upper case with colons.
+
+    A controller's client list writes it with dashes and a switch's MAC table with
+    colons; kept as they came, one client was two records.
+    """
+    return str(mac or "").upper().replace("-", ":").replace(".", ":")
+
+
+def _first_seen(client: dict[str, Any]) -> datetime | None:
+    """When the controller says it first saw a client: Omada's adapter as ISO text, UniFi
+    in seconds since 1970. None when it does not say."""
+    value = client.get("first_seen")
+    try:
+        if isinstance(value, str):
+            at = datetime.fromisoformat(value)
+            return at if at.tzinfo else at.replace(tzinfo=UTC)
+        return datetime.fromtimestamp(value, tz=UTC) if value else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 async def _sync_clients(
     session: AsyncSession,
     adapter: Any,
     controller: Controller,
     mac_to_device: dict[str, Device],
+    *,
+    unread: Collection[str] = (),
 ) -> dict[str, Any]:
-    """Import connected clients from the controller."""
+    """Import connected clients from the controller.
+
+    A client of these devices that the controller no longer lists is offline: every client
+    ever seen was counted online for good. Not after a read that failed, nor one on a
+    device in ``unread`` (MACs), whose site was not read."""
     try:
-        raw_clients = _unwrap(await adapter.get_clients(), [])
+        raw_clients = _unwrap(await adapter.get_clients())
     except Exception:
-        logger.debug("Adapter does not support get_clients")
+        logger.warning("Clients of controller %s not read", controller.id, exc_info=True)
         return {"synced": 0}
 
-    if not raw_clients:
+    if raw_clients is None:
         return {"synced": 0}
 
     # Index existing clients by MAC
@@ -1088,19 +1379,30 @@ async def _sync_clients(
         if device_ids
         else None
     )
+    listed = {client_mac_key(c.get("mac") or c.get("mac_address")) for c in raw_clients}
+    not_read = {mac_to_device[mac].id for mac in unread if mac in mac_to_device}
     mac_map: dict[str, DeviceClient] = {}
-    if existing:
-        mac_map = {c.mac_address.upper(): c for c in existing.scalars().all() if c.mac_address}
+    # Records a switch's refresh made from its MAC table (a sync gives a client's own
+    # record its metadata): one of them is never the record of a client elsewhere.
+    learned: dict[tuple[UUID, str], DeviceClient] = {}
+    for known in existing.scalars().all() if existing else []:
+        key = client_mac_key(known.mac_address)
+        if known.client_metadata:
+            mac_map[key] = known
+        else:
+            learned[(known.device_id, key)] = known
+        if key not in listed and known.device_id not in not_read:
+            known.is_online = False
 
     synced = 0
     for c in _cap(raw_clients, _MAX_CLIENTS, "clients"):
-        client_mac = (c.get("mac") or c.get("mac_address") or "").upper()
+        client_mac = client_mac_key(c.get("mac") or c.get("mac_address"))
         if not client_mac:
             continue
 
         # Find the device this client is connected to (wireless via AP or wired via switch)
         # Normalized adapter output uses snake_case: ap_mac, switch_mac
-        # Raw Omada uses camelCase: apMac, switchMac, connectDevMac
+        # Raw Omada uses camelCase: apMac, switchMac, connectDevMac; UniFi has sw_mac
         connected_dev_mac = (
             (
                 c.get("ap_mac")
@@ -1108,6 +1410,7 @@ async def _sync_clients(
                 or c.get("connectDevMac")
                 or c.get("switch_mac")
                 or c.get("switchMac")
+                or c.get("sw_mac")
                 or ""
             )
             .upper()
@@ -1124,6 +1427,7 @@ async def _sync_clients(
                 or c.get("connectDevMac")
                 or c.get("switch_mac")
                 or c.get("switchMac")
+                or c.get("sw_mac")
                 or ""
             ).upper()
             connected_device = mac_to_device.get(raw_mac)
@@ -1131,24 +1435,36 @@ async def _sync_clients(
             # Skip clients whose connected device is unknown
             continue
 
+        learned_here = learned.pop((connected_device.id, client_mac), None)
         if client_mac in mac_map:
             dc = mac_map[client_mac]
+            if learned_here is not None:
+                # The same client on the same device under the other spelling.
+                await session.delete(learned_here)
+        elif learned_here is not None:
+            dc = mac_map[client_mac] = learned_here
         else:
             dc = DeviceClient(
                 device_id=connected_device.id,
                 mac_address=client_mac,
+                connected_at=_first_seen(c) or datetime.now(UTC),
             )
             session.add(dc)
             mac_map[client_mac] = dc
 
+        dc.mac_address = client_mac
         dc.device_id = connected_device.id
+        # The pages' "first seen". A record from before it was kept has it only when the
+        # controller tells.
+        dc.connected_at = dc.connected_at or _first_seen(c)
         dc.hostname = c.get("hostname") or c.get("name")
         dc.ip_address = c.get("ip") or c.get("ip_address")
-        dc.ssid = c.get("ssid") or c.get("ssidName")
-        dc.band = c.get("band") or c.get("radioType")
+        dc.ssid = c.get("ssid") or c.get("ssidName") or c.get("essid")
+        dc.band = c.get("band") or c.get("radioType") or _UNIFI_RADIO_BANDS.get(str(c.get("radio")))
         dc.channel = c.get("channel")
-        # Prefer rssi (dBm) over signal (percentage 0-100)
-        dc.signal_dbm = c.get("rssi") or c.get("signal_dbm") or c.get("signal")
+        # The one that is in dBm, so below zero: Omada's rssi, UniFi's signal. Omada's
+        # signal is a percentage and UniFi's rssi counts up from the noise floor.
+        dc.signal_dbm = _dbm(c.get("rssi"), c.get("signal_dbm"), c.get("signal"))
         dc.noise_dbm = c.get("noise_dbm")
         dc.is_online = c.get("active", True) if isinstance(c.get("active"), bool) else True
         # Traffic — normalized output uses download/upload
@@ -1356,9 +1672,18 @@ async def _sync_controller_metadata(
     # Remove None values
     runtime = {k: v for k, v in runtime.items() if v is not None}
 
-    config = dict(controller.config or {})
-    config["runtime_status"] = runtime
-    controller.config = config
+    # Merged into the config as it is stored now, not into this session's copy: that was
+    # read before the controller was contacted, and written back whole it undid the
+    # password or mode an operator saved meanwhile (E396). One deleted meanwhile keeps its
+    # config the same way (freesdn:include-deleted). The lock holds until the caller
+    # commits, which the write phase does soon, and is no stronger than the UPDATE's own:
+    # FOR UPDATE also waited for every insert of a device of this controller.
+    stored = await session.execute(
+        select(Controller.config)
+        .where(Controller.id == controller.id)
+        .with_for_update(key_share=True)
+    )
+    controller.config = {**(stored.scalar_one_or_none() or {}), "runtime_status": runtime}
     await session.flush()
     return {"synced": True, **runtime}
 
@@ -1416,6 +1741,14 @@ async def _sync_firmware_status(
 # =====================================================================
 # Helpers
 # =====================================================================
+
+
+def _dbm(*values: Any) -> int | None:
+    """The first of ``values`` that is a signal level in dBm."""
+    for value in values:
+        if isinstance(value, int | float) and not isinstance(value, bool) and value < 0:
+            return int(value)
+    return None
 
 
 def _rate_kbps_to_mbps(val: float | int | None) -> float | None:

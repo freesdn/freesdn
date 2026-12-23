@@ -126,7 +126,7 @@ async def staged_camera_write(
             "failure",
             before,
             None,
-            error=reply_text(str(exc)),
+            error=reply_text(exc),
             rolled_back=rolled_back,
         )
         raise

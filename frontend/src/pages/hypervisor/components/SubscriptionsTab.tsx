@@ -18,6 +18,7 @@ import { Key, CheckCircle, XCircle, MinusCircle } from 'lucide-react';
 import { hypervisorApi } from '@/lib/api';
 import type { HypervisorNode } from '@/lib/api';
 import { pveSubscriptionLevel } from './helpers';
+import { NodesWithoutAnswer, nodeAnswers } from './NodesWithoutAnswer';
 import { getApiErrorMessage } from '@/lib/api/errors';
 
 interface SubscriptionsTabProps {
@@ -56,8 +57,7 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
   });
 
   const isLoading = nodeQueryResults.some((q) => q.isLoading);
-  const failedRead = nodeQueryResults.find((q) => q.isError);
-  const hasError = !!failedRead;
+  const { failed, noneAnswered, retry } = nodeAnswers(nodes, nodeQueryResults);
 
   const subscriptions: (SubscriptionInfo & { _node: string })[] = [];
   for (let i = 0; i < nodes.length; i++) {
@@ -67,7 +67,8 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
 
   const active = subscriptions.filter((s) => (s.status || '').toLowerCase() === 'active').length;
   const expired = subscriptions.filter((s) => ['expired', 'invalid'].includes((s.status || '').toLowerCase())).length;
-  const none = subscriptions.length - active - expired;
+  // Only what a node said: one that did not answer, or sent no status, is unknown and in no card.
+  const none = subscriptions.filter((s) => ['new', 'notfound'].includes((s.status || '').toLowerCase())).length;
 
   if (isLoading) {
     return (
@@ -80,17 +81,13 @@ export function SubscriptionsTab({ controllerId, nodes }: SubscriptionsTabProps)
     );
   }
 
-  if (hasError) {
-    return <ErrorState message={getApiErrorMessage(failedRead?.error, t('SubscriptionsTab.errors.fetchFailed'))} onRetry={() => nodeQueryResults.forEach((q) => { if (q.isError) void q.refetch(); })} />;
+  if (noneAnswered) {
+    return <ErrorState message={getApiErrorMessage(failed[0].error, t('SubscriptionsTab.errors.fetchFailed'))} onRetry={retry} />;
   }
 
   return (
     <div className="space-y-4">
-      {hasError && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {t('SubscriptionsTab.errors.partialBanner')}
-        </div>
-      )}
+      <NodesWithoutAnswer failed={failed} onRetry={retry} />
       {/* Summary cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card>

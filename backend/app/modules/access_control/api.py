@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site, reachable_site_ids
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.db import get_session
 from app.modules.access_control.schemas import (
     AccessCredentialListResponse,
@@ -221,7 +221,7 @@ async def lock_door(
         # adapter errors may embed full controller URLs incl. auth.
         import re as _re
 
-        safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:300]
+        safe = _re.sub(r"https?://\S+", "<redacted-url>", exception_text(exc))[:300]
         raise HTTPException(status_code=502, detail=reply_text(safe))
 
 
@@ -256,7 +256,7 @@ async def unlock_door(
     except AccessControlError as exc:
         import re as _re
 
-        safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:300]
+        safe = _re.sub(r"https?://\S+", "<redacted-url>", exception_text(exc))[:300]
         raise HTTPException(status_code=502, detail=reply_text(safe))
 
 

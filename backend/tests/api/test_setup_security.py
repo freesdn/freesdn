@@ -345,7 +345,7 @@ async def test_post_modules_allowed_for_authenticated_super_admin(
         r = await async_client.post(
             "/api/v1/setup/modules",
             json={
-                "enabled_modules": ["network", "devices"],
+                "enabled_modules": ["network", "backup"],
                 "organization_id": str(org.id),
             },
         )
@@ -358,7 +358,8 @@ async def test_post_modules_allowed_for_authenticated_super_admin(
     persisted = await db_session.scalars(
         select(OrganizationModule).where(OrganizationModule.organization_id == org.id)
     )
-    assert {m.module_id for m in persisted} == {"network", "devices"}
+    # Every offered module has a row, so an unticked one is off (E484).
+    assert {m.module_id for m in persisted if m.is_enabled} == {"network", "backup"}
 
 
 @pytest.mark.asyncio

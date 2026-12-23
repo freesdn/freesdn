@@ -9,6 +9,9 @@ import { hypervisorApi, type HypervisorBackupJob } from '@/lib/api';
 import { useUIStore } from '@/stores';
 import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
 
+// Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 vi.mock('@/lib/api', () => ({ hypervisorApi: { reviewBackupJob: vi.fn(), createBackupJob: vi.fn(), updateBackupJob: vi.fn(), deleteBackupJob: vi.fn() } }));
 const ok = <T,>(data: T) => ({ data, status: 202, statusText: 'Accepted', headers: {}, config: { headers: new AxiosHeaders() } });
 const job: HypervisorBackupJob = { id: 'nightly', storage: 'local', schedule: 'sat 02:00', vmid: '101', node: 'pve1', mode: 'snapshot', compress: 'zstd', enabled: true, mailto: '' };
@@ -30,6 +33,12 @@ async function doReview(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByLabelText(/Type the exact job ID:/);
 }
 describe('reviewed backup schedules', () => {
+  it('a deletion is asked about in the words of a deletion', () => {
+    setup('delete');
+    expect(screen.getByText(/does not delete its backups/)).toBeInTheDocument();
+    expect(screen.queryByText(/Saving a schedule/)).toBeNull();
+    expect(screen.queryByText(/New jobs keep all backups/)).toBeNull();
+  });
   it.each(['create', 'update', 'delete'] as const)('confirms and tracks %s without claiming backup success', async (action) => {
     const method = action === 'create' ? hypervisorApi.createBackupJob : action === 'update' ? hypervisorApi.updateBackupJob : hypervisorApi.deleteBackupJob;
     vi.mocked(method).mockResolvedValue(ok({ action, job_id: 'nightly', request_id: 'id', change_id: 'receipt', status: 'applied', provider_task: { status: 'pending' }, message: 'Recorded' }));

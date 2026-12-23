@@ -99,9 +99,11 @@ async def test_create_rule_threads_created_by():
 def test_endpoints_gate_on_the_implemented_sets():
     """The create endpoint validates, and the listings filter, against the
     implemented sets — so phantom types can be neither created nor offered."""
+    gate_src = inspect.getsource(automation_ep._refuse_unsupported)
+    assert "IMPLEMENTED_TRIGGER_TYPES" in gate_src
+    assert "implemented_action_types" in gate_src
     create_src = inspect.getsource(automation_ep.create_automation_rule)
-    assert "IMPLEMENTED_TRIGGER_TYPES" in create_src
-    assert "implemented_action_types" in create_src
+    assert "_refuse_unsupported(rule_data.trigger_type, rule_data.actions)" in create_src
     assert "created_by=current_user.id" in create_src
 
     for listing in (

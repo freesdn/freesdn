@@ -1155,7 +1155,7 @@ class PersistentAnalyticsService:
                   AND time < :end_time
                   {extra_where}
                 GROUP BY bucket
-                ORDER BY bucket
+                ORDER BY bucket DESC
                 LIMIT :limit
             """
             params["interval"] = interval
@@ -1168,12 +1168,15 @@ class PersistentAnalyticsService:
                   AND time >= :start_time
                   AND time < :end_time
                   {extra_where}
-                ORDER BY time
+                ORDER BY time DESC
                 LIMIT :limit
             """
 
+        # Newest first, so that a window with more points than the limit loses its oldest
+        # ones: it lost its newest, and a chart ended hours ago (E139). Returned oldest
+        # first, as the callers read it.
         result = await session.execute(text(sql), params)
-        rows = result.fetchall()
+        rows = list(reversed(result.fetchall()))
 
         return [
             {"timestamp": row.bucket.isoformat(), "value": {"value": row.agg_value}} for row in rows
@@ -1317,6 +1320,61 @@ class PersistentAnalyticsService:
             for row in result.fetchall()
         ]
 
+    @staticmethod
+    async def recovered_series(
+        logdb: "AsyncSession",
+        metric_name: str,
+        since: datetime,
+        until: datetime,
+        *,
+        over: tuple[str, float],
+        series: list[str],
+    ) -> list[dict[str, Any]]:
+        """Which of ``series`` (label hashes) of a metric have a reading from ``since`` to
+        ``until``, and none that breaches ``over`` (an operator and a threshold, as
+        :meth:`latest_metric_per_series`): the ones back within their threshold. One
+        without a reading says nothing and is left out."""
+        from sqlalchemy import text
+
+        operator, threshold = over
+        if operator not in (">", "<", ">=", "<="):
+            raise ValueError("unsupported threshold operator")
+        result = await logdb.execute(
+            text(
+                """
+                SELECT organization_id, site_id, device_id, labels_hash
+                FROM analytics.metric_data
+                WHERE metric_name = :metric_name AND time >= :since AND time <= :until
+                  AND abs(value) < 'Infinity'::float8
+                  AND labels_hash = ANY(CAST(:series AS text[]))
+                GROUP BY organization_id, site_id, device_id, labels_hash
+                HAVING NOT bool_or(
+                      (CAST(:op AS text) = '>' AND value > CAST(:threshold AS float8))
+                   OR (CAST(:op AS text) = '<' AND value < CAST(:threshold AS float8))
+                   OR (CAST(:op AS text) = '>=' AND value >= CAST(:threshold AS float8))
+                   OR (CAST(:op AS text) = '<=' AND value <= CAST(:threshold AS float8))
+                )
+                """
+            ),
+            {
+                "metric_name": metric_name,
+                "since": since,
+                "until": until,
+                "series": series,
+                "op": operator,
+                "threshold": threshold,
+            },
+        )
+        return [
+            {
+                "organization_id": row.organization_id,
+                "site_id": row.site_id,
+                "device_id": row.device_id,
+                "series": row.labels_hash,
+            }
+            for row in result.fetchall()
+        ]
+
     # ------- Dashboard Summary -------
 
     @staticmethod
@@ -1405,13 +1463,18 @@ class PersistentAnalyticsService:
         except (ImportError, SQLAlchemyError):
             pass
 
-        # Device warning count (devices with status not ONLINE or OFFLINE, e.g. degraded/error)
+        # Device warning count (devices with status not ONLINE or OFFLINE, e.g. degraded/error).
+        # Unknown is no warning: nobody looked at the device for a while.
         devices_warning = 0
         try:
             warn_q = _live_devices(
                 select(func.count())
                 .select_from(Device)
-                .where(Device.status.notin_([DeviceStatus.ONLINE, DeviceStatus.OFFLINE]))
+                .where(
+                    Device.status.notin_(
+                        [DeviceStatus.ONLINE, DeviceStatus.OFFLINE, DeviceStatus.UNKNOWN]
+                    )
+                )
             )
             devices_warning = (await session.execute(warn_q)).scalar() or 0
         except SQLAlchemyError:
@@ -1560,6 +1623,8 @@ class PersistentAnalyticsService:
             },
             "top_issues": top_issues,
             "recent_alerts": recent_alerts,
+            # Counted without the site filter: how many sites there are (E489).
+            "organization_wide": ["total_sites"] if site_id else [],
             "timestamp": now.isoformat(),
         }
 
@@ -1960,16 +2025,23 @@ class PersistentAnalyticsService:
         session: "AsyncSession",
         hours: int = 72,
     ) -> int:
-        """Auto-resolve alerts older than threshold."""
-        from sqlalchemy import update
+        """Auto-resolve alerts older than threshold.
+
+        An acknowledged one too, counted from its acknowledgement: an open threshold
+        alert keeps its series from opening another, and nothing else closes it, so an
+        acknowledged alert silenced the series for good (E137). A series still over its
+        threshold gets a new alert from the next check."""
+        from sqlalchemy import func, update
 
         from app.models.analytics import AnalyticsAlert
 
         cutoff = datetime.now(UTC) - timedelta(hours=hours)
         result = await session.execute(
             update(AnalyticsAlert)
-            .where(AnalyticsAlert.status == "active")
-            .where(AnalyticsAlert.triggered_at < cutoff)
+            .where(AnalyticsAlert.status.in_(["active", "acknowledged"]))
+            .where(
+                func.coalesce(AnalyticsAlert.acknowledged_at, AnalyticsAlert.triggered_at) < cutoff
+            )
             .values(status="resolved", resolved_at=datetime.now(UTC))
         )
         return int(result.rowcount or 0)

@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2024-2026 FreeSDN
-"""Dry-run preview for OPNsense firewall staged writes.
+"""Dry-run preview for gateway staged writes.
 
 ``GatewayService.preflight_preview`` classifies a prospective staged change's
 destructiveness (and whether it will need confirmed=true at apply time) without
 staging anything or touching the device. The preview must MATCH the runtime gate:
 catastrophic for opnsense system-ops + ALL deletes; destructive (warn-only) for
-service stop/restart; and a strict no-op (safe) for non-opnsense features, since
-the gate (enforce_opnsense_preflight) only acts on opnsense.* features.
+service stop/restart. Another vendor's change is catastrophic when its apply needs
+the confirmation (every delete does), and safe otherwise (E573).
 """
+
 from __future__ import annotations
 
 import uuid
@@ -41,9 +42,11 @@ def _svc() -> GatewayService:
         ("opnsense.firewall.rule", "create", "safe", False),
         ("opnsense.firewall.apply", "create", "safe", False),
         ("opnsense.services.restart", "create", "destructive", False),
-        # Non-opnsense feature → the opnsense gate doesn't apply → previews safe.
-        ("mikrotik.firewall.rule", "delete", "safe", False),
-        ("pfsense.firewall.rule", "delete", "safe", False),
+        # Another vendor: what its apply asks for.
+        ("mikrotik.firewall.rule", "delete", "catastrophic", True),
+        ("pfsense.firewall.rule", "delete", "catastrophic", True),
+        ("mikrotik.system.tool_fetch", "create", "catastrophic", True),
+        ("mikrotik.firewall.rule", "create", "safe", False),
     ],
 )
 async def test_preflight_preview_matches_gate(feature, operation, risk, confirm) -> None:

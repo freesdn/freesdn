@@ -40,6 +40,7 @@ whole defect lives in ORM identity-map behaviour that a mock cannot reproduce.
 from __future__ import annotations
 
 import inspect
+import re
 import uuid
 
 import pytest
@@ -157,14 +158,18 @@ async def test_claim_is_still_correct_when_the_row_was_never_preloaded(db_sessio
 # ── Both claim sites must carry it ───────────────────────────────
 
 
+_LOCK = re.compile(r"(\.limit\(\d+\)\s*)?\.with_for_update\([^)]*\)")
+
+
 def test_every_for_update_claim_uses_populate_existing() -> None:
     """
     There are two claim sites -- apply and discard -- and the discard one was
     added specifically to fix a race it did not actually fix. A future third
-    claim site must not repeat that.
+    claim site must not repeat that. A claim with lock options counts too (the one
+    made again after the router was read, E529); the sweep's batch (``limit``) is none.
     """
     src = inspect.getsource(adapter_staging)
-    locks = src.count(".with_for_update()")
+    locks = sum(1 for batch in _LOCK.findall(src) if not batch)
     populated = src.count("populate_existing=True")
     assert locks >= 2, "expected at least the apply + discard claim sites"
     assert populated == locks, (

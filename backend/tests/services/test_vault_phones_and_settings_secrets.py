@@ -31,6 +31,7 @@ from app.modules.voip.backup import VoipBackupContributor
 from app.modules.voip.models import PBX, Phone
 from app.services.backup_contributors import ContributorPayload
 from app.services.backup_contributors.vault_settings import (
+    VAULT_LEFT_OUT,
     VAULT_OPEN_SECRETS,
     reseal_record_secrets,
 )
@@ -180,11 +181,12 @@ def test_reseal_only_replaces_a_value_that_is_already_there():
     assert decrypt_credential(out["settings"]["kept"]) == "opened"
 
 
-async def test_a_vault_refuses_a_settings_secret_it_cannot_open(world):
+async def test_a_vault_marks_a_settings_secret_it_cannot_open(world):
     """Gate 01 follow-up: a settings secret under a key this instance no longer has was
     left as ciphertext and the vault counted as complete, though nothing could open it
-    at restore. The collect now refuses and names where (never the value); a config
-    snapshot, which carries no secrets, still collects."""
+    at restore. It then refused the whole vault. Now it is taken out, and the record says
+    where (never the value) (E614); a config snapshot, which carries no secrets, has no
+    such mark."""
     f = world
     f.camera.settings = {
         "lpr_config": {
@@ -194,11 +196,45 @@ async def test_a_vault_refuses_a_settings_secret_it_cannot_open(world):
     }
     await f.db.flush()
     cams = CamerasBackupContributor()
-    with pytest.raises(ValueError, match="cannot be opened") as caught:
-        await cams.collect(f.db, f.org.id, {"include_secrets": True})
-    text = str(caught.value)
-    assert "settings.lpr_config.api_key_encrypted" in text
-    assert str(f.camera.id) in text
-    assert "lost" not in text
+    vault = await cams.collect(f.db, f.org.id, {"include_secrets": True})
+    [record] = vault.data["cameras"]
+    assert record[VAULT_LEFT_OUT] == [["settings", "lpr_config", "api_key_encrypted"]]
+    assert record["settings"] == {"lpr_config": {"enabled": True}}
+    assert record["password_encrypted"] == "cam-secret"
+    assert vault.metadata["secrets_left_out"] == {"cameras": ["cam"]}
+    assert "api_key_encrypted" in f.camera.settings["lpr_config"]  # the row is untouched
     snapshot = await cams.collect(f.db, f.org.id, {"include_secrets": False})
-    assert snapshot.counts["cameras"] == 1
+    assert snapshot.counts["cameras"] == 1 and VAULT_LEFT_OUT not in snapshot.data["cameras"][0]
+
+
+@pytest.mark.parametrize("entered_since", [True, False])
+async def test_a_marked_value_without_a_login_stays_with_its_address(world, entered_since):
+    """E614: a sealed value in the settings of which nothing says where it is sent. The vault
+    could not open it and marks it. The one entered since stayed, and the address it was
+    entered for did not: the backup's got it."""
+    f = world
+    cams = CamerasBackupContributor()
+    lost = Fernet(Fernet.generate_key()).encrypt(b"lost").decode()
+    f.camera.password_encrypted = None
+    f.camera.settings = {"cloud": {"room": "1", "pairing": lost}}
+    await f.db.flush()
+    data = _archived(await cams.collect(f.db, f.org.id, {"include_secrets": True}))
+    [record] = data["cameras"]
+    assert record[VAULT_LEFT_OUT] == [["settings", "cloud", "pairing"]]
+    here = {"pairing": encrypt_credential("today")} if entered_since else {}
+    f.camera.ip_address, f.camera.settings = "192.0.2.99", {"cloud": {"room": "2", **here}}
+    await f.db.flush()
+
+    result = await cams.restore(
+        f.db,
+        f.org.id,
+        ContributorPayload(schema_version="1.1.0", data=data),
+        dry_run=False,
+        options={"include_secrets": True, "overwrite_existing": True},
+    )
+
+    assert result.status == "ok", result.errors
+    await f.db.refresh(f.camera)
+    address = "192.0.2.99" if entered_since else "192.0.2.21"
+    assert (f.camera.ip_address, f.camera.settings) == (address, {"cloud": {"room": "1", **here}})
+    assert any("address 192.0.2.21 for cam" in said for said in result.warnings) is entered_since

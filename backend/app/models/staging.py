@@ -45,8 +45,8 @@ class AdapterPendingChange(Base, UUIDMixin, AuditMixin):
     """A staged write operation against a managed controller.
 
     Created when the UI submits a CRUD operation while the system is in
-    read-only mode (``settings.ADAPTER_READ_ONLY`` or the legacy
-    ``settings.OMADA_READ_ONLY`` True). The change accumulates here
+    read-only mode (the switch in Settings, or ``ADAPTER_READ_ONLY=true``
+    in the environment). The change accumulates here
     until an operator explicitly applies it, at which point the adapter
     is invoked and the row is updated with the controller's response.
 

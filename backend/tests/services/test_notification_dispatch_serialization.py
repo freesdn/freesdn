@@ -43,6 +43,8 @@ def dispatch_session(monkeypatch):
         finally:
             state.active -= 1
 
+    # Nobody has saved notification preferences (E124).
+    db.execute = AsyncMock(return_value=MagicMock(**{"first.return_value": None}))
     db.flush = AsyncMock(side_effect=flush)
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
@@ -139,5 +141,7 @@ async def test_ordinary_provider_failure_still_allows_the_next_recipient(dispatc
     )
     assert [recipient for _channel, recipient in f.sends] == recipients
     assert [result.success for result in results] == [False, True]
-    assert results[0].delivery_id is None and results[1].delivery_id is not None
-    f.retry.assert_not_called()
+    # Each try has its row, one that raised too (E547), and that row its retry.
+    assert [result.delivery_id for result in results] == [str(row.id) for row in f.records]
+    (queued,) = f.retry.call_args_list
+    assert queued.kwargs["recipient"] == f.state.ordinary_error

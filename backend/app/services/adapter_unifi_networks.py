@@ -32,6 +32,17 @@ _APPLY: dict[tuple[str, str], str] = {
 }
 
 
+def _networkconf_changes(form: dict[str, Any]) -> dict[str, Any]:
+    """An edit's ``subnet`` under the controller's own name for it, ``ip_subnet``.
+
+    The page's name went out as it was: the controller answered ok and kept the old
+    subnet, and the change was shown as applied (E381).
+    """
+    if "subnet" not in form:
+        return form
+    return {"ip_subnet": form["subnet"], **{k: v for k, v in form.items() if k != "subnet"}}
+
+
 class GatewayUniFiNetworksService(GatewayServiceBase):
     """Live reads + staged writes for UniFi networks."""
 
@@ -39,6 +50,21 @@ class GatewayUniFiNetworksService(GatewayServiceBase):
     # A change the applier has no entry for is refused when staged, not left pending
     # for an apply that can only fail (lab sweep 2026-12-10).
     STAGED_WRITES = _APPLY
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        payload, target_id = super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
+        if feature == "unifi.networks.update":
+            payload = _networkconf_changes(payload)
+        return payload, target_id
 
     async def list_networks(
         self,
@@ -137,7 +163,8 @@ class GatewayUniFiNetworksService(GatewayServiceBase):
             if c.feature == "unifi.networks.update":
                 if not c.target_id:
                     raise HTTPException(400, detail="unifi.networks.update requires target_id")
-                body = {k: v for k, v in payload.items() if k != "site"}
+                # Also here: a change staged by an earlier version has the page's name.
+                body = _networkconf_changes({k: v for k, v in payload.items() if k != "site"})
                 return await client.update_network(site, c.target_id, body, force=True)
             if c.feature == "unifi.networks.delete":
                 if not c.target_id:

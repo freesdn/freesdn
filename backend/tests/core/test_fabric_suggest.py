@@ -174,9 +174,7 @@ class TestSuggestEndpoint:
         assert res["counts"] == {"total": 4, "allowed": 2}
         assert res["event"]["event_type"] == "cameras.event.motion"
 
-    async def test_match_label_is_data_when_source_produces_no_artifact(
-        self, monkeypatch
-    ) -> None:
+    async def test_match_label_is_data_when_source_produces_no_artifact(self, monkeypatch) -> None:
         # Endpoint match-labeling in isolation (registry compatibility filtering
         # is tested in TestCompatibleTargets): even if a blob-accepting op reaches
         # the labeler, a source that produces no artifact yields match="data" — no
@@ -199,6 +197,27 @@ class TestSuggestEndpoint:
         assert t["id"] == "storage.store_blob"
         assert t["match"] == "data"  # NOT "artifact" — the source produces no blob
         assert t["allowed"] is True
+
+    @pytest.mark.parametrize("produces", [(), ("image/jpeg",)])
+    async def test_the_built_in_steps_are_suggested_for_any_event(
+        self, monkeypatch, produces
+    ) -> None:
+        """E641: notify and webhook said they take JSON, which no event produces, so the
+        builder offered neither for "on this event, tell someone"."""
+        from app.api.v1.endpoints.fabric import suggest_targets
+        from app.core.fabric.builtin_ops import builtin_operations
+        from app.core.fabric.registry import FabricRegistry
+
+        ev = EventSpec(event_type="device.offline", title="Device offline", produces=produces)
+        catalog = [*builtin_operations(), _op("storage.store_blob", accepts=(MEDIA_BLOB,))]
+        monkeypatch.setattr(FabricRegistry, "get_event", lambda _self, _type: ev)
+        monkeypatch.setattr(FabricRegistry, "list_operations", lambda _self: catalog)
+        res = await suggest_targets("device.offline", _User(ORG, set()))  # type: ignore[arg-type]
+        found = {t["id"]: (t["match"], t["allowed"]) for t in res["targets"]}
+        for step in ("fabric.notify", "fabric.webhook", "fabric.log"):
+            assert found[step] == ("data", True)
+        # One that stores a file still needs an event with one.
+        assert ("storage.store_blob" in found) is bool(produces)
 
     async def test_requires_org(self, monkeypatch) -> None:
         from fastapi import HTTPException

@@ -19,6 +19,16 @@ from app.modules.network.service import NetworkClientService
 from app.modules.storage.module import _fabric_storage_health_handler
 
 
+@pytest.fixture(autouse=True)
+def _module_is_on(monkeypatch):
+    """These cases have no database behind them, and the executor asks it whether the
+    operation's module is switched off (E415). That question is pinned in
+    test_fabric_module_disabled.py."""
+    monkeypatch.setattr(
+        "app.modules.enablement.is_module_explicitly_disabled", AsyncMock(return_value=False)
+    )
+
+
 def sql(statement):
     return str(statement.compile(dialect=postgresql.dialect()))
 

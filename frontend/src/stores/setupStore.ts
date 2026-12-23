@@ -11,9 +11,16 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import type { SetupSummary, ModuleOption, ControllerType } from '@/lib/setup-api';
 
 // Access mode chosen during setup. "manage" = read-write (default);
-// "monitor" = read-only (the safe monitor-only mode). When "monitor",
-// the Complete step flips adapter read-only on via the system API.
+// "monitor" = read-only (the safe monitor-only mode), which the Access step
+// has switched on at the server before it goes on.
 export type AccessMode = 'manage' | 'monitor';
+
+export interface SetupRegion {
+  timezone: string;
+  locale: string;
+  timeFormat: string;
+  dateFormat: string;
+}
 
 interface SetupState {
   currentStep: number;
@@ -29,6 +36,8 @@ interface SetupState {
   adminUsername: string;
   organizationName: string;
   organizationSlug: string;
+  /** Chosen on the Organization step, sent with the Admin step. */
+  region: SetupRegion | null;
   enabledModules: string[];
   accessMode: AccessMode;
   controllersAdded: number;
@@ -47,6 +56,7 @@ interface SetupState {
   markStepCompleted: (step: number) => void;
   setAdminInfo: (email: string, username: string, id: string) => void;
   setOrganizationInfo: (name: string, slug: string, orgId: string, siteId: string) => void;
+  setRegion: (region: SetupRegion) => void;
   setEnabledModules: (modules: string[]) => void;
   setAccessMode: (mode: AccessMode) => void;
   addController: (devicesFound: number) => void;
@@ -66,6 +76,7 @@ const initialState = {
   adminUsername: '',
   organizationName: '',
   organizationSlug: '',
+  region: null as SetupRegion | null,
   enabledModules: [] as string[],
   accessMode: 'manage' as AccessMode,
   controllersAdded: 0,
@@ -102,6 +113,8 @@ export const useSetupStore = create<SetupState>()(
         organizationId: orgId,
         siteId: siteId,
       }),
+
+      setRegion: (region) => set({ region }),
 
       setEnabledModules: (modules) => set({ enabledModules: modules }),
 
@@ -143,6 +156,7 @@ export const useSetupStore = create<SetupState>()(
         adminUsername: state.adminUsername,
         organizationName: state.organizationName,
         organizationSlug: state.organizationSlug,
+        region: state.region,
         enabledModules: state.enabledModules,
         accessMode: state.accessMode,
         controllersAdded: state.controllersAdded,

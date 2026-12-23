@@ -238,4 +238,4 @@ async def test_a_staged_write_is_a_409_that_says_why(
         await svc.build_applier(change)(change)
     assert caught.value.status_code == 409
     assert caught.value.detail == MSG
-    client.close.assert_awaited_once()
+    client.close.assert_not_awaited()  # shared with other requests (E220)

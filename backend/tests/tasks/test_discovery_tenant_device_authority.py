@@ -3,6 +3,7 @@
 """Real committed inventory must not be reassigned across tenant boundaries."""
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -108,7 +109,7 @@ async def inventory(monkeypatch):
         yield state
     finally:
         async with CelerySessionLocal() as db:
-            await db.execute(delete(Device).where(Device.mac_address == mac))
+            await db.execute(delete(Device).where(Device.site_id.in_([site, sibling, foreign])))
             await db.execute(
                 delete(Controller).where(Controller.id.in_([controller, peer, external]))
             )
@@ -134,6 +135,30 @@ async def seed_device(fixture, owner_controller, owner_site):
             )
         )
         await writer.commit()
+
+
+def another(fixture):
+    """A second device of the controller, with nothing wrong with it."""
+    first = fixture.devices[0]
+    mac = "AA:BC:" + ":".join(f"{x:02X}" for x in uuid4().bytes[:4])
+    return replace(
+        first,
+        mac_address=mac,
+        ip_address="192.0.2.11",
+        name="Second device",
+        vendor="Owned fixture",
+        model="fixture",
+        firmware_version="1",
+        serial_number=None,
+    )
+
+
+async def names_of(controller_id):
+    async with CelerySessionLocal() as observer:
+        rows = await observer.scalars(
+            select(Device.name).where(Device.controller_id == controller_id).order_by(Device.name)
+        )
+        return rows.all()
 
 
 async def snapshot(fixture):
@@ -186,15 +211,197 @@ async def test_foreign_mac_never_reassigns_or_updates_existing_inventory(
         monkeypatch.setattr(discovery, "AsyncSessionLocal", isolated_session)
     if path == "preload":
         f.original = await snapshot(f)
+    # The refused one is left out alone: with it went every other device of the controller.
+    f.devices.append(another(f))
     result = await discovery._discover_devices_for_controller_impl(str(f.controller))
     assert await snapshot(f) == f.original
-    assert result["success"] is False
-    assert result["error"] == "discovery_device_scope_conflict"
-    f.events.assert_not_awaited()
-    async with CelerySessionLocal() as observer:
-        assert (
-            await observer.execute(select(Device.id).where(Device.controller_id == f.controller))
-        ).scalars().all() == []
+    assert result["success"] is True
+    assert await names_of(f.controller) == ["Second device"]
+    told = [call.kwargs["data"]["name"] for call in f.events.await_args_list]
+    assert told == ["Second device"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [False, True], ids=["new", "known"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", "n" * 256),
+        ("model", "m" * 101),
+        ("vendor", "v" * 101),
+        ("firmware_version", "1" * 51),
+        ("serial_number", "s" * 101),
+        ("ip_address", "1" * 46),
+        ("name", "nul\x00"),
+        ("mac_address", "AA:BB:CC:DD:EE:FF:00:11"),
+        ("mac_address", "AA:BB:CC\x00"),
+    ],
+)
+async def test_a_device_that_cannot_be_stored_does_not_stop_the_others(
+    inventory, field, value, stored
+):
+    f = inventory
+    if stored:
+        await seed_device(f, f.controller, f.site)
+    f.devices[0] = replace(f.devices[0], **{field: value})
+    f.devices.append(another(f))
+    result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert result["success"] is True
+    kept = ["Keep original name"] if stored else []
+    assert await names_of(f.controller) == [*kept, "Second device"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False])
+async def test_what_a_device_says_of_itself_is_stored_without_a_nul(inventory, stored):
+    """No JSON column holds one: the whole batch failed at every run."""
+    f = inventory
+    if stored:
+        await seed_device(f, f.controller, f.site)
+    f.devices[0].raw_data = {"note": "a\x00b", "ports": [{"n\x00": "c\x00"}], "fw": 2}
+    result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert result["success"] is True
+    async with CelerySessionLocal() as db:
+        held = await db.scalar(select(Device.device_metadata).where(Device.mac_address == f.mac))
+    kept = {"owned": "preserve-original"} if stored else {}
+    assert held == {**kept, "note": "ab", "ports": [{"n": "c"}], "fw": 2}
+
+
+@pytest.mark.asyncio
+async def test_a_mac_with_blanks_around_it_is_stored_without_them(inventory):
+    f = inventory
+    f.devices[0] = replace(f.devices[0], mac_address=f"  {f.mac}  ")
+    await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert await names_of(f.controller) == ["Observed own device"]
+
+
+@pytest.mark.asyncio
+async def test_what_a_known_device_says_of_itself_is_stored_again(inventory):
+    """The stored dictionary was changed in place and assigned to itself, which is no
+    change: what the first run stored stayed for good."""
+    f = inventory
+    for firmware in (1, 2):
+        f.devices[0].raw_data = {"fw": firmware}
+        await discovery._discover_devices_for_controller_impl(str(f.controller))
+    async with CelerySessionLocal() as db:
+        held = await db.scalar(select(Device.device_metadata).where(Device.mac_address == f.mac))
+    assert held == {"fw": 2}
+
+
+async def test_the_controllers_location_replaces_the_stored_one(inventory):
+    """The access point's page sends a location to the controller and then stores it, so the
+    controller knows it. Kept over the controller's answer, the first one stored stayed for
+    good, also when it was changed there. One the controller does not name stays."""
+    f = inventory
+    first, moved = ({"latitude": n, "longitude": 4.3} for n in (52.1, 53.2))
+    for raw, shown in (
+        ({"fw": 1, "location": first}, first),
+        ({"fw": 2, "location": moved}, moved),
+        ({"fw": 3}, moved),
+    ):
+        f.devices[0].raw_data = raw
+        await discovery._discover_devices_for_controller_impl(str(f.controller))
+        async with CelerySessionLocal() as db:
+            held = await db.scalar(
+                select(Device.device_metadata).where(Device.mac_address == f.mac)
+            )
+        assert held == {"fw": raw["fw"], "location": shown}
+
+
+@pytest.mark.parametrize(
+    "nothing", [None, "", {}, {"latitude": None, "longitude": None}, {"address": ""}]
+)
+async def test_an_empty_location_from_a_controller_says_nothing(inventory, nothing):
+    """It replaced the stored one, so the access point's page lost what was set there."""
+    f = inventory
+    place = {"latitude": 0, "longitude": 0}
+    for raw, stored in (
+        ({"fw": 1, "location": nothing}, {"fw": 1}),
+        ({"fw": 2, "location": place}, {"fw": 2, "location": place}),
+        ({"fw": 3, "location": nothing}, {"fw": 3, "location": place}),
+    ):
+        f.devices[0].raw_data = raw
+        await discovery._discover_devices_for_controller_impl(str(f.controller))
+        async with CelerySessionLocal() as db:
+            held = await db.scalar(
+                select(Device.device_metadata).where(Device.mac_address == f.mac)
+            )
+        assert held == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("shown", "after"), [("AP-1", "AP-2"), ("Lobby", "Lobby")])
+async def test_a_device_is_named_by_what_the_run_before_read(inventory, shown, after):
+    """R17: a row made before 27.01 records no name of its controller, so the one in its raw
+    data says whether it was renamed here. What this run read goes in after that."""
+    f = inventory
+    await seed_device(f, f.controller, f.site)
+    async with CelerySessionLocal() as db:
+        await db.execute(
+            update(Device)
+            .where(Device.id == f.device)
+            .values(name=shown, device_metadata={"name": "AP-1"})
+        )
+        await db.commit()
+    f.devices[0] = replace(f.devices[0], name="AP-2", raw_data={"name": "AP-2"})
+    await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert await names_of(f.controller) == [after]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False], ids=["known", "new"])
+async def test_a_refusal_nobody_foresaw_leaves_out_one_device(inventory, monkeypatch, stored):
+    """One statement the table refused undid the whole run. What was stored of the same
+    address before stays, and so does the rest."""
+    f = inventory
+    monkeypatch.setattr(discovery, "_field_that_does_not_fit", lambda _device: None)
+    if stored:
+        await seed_device(f, f.controller, f.site)
+    good = replace(f.devices[0], ip_address="192.0.2.12")
+    refused = replace(good, model="x" * 101, ip_address="192.0.2.13")
+    f.devices[:] = [good, refused, another(f)]
+    result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert result["success"] is True
+    async with CelerySessionLocal() as db:
+        row = await db.scalar(select(Device).where(Device.mac_address == f.mac))
+    assert (row.model, row.ip_address) == ("fixture", "192.0.2.12")
+    assert len(await names_of(f.controller)) == 2
+
+
+def test_the_longest_texts_are_the_tables():
+    columns = {**{name: name for name in discovery._LONGEST}, "vendor": "manufacturer"}
+    held = {field: Device.__table__.c[name].type.length for field, name in columns.items()}
+    assert held == discovery._LONGEST
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["preload", "macless"])
+@pytest.mark.parametrize("assigned", [True, False])
+@pytest.mark.parametrize("gone", ["deleted", "disabled"])
+async def test_a_device_at_a_site_that_is_gone_comes_back(inventory, gone, assigned, path):
+    """One that provisioning moved to a site deleted since was not found, so its MAC
+    address refused the new row, and the controller's whole discovery failed for good."""
+    f = inventory
+    await seed_device(f, f.controller, f.sibling)
+    if path == "macless":
+        f.devices[0] = replace(f.devices[0], mac_address="", ip_address="192.0.2.20")
+    async with CelerySessionLocal() as db:
+        data = {"source_name": "x", **({"site_assigned": True} if assigned else {})}
+        values = {"discovery_data": data}
+        if path == "macless":
+            values["mac_address"] = None
+        await db.execute(update(Device).where(Device.id == f.device).values(**values))
+        away = {"deleted_at": datetime.now(UTC)} if gone == "deleted" else {"is_active": False}
+        await db.execute(update(Site).where(Site.id == f.sibling).values(**away))
+        await db.commit()
+    f.devices.append(another(f))
+    result = await discovery._discover_devices_for_controller_impl(str(f.controller))
+    assert result["success"] is True
+    assert (result["devices_updated"], result["devices_created"]) == (1, 1)
+    async with CelerySessionLocal() as db:
+        row = await db.get(Device, f.device)
+    assert row.site_id == f.site
+    assert "site_assigned" not in row.discovery_data
 
 
 @pytest.mark.asyncio

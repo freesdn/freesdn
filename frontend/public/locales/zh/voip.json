@@ -25,7 +25,8 @@
       "auto": "自动",
       "live": "实时",
       "cached": "缓存",
-      "unnamed": "未命名"
+      "unnamed": "未命名",
+      "notRead": "未读取"
     },
     "tabs": {
       "overview": "概览",
@@ -56,16 +57,18 @@
     "editExt": {
       "button": "编辑",
       "title": "编辑分机 {{number}}",
-      "description": "暂存更改以供审核。在你从“待处理更改”中应用之前，不会写入 PBX。",
+      "description": "暂存更改以供审核。在您从“待处理更改”中应用之前，不会写入 PBX。",
       "outboundCid": "外呼来电显示",
       "outboundCidPlaceholder": "\"姓名\" <100>",
       "stageButton": "暂存更改",
       "staged": "更改已暂存 - 请在“待处理更改”中审核并应用",
-      "stageFailed": "暂存更改失败"
+      "stageFailed": "暂存更改失败",
+      "outboundCidHint": "留空则 FreePBX 中的来电显示保持不变。"
     },
     "editRg": {
       "title": "编辑振铃组 {{number}}",
-      "descLabel": "描述"
+      "descLabel": "描述",
+      "blankHint": "留空则 FreePBX 中的描述保持不变。"
     },
     "createRg": {
       "title": "新建振铃组",
@@ -153,7 +156,7 @@
       "name": "名称",
       "callerId": "主叫 ID",
       "voicemail": "语音信箱",
-      "phone": "电话",
+      "phone": "话机",
       "tech": "技术",
       "recording": "录音",
       "status": "状态",
@@ -192,9 +195,10 @@
       "ringTime": "振铃时间"
     },
     "trunkStatus": {
-      "registered": "已注册",
+      "registered": "设为注册",
       "disabled": "已禁用",
-      "configured": "已配置"
+      "configured": "已配置",
+      "online": "接受注册"
     },
     "callState": {
       "up": "通话中",
@@ -202,7 +206,7 @@
     },
     "extDialog": {
       "title": "创建分机",
-      "description": "暂存更改以供审核。在你从“待处理更改”中应用之前，不会写入 PBX。",
+      "description": "暂存更改以供审核。在您从“待处理更改”中应用之前，不会写入 PBX。",
       "extensionNumber": "分机号码",
       "displayName": "显示名称",
       "namePlaceholder": "张三",
@@ -253,7 +257,8 @@
       "viewDescription": "中继注册和配置详情",
       "activeChannels": "活动通道",
       "editSettings": "编辑设置",
-      "readOnlyNote": "此处中继为只读：FreePBX 未提供中继写入 API。请在 FreePBX 管理界面中管理中继。"
+      "readOnlyNote": "此处中继为只读：FreePBX 未提供中继写入 API。请在 FreePBX 管理界面中管理中继。",
+      "channelsNotRead": "未读取正在使用的通道数"
     },
     "reloadBanner": {
       "message": "配置更改已暂存到 PBX，但尚未生效。点击“应用配置”以激活（这将重新加载 Asterisk）。"
@@ -263,7 +268,9 @@
       "description": "队列性能指标和坐席配置",
       "agents": "坐席",
       "queueMembers": "队列成员 ({{count}})",
-      "noMembers": "此队列没有成员"
+      "noMembers": "此队列没有成员",
+      "membersHeading": "队列成员",
+      "membersNotRead": "未读取到此队列的成员。"
     },
     "ringGroupSheet": {
       "description": "振铃组配置和成员",
@@ -275,7 +282,9 @@
       "menuOptions": "菜单选项 ({{count}})",
       "noDestination": "无目标",
       "returnLabel": "返回：{{value}}",
-      "noMenuOptions": "未配置菜单选项"
+      "noMenuOptions": "未配置菜单选项",
+      "optionsHeading": "菜单选项",
+      "optionsNotRead": "未读取到此菜单的选项。"
     },
     "voicemailSheet": {
       "description": "语音信箱详情和消息数量",
@@ -407,9 +416,11 @@
     },
     "readFailed": {
       "extensionLive": "未读取到该分机的实时状态：",
-      "trunkDetail": "未读取到该中继的详细信息，因此显示的是列表中的值："
+      "trunkDetail": "未读取到该中继的详细信息，因此显示的是列表中的值：",
+      "extensionLiveMissing": "未读取到该分机的实时状态。PBX 可能没有响应。"
     },
-    "readOnlyCalls": "只读模式已开启：拨打和挂断通话均被拒绝。"
+    "readOnlyCalls": "只读模式已开启：拨打和挂断通话均被拒绝。",
+    "readOnlyReload": "只读模式已开启：应用配置会被拒绝。"
   },
   "PhoneDetailPage": {
     "common": {
@@ -439,7 +450,7 @@
       "linesValue": "{{active}} 条活动 / 共 {{total}} 条",
       "lockout": "锁定：{{lockout}}",
       "refresh": "每 5 秒刷新一次",
-      "readFailed": "未读取到电话的实时状态：",
+      "readFailed": "未读取到话机的实时状态：",
       "linesActive": "{{active}} 条活动"
     },
     "tabs": {
@@ -471,7 +482,6 @@
       "cpu": "CPU",
       "memory": "内存",
       "lastSeen": "最后在线",
-      "lastPolled": "最后轮询",
       "pbxSystem": "PBX 系统",
       "extension": "分机",
       "sipUser": "SIP 用户",
@@ -496,8 +506,8 @@
       "provisioningInfo": "配置下发信息",
       "configPreview": "配置预览",
       "configPreviewDesc": "生成的配置下发内容",
-      "assignTemplateHint": "分配模板以生成配置",
-      "previewNeedsManage": "查看配置预览需要管理话机的权限。"
+      "previewNeedsManage": "查看配置预览需要管理话机的权限。",
+      "previewEmpty": "未为此话机生成配置。"
     },
     "provisioning": {
       "statusTitle": "配置下发状态",
@@ -552,6 +562,16 @@
         "active": "活动",
         "notConfigured": "未配置",
         "rawPValues": "原始 P 值（{{count}} 项）"
+      },
+      "status": {
+        "connected": "已连接",
+        "identified": "已识别",
+        "reachable": "可访问",
+        "unreachable": "无法访问",
+        "locked_out": "已锁定",
+        "blocked": "地址不允许",
+        "error": "错误",
+        "unknown": "未知"
       }
     },
     "lifecycle": {
@@ -588,7 +608,7 @@
       "plan": "方案（账户 1）：",
       "pushToPhone": "下发到话机",
       "secretFromPbx": "密钥：FreePBX 为该分机生成的密钥，仅在本次下发时读取。",
-      "secretGiven": "密钥：你输入的密钥。"
+      "secretGiven": "密钥：您输入的密钥。"
     },
     "migrate": {
       "title": "将话机迁移到其他站点",
@@ -629,6 +649,7 @@
       "selectTemplate": "选择模板…"
     },
     "toasts": {
+      "noSipPassword": "话机的新配置中没有 SIP 密码。",
       "previewFailed": "预览失败",
       "rebootRefused": "话机未接受重启。请在 15 分钟内给它断电重启，以便获取新配置。",
       "zeroTouchFailed": "无法更改零接触配置",
@@ -652,17 +673,28 @@
       "network_scan": "网络扫描",
       "lldp": "LLDP",
       "provisioning": "自动配置"
+    },
+    "confirmProvision": {
+      "title": "向 {{name}} 下发配置？",
+      "body": "FreeSDN 会写入话机的配置，并要求话机重启以加载该配置。此话机上正在进行的通话将中断。",
+      "action": "下发并重启"
+    },
+    "phoneStates": {
+      "available": "空闲",
+      "idle": "空闲",
+      "in_call": "通话中",
+      "ringing": "振铃中",
+      "unknown": "未知"
     }
   },
   "PBXPage": {
     "status": {
-      "online": "在线",
-      "error": "错误",
-      "unknown": "未知"
+      "enabled": "已启用",
+      "disabled": "已禁用"
     },
     "header": {
       "title": "PBX 系统",
-      "description": "{{count}} 个 PBX 系统 · {{online}} 个在线"
+      "description": "{{count}} 个 PBX 系统 · {{enabled}} 个已启用"
     },
     "actions": {
       "export": "导出",
@@ -674,24 +706,20 @@
         "title": "PBX 总数",
         "description": "已配置的系统"
       },
-      "online": {
-        "title": "在线",
-        "reachable": "{{percent}}% 可达",
-        "noPBX": "无 PBX"
-      },
-      "offlineError": {
-        "title": "离线 / 错误",
-        "description": "需要处理"
-      },
       "totalExtensions": {
         "title": "分机总数",
         "description": "所有 PBX 合计"
+      },
+      "enabled": {
+        "title": "已启用"
+      },
+      "disabled": {
+        "title": "已禁用"
       }
     },
     "toolbar": {
       "searchPlaceholder": "按名称、IP 或类型搜索 PBX 系统…",
       "allStatuses": "所有状态",
-      "offlineError": "离线 / 错误",
       "clearFilters": "清除筛选"
     },
     "columns": {
@@ -822,9 +850,6 @@
       "dnd": "免打扰",
       "unknown": "未知"
     },
-    "ringStrategy": {
-      "ringAll": "全部振铃"
-    },
     "columns": {
       "extension": "分机",
       "status": "状态",
@@ -854,7 +879,7 @@
     "stats": {
       "extensions": {
         "title": "分机",
-        "description": "全部已注册"
+        "description": "来自上次同步"
       },
       "idle": {
         "title": "空闲",
@@ -888,17 +913,19 @@
       }
     },
     "bulk": {
-      "enableVm": "启用语音信箱",
       "disableVm": "禁用语音信箱",
       "delete": "删除"
     },
     "toasts": {
+      "accountsStay": "FreePBX 中可能仍保留其 User Manager 帐户。请在 FreePBX 的 Admin、User Management 中删除。",
       "bulkAction": "批量操作",
       "bulkDelete": "批量删除",
-      "enableVoicemail": "已为 {{count}} 个分机启用语音信箱。",
       "disableVoicemail": "已为 {{count}} 个分机禁用语音信箱。",
       "deleteExtensionsSafety": "为安全起见，请逐个删除分机。",
-      "deleteRingGroupsSafety": "为安全起见，请逐个删除振铃组。"
+      "deleteRingGroupsSafety": "为安全起见，请逐个删除振铃组。",
+      "someFailed": "{{count}} 个失败：{{reason}}",
+      "ringGroupCreated": "已创建振铃组",
+      "ringGroupCreateFailed": "无法创建振铃组"
     },
     "confirm": {
       "bulkDeleteExtensions": {
@@ -917,6 +944,9 @@
     "tableItemName": {
       "extensions": "分机",
       "ringGroups": "振铃组"
+    },
+    "ringGroupDialog": {
+      "choosePbx": "选择 PBX"
     }
   },
   "components": {
@@ -980,9 +1010,7 @@
       "activeCalls": "活动通话",
       "rightNow": "当前",
       "extensions": "分机",
-      "registered": "已注册",
       "sipTrunks": "SIP 中继",
-      "online": "{{count}} 个在线",
       "voicemails": "语音邮件",
       "unreadMessages": "未读消息",
       "callsToday": "今日通话",
@@ -990,7 +1018,10 @@
       "queues": "队列",
       "ivrMenus": "IVR 菜单",
       "dids": "DIDs",
-      "voicemailNotImported": "尚未导入"
+      "voicemailNotImported": "尚未导入",
+      "registeredCount": "{{count}} 个已注册",
+      "lastSync": "来自上次同步",
+      "needsAmi": "需要 AMI 连接"
     },
     "trunks": {
       "heading": "SIP 中继",
@@ -1012,7 +1043,9 @@
       "sipPort": "SIP 端口",
       "asterisk": "Asterisk",
       "lastSync": "上次同步",
-      "never": "从不"
+      "never": "从不",
+      "checking": "正在检查…",
+      "notRead": "未读取"
     },
     "extensions": {
       "heading": "分机",
@@ -1022,7 +1055,7 @@
       "colExt": "分机",
       "colName": "名称",
       "colStatus": "状态",
-      "colVm": "VM",
+      "colVm": "语音信箱",
       "active": "活动",
       "inactive": "非活动",
       "moreCount": "另有 {{count}} 个分机"
@@ -1154,7 +1187,7 @@
     },
     "collectionNotice": {
       "title": "语音留言尚未导入",
-      "body": "FreeSDN 尚不会从 PBX 复制语音留言，因此即使有来电者留言，此收件箱也会保持为空。请在电话或 PBX 上收听留言。语音信箱本身列在“PBX 系统”中各 PBX 的“语音信箱”选项卡下。"
+      "body": "FreeSDN 尚不会从 PBX 复制语音留言，因此即使有来电者留言，此收件箱也会保持为空。请在话机或 PBX 上收听留言。语音信箱本身列在“PBX 系统”中各 PBX 的“语音信箱”选项卡下。"
     }
   },
   "PBXExtensionsTab": {
@@ -1180,7 +1213,7 @@
   },
   "PBXQueuesTab": {
     "heading": "呼叫队列",
-    "subtitle": "来自 PBX 的实时队列数据",
+    "subtitle": "来自上次同步",
     "itemName": "队列",
     "empty": "未找到呼叫队列或适配器未连接"
   },
@@ -1191,303 +1224,22 @@
     "empty": "未找到语音信箱或适配器未连接"
   },
   "VoIPPage": {
-    "common": {
-      "unknown": "未知",
-      "enabled": "已启用",
-      "disabled": "已禁用",
-      "active": "活动",
-      "inactive": "未激活",
-      "filter": "筛选",
-      "notAvailable": "不可用",
-      "error": "错误"
-    },
-    "header": {
-      "title": "VoIP",
-      "subtitle": "IP 语音 · 话机、PBX、分机和呼叫管理",
-      "addPhone": "添加话机"
-    },
-    "errorBanner": "部分数据加载失败，结果可能不完整。",
-    "tabs": {
-      "dashboard": "仪表盘",
-      "phones": "话机",
-      "pbxSystems": "PBX 系统",
-      "extensions": "分机",
-      "ringGroups": "振铃组",
-      "queues": "队列",
-      "callHistory": "呼叫历史",
-      "voicemail": "语音信箱"
-    },
-    "phoneStatus": {
-      "online": "在线",
-      "offline": "离线",
-      "inCall": "通话中",
-      "ringing": "振铃中",
-      "dnd": "免打扰",
-      "unknown": "未知"
-    },
-    "callDirection": {
-      "inbound": "呼入",
-      "outbound": "呼出",
-      "internal": "内部"
-    },
-    "pbxType": {
-      "other": "其他"
-    },
-    "ringStrategy": {
-      "ringall": "全部振铃",
-      "hunt": "顺序寻找",
-      "memoryhunt": "记忆寻找",
-      "random": "随机"
-    },
-    "phoneCard": {
-      "unknownDevice": "未知设备",
-      "extLabel": "分机：",
-      "ipLabel": "IP：",
-      "macLabel": "MAC：",
-      "fwLabel": "固件：",
-      "lastSeen": "最后在线：{{time}}"
-    },
-    "addPbxDialog": {
-      "title": "添加 PBX 系统",
-      "description": "连接现有的 PBX 服务器，通过 FreeSDN 进行管理。支持 FreePBX。",
-      "pbxTypeLabel": "PBX 类型",
-      "pbxTypePlaceholder": "选择 PBX 类型",
-      "displayNameLabel": "显示名称",
-      "displayNamePlaceholder": "例如：办公室 PBX、主 FreePBX",
-      "ipAddressLabel": "IP 地址 / 主机名",
-      "apiPortLabel": "API 端口",
-      "sipPortLabel": "SIP 端口",
-      "credentialsLabel": "凭据",
-      "usernameLabel": "用户名",
-      "passwordLabel": "密码",
-      "apiKeyLabel": "API Key（可选）",
-      "apiKeyPlaceholder": "仅在 PBX 需要时填写",
-      "descriptionLabel": "描述（可选）",
-      "descriptionPlaceholder": "此 PBX 系统的简要描述",
-      "responseTime": "响应时间：{{ms}} 毫秒",
-      "testConnection": "测试连接",
-      "addPbx": "添加 PBX"
-    },
-    "pbxTypeOptions": {
-      "freepbx": "FreePBX / Asterisk AMI",
-      "asterisk": "Asterisk AMI 直连",
-      "freeswitch": "FreeSWITCH ESL",
-      "3cx": "3CX 管理 API",
-      "other": "自定义 PBX 系统"
-    },
-    "addPhoneDialog": {
-      "title": "添加话机",
-      "description": "注册新的 IP 话机。可自动配置或手动配置。",
-      "phoneNameLabel": "话机名称",
-      "phoneNamePlaceholder": "例如：前台话机、张三的桌面话机",
-      "vendorLabel": "厂商",
-      "vendorPlaceholder": "选择厂商",
-      "vendorOther": "其他",
-      "modelLabel": "型号",
-      "modelPlaceholder": "例如：GXP2170、T54W",
-      "macLabel": "MAC 地址",
-      "ipLabel": "IP 地址",
-      "assignPbxLabel": "分配到 PBX（可选）",
-      "assignPbxPlaceholder": "选择 PBX · 无",
-      "serialLabel": "序列号",
-      "serialPlaceholder": "可选",
-      "locationLabel": "位置",
-      "locationPlaceholder": "例如：A 栋，2 层",
-      "descriptionLabel": "描述（可选）",
-      "descriptionPlaceholder": "简要描述",
-      "cancel": "取消",
-      "addPhone": "添加话机"
-    },
     "toasts": {
-      "createPbxFailed": "创建 PBX 失败",
-      "deletePbxFailed": "删除 PBX 失败",
-      "syncFailed": "同步失败",
-      "connectionTestFailed": "连接测试失败",
-      "createPhoneFailed": "创建话机失败",
-      "deletePhoneFailed": "删除话机失败",
       "markReadFailed": "标记为已读失败",
-      "deleteVoicemailFailed": "删除语音留言失败",
-      "syncStarted": "PBX 同步已开始",
-      "syncStartedDesc": "它在后台运行。"
+      "deleteVoicemailFailed": "删除语音留言失败"
     },
     "confirm": {
-      "deletePhone": "删除话机“{{name}}”？",
-      "deletePbx": "删除 PBX“{{name}}”？此操作无法撤消。",
       "deleteVoicemail": "删除此语音留言？",
-      "deletePhoneBody": "该话机将从 FreeSDN 中移除。话机本身不会被重置或更改。",
       "deletePbxTitle": "删除 PBX“{{name}}”？",
       "deletePbxBody": "FreeSDN 将停止管理此 PBX 并移除其连接设置。PBX 本身不会有任何更改。",
-      "deleteRingGroupTitle": "删除振铃组“{{name}}”？",
-      "deleteRingGroupBody": "振铃组将直接在 PBX 上删除，不经过审核步骤。",
-      "deleteRingGroupAction": "删除振铃组",
       "deleteVoicemailBody": "仅从 FreeSDN 中移除。该留言仍保留在 PBX 的语音信箱中。",
       "deleteVoicemailAction": "删除语音留言"
     },
-    "phoneColumns": {
-      "phone": "话机",
-      "extension": "分机",
-      "ipAddress": "IP 地址",
-      "macAddress": "MAC 地址",
-      "firmware": "固件",
-      "status": "状态",
-      "lastSeen": "最后在线"
-    },
-    "phoneActions": {
-      "viewDetails": "查看详情",
-      "callLogs": "呼叫记录",
-      "rebootPhone": "重启话机",
-      "provisionConfig": "配置自动部署",
-      "deletePhone": "删除话机"
-    },
-    "pbxColumns": {
-      "pbxSystem": "PBX 系统",
-      "type": "类型",
-      "address": "地址",
-      "status": "状态",
-      "lastSeen": "最后在线"
-    },
-    "pbxStatus": {
-      "connected": "已连接",
-      "disconnected": "已断开"
-    },
-    "pbxActions": {
-      "configure": "配置",
-      "openAdminUi": "打开管理界面",
-      "syncExtensions": "同步分机",
-      "delete": "删除"
-    },
-    "extensionColumns": {
-      "extension": "分机",
-      "displayName": "显示名称",
-      "callerId": "主叫 ID",
-      "voicemail": "语音信箱",
-      "status": "状态"
-    },
-    "extensionActions": {
-      "viewDetails": "查看详情",
-      "settings": "设置"
-    },
-    "ringGroupColumns": {
-      "ringGroup": "振铃组",
-      "strategy": "策略",
-      "ringTime": "振铃时长",
-      "members": "成员",
-      "membersCount": "{{count}} 名成员",
-      "status": "状态"
-    },
-    "callLogColumns": {
-      "direction": "方向",
-      "from": "主叫",
-      "to": "被叫",
-      "status": "状态",
-      "duration": "时长",
-      "time": "时间",
-      "playRecording": "播放录音"
-    },
-    "callStatus": {
-      "answered": "已接听",
-      "missed": "未接",
-      "voicemail": "语音信箱",
-      "failed": "失败"
-    },
-    "stats": {
-      "totalPhones": "话机总数",
-      "online": "在线",
-      "inCall": "通话中",
-      "offline": "离线",
-      "percentOfFleet": "占设备总数 {{percent}}%",
-      "activeRightNow": "当前活动"
-    },
-    "summary": {
-      "extensions": "分机",
-      "activeCount": "{{count}} 个活动",
-      "ringGroups": "振铃组",
-      "voicemails": "语音留言",
-      "unreadMessages": "未读消息",
-      "voicemailNotImported": "尚未导入"
-    },
-    "dashboard": {
-      "pbxSystems": "PBX 系统",
-      "noPbxConfigured": "未配置 PBX 系统",
-      "sipTrunks": "SIP 中继",
-      "trunksPartial": "无法读取 {{names}} 的 SIP 中继。列表显示其他 PBX 系统。",
-      "queuesPartial": "无法读取 {{names}} 的队列。卡片显示其他 PBX 系统。",
-      "channels": "{{active}}/{{max}} 路",
-      "recentCalls": "最近呼叫",
-      "viewAll": "查看全部"
-    },
-    "queues": {
-      "queueNumber": "队列 {{number}}",
-      "queueNumberStrategy": "队列 {{number}} · {{strategy}}",
-      "callsWaiting": "{{count}} 个等待",
-      "inQueue": "队列中",
-      "agents": "坐席",
-      "waiting": "等待中",
-      "emptyTitle": "呼叫队列",
-      "emptyDescription": "队列管理即将推出。"
-    },
-    "phones": {
-      "searchPlaceholder": "按名称、分机、IP、MAC 搜索话机…",
-      "zeroTouchTitle": "零接触部署",
-      "zeroTouchDescription": "通过 GDMS 或本地 DHCP Option 66 自动发现并部署 Grandstream 话机",
-      "provisioningSettings": "部署设置",
-      "emptyTitle": "未找到 VoIP 话机",
-      "emptyDescription": "添加话机或启用自动部署以开始使用。"
-    },
-    "pbxTab": {
-      "bannerTitle": "PBX 集成 · FreePBX",
-      "bannerDescription": "连接现有的 PBX 服务器，自动同步分机、振铃组和呼叫记录",
-      "addPbx": "添加 PBX",
-      "cardTitle": "PBX 系统",
-      "cardDescription": "管理已连接的 PBX/IP 电话服务器",
-      "emptyTitle": "未连接 PBX 系统",
-      "emptyDescription": "连接 FreePBX 服务器，即可在此仪表盘中管理分机和呼叫路由。",
-      "addPbxSystem": "添加 PBX 系统"
-    },
-    "extensionsTab": {
-      "searchPlaceholder": "搜索分机…",
-      "cardTitle": "分机",
-      "cardDescription": "所有 PBX 系统中的话机分机"
-    },
     "ringGroupsTab": {
-      "cardTitle": "振铃组",
       "cardDescription": "配置如何将呼入呼叫分配到分机组",
-      "addRingGroup": "添加振铃组",
-      "emptyTitle": "未配置振铃组",
-      "emptyDescription": "创建振铃组，将呼入呼叫路由到多个分机。"
-    },
-    "callHistory": {
-      "searchPlaceholder": "搜索呼叫…",
-      "exportCdr": "导出 CDR"
-    },
-    "voicemail": {
-      "searchPlaceholder": "搜索语音留言…",
-      "refresh": "刷新",
-      "unreadBadge": "{{count}} 条未读",
-      "emptyTitle": "无语音留言",
-      "emptyDescription": "语音留言将显示在此处。",
-      "urgent": "紧急",
-      "new": "新",
-      "extDate": "分机 {{ext}} · {{date}}",
-      "download": "下载",
-      "downloadToastTitle": "下载",
-      "downloadToastDescription": "文件：{{file}}，格式：{{format}}，大小：{{size}} 字节",
-      "noAudioError": "此语音留言没有可用的音频文件。",
-      "downloadError": "下载语音留言失败。",
-      "downloadUnavailable": "音频播放不可用--录音仅存储在 PBX 上。",
-      "delete": "删除",
-      "markRead": "标记为已读"
-    },
-    "itemNames": {
-      "calls": "呼叫",
-      "phones": "话机",
-      "pbxSystems": "PBX 系统",
-      "extensions": "分机",
-      "ringGroups": "振铃组",
-      "callRecords": "呼叫记录"
+      "addRingGroup": "添加振铃组"
     },
     "ringGroupDialog": {
-      "pbx": "PBX",
       "groupNumber": "组号",
       "name": "名称"
     }
@@ -1499,11 +1251,11 @@
     },
     "unnamed": "未命名",
     "header": {
-      "title": "电话设备群",
+      "title": "话机设备群",
       "description": "{{count}} 台设备 · 设备群管理、配置下发、生命周期控制"
     },
     "actions": {
-      "addPhone": "添加电话",
+      "addPhone": "添加话机",
       "linking": "关联中…",
       "autoLink": "自动关联到 PBX",
       "discover": "发现",
@@ -1514,13 +1266,13 @@
     },
     "stats": {
       "totalPhones": {
-        "title": "电话总数",
+        "title": "话机总数",
         "description": "设备群中"
       },
       "online": {
         "title": "在线",
         "reachable": "{{percent}}% 可达",
-        "noPhones": "无电话"
+        "noPhones": "无话机"
       },
       "managed": {
         "title": "已纳管",
@@ -1535,6 +1287,7 @@
       "searchPlaceholder": "按名称、IP、MAC 或型号搜索…",
       "clear": "清除筛选",
       "lifecycle": {
+        "firmwareUpdating": "正在更新固件",
         "placeholder": "生命周期",
         "all": "所有状态",
         "discovered": "已发现",
@@ -1586,22 +1339,24 @@
       "menuFor": "{{name}} 的操作"
     },
     "itemName": {
-      "phones": "台电话",
-      "phone": "台电话"
+      "phones": "台话机",
+      "phone": "台话机"
     },
     "empty": {
-      "title": "未找到电话",
+      "title": "未找到话机",
       "discoverDevices": "发现设备"
     },
     "bulkActions": {
+      "notesTitle": "请检查这些话机",
+      "notesDescription": "服务器对单个话机的说明。",
       "connect": "连接",
       "reboot": "重启",
       "provision": "配置下发",
       "delete": "删除"
     },
     "addDialog": {
-      "title": "添加电话",
-      "description": "手动将电话添加到设备群",
+      "title": "添加话机",
+      "description": "手动将话机添加到设备群",
       "vendorOther": "其他",
       "fields": {
         "name": "名称",
@@ -1612,7 +1367,7 @@
         "location": "位置"
       },
       "placeholders": {
-        "name": "前台电话",
+        "name": "前台话机",
         "location": "A 栋，2 层"
       }
     },
@@ -1628,11 +1383,11 @@
     },
     "bulkConnect": {
       "title": "设备群连接",
-      "descriptionForm": "认证并同步 {{count}} 台电话 · 凭据将被保存，所有设备数据（SIP、网络、固件、VLAN）将被获取并持久化。",
-      "descriptionDone": "已完成 {{count}} 台电话的连接操作。",
+      "descriptionForm": "认证并同步 {{count}} 台话机 · 凭据将被保存，所有设备数据（SIP、网络、固件、VLAN）将被获取并持久化。",
+      "descriptionDone": "已完成 {{count}} 台话机的连接操作。",
       "username": "用户名",
       "password": "密码",
-      "passwordPlaceholder": "输入电话 Web 密码",
+      "passwordPlaceholder": "输入话机 Web 密码",
       "cards": {
         "devices": "设备",
         "autoValue": "自动",
@@ -1640,9 +1395,9 @@
         "fullValue": "完整",
         "configSync": "配置同步"
       },
-      "infoText": "认证成功后将按设备保存凭据。系统会对每台电话进行探测、登录，并同步所有配置（SIP 账户、网络、VLAN、固件）。",
+      "infoText": "认证成功后将按设备保存凭据。系统会对每台话机进行探测、登录，并同步所有配置（SIP 账户、网络、VLAN、固件）。",
       "connecting": "正在连接 {{count}} 台设备…",
-      "connectButton": "连接 {{count}} 台电话",
+      "connectButton": "连接 {{count}} 台话机",
       "results": {
         "connected": "已连接",
         "failed": "失败",
@@ -1654,14 +1409,14 @@
       }
     },
     "toasts": {
-      "deleteFailed": "删除电话失败",
+      "deleteFailed": "删除话机失败",
       "onboardFailed": "纳管失败",
       "decommissionFailed": "停用失败",
       "maintenanceFailed": "维护状态切换失败",
       "provisionFailed": "配置下发失败",
       "bulkRebootFailed": "批量重启失败",
       "bulkProvisionFailed": "批量配置下发失败",
-      "createFailed": "创建电话失败",
+      "createFailed": "创建话机失败",
       "bulkConnectComplete": {
         "title": "批量连接完成",
         "description": "{{succeeded}} 台已连接，{{failed}} 台失败，{{skipped}} 台已跳过"
@@ -1669,30 +1424,30 @@
       "bulkConnectFailed": "批量连接失败",
       "bulkDelete": {
         "title": "批量删除",
-        "description": "为安全起见，请逐个删除电话。"
+        "description": "为安全起见，请逐个删除话机。"
       },
       "autoLink": {
         "linked": {
-          "title": "已将 {{count}} 台电话关联到 PBX 分机",
+          "title": "已将 {{count}} 台话机关联到 PBX 分机",
           "description": "{{alreadyLinked}} 台已关联，{{skipped}} 台已跳过（无 SIP 信息或无匹配分机）"
         },
         "allLinked": {
-          "title": "所有电话均已关联",
-          "description": "{{alreadyLinked}} 台电话已绑定到 PBX 分机"
+          "title": "所有话机均已关联",
+          "description": "{{alreadyLinked}} 台话机已绑定到 PBX 分机"
         },
         "none": {
-          "title": "没有可关联的电话",
-          "skipped": "{{skipped}} 台电话已跳过, 原因请查看服务器日志",
-          "noSip": "没有带 SIP 信息的可发现电话"
+          "title": "没有可关联的话机",
+          "skipped": "{{skipped}} 台话机已跳过, 原因请查看服务器日志",
+          "noSip": "没有带 SIP 信息的可发现话机"
         },
         "failed": "自动关联失败"
       },
-      "bulkProvisionDesc": "电话会在下次检查配置时获取它。",
+      "bulkProvisionDesc": "话机会在下次检查配置时获取它。",
       "bulkMissed": "失败：{{failed}}。跳过：{{skipped}}。",
-      "bulkRebootQueued_one": "已为 {{total}} 部电话中的 {{succeeded}} 部排队重启",
-      "bulkRebootQueued_other": "已为 {{total}} 部电话中的 {{succeeded}} 部排队重启",
-      "bulkProvisionDone_one": "已为 {{total}} 部电话中的 {{succeeded}} 部生成配置",
-      "bulkProvisionDone_other": "已为 {{total}} 部电话中的 {{succeeded}} 部生成配置"
+      "bulkRebootQueued_one": "已为 {{total}} 部话机中的 {{succeeded}} 部排队重启",
+      "bulkRebootQueued_other": "已为 {{total}} 部话机中的 {{succeeded}} 部排队重启",
+      "bulkProvisionDone_one": "已为 {{total}} 部话机中的 {{succeeded}} 部生成配置",
+      "bulkProvisionDone_other": "已为 {{total}} 部话机中的 {{succeeded}} 部生成配置"
     },
     "confirm": {
       "bulkDelete": {
@@ -1751,7 +1506,7 @@
       "scanStarted": {
         "title": "扫描已开始",
         "message": "已为 {{subnet}} 排队发现扫描",
-        "autoDetect": "自动检测"
+        "autoDetect": "站点的网络"
       },
       "scanFailed": {
         "title": "扫描失败",
@@ -1803,15 +1558,14 @@
     "newDevicesBadge": "+{{count}} 新增",
     "actions": {
       "results": "结果",
-      "onboard": "接入",
       "view": "查看",
       "refresh": "刷新",
       "newScan": "新建扫描",
       "startFirstScan": "开始首次扫描"
     },
     "header": {
-      "title": "电话发现",
-      "subtitle": "扫描网络以查找 VoIP 电话和终端"
+      "title": "话机发现",
+      "subtitle": "扫描网络以查找 VoIP 话机和终端"
     },
     "errors": {
       "loadFailed": "部分数据加载失败。结果可能不完整。"
@@ -1848,17 +1602,21 @@
       "defaultTemplateLabel": "默认模板",
       "selectTemplatePlaceholder": "选择模板…",
       "starting": "正在启动…",
-      "startDiscovery": "开始发现"
+      "startDiscovery": "开始发现",
+      "siteSubnetHint": "留空则扫描所选站点中声明的第一个网络。",
+      "allSitesHint": "未选择站点：找到的话机会添加到您有权访问的最早创建的站点。要使用其他站点，请在页面顶部选择。",
+      "templateNeeded": "自动接入需要模板。"
     },
     "scanTypes": {
+      "fullShort": "完整",
       "arp": "ARP 扫描",
       "sip": "SIP OPTIONS",
       "http": "HTTP 探测",
       "full": "完整 (ARP + SIP + HTTP)"
     },
     "credentials": {
-      "label": "电话登录凭据",
-      "custom": "用于电话 Web 界面登录的自定义凭据",
+      "label": "话机登录凭据",
+      "custom": "用于话机 Web 界面登录的自定义凭据",
       "default": "关闭：仅识别话机，从不尝试登录",
       "username": "用户名",
       "password": "密码",
@@ -1877,7 +1635,9 @@
     "resultsDialog": {
       "title": "扫描结果",
       "devicesFound": "发现 {{count}} 台设备",
-      "empty": "此扫描中没有设备"
+      "empty": "此扫描中没有设备",
+      "failedReason": "扫描失败：{{reason}}",
+      "failedNoReason": "扫描失败，未记录原因。"
     },
     "deleteDialog": {
       "title": "删除扫描记录",
@@ -1888,7 +1648,7 @@
   },
   "VoipTemplatesPage": {
     "header": {
-      "title": "电话模板",
+      "title": "话机模板",
       "subtitle": "{{count}} 个置备模板"
     },
     "actions": {
@@ -1921,7 +1681,8 @@
       "editTitle": "编辑模板",
       "createTitle": "创建模板",
       "editDescription": "更新置备模板设置",
-      "createDescription": "创建新的置备配置模板"
+      "createDescription": "创建新的置备配置模板",
+      "duplicateNote": "副本包含“{{name}}”的所有设置，并放入同一站点。已保存的密码不会复制：使用前请重新填写。"
     },
     "vendors": {
       "generic": "通用"
@@ -1954,18 +1715,19 @@
   "FleetDashboardPage": {
     "header": {
       "title": "设备群概览",
-      "subtitle": "GDMS 风格的 VoIP 设备群概览 · 电话、预配、固件合规"
+      "subtitle": "话机、预配和固件版本"
     },
     "actions": {
       "discoverDevices": "发现设备",
-      "addPhone": "添加电话",
-      "viewAllPhones": "查看所有电话"
+      "addPhone": "添加话机",
+      "viewAllPhones": "查看所有话机"
     },
     "error": {
       "partialLoad": "部分数据加载失败，结果可能不完整。"
     },
     "stats": {
-      "totalPhones": "电话总数",
+      "inCall_other": "{{count}} 台通话中",
+      "totalPhones": "话机总数",
       "online": "在线",
       "offline": "离线",
       "sipRegistered": "SIP 已注册",
@@ -1974,6 +1736,7 @@
       "pendingProvision": "待预配"
     },
     "lifecycle": {
+      "firmwareUpdating": "正在更新固件",
       "title": "设备生命周期",
       "description": "设备群中所有设备的当前状态",
       "discovered": "已发现",
@@ -2166,11 +1929,15 @@
     "empty": {
       "title": "无活动通话",
       "monitoring": "监控中…"
+    },
+    "amiDown": {
+      "title": "无法查看通话",
+      "body": "PBX 的管理接口 (AMI) 未连接，因此 FreeSDN 无法得知是否有通话。"
     }
   },
   "PBXTrunksTab": {
     "heading": "SIP 中继",
-    "subtitle": "来自 PBX 适配器的实时中继数据",
+    "subtitle": "来自上次同步",
     "itemName": "中继",
     "emptyState": "未找到中继或适配器未连接",
     "actions": {

@@ -21,6 +21,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Save, Loader2, AlertTriangle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -74,6 +75,7 @@ export function AgentSettingsPanel({ agent }: Props) {
     setWebhookUrl((ch2.webhook?.url as string | undefined) || '');
   }, [agent.id]);
 
+  const mayWrite = useMayWrite('agent:write');
   const saveMutation = useMutation({
     mutationFn: async () => {
       const channels: Record<string, unknown> = {};
@@ -232,7 +234,7 @@ export function AgentSettingsPanel({ agent }: Props) {
       <div className="flex justify-end">
         <Button
           onClick={() => saveMutation.mutate()}
-          disabled={saveMutation.isPending}
+          disabled={!mayWrite || saveMutation.isPending}
         >
           {saveMutation.isPending ? (
             <>

@@ -74,7 +74,8 @@ const DialogHeader = ({
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
-    className={cn('flex flex-col space-y-1.5 text-center sm:text-left', className)}
+    // The close button sits over the top right corner: a long title keeps clear of it, and stays centred on phones.
+    className={cn('flex flex-col space-y-1.5 text-center max-sm:px-8 sm:pr-6 sm:text-left', className)}
     {...props}
   />
 );

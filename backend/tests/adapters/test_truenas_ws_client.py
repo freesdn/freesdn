@@ -271,7 +271,7 @@ class TestRichReads:
 
     @pytest.mark.asyncio
     async def test_data_protection_counts_resilient(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # snapshot tasks -> 2, replication errors -> 0 (swallowed), cloudsync -> 0.
+        # snapshot tasks -> 2, replication errors -> None (not read, E265), cloudsync -> 0.
         c, _ = _client_with(
             monkeypatch,
             [
@@ -283,7 +283,7 @@ class TestRichReads:
         )
         await c.connect()
         dp = await c.data_protection_counts()
-        assert dp == {"snapshot_tasks": 2, "replication": 0, "cloudsync": 0}
+        assert dp == {"snapshot_tasks": 2, "replication": None, "cloudsync": 0}
 
 
 class TestSnapshots:

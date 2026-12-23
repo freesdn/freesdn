@@ -17,9 +17,6 @@ import {
   Copy,
   GitBranch,
   Clock,
-  RefreshCw,
-  AlertTriangle,
-  CheckCircle,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
@@ -52,13 +49,15 @@ import {
   gatewaySwitchAdvancedApi,
   type PerSwitchConfig,
 } from '@/lib/api/gatewaySwitchAdvanced';
-import { controllersApi } from '@/lib/api/controllers';
+import { everyController } from '@/lib/api/everyRow';
 import { useControllerCapabilities } from '@/hooks/useControllerCapabilities';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { GatewayPendingCard } from '../gateway-firmware/GatewayPendingCard';
+import { controllerState } from '../gateway-firmware/controllerValue';
 import { ObjectView } from '@/components/object-view/ObjectView';
-import { humanizeValue } from '@/lib/statusText';
+import { statusText } from '@/lib/statusText';
 
 /** This page's tabs, first is the default (see useGatewayScope). */
 const SCOPE_TABS = ['sflow', 'mirror', 'mstp', 'pending'] as const;
@@ -83,7 +82,7 @@ export default function GatewaySwitchAdvancedPage() {
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-switch-advanced', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -189,7 +188,7 @@ export default function GatewaySwitchAdvancedPage() {
 
       {switchReady && (
         <Tabs value={tab} onValueChange={setTab} className="w-full">
-          <TabsList className="flex-wrap">
+          <TabsList>
             {showSflow && (
               <TabsTrigger value="sflow">
                 <Activity className="mr-2 h-4 w-4" />{' '}
@@ -248,50 +247,13 @@ export default function GatewaySwitchAdvancedPage() {
           </TabsContent>
 
           <TabsContent value="pending">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <div>
-                  <CardTitle className="text-base">
-                    {t('GatewaySwitchAdvancedPage.pending.title')}
-                  </CardTitle>
-                  <CardDescription>
-                    {t('GatewaySwitchAdvancedPage.pending.description')}
-                  </CardDescription>
-                </div>
-                <Button aria-label={t('common:refresh')}
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => pendingQuery.refetch()}
-                >
-                  <RefreshCw className="h-4 w-4" />
-                </Button>
-              </CardHeader>
-              <CardContent>
-                {pendingQuery.isLoading ? (
-                  <Skeleton className="h-32 w-full" />
-                ) : pendingQuery.isError ? (
-                  <ErrorState
-                    message={t('GatewaySwitchAdvancedPage.pending.loadError')}
-                    onRetry={() => {
-                      pendingQuery.refetch();
-                    }}
-                  />
-                ) : !pendingQuery.data?.data?.length ? (
-                  <EmptyState
-                    icon={CheckCircle}
-                    title={t('GatewaySwitchAdvancedPage.pending.empty')}
-                  />
-                ) : (
-                  <PendingTable
-                    items={
-                      pendingQuery.data.data as unknown as Array<
-                        Record<string, unknown>
-                      >
-                    }
-                  />
-                )}
-              </CardContent>
-            </Card>
+            <GatewayPendingCard
+              title={t('GatewaySwitchAdvancedPage.pending.title')}
+              empty={t('GatewaySwitchAdvancedPage.pending.empty')}
+              query={pendingQuery}
+              controllerId={controllerId}
+              siteId={siteId}
+            />
           </TabsContent>
         </Tabs>
       )}
@@ -449,11 +411,9 @@ function MirrorSessionsCard({
                   </TableCell>
                   <TableCell>
                     <Badge
-                      variant={it.enable === false ? 'secondary' : 'default'}
+                      variant={it.enable === true ? 'default' : 'secondary'}
                     >
-                      {String(
-                        it.status ?? (it.enable === false ? 'disabled' : 'enabled'),
-                      )}
+                      {statusText(t, controllerState(it))}
                     </Badge>
                   </TableCell>
                 </TableRow>
@@ -463,68 +423,5 @@ function MirrorSessionsCard({
         )}
       </CardContent>
     </Card>
-  );
-}
-
-function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
-  const { t } = useTranslation('gateway');
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>
-            {t('GatewaySwitchAdvancedPage.pending.columns.feature')}
-          </TableHead>
-          <TableHead>
-            {t('GatewaySwitchAdvancedPage.pending.columns.operation')}
-          </TableHead>
-          <TableHead>
-            {t('GatewaySwitchAdvancedPage.pending.columns.target')}
-          </TableHead>
-          <TableHead>
-            {t('GatewaySwitchAdvancedPage.pending.columns.created')}
-          </TableHead>
-          <TableHead>
-            {t('GatewaySwitchAdvancedPage.pending.columns.status')}
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((it, i) => (
-          <TableRow key={i}>
-            <TableCell className="font-mono text-xs">
-              {String(it.feature ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge variant="outline">
-                {it.operation ? humanizeValue(String(it.operation)) : '-'}
-              </Badge>
-            </TableCell>
-            <TableCell className="font-mono text-xs">
-              {String(it.target_id ?? '-')}
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">
-              {String(it.created_at ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge
-                variant={
-                  it.status === 'failed'
-                    ? 'destructive'
-                    : it.status === 'applied'
-                      ? 'default'
-                      : 'secondary'
-                }
-              >
-                {it.status === 'pending' ? (
-                  <AlertTriangle className="mr-1 h-3 w-3" />
-                ) : null}
-                {String(it.status ?? '-')}
-              </Badge>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
   );
 }

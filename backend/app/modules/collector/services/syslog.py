@@ -289,6 +289,11 @@ class SyslogReceiver:
             )
             return
 
+        # PostgreSQL stores no zero byte, and some senders end every line with one: not one
+        # of their lines was kept.
+        from app.services.discovered_hosts import plain_from_agent
+
+        line = plain_from_agent(line).strip()
         parsed = self._parse_rfc5424(line) or self._parse_rfc3164(line)
         if not parsed:
             parsed = {

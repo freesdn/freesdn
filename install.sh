@@ -107,15 +107,36 @@ if $DEV; then CONFIG_ARGS+=(--dev); fi
 if [[ -n "$DOMAIN" ]]; then CONFIG_ARGS+=(--domain "$DOMAIN"); fi
 if [[ -n "$EMAIL" ]]; then CONFIG_ARGS+=(--email "$EMAIL"); fi
 python3 "$SCRIPT_DIR/scripts/install_config.py" "${CONFIG_ARGS[@]}"
+# Only $ENV_NAME is read below. What a plain .env beside it sets has no effect, and a
+# monitor-only switch there left the devices writable without a word. Said again at the
+# end, as the build's output is long.
+PLAIN_ENV_NOTES="$(python3 "$SCRIPT_DIR/scripts/install_config.py" "${CONFIG_ARGS[@]}" --plain-env-notes)"
+warn_each_line() {
+    local note
+    while IFS= read -r note; do
+        if [[ -n "$note" ]]; then warn "$note"; fi
+    done <<< "$1"
+}
+warn_each_line "$PLAIN_ENV_NOTES"
+# Settings the containers did not get before 27.01, so that nobody finds out from an open
+# registration page that a line forgotten in $ENV_NAME works now.
+NEW_SETTINGS="$(python3 "$SCRIPT_DIR/scripts/install_config.py" "${CONFIG_ARGS[@]}" --newly-used-settings)"
+warn_each_line "$NEW_SETTINGS"
 
 # ── Compose file selection ───────────────────────────────────────────────────
-COMPOSE_ARGS=(--env-file "$ENV_NAME" -f docker-compose.yml)
-if $DEV; then
-    COMPOSE_ARGS+=(-f docker-compose.dev.yml)
-fi
-if $HA; then
-    COMPOSE_ARGS+=(-f docker-compose.ha.yml)
-fi
+# Listed by scripts/install_config.py, for scripts/selfheal.py too. Docker Compose reads
+# docker-compose.override.yml by itself only where no -f is given, so the one the
+# documentation has operators write was ignored here, at an install and at an upgrade.
+FILE_ARGS=("${CONFIG_ARGS[@]}" --compose-files)
+if $HA; then FILE_ARGS+=(--ha); fi
+COMPOSE_FILE_LIST="$(python3 "$SCRIPT_DIR/scripts/install_config.py" "${FILE_ARGS[@]}")"
+COMPOSE_ARGS=(--env-file "$ENV_NAME")
+while IFS= read -r file; do
+    COMPOSE_ARGS+=(-f "$file")
+    if [[ "$file" == docker-compose.override.yml ]]; then
+        warn "$file is used: it changes this deployment. Move it away if that is not wanted."
+    fi
+done <<< "$COMPOSE_FILE_LIST"
 
 # ── Build + run ──────────────────────────────────────────────────────────────
 hdr "Building images"
@@ -294,6 +315,8 @@ else
     echo "  Show the setup code it asks for with: $SHOW_CODE"
 fi
 echo
+warn_each_line "$PLAIN_ENV_NOTES"
+warn_each_line "$NEW_SETTINGS"
 # pg-backup refuses plaintext, so without a key a fresh install has NO database
 # backups. Say so at the end, where it is read. (-s is also true for the directory
 # Docker makes of a missing path; install_config.py already warned about that.)

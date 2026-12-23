@@ -44,7 +44,7 @@ from packaging.utils import canonicalize_name
 from app import __version__ as CORE_VERSION
 from app.core.config import settings
 from app.core.middleware import invalidate_route_cache
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.plugins.schema import PluginManifest
 from app.plugins.sdk import (
     FreeSDNPlugin,
@@ -236,15 +236,17 @@ class _UpgradeHookSession:
     own rollback took back the whole upgrade transaction. ``close`` does nothing (the
     session is the upgrade's). Everything else is the session's."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, hook: str = "on_upgrade") -> None:
         self._session = session
+        self._hook = hook
 
     async def commit(self) -> None:
         await self._session.flush()
 
     async def rollback(self) -> None:
+        change = self._hook.removeprefix("on_")
         raise RuntimeError(
-            "on_upgrade cannot roll back the upgrade's transaction; raise instead, and "
+            f"{self._hook} cannot roll back the {change}'s transaction; raise instead, and "
             "what the hook wrote is rolled back"
         )
 
@@ -270,6 +272,18 @@ async def run_upgrade_hook(
                 await plugin_instance.on_upgrade(from_version, _UpgradeHookSession(db))
     except Exception as exc:
         logger.warning("Plugin %s on_upgrade raised: %s", plugin_id, exc)
+
+
+async def run_install_hook(plugin_id: str, plugin_instance: Any, db: AsyncSession) -> None:
+    """Run ``on_install`` in a savepoint, as :func:`run_upgrade_hook` runs its hook. A
+    database error in it is logged and the install goes on, but it had ended the install's
+    transaction, so the commit that followed failed: 500, at every attempt (E404)."""
+    try:
+        async with db.begin_nested():
+            async with supervisor.guard(plugin_id, "lifecycle", record_only=True):
+                await plugin_instance.on_install(_UpgradeHookSession(db, "on_install"))
+    except Exception as exc:
+        logger.warning("Plugin %s on_install raised: %s", plugin_id, exc)
 
 
 class PluginStartSuperseded(PluginLoadError):
@@ -388,9 +402,11 @@ class PluginLoader:
         expected_plugin_id: str | None = None,
         expected_version: str | None = None,
         before_mutation: Callable[[], Awaitable[None]] | None = None,
+        keep_disabled: bool = False,
     ) -> InstalledPlugin:
         """
-        Install a plugin from a ZIP archive.
+        Install a plugin from a ZIP archive (``keep_disabled``: an upgrade of a plugin
+        turned off for everyone leaves it off, as an install over one does).
 
         1. Extract to temp dir, parse plugin.yaml, validate
         2. Check FreeSDN core version compatibility
@@ -486,6 +502,10 @@ class PluginLoader:
                         f"Plugin '{manifest.id}' is already installed. "
                         "Use upgrade_plugin() to upgrade."
                     )
+                # A ZIP over a plugin turned off for everyone switched it on again.
+                keep_disabled = keep_disabled or (
+                    existing_db is not None and existing_db.status == "disabled"
+                )
 
                 PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
                 async with self._preserve_installation(manifest.id, plugin_dest, db) as (
@@ -538,12 +558,11 @@ class PluginLoader:
                             plugin_instance = self._loaded[manifest.id]
                         self._orphaned_template.pop(manifest.id, None)
 
-                    # Call on_install lifecycle hook
-                    try:
-                        async with supervisor.guard(manifest.id, "lifecycle", record_only=True):
-                            await plugin_instance.on_install(db)
-                    except Exception as exc:
-                        logger.warning("Plugin %s on_install raised: %s", manifest.id, exc)
+                    # Call on_install lifecycle hook: on a first install (or one after an
+                    # uninstall, whose on_uninstall may have dropped what it made) only.
+                    # It ran at every upgrade too and seeded its rows again (E404).
+                    if existing_db is None or existing_db.status == "uninstalled":
+                        await run_install_hook(manifest.id, plugin_instance, db)
 
                     # Save to DB
                     # Register in memory (must happen before any return)
@@ -554,9 +573,21 @@ class PluginLoader:
                     )
 
                     if existing_db:
+                        # Everything a new row gets: the plugin kept its old name,
+                        # author and source, so an unsigned ZIP installed over an
+                        # uninstalled marketplace plugin still read as from there (E422).
+                        existing_db.name = manifest.name
                         existing_db.version = manifest.version
-                        existing_db.status = "installed"
-                        existing_db.is_active = True
+                        existing_db.description = manifest.description
+                        existing_db.author = manifest.author
+                        existing_db.license = manifest.license
+                        existing_db.homepage = manifest.homepage
+                        existing_db.installed_by = installed_by_id
+                        existing_db.installed_from = shown_install_source(source_url)
+                        existing_db.plugin_dir = str(plugin_dest)
+                        # A plugin turned off for everyone stays off (E424).
+                        existing_db.status = "disabled" if keep_disabled else "installed"
+                        existing_db.is_active = not keep_disabled
                         existing_db.manifest_cache = manifest.model_dump()
                         await db.commit()
                         return existing_db
@@ -682,8 +713,13 @@ class PluginLoader:
                         await runtime.on_start(org_id, db)
                         runtime.bind_event_subscriptions()
                         self._active[(plugin_id, org_id)] = runtime
+                        # As a normal start does: what on_start registered stays hidden
+                        # until then, and the restored version ran without its AI
+                        # tools, triggers and actions until a restart (E403).
+                        self._publish_bridges(plugin_id, runtime)
                     except BaseException:
                         retain_recovery = True
+                        self._release_bridges(plugin_id, runtime)
                         with contextlib.suppress(BaseException):
                             await runtime.on_stop(org_id, db)
                         logger.exception(
@@ -794,12 +830,18 @@ class PluginLoader:
         *,
         expected_version: str | None = None,
         before_mutation: Callable[[], Awaitable[None]] | None = None,
+        source_url: str | None = None,
     ) -> InstalledPlugin:
-        """Upgrade an installed plugin to a new version."""
+        """Upgrade an installed plugin to a new version (``source_url``: where it came
+        from; None for an uploaded archive)."""
 
         existing = await _get_installed_plugin(db, plugin_id)
         if not existing:
             raise PluginLoadError(f"Plugin '{plugin_id}' is not installed")
+        if existing.status == "uninstalled":
+            # Its files are gone and its row is only a memory: an upgrade put it back in
+            # use without the install it needs.
+            raise PluginLoadError(f"Plugin '{plugin_id}' was uninstalled. Install it again first.")
 
         from_version = existing.version
 
@@ -826,9 +868,11 @@ class PluginLoader:
                 source,
                 db,
                 installed_by_id,
+                source_url,
                 expected_plugin_id=plugin_id,
                 expected_version=expected_version,
                 before_mutation=before_mutation,
+                keep_disabled=previous_status == "disabled",
             )
         except BaseException as original_error:
             # Put the row back the way we found it, then let the caller see the
@@ -1626,10 +1670,13 @@ class PluginLoader:
             # here so those primitives enforce the per-user site grant; reset in
             # finally. Public/HMAC/automation routes have no current_user → the
             # contextvar stays unbound (plugin acts with its own authority).
+            from app.core.audit_context import name_audit_caller
             from app.core.dependencies import request_need
             from app.core.site_access import current_user_var, request_need_var
 
             site_token = current_user_var.set(current_user) if current_user else None
+            if current_user:
+                name_audit_caller(current_user)
             # The level its grant must allow, as the core's auth dependency records it:
             # a plugin route checked every site at the default, a read, so a read grant
             # changed what it could see (S3).
@@ -1734,8 +1781,17 @@ def _supervise_router(router: Any, plugin_id: str) -> None:
     is the other half: it observes the OUTCOME, so route failures count toward
     the same budget as event failures. Without it a plugin could 500 on every
     request indefinitely and never be quarantined, because nothing was counting.
+
+    An ``HTTPException`` below 500 is the plugin's answer, not its failure: five 404s
+    in a row quarantined a healthy plugin for two minutes (E405). A plain ``def``
+    endpoint runs in the threadpool, where FastAPI runs one; its result was awaited, so
+    every call of it failed.
     """
     import functools
+    import inspect
+
+    from starlette.concurrency import run_in_threadpool
+    from starlette.exceptions import HTTPException as AnyHTTPException
 
     for route in getattr(router, "routes", []):
         endpoint = getattr(route, "endpoint", None)
@@ -1744,9 +1800,21 @@ def _supervise_router(router: Any, plugin_id: str) -> None:
 
         @functools.wraps(endpoint)
         async def supervised(*args: Any, __endpoint: Any = endpoint, **kwargs: Any) -> Any:
+            answer: AnyHTTPException | None = None
+            result: Any = None
             try:
                 async with supervisor.guard(plugin_id, "route"):
-                    return await __endpoint(*args, **kwargs)
+                    try:
+                        if inspect.iscoroutinefunction(__endpoint):
+                            result = await __endpoint(*args, **kwargs)
+                        else:
+                            result = await run_in_threadpool(__endpoint, *args, **kwargs)
+                            if inspect.isawaitable(result):
+                                result = await result
+                    except AnyHTTPException as exc:
+                        if exc.status_code >= 500:
+                            raise
+                        answer = exc
             except PluginNotReady as exc:
                 # 503, not 500. The platform did not break -- the thing this
                 # plugin talks to is unavailable, and a caller told "internal
@@ -1758,10 +1826,13 @@ def _supervise_router(router: Any, plugin_id: str) -> None:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=reply_text(
-                        f"Plugin '{plugin_id}' is waiting on a dependency: {exc.reason}"
+                        f"Plugin '{plugin_id}' is waiting on a dependency: {exception_text(exc)}"
                     ),
                     headers=headers,
                 ) from exc
+            if answer is not None:
+                raise answer
+            return result
 
         supervised.__freesdn_supervised__ = True  # type: ignore[attr-defined]
         route.endpoint = supervised

@@ -23,6 +23,7 @@ import {
   Eye,
   Copy,
 } from 'lucide-react';
+import { useMayWrite, useMayWriteAt, useSiteLimited, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { Button } from '@/components/ui/button';
@@ -56,6 +57,8 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { useRememberedState } from '@/hooks/useRememberedState';
+import { RecordsOnlyNote } from '../components/RecordsOnlyNote';
+import { ScopeTargetSelect } from '../components/ScopeTargetSelect';
 
 const SCOPE_ICONS: Record<string, React.ElementType> = {
   organization: Building2,
@@ -90,6 +93,13 @@ export default function ConfigTemplatesPage() {
       priority: z.coerce.number().int().min(0).max(999),
     })
     .superRefine((data, ctx) => {
+      if (data.scope !== 'organization' && !data.scope_id) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['scope_id'],
+          message: t('ConfigTemplatesPage.validation.targetRequired'),
+        });
+      }
       try {
         JSON.parse(data.config);
       } catch {
@@ -102,6 +112,8 @@ export default function ConfigTemplatesPage() {
     });
   type TemplateFormValues = z.infer<typeof templateSchema>;
 
+  // The server refuses an account that is limited to some sites a template for the organization or for a site group.
+  const siteLimited = useSiteLimited();
   const templateDefaults: TemplateFormValues = editingTemplate
     ? {
         name: editingTemplate.name,
@@ -115,7 +127,7 @@ export default function ConfigTemplatesPage() {
     : {
         name: '',
         description: '',
-        scope: 'organization',
+        scope: siteLimited ? 'site' : 'organization',
         scope_id: '',
         device_type: '',
         config: '{}',
@@ -123,11 +135,9 @@ export default function ConfigTemplatesPage() {
       };
 
   const { data: templates, isLoading, isError, refetch } = useQuery({
-    queryKey: ['enterprise', 'templates', filterScope],
-    queryFn: () =>
-      enterpriseApi.listTemplates(
-        filterScope !== 'all' ? { scope: filterScope } : undefined,
-      ).then(r => r.data),
+    // Every template (500 is the most the server gives, its default is 100), and the scope filter in the page: the cards count them all.
+    queryKey: ['enterprise', 'templates'],
+    queryFn: () => enterpriseApi.listTemplates({ limit: 500 }).then(r => r.data),
   });
 
   // Centralised error helper, the 3 mutations below previously had no
@@ -137,6 +147,14 @@ export default function ConfigTemplatesPage() {
     const detail = getApiErrorMessage(err, t('ConfigTemplatesPage.errors.unknown'));
     toast({ variant: 'destructive', title, description: String(detail) });
   };
+
+  // The server's own rule for every template change (enterprise.py).
+  const mayWrite = useMayWrite('config:write');
+  // A template for one site takes "write" at that site as well.
+  const mayWriteAt = useMayWriteAt();
+  const mayChange = (row: ConfigTemplate) =>
+    mayWriteAt('config:write', row.scope === 'site' ? row.scope_id : null) &&
+    !(siteLimited && (row.scope === 'organization' || row.scope === 'site_group'));
 
   const createMutation = useMutation({
     mutationFn: (data: Parameters<typeof enterpriseApi.createTemplate>[0]) =>
@@ -179,10 +197,11 @@ export default function ConfigTemplatesPage() {
   const allTemplates = useMemo(() => templates ?? [], [templates]);
   const filtered = useMemo(() => {
     return allTemplates.filter(t =>
-      !search || t.name.toLowerCase().includes(search.toLowerCase())
-        || t.description?.toLowerCase().includes(search.toLowerCase()),
+      (filterScope === 'all' || t.scope === filterScope)
+      && (!search || t.name.toLowerCase().includes(search.toLowerCase())
+        || t.description?.toLowerCase().includes(search.toLowerCase())),
     );
-  }, [allTemplates, search]);
+  }, [allTemplates, search, filterScope]);
 
   const byScope = allTemplates.reduce(
     (acc, t) => {
@@ -254,13 +273,14 @@ export default function ConfigTemplatesPage() {
           <Button aria-label={t('common:viewNamed', { name: row.name })} variant="ghost" size="icon" className="h-8 w-8" onClick={() => setViewingTemplate(row)}>
             <Eye className="h-4 w-4" />
           </Button>
-          <Button aria-label={t('common:editNamed', { name: row.name })} variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(row)}>
+          <Button aria-label={t('common:editNamed', { name: row.name })} variant="ghost" size="icon" className="h-8 w-8" disabled={!mayChange(row)} onClick={() => openEdit(row)}>
             <Pencil className="h-4 w-4" />
           </Button>
           <Button aria-label={t('common:deleteNamed', { name: row.name })}
             variant="ghost"
             size="icon"
             className="h-8 w-8 text-destructive"
+            disabled={!mayChange(row)}
             onClick={async () => {
               // The bulk Delete confirms but the row-level trash icon was a
               // single click = silent destroy. Mirror the bulk path so a
@@ -301,8 +321,12 @@ export default function ConfigTemplatesPage() {
         description={t('ConfigTemplatesPage.header.description')}
         onRefresh={() => refetch()}
         refreshing={isLoading}
-        primaryAction={{ label: t('ConfigTemplatesPage.actions.newTemplate'), icon: Plus, onClick: () => setShowCreateDialog(true) }}
+        primaryAction={{ label: t('ConfigTemplatesPage.actions.newTemplate'), icon: Plus, onClick: () => setShowCreateDialog(true), disabled: !mayWrite }}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
+
+      <RecordsOnlyNote page="templates" />
 
       <StatsGrid
         columns={4}
@@ -321,7 +345,7 @@ export default function ConfigTemplatesPage() {
           resultCount={filtered.length}
           onChange={setSearch}
           placeholder={t('ConfigTemplatesPage.search.placeholder')}
-          className="w-full sm:w-auto"
+          className="w-full sm:w-80"
         />
         <Select value={filterScope} onValueChange={setFilterScope}>
           <SelectTrigger aria-label={t('common:filterLabels.scope')} className="w-full sm:w-[180px]">
@@ -347,7 +371,7 @@ export default function ConfigTemplatesPage() {
         data={filtered} searchQuery={search}
         columns={columns}
         isLoading={isLoading}
-        selectable
+        selectable={mayWrite}
         onSelectionChange={setSelectedTemplates}
         searchable={false}
         paginated
@@ -408,13 +432,15 @@ export default function ConfigTemplatesPage() {
         onSubmit={async (values) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const config: Record<string, any> = JSON.parse(values.config); // schema-validated
+          // An organization template has no target: the server refuses one.
+          const scopeId = values.scope === 'organization' ? '' : values.scope_id;
           const payload = {
             name: values.name,
             description: editingTemplate
               ? changedDescription(values.description, editingTemplate.description)
               : values.description || undefined,
             scope: values.scope,
-            scope_id: values.scope_id || undefined,
+            scope_id: scopeId || undefined,
             device_type: values.device_type || undefined,
             config,
             priority: values.priority,
@@ -425,7 +451,7 @@ export default function ConfigTemplatesPage() {
               id: editingTemplate.id,
               data: {
                 ...payload,
-                scope_id: changedChoice(values.scope_id, editingTemplate.scope_id),
+                scope_id: changedChoice(scopeId, editingTemplate.scope_id),
                 device_type: changedChoice(values.device_type, editingTemplate.device_type),
               },
             });
@@ -434,7 +460,9 @@ export default function ConfigTemplatesPage() {
           }
         }}
       >
-        {(form) => (
+        {(form) => {
+          const scope = form.watch('scope');
+          return (
           <>
             <div className="grid gap-4 md:grid-cols-2">
               <FormField
@@ -486,13 +514,20 @@ export default function ConfigTemplatesPage() {
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>{t('ConfigTemplatesPage.form.scope')}</FormLabel>
-                    <Select value={field.value} onValueChange={field.onChange}>
+                    <Select
+                      value={field.value}
+                      onValueChange={(v) => {
+                        field.onChange(v);
+                        form.setValue('scope_id', '');
+                        form.clearErrors('scope_id');
+                      }}
+                    >
                       <FormControl>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                       </FormControl>
                       <SelectContent>
-                        <SelectItem value="organization">{t('ConfigTemplatesPage.scopes.organization')}</SelectItem>
-                        <SelectItem value="site_group">{t('ConfigTemplatesPage.scopes.site_group')}</SelectItem>
+                        <SelectItem value="organization" disabled={siteLimited}>{t('ConfigTemplatesPage.scopes.organization')}</SelectItem>
+                        <SelectItem value="site_group" disabled={siteLimited}>{t('ConfigTemplatesPage.scopes.site_group')}</SelectItem>
                         <SelectItem value="site">{t('ConfigTemplatesPage.scopes.site')}</SelectItem>
                         <SelectItem value="device_group">{t('ConfigTemplatesPage.scopes.device_group')}</SelectItem>
                       </SelectContent>
@@ -501,19 +536,25 @@ export default function ConfigTemplatesPage() {
                   </FormItem>
                 )}
               />
-              <FormField
-                control={form.control}
-                name="scope_id"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('ConfigTemplatesPage.form.scopeId')}</FormLabel>
-                    <FormControl>
-                      <Input placeholder={t('ConfigTemplatesPage.form.scopeIdPlaceholder')} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              {scope !== 'organization' && (
+                <FormField
+                  control={form.control}
+                  name="scope_id"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{scopeLabel(scope)}</FormLabel>
+                      <ScopeTargetSelect
+                        key={scope}
+                        kind={scope}
+                        value={field.value}
+                        onChange={(id) => { field.onChange(id); form.clearErrors('scope_id'); }}
+                        label={scopeLabel(scope)}
+                      />
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              )}
               <FormField
                 control={form.control}
                 name="device_type"
@@ -559,7 +600,8 @@ export default function ConfigTemplatesPage() {
               )}
             />
           </>
-        )}
+          );
+        }}
       </FormDialog>
 
       {/* View Dialog */}

@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -147,6 +148,8 @@ type DeleteTarget =
 
 export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTikDhcpTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (adapter_mikrotik_dhcp.py).
+  const mayWrite = useMayWrite('network:write');
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const ctx = gatewayName ? `${gatewayName}: ` : '';
@@ -458,7 +461,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
               </CardTitle>
               <CardDescription>{t('MikroTikDhcpTab.servers.description')}</CardDescription>
             </div>
-            <Button size="sm" onClick={openNewServer}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewServer}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikDhcpTab.servers.add')}
             </Button>
           </div>
@@ -474,7 +477,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
               variant="compact"
               title={t('MikroTikDhcpTab.servers.emptyTitle')}
               description={t('MikroTikDhcpTab.servers.emptyDescription')}
-              action={{ label: t('MikroTikDhcpTab.servers.add'), icon: Plus, onClick: openNewServer }}
+              action={mayWrite ? { label: t('MikroTikDhcpTab.servers.add'), icon: Plus, onClick: openNewServer } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -525,7 +528,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikDhcpTab.servers.editAria', { label: serverLabel })} title={t('MikroTikDhcpTab.servers.editAria', { label: serverLabel })}
                               onClick={() => openEditServer(row)}
                             >
@@ -534,7 +537,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikDhcpTab.servers.deleteAria', { label: serverLabel })} title={t('MikroTikDhcpTab.servers.deleteAria', { label: serverLabel })}
                               onClick={() => setDeleteTarget({ kind: 'server', row })}
                             >
@@ -605,7 +608,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                           <Button
                             variant="outline"
                             size="sm"
-                            disabled={makeStaticMut.isPending}
+                            disabled={!mayWrite || makeStaticMut.isPending}
                             onClick={() => {
                               // open shadcn dialog instead of
                               // `window.confirm` for design-system
@@ -642,7 +645,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                 {t('MikroTikDhcpTab.static.description')}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={openNewStatic}>
+            <Button disabled={!mayWrite} size="sm" onClick={openNewStatic}>
               <Plus className="h-4 w-4 mr-1" /> {t('MikroTikDhcpTab.static.add')}
             </Button>
           </div>
@@ -653,7 +656,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
               variant="compact"
               title={t('MikroTikDhcpTab.static.emptyTitle')}
               description={t('MikroTikDhcpTab.static.emptyDescription')}
-              action={{ label: t('MikroTikDhcpTab.static.add'), icon: Plus, onClick: openNewStatic }}
+              action={mayWrite ? { label: t('MikroTikDhcpTab.static.add'), icon: Plus, onClick: openNewStatic } : undefined}
             />
           ) : (
             <div className="overflow-x-auto">
@@ -691,7 +694,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikDhcpTab.static.editAria', { label: staticLabel })} title={t('MikroTikDhcpTab.static.editAria', { label: staticLabel })}
                               onClick={() => openEditStatic(row)}
                             >
@@ -700,7 +703,7 @@ export function MikroTikDhcpTab({ controllerId, isActive, gatewayName }: MikroTi
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={!id}
+                              disabled={!mayWrite || !id}
                               aria-label={t('MikroTikDhcpTab.static.deleteAria', { label: staticLabel })} title={t('MikroTikDhcpTab.static.deleteAria', { label: staticLabel })}
                               onClick={() => setDeleteTarget({ kind: 'static', row })}
                             >

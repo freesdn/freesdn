@@ -9,6 +9,7 @@ writes use mode 0600, including under a permissive caller umask.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 import re
 import secrets
@@ -563,6 +564,13 @@ def configure(
             "(${NAME:?...}), and Docker Compose refuses the file: set it, or take the "
             "reference out, and run the installer again. Nothing was changed."
         )
+    wrong = malformed_subnets([a for _, a in entries if a is not None], os.environ)
+    if wrong:
+        raise ValueError(
+            f"ALLOWED_CAMERA_SUBNETS in {path.name}: entry {wrong} is not a network. It takes "
+            "networks such as 192.168.10.0/24, separated by commas: correct it, or take it "
+            "out, and run the installer again. Nothing was changed."
+        )
     for lines, assigned in entries:
         # ``export KEY=value`` and ``KEY: value`` are KEY to Compose,
         # and a line inside a quoted value is part of it.
@@ -606,13 +614,210 @@ def configure(
     return path, fresh, added
 
 
+#: What the app reads as true.
+_TRUE = frozenset({"1", "on", "t", "true", "y", "yes"})
+
+
+def plain_env_notes(
+    root: Path, used: str, environ: Mapping[str, str] | None = None
+) -> list[str]:
+    """What to say about a plain ``.env`` beside ``used``, the file this installation
+    reads. Docker Compose is given ``used`` and never opens ``.env``, so a deployment
+    whose operator set ADAPTER_READ_ONLY=true there, as the comments said, could still
+    change its devices, and nothing said so (E568). Names only: a value may be a secret.
+    A name the shell sets is left out, as Compose takes the shell's value."""
+    shell = os.environ if environ is None else environ
+    try:
+        plain = dict(dotenv_assignments((root / ".env").read_text(encoding="utf-8")))
+        taken = dict(dotenv_assignments((root / used).read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return [f"There is a .env that could not be read. This installation reads {used}."]
+    there, here = file_values(plain, {}), file_values(taken, {})
+    names = sorted(
+        name
+        for name, value in there.items()
+        if name not in shell
+        and plain[name] != taken.get(name)
+        and (value is None or value != (here.get(name) or ""))
+    )
+    notes = []
+    switch = "ADAPTER_READ_ONLY"
+    if switch in names and (there[switch] or "").lower() in _TRUE:
+        names.remove(switch)
+        if (here.get(switch) or "").lower() not in _TRUE:
+            notes.append(
+                f"{switch}=true in .env has no effect: this installation reads {used}, "
+                "where it is not true. To only monitor your devices, set it there and run "
+                "./install.sh again with the same options."
+            )
+    if names:
+        notes.append(
+            f"This installation reads {used}, not the .env beside it. Set in .env without "
+            f"effect: {', '.join(names)}."
+        )
+    return notes
+
+
+#: What docker-compose.yml passes to the application since 27.01: the value it uses without
+#: the setting, and what it decides. Before, such a line in the tier's file did nothing.
+SETTINGS_SINCE_27_01 = {
+    "ALLOW_REGISTRATION": ("false", "whether people can create an account by themselves"),
+    "RATE_LIMIT_ENABLED": ("true", "whether requests are limited (sign-ins always are)"),
+    "RATE_LIMIT_RPM": ("600", "how many requests a minute one user may send"),
+    "RATE_LIMIT_BURST": ("120", "how many requests one user may send at once"),
+    "ENFORCE_ORG_QUOTAS": ("false", "whether an organization's limits on sites, devices and "
+                           "users are applied"),
+    "PASSWORD_MIN_LENGTH": ("12", "how long a new password must be"),
+    "PASSWORD_REQUIRE_UPPERCASE": ("true", "whether a new password needs a capital letter"),
+    "PASSWORD_REQUIRE_LOWERCASE": ("true", "whether a new password needs a small letter"),
+    "PASSWORD_REQUIRE_DIGIT": ("true", "whether a new password needs a digit"),
+    "PASSWORD_REQUIRE_SPECIAL": ("true", "whether a new password needs a special character"),
+    "ACCESS_TOKEN_EXPIRE_MINUTES": ("60", "after how many minutes a session is renewed"),
+    "REFRESH_TOKEN_EXPIRE_DAYS": ("14", "after how many days without use a sign-in ends"),
+    "REMEMBER_ME_REFRESH_TOKEN_EXPIRE_DAYS": ("30", "the same for a remembered sign-in"),
+    "AUDIT_HMAC_KEY": ("", "the key the audit log is signed with"),
+    "LLM_GLOBALLY_ENABLED": ("false", "whether AI features may use a language model"),
+    "AI_OLLAMA_ALLOW_PRIVATE_HOSTS": ("false", "whether an Ollama on your network may be used"),
+    "AI_PROVIDER_PROXY_HOSTS": ("", "proxies in front of an AI provider"),
+    "AI_VISION_URL": ("", "where camera pictures go for AI scene labels"),
+    "ALLOWED_CAMERA_SUBNETS": ("", "networks a camera may be on besides the usual ones"),
+    "BLOCK_PRIVATE_CAMERA_SUBNETS": ("", "whether cameras on private networks are refused"),
+    "CAMERA_EVENT_RETENTION_DAYS": ("90", "how many days camera events are kept (older ones "
+                                    "are deleted for good)"),
+    "NOTIFICATION_ALLOWED_HOSTS": ("", "private hosts notifications may be sent to"),
+    "FABRIC_WEBHOOK_SIGNING_SECRET": ("", "the secret outgoing webhooks are signed with"),
+    "VAPID_PUBLIC_KEY": ("", "the public key of browser notifications"),
+    "VAPID_PRIVATE_KEY": ("", "the private key of browser notifications"),
+    "VAPID_SUBJECT": ("mailto:admin@freesdn.local", "the contact of browser notifications"),
+    "FREESDN_BACKUP_KEYS_DIR": ("/etc/freesdn/backup-keys", "where backup client keys are"),
+    "PLUGIN_PYPI_INDEX_URL": ("https://pypi.org/simple/", "where plugin packages come from"),
+    "ENABLE_DOCS": ("true", "whether the API's own documentation is served (never in production)"),
+    "READINESS_STRICT_DEPS": ("false", "whether a Valkey or log database fault makes the "
+                              "application not ready"),
+    "LOG_FORMAT": ("json", "the form of the log lines"),
+    "LOGDB_POOL_SIZE": ("10", "how many connections to the log database are kept"),
+    "LOGDB_MAX_OVERFLOW": ("15", "how many more it may open"),
+}
+
+
+#: Of these, what something is written with from the first start on. Taken out afterwards it
+#: does harm, so the advice for the others is wrong for it.
+KEEP_ONCE_USED = {
+    "AUDIT_HMAC_KEY": "without it the check of the audit log fails for the 90 days that follow",
+}
+
+
+def newly_used_settings(
+    root: Path, used: str, environ: Mapping[str, str] | None = None
+) -> list[str]:
+    """What to say about settings in ``used`` that apply for the first time with 27.01 and
+    differ from the default: written long ago, tried without effect and forgotten, one of
+    them opens the registration page or lifts the request limit with an upgrade. A switch or
+    a number is shown; any other value may hold a password, so only its name is."""
+    shell = os.environ if environ is None else environ
+    try:
+        assigned = dotenv_assignments((root / used).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []  # ``configure`` refused it, or there is none
+    notes = []
+    kept = []
+    for name, (default, decides) in SETTINGS_SINCE_27_01.items():
+        try:
+            value = effective_value(name, assigned, shell)
+        except UnresolvedSetting:
+            value = "?"
+        value = (value or "").strip()
+        if not value or value == default:
+            continue
+        if default in ("true", "false") and (value.lower() in _TRUE) == (default == "true"):
+            continue
+        if name in KEEP_ONCE_USED:
+            kept.append(
+                f"Set in {used}, and used from now on: {name}, {decides}. Keep it once FreeSDN "
+                f"has started with it: {KEEP_ONCE_USED[name]}. If you do not want it, stop the "
+                "installer (Ctrl+C) before that start, and take it out then."
+            )
+            continue
+        plain = default in ("true", "false") or default.isdigit()
+        if plain and re.fullmatch(r"[A-Za-z0-9]{1,12}", value):
+            notes.append(f"  {name}={value} (default: {default}): {decides}")
+        else:
+            notes.append(f"  {name}: {decides}")
+    if notes:
+        notes.insert(
+            0,
+            f"Set in {used}, without effect before 27.01, and used from now on. If you do not "
+            "want one of these, take it out and run ./install.sh again:",
+        )
+    return notes + kept
+
+
+def malformed_subnets(assignments: Assignments, environ: Mapping[str, str]) -> int:
+    """Which entry of ALLOWED_CAMERA_SUBNETS is no network (1 for the first), or 0."""
+    try:
+        value = effective_value("ALLOWED_CAMERA_SUBNETS", assignments, environ) or ""
+    except UnresolvedSetting:
+        return 0  # Compose reads it; the application says what is wrong with it.
+    for number, entry in enumerate(value.split(","), start=1):
+        try:
+            if entry.strip():
+                ipaddress.ip_network(entry.strip(), strict=False)
+        except ValueError:
+            return number
+    return 0
+
+
+#: Docker Compose reads this file by itself only where no -f is given.
+OVERRIDE = "docker-compose.override.yml"
+
+
+def compose_files(root: Path, dev: bool = False, ha: bool = False) -> list[str]:
+    """The Compose files of the installation in ``root``, in their order. install.sh and
+    scripts/selfheal.py both take them from here: with a list of its own, a restart by the
+    second undid what the operator's override file had changed through the first."""
+    files = ["docker-compose.yml"]
+    if dev:
+        files.append("docker-compose.dev.yml")
+    if ha:
+        files.append("docker-compose.ha.yml")
+    if (root / OVERRIDE).is_file():
+        files.append(OVERRIDE)
+    return files
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tier", choices=("lite", "pro", "max"), default="lite")
     parser.add_argument("--dev", action="store_true")
     parser.add_argument("--domain", default="")
     parser.add_argument("--email", default="")
+    parser.add_argument(
+        "--plain-env-notes",
+        action="store_true",
+        help="change nothing; say what a plain .env beside the installation's file sets",
+    )
+    parser.add_argument(
+        "--newly-used-settings",
+        action="store_true",
+        help="change nothing; list settings of the file that had no effect before 27.01",
+    )
+    parser.add_argument(
+        "--compose-files", action="store_true", help="change nothing; list the Compose files"
+    )
+    parser.add_argument("--ha", action="store_true", help="with --compose-files: the HA overlay")
     args = parser.parse_args()
+    used = ".env.dev" if args.dev else ".env." + args.tier
+    if args.plain_env_notes:
+        print("\n".join(plain_env_notes(Path.cwd(), used)))
+        return
+    if args.newly_used_settings:
+        print("\n".join(newly_used_settings(Path.cwd(), used)))
+        return
+    if args.compose_files:
+        print("\n".join(compose_files(Path.cwd(), args.dev, args.ha)))
+        return
     try:
         path, fresh, added = configure(
             Path.cwd(), args.tier, args.dev, args.domain, args.email

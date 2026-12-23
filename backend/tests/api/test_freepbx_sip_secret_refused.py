@@ -3,11 +3,10 @@
 """An extension's SIP secret is FreePBX's: a staged change cannot set it.
 
 FreePBX 17's addExtensionInput has no ``extPassword`` (GraphQL refused the whole create,
-with a message hidden because it repeats the input), and ``updateExtension`` answers
-success but keeps FreePBX's own secret (lab PBX, 2026-12-08: the stored secret was the
-same before and after). A staged create or update carrying one used to be reviewed and
-then fail at apply, or report the secret as set when it was not. It is refused before
-anything is recorded; a phone gets FreePBX's own secret (push-sip-config without one).
+with a message hidden because it repeats the input), and ``updateExtension``, which has
+one, makes the whole extension again (E587). A staged create or update carrying one used
+to be reviewed and then fail at apply. It is refused before anything is recorded; a phone
+gets FreePBX's own secret (push-sip-config without one).
 """
 
 from __future__ import annotations

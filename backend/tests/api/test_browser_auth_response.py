@@ -124,6 +124,7 @@ async def test_login_json_body_has_no_raw_tokens() -> None:
 
     with (
         patch("app.api.v1.endpoints.auth.check_auth_rate_limit", new=AsyncMock()),
+        patch("app.api.v1.endpoints.auth.refuse_blocked_address", new=AsyncMock()),
         patch(
             "app.api.v1.endpoints.auth.check_auth_user_rate_limit",
             new=AsyncMock(return_value=False),

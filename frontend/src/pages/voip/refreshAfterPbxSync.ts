@@ -11,8 +11,6 @@ import type { QueryClient } from '@tanstack/react-query';
 export const PBX_SYNC_QUERY_KEYS = [
   'voip-pbx',
   'voip-all-extensions',
-  'voip-all-trunks',
-  'voip-all-queues',
   'voip-ring-groups',
   'pbx',
   'pbx-dashboard',

@@ -13,8 +13,11 @@ Background tasks for the enhanced security audit module:
 """
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from app.core.celery_app import celery_app
@@ -44,8 +47,9 @@ def scan_brute_force(self) -> dict[str, Any]:
     """
 
     async def _run() -> dict[str, Any]:
-        from sqlalchemy import func, select
+        from sqlalchemy import exists, func, or_, select
 
+        from app.models.core import User
         from app.models.security_audit import FailedLoginRecord
         from app.services.security_audit import (
             BRUTE_FORCE_MAX_ATTEMPTS,
@@ -77,7 +81,21 @@ def scan_brute_force(self) -> dict[str, Any]:
                 checked_count = len(ip_rows)
 
                 # Batch-fetch top targeted username per IP in a single query
-                # to avoid N+1 sequential queries inside the loop.
+                # to avoid N+1 sequential queries inside the loop. The most tried name
+                # that is an account (as ``account_named`` finds it), else the most tried
+                # one: with a made-up name tried more often, the organization of the
+                # account under attack was not told (E493).
+                is_account = exists(
+                    select(User.id)
+                    .where(
+                        or_(
+                            func.lower(User.email) == func.lower(FailedLoginRecord.username),
+                            User.username == FailedLoginRecord.username,
+                        ),
+                        User.deleted_at.is_(None),
+                    )
+                    .correlate(FailedLoginRecord)
+                )
                 top_user_sub = (
                     select(
                         FailedLoginRecord.ip_address,
@@ -86,7 +104,10 @@ def scan_brute_force(self) -> dict[str, Any]:
                         func.row_number()
                         .over(
                             partition_by=FailedLoginRecord.ip_address,
-                            order_by=func.count(FailedLoginRecord.id).desc(),
+                            order_by=(
+                                is_account.desc(),
+                                func.count(FailedLoginRecord.id).desc(),
+                            ),
                         )
                         .label("rn"),
                     )
@@ -119,6 +140,7 @@ def scan_brute_force(self) -> dict[str, Any]:
                         blocked_count += 1
 
                 await session.commit()
+                await svc.publish_security_alerts(session)
                 logger.info(
                     "Brute force scan: checked %d IPs, blocked %d",
                     checked_count,
@@ -130,7 +152,7 @@ def scan_brute_force(self) -> dict[str, Any]:
                 return {
                     "checked": checked_count,
                     "blocked": blocked_count,
-                    "error": reply_text(str(e)),
+                    "error": reply_text(e),
                 }
 
         return {
@@ -168,7 +190,7 @@ def expire_ip_blocks(self) -> dict[str, Any]:
             except Exception as e:
                 await session.rollback()
                 logger.error("IP block expiry error: %s", e)
-                return {"expired": 0, "error": reply_text(str(e))}
+                return {"expired": 0, "error": reply_text(e)}
 
     return asyncio.run(_run())
 
@@ -204,7 +226,11 @@ class AuditCleanupTask(FreeSDNTask):
     time_limit=180,
 )
 def cleanup_audit_data(self) -> dict[str, Any]:
-    """Commit one bounded batch; report remaining work for the next Beat tick.
+    """Commit one bounded batch per table; report remaining work for the next Beat tick.
+
+    Each table in a transaction of its own. One that fails is reported by the task's own
+    failure, and the others are cleaned all the same: an audit log that did not verify
+    kept the security events, failed logins and anomalies for good as well.
 
     A successful batch is not necessarily completed retention. Repeated worker
     deliveries operate on committed database state, with no chained broker
@@ -216,25 +242,46 @@ def cleanup_audit_data(self) -> dict[str, Any]:
         from sqlalchemy import text
 
         from app.core.metrics import audit_retention_batches_total
-        from app.services.audit_retention import retention_progress
+        from app.services.audit_retention import RETENTION_KINDS, retention_progress
         from app.services.security_audit import PersistentSecurityAuditService as svc
 
-        async with AsyncSessionLocal() as session:
+        cutoff = datetime.now(UTC) - timedelta(days=90)
+        deadline = asyncio.get_running_loop().time() + 90
+        totals: dict[str, int] = {}
+        failed = False
+
+        async def in_transaction(what: str, work: Callable[[], Awaitable[Any]]) -> Any:
+            """The answer of ``work``, or None where it failed, or what its transaction needs
+            before and after it did: each counts for ``what`` alone."""
+            nonlocal failed
             try:
-                async with asyncio.timeout(90):
+                async with asyncio.timeout_at(deadline):
                     await session.execute(text("SET LOCAL lock_timeout = '5s'"))
                     await session.execute(text("SET LOCAL statement_timeout = '10s'"))
-                    cutoff = datetime.now(UTC) - timedelta(days=90)
-                    totals = await svc.cleanup_old_entries(session, cutoff=cutoff)
-                    progress = await retention_progress(session, cutoff)
+                    answer = await work()
                     await session.commit()
+                    return answer
             except Exception as exc:
-                await session.rollback()
+                failed = True
+                logger.error("Audit cleanup batch failed: %s (%s)", what, type(exc).__name__)
+                with contextlib.suppress(Exception):
+                    await session.rollback()
+                return None
+
+        async with AsyncSessionLocal() as session:
+            for kind in RETENTION_KINDS:
+                clean = partial(svc.cleanup_old_entries, session, cutoff=cutoff, kinds=(kind,))
+                totals |= await in_transaction(kind, clean) or {}
+            if not failed:
+                look = partial(
+                    retention_progress, session, cutoff, audit_deleted=totals["audit_logs"]
+                )
+                progress = await in_transaction("retention", look)
+            if failed:
                 audit_retention_batches_total.labels(outcome="failed").inc()
-                logger.error("Audit cleanup batch failed (%s)", type(exc).__name__)
                 raise RuntimeError(
                     "Audit cleanup did not complete; inspect the last committed batch"
-                ) from None
+                )
             outcome = (
                 "blocked"
                 if progress["blocked_prefix"]
@@ -276,6 +323,7 @@ def detect_anomalies(self) -> dict[str, Any]:
             FailedLoginRecord,
             SecurityEventRecord,
         )
+        from app.services.security_audit import ACCOUNT_REFUSED
         from app.services.security_audit import PersistentSecurityAuditService as svc
 
         anomalies_created = 0
@@ -292,18 +340,27 @@ def detect_anomalies(self) -> dict[str, Any]:
                             FailedLoginRecord.username,
                             func.count(FailedLoginRecord.id).label("cnt"),
                         )
-                        .where(FailedLoginRecord.timestamp >= check_window)
+                        .where(
+                            FailedLoginRecord.timestamp >= check_window,
+                            ~FailedLoginRecord.reason.startswith(ACCOUNT_REFUSED, autoescape=True),
+                        )
                         .group_by(FailedLoginRecord.username)
                         .having(func.count(FailedLoginRecord.id) >= 5)
                     )
                 ).all()
 
+                # Each finding belongs to the organization of the account it is about, so
+                # that its administrators see it; without one it is for a super admin.
                 for row in user_fail_rows:
                     username, count = row[0], row[1]
-                    await svc.create_anomaly(
+                    account = await svc.account_named(session, username)
+                    created = await svc.report_anomaly(
                         session,
                         anomaly_type="excessive_failed_logins",
                         title=f"Excessive failed logins for {username}",
+                        user_id=account.id if account else None,
+                        user_email=account.email if account else None,
+                        organization_id=account.organization_id if account else None,
                         severity="medium" if count < 10 else "high",
                         description=(
                             f"{count} failed login attempts for user '{username}' in the last hour."
@@ -315,24 +372,34 @@ def detect_anomalies(self) -> dict[str, Any]:
                         },
                         risk_score=min(90, 40 + count * 5),
                     )
-                    anomalies_created += 1
+                    anomalies_created += created is not None
 
                 # --- Check 2: High-risk events without review ---
-                unreviewed_high = (
+                unreviewed_by_org = (
                     await session.execute(
-                        select(func.count(SecurityEventRecord.id)).where(
+                        select(
+                            SecurityEventRecord.organization_id,
+                            func.count(SecurityEventRecord.id),
+                        )
+                        .where(
                             SecurityEventRecord.timestamp >= check_window,
                             SecurityEventRecord.severity.in_(["high", "critical"]),
                             SecurityEventRecord.reviewed == False,  # noqa: E712
                         )
+                        .group_by(SecurityEventRecord.organization_id)
                     )
-                ).scalar_one()
+                ).all()
+                unreviewed_high = sum(count for _org, count in unreviewed_by_org)
 
                 if unreviewed_high >= 5:
-                    await svc.create_anomaly(
+                    created = await svc.report_anomaly(
                         session,
                         anomaly_type="configuration_tampering",
                         title="Multiple unreviewed high-severity events",
+                        # The events of several organizations are nobody's but a super admin's.
+                        organization_id=unreviewed_by_org[0][0]
+                        if len(unreviewed_by_org) == 1
+                        else None,
                         severity="medium",
                         description=(
                             f"{unreviewed_high} high/critical security events "
@@ -341,7 +408,7 @@ def detect_anomalies(self) -> dict[str, Any]:
                         evidence={"unreviewed_count": unreviewed_high},
                         risk_score=60,
                     )
-                    anomalies_created += 1
+                    anomalies_created += created is not None
 
                 # --- Check 3: Multiple IPs per user in short window ---
                 multi_ip_rows = (
@@ -364,12 +431,15 @@ def detect_anomalies(self) -> dict[str, Any]:
 
                 for row in multi_ip_rows:
                     email, ip_count = row[0], row[1]
-                    await svc.create_anomaly(
+                    account = await svc.account_named(session, email)
+                    created = await svc.report_anomaly(
                         session,
                         anomaly_type="impossible_travel",
                         title=f"Multiple IPs for {email}",
                         severity="medium",
+                        user_id=account.id if account else None,
                         user_email=email,
+                        organization_id=account.organization_id if account else None,
                         description=(
                             f"User '{email}' logged in from {ip_count} "
                             f"different IPs in the last hour."
@@ -381,14 +451,14 @@ def detect_anomalies(self) -> dict[str, Any]:
                         },
                         risk_score=55,
                     )
-                    anomalies_created += 1
+                    anomalies_created += created is not None
 
                 await session.commit()
                 logger.info("Anomaly detection: created %d anomalies", anomalies_created)
             except Exception as e:
                 await session.rollback()
                 logger.error("Anomaly detection error: %s", e)
-                return {"anomalies_created": anomalies_created, "error": reply_text(str(e))}
+                return {"anomalies_created": anomalies_created, "error": reply_text(e)}
 
         return {"anomalies_created": anomalies_created}
 

@@ -71,6 +71,7 @@ class _Rest:
             from app.adapters.freepbx.exceptions import FreePBXAuthError
 
             raise FreePBXAuthError("web login refused")
+        self.api_available = True
 
     async def check_availability(self) -> dict:
         return {"core": True}

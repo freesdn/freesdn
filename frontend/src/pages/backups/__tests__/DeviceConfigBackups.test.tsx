@@ -182,4 +182,15 @@ describe('DeviceConfigBackupsSection', () => {
     await waitFor(() => expect(requests).toContain('GET /config-backups/'));
     await waitFor(() => expect(screen.queryByTestId('device-config-backups')).toBeNull());
   });
+
+  // Every failure used to hide the block, so an outage looked like "no such feature" (COMPUTE-64).
+  it('says that the history could not be loaded, and reads it again on Try again', async () => {
+    routes['GET /config-backups/'] = () => [502, { detail: 'bad gateway' }];
+    renderWithClient(<DeviceConfigBackupsSection />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    routes['GET /config-backups/'] = () => [200, [target]];
+    expect(screen.getByTestId('device-config-backups')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('fw-office')).toBeInTheDocument();
+  });
 });

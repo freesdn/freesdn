@@ -75,7 +75,7 @@ function QuickNavCard({ title, description, icon: Icon, iconColor, bgColor, href
 }
 
 // Device type breakdown
-function DeviceBreakdown({ devices, loading = false }: { devices: Record<string, number>; loading?: boolean }) {
+function DeviceBreakdown({ devices }: { devices: Record<string, number> }) {
   const { t } = useTranslation('network');
   const total = Object.values(devices).reduce((sum, count) => sum + count, 0);
 
@@ -87,6 +87,13 @@ function DeviceBreakdown({ devices, loading = false }: { devices: Record<string,
     other: { icon: Server, color: 'bg-muted-foreground', label: t('NetworkDashboardPage.deviceTypes.other') },
   };
 
+  // Every type without a row of its own goes in one "Other" row.
+  const rows: Record<string, number> = {};
+  for (const [type, count] of Object.entries(devices)) {
+    const key = deviceConfig[type] ? type : 'other';
+    rows[key] = (rows[key] ?? 0) + count;
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -94,8 +101,8 @@ function DeviceBreakdown({ devices, loading = false }: { devices: Record<string,
         <CardDescription>{t('NetworkDashboardPage.deviceBreakdown.description')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {Object.entries(devices).map(([type, count]) => {
-          const config = deviceConfig[type] || deviceConfig.other;
+        {Object.entries(rows).map(([type, count]) => {
+          const config = deviceConfig[type];
           const percentage = total > 0 ? (count / total) * 100 : 0;
           
           return (
@@ -111,13 +118,7 @@ function DeviceBreakdown({ devices, loading = false }: { devices: Record<string,
             </div>
           );
         })}
-        {Object.keys(devices).length === 0 && loading && (
-          <div className="space-y-3" aria-busy="true">
-            <Skeleton className="h-8 w-full" />
-            <Skeleton className="h-8 w-full" />
-          </div>
-        )}
-        {Object.keys(devices).length === 0 && !loading && (
+        {Object.keys(devices).length === 0 && (
           <p className="text-sm text-muted-foreground text-center py-4">
             {t('NetworkDashboardPage.deviceBreakdown.empty')}
           </p>
@@ -237,8 +238,13 @@ function NetworkHealth({ summary }: { summary: NetworkSummary }) {
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className={cn('text-3xl font-bold', health.color)}>{formatPercent(healthPercent)}</span>
-              <span className="text-xs text-muted-foreground">{statusText(t, health.status)}</span>
+              {/* No devices is no health to judge: it read "0% Critical". */}
+              <span className={cn('text-3xl font-bold', totalDevices > 0 ? health.color : 'text-muted-foreground')}>
+                {totalDevices > 0 ? formatPercent(healthPercent) : '-'}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {totalDevices > 0 ? statusText(t, health.status) : t('NetworkDashboardPage.deviceBreakdown.empty')}
+              </span>
             </div>
           </div>
         </div>
@@ -261,7 +267,7 @@ function NetworkHealth({ summary }: { summary: NetworkSummary }) {
 }
 
 // Topology placeholder
-function TopologyPreview({ topology, failed = false }: { topology?: NetworkTopology; failed?: boolean }) {
+function TopologyPreview({ topology, failed = false, loading = false }: { topology?: NetworkTopology; failed?: boolean; loading?: boolean }) {
   const { t } = useTranslation('network');
   const nodeCount = topology?.nodes?.length || 0;
   const linkCount = topology?.links?.length || 0;
@@ -286,10 +292,11 @@ function TopologyPreview({ topology, failed = false }: { topology?: NetworkTopol
         <div className="flex h-48 items-center justify-center rounded-lg border-2 border-dashed bg-muted/30">
           <div className="text-center">
             <Network className="mx-auto h-12 w-12 text-muted-foreground" />
-            <p className="mt-4 text-sm text-muted-foreground">
+            {loading && <Skeleton className="mx-auto mt-4 h-5 w-48" />}
+            <p className={cn('mt-4 text-sm text-muted-foreground', loading && 'hidden')}>
               {failed ? (
                 t('common:StatsGrid.unavailable')
-              ) : nodeCount > 0 ? (
+              ) : loading ? null : nodeCount > 0 ? (
                 <>
                   <span className="font-medium text-foreground">{t('NetworkDashboardPage.topology.devicesCount', { count: nodeCount })}</span>{' '}
                   {t('NetworkDashboardPage.topology.connectedVia')}{' '}
@@ -344,6 +351,8 @@ export default function NetworkDashboardPage() {
   // ("Network health 0% Critical"). Error-state sweep, 2026-12-19.
   const summaryUnknown = isSummaryError && !summaryData;
   const topologyUnknown = isTopologyError && !topologyData;
+  // No answer yet, or none at all: nothing may be counted from the zeros above.
+  const noSummary = !summaryData;
 
   return (
     <div className="space-y-6">
@@ -413,7 +422,7 @@ export default function NetworkDashboardPage() {
             iconColor="text-blue-600 dark:text-blue-400"
             bgColor="bg-blue-500/10"
             href="/network/vlans"
-            count={summaryUnknown ? undefined : summary.total_vlans}
+            count={noSummary ? undefined : summary.total_vlans}
           />
           <QuickNavCard
             title={t('NetworkDashboardPage.quickAccess.wifi.title')}
@@ -422,7 +431,7 @@ export default function NetworkDashboardPage() {
             iconColor="text-purple-600 dark:text-purple-400"
             bgColor="bg-purple-500/10"
             href="/network/wifi"
-            count={summaryUnknown ? undefined : summary.total_wifi_networks}
+            count={noSummary ? undefined : summary.total_wifi_networks}
           />
           <QuickNavCard
             title={t('NetworkDashboardPage.quickAccess.clients.title')}
@@ -431,7 +440,7 @@ export default function NetworkDashboardPage() {
             iconColor="text-emerald-600 dark:text-emerald-400"
             bgColor="bg-emerald-500/10"
             href="/network/clients"
-            count={summaryUnknown ? undefined : summary.clients.total}
+            count={noSummary ? undefined : summary.clients.total}
           />
           <QuickNavCard
             title={t('NetworkDashboardPage.quickAccess.ports.title')}
@@ -447,16 +456,22 @@ export default function NetworkDashboardPage() {
       {/* Detailed Stats */}
       {summaryUnknown ? (
         <ErrorState onRetry={() => void refetchSummary()} variant="card" />
+      ) : noSummary ? (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3" aria-busy="true">
+          <Skeleton className="h-72 w-full rounded-xl" />
+          <Skeleton className="h-72 w-full rounded-xl" />
+          <Skeleton className="h-72 w-full rounded-xl" />
+        </div>
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           <NetworkHealth summary={summary} />
-          <DeviceBreakdown devices={summary.devices.by_type} loading={summaryLoading} />
+          <DeviceBreakdown devices={summary.devices.by_type} />
           <ClientBreakdown clients={summary.clients} />
         </div>
       )}
 
       {/* Topology Preview */}
-      <TopologyPreview topology={topology} failed={topologyUnknown} />
+      <TopologyPreview topology={topology} failed={topologyUnknown} loading={topologyLoading} />
     </div>
   );
 }

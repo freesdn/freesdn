@@ -46,12 +46,13 @@ async def _check_all_sites() -> dict[str, Any]:
         # Events about a resource that is gone, on every site (with a role map or not).
         obsolete = await DriftService(session).close_obsolete_events()
 
-        # Get all sites that have a role map, minus organizations that
-        # switched the Firewall module off (disabling a module stops its polling)
-        from app.modules.poll_gate import module_not_disabled
+        # Get all sites that have a role map, minus deleted ones and organizations
+        # that switched the Firewall module off (disabling a module stops its polling)
+        from app.modules.poll_gate import module_not_disabled, site_not_deleted
 
         stmt = select(SiteRoleMap.site_id).where(
-            module_not_disabled(SiteRoleMap.organization_id, "firewall")
+            module_not_disabled(SiteRoleMap.organization_id, "firewall"),
+            site_not_deleted(SiteRoleMap.site_id),
         )
         result = await session.execute(stmt)
         site_ids = [row[0] for row in result.all()]

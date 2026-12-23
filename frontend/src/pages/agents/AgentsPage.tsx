@@ -22,14 +22,13 @@ import {
   Trash2,
   AlertTriangle,
   CheckCircle,
-  Eye,
-  EyeOff,
   ShieldCheck,
   ShieldOff,
   Download,
   MoreHorizontal,
   Play,
 } from 'lucide-react';
+import { useMayWrite, useMayWriteAt, useWritableSites, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -38,7 +37,7 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { ErrorState } from '@/components/ui/empty-state';
+import { ErrorState, FailedRead, type ReadState } from '@/components/ui/empty-state';
 import {
   Dialog,
   DialogContent,
@@ -63,7 +62,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
   agentsApi,
   sitePickerQuery,
@@ -72,14 +70,15 @@ import {
 } from '@/lib/api';
 import { agentFleetApi } from '@/lib/api/agents';
 import { FleetActivityPanel } from '@/components/agent/FleetActivityPanel';
+import { AgentRegisterCommands } from '@/components/agent/AgentRegisterCommands';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks';
-import { CopyButton } from '@/components/ui/copy-button';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatLocale, formatDateTime } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
 import { localDate } from '@/lib/localInput';
+import { wholeList } from '@/lib/api/readAllPages';
 
 const AGENT_STATUS_VARIANT: Record<string, StatusVariant> = {
   online: 'connected',
@@ -115,141 +114,45 @@ function RegisterAgentDialog({
   open,
   onOpenChange,
   sites,
+  sitesRead,
   defaultSiteId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sites: Site[];
+  sitesRead: ReadState;
   defaultSiteId?: string | null;
 }) {
   const { t } = useTranslation('agents');
-  const queryClient = useQueryClient();
   const registerSchema = buildRegisterSchema(t);
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [registrationResult, setRegistrationResult] = useState<{
-    agent_id: string;
-    agent_key: string;
-    websocket_url: string;
-    instructions: string;
-  } | null>(null);
-
-  const registerMutation = useMutation({
-    mutationFn: async (values: RegisterFormValues) => {
-      const response = await agentsApi.register({
-        site_id: values.site_id,
-        name: values.name,
-        description: values.description || undefined,
-        agent_type: values.agent_type,
-      });
-      return response.data;
-    },
-    onSuccess: (data) => {
-      setRegistrationResult(data);
-      queryClient.invalidateQueries({ queryKey: ['agents'] });
-      queryClient.invalidateQueries({ queryKey: ['agent-stats'] });
-    },
-  });
+  const [planned, setPlanned] = useState<RegisterFormValues | null>(null);
 
   const handleClose = () => {
-    setRegistrationResult(null);
-    setShowApiKey(false);
+    setPlanned(null);
     onOpenChange(false);
   };
 
-  // Once registration succeeds, swap to a read-only result Dialog so users
-  // can copy the credentials. Form mode uses FormDialog.
-  if (registrationResult) {
+  // The agent registers itself, so nothing is created here: an entry made on this page had an id and a key that no
+  // agent can take. The form fills the command to run on the agent's machine.
+  if (planned) {
     return (
       <Dialog open={open} onOpenChange={handleClose}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t('AgentsPage.register.title')}</DialogTitle>
             <DialogDescription>
-              {t('AgentsPage.register.description')}
+              {t('AgentsPage.register.commandDescription')}
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-4">
-            <Alert variant="default" className="bg-success/10 border-success/20">
-              <CheckCircle className="h-4 w-4 text-success" />
-              <AlertTitle className="text-success">{t('AgentsPage.register.success.title')}</AlertTitle>
-              <AlertDescription>
-                {t('AgentsPage.register.success.description')}
-              </AlertDescription>
-            </Alert>
-
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-muted-foreground">{t('AgentsPage.register.fields.agentId')}</label>
-                <div className="flex gap-2">
-                  <Input aria-label={t('AgentsPage.register.fields.agentId')} value={registrationResult.agent_id} readOnly className="font-mono text-sm" />
-                  <CopyButton
-                    value={registrationResult.agent_id}
-                    variant="outline"
-                    size="icon"
-                    className="h-9 w-9 shrink-0"
-                    aria-label={t('AgentsPage.register.copyField', { label: t('AgentsPage.register.fields.agentId') })}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-muted-foreground">{t('AgentsPage.register.fields.agentKey')}</label>
-                <div className="flex gap-2">
-                  <Input aria-label={t('AgentsPage.register.fields.agentKey')}
-                    type={showApiKey ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    value={registrationResult.agent_key}
-                    readOnly
-                    className="font-mono text-sm"
-                  />
-                  <Button aria-label={showApiKey ? t('common:hideSecret') : t('common:showSecret')} aria-pressed={showApiKey} variant="outline" size="icon" onClick={() => setShowApiKey(!showApiKey)}>
-                    {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </Button>
-                  <CopyButton
-                    value={registrationResult.agent_key}
-                    variant="outline"
-                    size="icon"
-                    className="h-9 w-9 shrink-0"
-                    aria-label={t('AgentsPage.register.copyField', { label: t('AgentsPage.register.fields.agentKey') })}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-muted-foreground">{t('AgentsPage.register.fields.websocketUrl')}</label>
-                <div className="flex gap-2">
-                  <Input aria-label={t('AgentsPage.register.fields.websocketUrl')} value={registrationResult.websocket_url} readOnly className="font-mono text-sm" />
-                  <CopyButton
-                    value={registrationResult.websocket_url}
-                    variant="outline"
-                    size="icon"
-                    className="h-9 w-9 shrink-0"
-                    aria-label={t('AgentsPage.register.copyField', { label: t('AgentsPage.register.fields.websocketUrl') })}
-                  />
-                </div>
-              </div>
-
-              <div className="p-4 bg-muted/50 rounded-lg">
-                <label className="text-sm font-medium">{t('AgentsPage.register.fields.envVars')}</label>
-                <pre className="mt-2 text-xs font-mono whitespace-pre-wrap">
-{`FREESDN_AGENT_ID=${registrationResult.agent_id}
-FREESDN_AGENT_KEY=${registrationResult.agent_key}
-FREESDN_SERVER_URL=${registrationResult.websocket_url}`}
-                </pre>
-                <CopyButton
-                  value={`FREESDN_AGENT_ID=${registrationResult.agent_id}\nFREESDN_AGENT_KEY=${registrationResult.agent_key}\nFREESDN_SERVER_URL=${registrationResult.websocket_url}`}
-                  label={t('AgentsPage.register.copyAll')}
-                  variant="outline"
-                  size="sm"
-                  className="mt-2"
-                />
-              </div>
-            </div>
-
-            <DialogFooter>
-              <Button onClick={handleClose}>{t('AgentsPage.register.done')}</Button>
-            </DialogFooter>
-          </div>
+          <AgentRegisterCommands
+            siteId={planned.site_id}
+            name={planned.name}
+            agentType={planned.agent_type}
+            description={planned.description || undefined}
+          />
+          <DialogFooter>
+            <Button onClick={handleClose}>{t('AgentsPage.register.done')}</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     );
@@ -268,11 +171,9 @@ FREESDN_SERVER_URL=${registrationResult.websocket_url}`}
         agent_type: 'site',
         description: '',
       }}
-      submitLabel={registerMutation.isPending ? t('AgentsPage.register.submitting') : t('AgentsPage.register.submit')}
+      submitLabel={t('AgentsPage.register.submit')}
       contentClassName="max-w-2xl"
-      onSubmit={async (values) => {
-        await registerMutation.mutateAsync(values);
-      }}
+      onSubmit={setPlanned}
     >
       {(form) => (
         <>
@@ -296,6 +197,7 @@ FREESDN_SERVER_URL=${registrationResult.websocket_url}`}
                     ))}
                   </SelectContent>
                 </Select>
+                <FailedRead read={sitesRead} />
                 <FormMessage />
               </FormItem>
             )}
@@ -359,6 +261,13 @@ FREESDN_SERVER_URL=${registrationResult.websocket_url}`}
 
 export default function AgentsPage() {
   const { t } = useTranslation('agents');
+  // The server's own rules (endpoints/agents.py): each action asks for its own permission.
+  const mayCreate = useMayWrite('agent:create');
+  const mayWrite = useMayWrite('agent:write');
+  const mayApprove = useMayWrite('agent:admin');
+  const mayDelete = useMayWrite('agent:delete');
+  // A row goes by its own site.
+  const mayWriteAt = useMayWriteAt();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const confirmAction = useConfirm();
@@ -378,12 +287,11 @@ export default function AgentsPage() {
   } = useQuery({
     queryKey: ['agents', selectedSiteId, statusFilter, typeFilter],
     queryFn: async () => {
-      const params: Record<string, any> = { page: 1, per_page: 200 };
+      const params: Record<string, any> = { per_page: 200 };
       if (selectedSiteId) params.site_id = selectedSiteId;
       if (statusFilter !== 'all') params.status = statusFilter;
       if (typeFilter !== 'all') params.agent_type = typeFilter;
-      const response = await agentsApi.list(params);
-      return response.data;
+      return (await wholeList<AgentSummary>(200, (_offset, page) => agentsApi.list({ ...params, page }))).data;
     },
     refetchInterval: 30000,
   });
@@ -391,7 +299,7 @@ export default function AgentsPage() {
   // Stats, org-wide. The /agents/stats endpoint is organization-scoped and
   // ignores site_id, so the query key must NOT include selectedSiteId
   // (keying on it would cache a per-site copy of identical org-wide numbers).
-  const { data: stats } = useQuery({
+  const { data: stats, isLoading: statsLoading, isError: statsError } = useQuery({
     queryKey: ['agent-stats'],
     queryFn: async () => {
       const response = await agentsApi.stats();
@@ -401,7 +309,7 @@ export default function AgentsPage() {
   });
 
   // Fleet activity overview (schedules, runs 24h, discoveries)
-  const { data: fleet } = useQuery({
+  const { data: fleet, isLoading: fleetLoading, isError: fleetError } = useQuery({
     queryKey: ['agent-fleet-overview'],
     queryFn: async () => {
       const response = await agentFleetApi.overview();
@@ -413,8 +321,8 @@ export default function AgentsPage() {
   // Sites for registration
   // The shared site-list query: one key, one fetch, one page size (the bare ['sites'] key was
   // fetched at 20 here and at 100 on the VPN page, so the first page to load decided for all).
-  const { data: sitesData } = useQuery(sitePickerQuery);
-  const sites = sitesData?.items || [];
+  const sitesQuery = useQuery(sitePickerQuery);
+  const sites = useWritableSites<Site>(sitesQuery.data?.items || []);
 
   // Mutations
   const approveMutation = useMutation({
@@ -438,6 +346,37 @@ export default function AgentsPage() {
       toast({ title: t('AgentsPage.toasts.disconnectFailed.title'), description: getApiErrorMessage(err, t('AgentsPage.toasts.disconnectFailed.description')), variant: 'destructive' });
     },
   });
+
+  // The end of every action on one or more agents: what worked, what did not, and fresh rows and counts.
+  const finishBulk = (kind: 'approve' | 'enable' | 'disable' | 'delete', results: PromiseSettledResult<unknown>[]) => {
+    const ok = results.filter((r) => r.status === 'fulfilled').length;
+    const fail = results.length - ok;
+    toast({
+      title: t(`AgentsPage.bulk.${kind}.${fail ? 'failedTitle' : 'toastTitle'}`),
+      description: fail
+        ? t(`AgentsPage.bulk.${kind}.resultWithFailures`, { ok, fail })
+        : t(`AgentsPage.bulk.${kind}.result`, { ok }),
+      variant: fail > 0 ? 'destructive' : undefined,
+    });
+    setSelectedAgents([]);
+    queryClient.invalidateQueries({ queryKey: ['agents'] });
+    queryClient.invalidateQueries({ queryKey: ['agent-stats'] });
+  };
+
+  const setEnabled = async (targets: AgentSummary[], enabled: boolean) => {
+    if (!enabled) {
+      const confirmed = await confirmAction({
+        title: t('AgentsPage.bulk.disable.confirmTitle', { count: targets.length }),
+        description: t('AgentsPage.bulk.disable.confirmBody'),
+        items: targets.map((a) => a.name),
+        confirmLabel: t('AgentsPage.bulk.disable.confirmAction', { count: targets.length }),
+        destructive: true,
+      });
+      if (!confirmed) return;
+    }
+    const results = await Promise.allSettled(targets.map((a) => agentsApi.update(a.id, { is_enabled: enabled })));
+    finishBulk(enabled ? 'enable' : 'disable', results);
+  };
 
   const allAgents: AgentSummary[] = agentsData?.items || [];
 
@@ -543,6 +482,11 @@ export default function AgentsPage() {
               {t('AgentsPage.status.pendingApproval')}
             </StatusBadge>
           )}
+          {agent.is_enabled === false && (
+            <StatusBadge variant="disconnected" hideIcon size="sm">
+              {t('AgentsPage.status.disabled')}
+            </StatusBadge>
+          )}
         </div>
       ),
     },
@@ -586,7 +530,7 @@ export default function AgentsPage() {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {!agent.is_approved && (
-                <DropdownMenuItem disabled={approveMutation.isPending} onClick={() => approveMutation.mutate(agent.id)}>
+                <DropdownMenuItem disabled={!mayWriteAt('agent:admin', agent.site_id) || approveMutation.isPending} onClick={() => approveMutation.mutate(agent.id)}>
                   <ShieldCheck className="h-4 w-4 mr-2" />
                   {t('AgentsPage.actions.approveAgent')}
                 </DropdownMenuItem>
@@ -599,8 +543,20 @@ export default function AgentsPage() {
                   </Link>
                 </DropdownMenuItem>
               )}
+              {agent.is_enabled === false ? (
+                <DropdownMenuItem disabled={!mayWriteAt('agent:write', agent.site_id)} onClick={() => void setEnabled([agent], true)}>
+                  <ShieldCheck className="h-4 w-4 mr-2" />
+                  {t('AgentsPage.actions.enableAgent')}
+                </DropdownMenuItem>
+              ) : (
+                <DropdownMenuItem disabled={!mayWriteAt('agent:write', agent.site_id)} onClick={() => void setEnabled([agent], false)}>
+                  <ShieldOff className="h-4 w-4 mr-2" />
+                  {t('AgentsPage.actions.disableAgent')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem
+                disabled={!mayWriteAt('agent:delete', agent.site_id)}
                 className="text-destructive focus:text-destructive"
                 onClick={async () => {
                   const ok = await confirmAction({
@@ -615,7 +571,7 @@ export default function AgentsPage() {
                 }}
               >
                 <Trash2 className="h-4 w-4 mr-2" />
-                {t('AgentsPage.actions.disconnect')}
+                {t('AgentsPage.actions.disconnectAction')}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -656,8 +612,11 @@ export default function AgentsPage() {
           label: t('AgentsPage.actions.registerAgent'),
           icon: Plus,
           onClick: () => setRegisterDialogOpen(true),
+          disabled: !mayCreate,
         }}
       />
+
+      <ViewOnlyNote show={!mayCreate && !mayWrite && !mayApprove && !mayDelete} />
 
       {/* Stats, top row: agent connection state. These come from the
           org-scoped /agents/stats endpoint (site filter does not apply). */}
@@ -666,7 +625,8 @@ export default function AgentsPage() {
       </div>
       <StatsGrid
         columns={4}
-        isLoading={isLoading}
+        isLoading={statsLoading}
+        unavailable={statsError && !stats}
         stats={[
           {
             title: t('AgentsPage.stats.totalAgents.title'),
@@ -702,7 +662,8 @@ export default function AgentsPage() {
       {/* Stats, second row: fleet activity (schedules, runs, discoveries) */}
       <StatsGrid
         columns={4}
-        isLoading={!fleet}
+        isLoading={fleetLoading}
+        unavailable={fleetError && !fleet}
         stats={[
           {
             title: t('AgentsPage.fleet.activeSchedules.title'),
@@ -715,11 +676,13 @@ export default function AgentsPage() {
             title: t('AgentsPage.fleet.runs24h.title'),
             value: fleet?.runs_24h ?? 0,
             icon: CheckCircle,
-            variant: (fleet?.runs_24h_failed ?? 0) > 0 ? 'warning' : 'success',
+            variant: (fleet?.runs_24h_failed ?? 0) > 0 ? 'warning' : fleet?.runs_24h ? 'success' : 'default',
             description:
               (fleet?.runs_24h_failed ?? 0) > 0
                 ? t('AgentsPage.fleet.runs24h.failed', { count: fleet?.runs_24h_failed })
-                : t('AgentsPage.fleet.runs24h.allSucceeded'),
+                : fleet?.runs_24h
+                  ? t('AgentsPage.fleet.runs24h.allSucceeded')
+                  : t('AgentsPage.fleet.runs24h.none'),
           },
           {
             title: t('AgentsPage.fleet.discoveredHosts.title'),
@@ -791,7 +754,7 @@ export default function AgentsPage() {
         data={agents} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
-        selectable
+        selectable={mayWrite || mayApprove || mayDelete}
         onSelectionChange={setSelectedAgents}
         searchable={false}
         itemName={t('AgentsPage.itemNamePlural')}
@@ -812,47 +775,32 @@ export default function AgentsPage() {
           {
             label: t('AgentsPage.bulk.approve.label'),
             icon: ShieldCheck,
-            onClick: async () => {
-              // Fan out to per-agent /approve. Promise.allSettled
-              // tolerates per-row failures (e.g. already approved).
-              const results = await Promise.allSettled(
-                selectedAgents.map((a) => agentsApi.approve(a.id)),
-              );
-              const ok = results.filter((r) => r.status === 'fulfilled').length;
-              const fail = results.length - ok;
-              toast({
-                title: t('AgentsPage.bulk.approve.toastTitle'),
-                description: fail
-                  ? t('AgentsPage.bulk.approve.resultWithFailures', { ok, fail })
-                  : t('AgentsPage.bulk.approve.result', { ok }),
-                variant: fail > 0 ? 'destructive' : undefined,
-              });
-              setSelectedAgents([]);
-              queryClient.invalidateQueries({ queryKey: ['agents'] });
-            },
+            disabled: !selectedAgents.every((a) => mayWriteAt('agent:admin', a.site_id)),
+            // One request per agent; a failure (already approved, for example) does not stop the others.
+            onClick: async () =>
+              finishBulk('approve', await Promise.allSettled(selectedAgents.map((a) => agentsApi.approve(a.id)))),
           },
-          {
-            label: t('AgentsPage.bulk.disable.label'),
-            icon: ShieldOff,
-            onClick: async () => {
-              const results = await Promise.allSettled(
-                selectedAgents.map((a) =>
-                  agentsApi.update(a.id, { is_enabled: false }),
-                ),
-              );
-              const ok = results.filter((r) => r.status === 'fulfilled').length;
-              toast({
-                title: t('AgentsPage.bulk.disable.toastTitle'),
-                description: t('AgentsPage.bulk.disable.result', { ok, total: results.length }),
-              });
-              setSelectedAgents([]);
-              queryClient.invalidateQueries({ queryKey: ['agents'] });
-            },
-          },
+          ...(selectedAgents.some((a) => a.is_enabled === false)
+            ? [{
+                label: t('AgentsPage.bulk.enable.label'),
+                icon: CheckCircle,
+                disabled: !selectedAgents.every((a) => mayWriteAt('agent:write', a.site_id)),
+                onClick: () => void setEnabled(selectedAgents.filter((a) => a.is_enabled === false), true),
+              }]
+            : []),
+          ...(selectedAgents.some((a) => a.is_enabled !== false)
+            ? [{
+                label: t('AgentsPage.bulk.disable.label'),
+                icon: ShieldOff,
+                disabled: !selectedAgents.every((a) => mayWriteAt('agent:write', a.site_id)),
+                onClick: () => void setEnabled(selectedAgents.filter((a) => a.is_enabled !== false), false),
+              }]
+            : []),
           {
             label: t('AgentsPage.bulk.delete.label'),
             icon: Trash2,
             variant: 'destructive',
+            disabled: !selectedAgents.every((a) => mayWriteAt('agent:delete', a.site_id)),
             onClick: async () => {
               const confirmed = await confirmAction({
                 title: t('AgentsPage.bulk.delete.confirmTitle', { count: selectedAgents.length }),
@@ -863,20 +811,7 @@ export default function AgentsPage() {
                 destructive: true,
               });
               if (!confirmed) return;
-              const results = await Promise.allSettled(
-                selectedAgents.map((a) => agentsApi.disconnect(a.id)),
-              );
-              const ok = results.filter((r) => r.status === 'fulfilled').length;
-              const fail = results.length - ok;
-              toast({
-                title: t('AgentsPage.bulk.delete.toastTitle'),
-                description: fail
-                  ? t('AgentsPage.bulk.delete.resultWithFailures', { ok, fail })
-                  : t('AgentsPage.bulk.delete.result', { ok }),
-                variant: fail > 0 ? 'destructive' : undefined,
-              });
-              setSelectedAgents([]);
-              queryClient.invalidateQueries({ queryKey: ['agents'] });
+              finishBulk('delete', await Promise.allSettled(selectedAgents.map((a) => agentsApi.disconnect(a.id))));
             },
           },
         ]}
@@ -887,6 +822,7 @@ export default function AgentsPage() {
         open={registerDialogOpen}
         onOpenChange={setRegisterDialogOpen}
         sites={sites}
+        sitesRead={sitesQuery}
         defaultSiteId={selectedSiteId}
       />
 

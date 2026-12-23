@@ -18,7 +18,7 @@ Coverage:
   read picks up the freshly-applied ruleset
 - target_id required for update/delete
 - Unknown feature → 400
-- httpx pool deterministically closed even on exception (try/finally)
+- the shared client left open, after a failure too (E220)
 """
 from __future__ import annotations
 
@@ -79,8 +79,7 @@ def _make_service() -> tuple[GatewayOpnsenseFirewallService, MagicMock]:
         setattr(mock_client, name, AsyncMock(return_value={"ok": True}))
     # The configuration history entry each staged rule/alias write records.
     mock_client.config_restore_point = AsyncMock(return_value=POINT)
-    # close() is invoked in the try/finally even on the happy path —
-    # AsyncMock keeps it awaitable.
+    # Never called: the client is shared with other requests (E220).
     mock_client.close = AsyncMock(return_value=None)
 
     async def _resolve(*_a: Any, **_kw: Any) -> Any:
@@ -93,6 +92,7 @@ def _make_service() -> tuple[GatewayOpnsenseFirewallService, MagicMock]:
     svc._get_client = _get_client  # type: ignore[assignment]
     # The load looks up the first unloaded write in the database.
     svc._restore_point_for_load = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    svc._newest_with_none_waiting = AsyncMock(return_value=None)  # type: ignore[method-assign]
     return svc, mock_client
 
 
@@ -132,8 +132,8 @@ class TestRuleDispatch:
         client.add_firewall_rule.assert_awaited_once_with(
             {"action": "pass", "interface": "wan"}, force=True,
         )
-        # close() runs in the try/finally
-        client.close.assert_awaited()
+        # The pooled client other requests are using (E220).
+        client.close.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_update_dispatches(self) -> None:
@@ -216,21 +216,21 @@ class TestApplyFeature:
         change = _make_change("opnsense.firewall.apply", "create")
         applier = svc.build_applier(change)
         await applier(change)
-        client.apply_firewall_changes.assert_awaited_once_with(force=True, restore_to=None)
+        # The alias tables too (E208): filter/apply does not load them, and a staged
+        # alias edit never reached pf (test_opnsense_alias_load_guard).
+        client.apply_firewall_changes.assert_awaited_once_with(
+            force=True, restore_to=None, aliases=True
+        )
 
-    @pytest.mark.asyncio
-    async def test_apply_loads_aliases_before_the_rules(self) -> None:
-        """filter/apply does not load alias tables: a staged alias edit never
-        reached pf. The commit reconfigures aliases first (a new rule may name
-        a new alias), then loads the rules."""
+    async def test_rules_that_are_not_loaded_are_not_loaded_with_the_aliases(self) -> None:
+        """E208: 26.7 without a configuration to put back. FreeSDN said "saved but not
+        active", and the alias reconfigure before it had loaded the rules."""
         svc, client = _make_service()
-        order: list[str] = []
-        client.apply_alias_changes.side_effect = lambda **_k: order.append("aliases")
-        client.apply_firewall_changes.side_effect = lambda **_k: order.append("rules")
+        client.apply_firewall_changes.side_effect = FirewallSavepointError("not active")
         change = _make_change("opnsense.firewall.apply", "create")
-        await svc.build_applier(change)(change)
-        assert order == ["aliases", "rules"]
-        client.apply_alias_changes.assert_awaited_once_with(force=True)
+        with pytest.raises(HTTPException, match="not active"):
+            await svc.build_applier(change)(change)
+        client.apply_alias_changes.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_apply_invalidates_cache(self) -> None:
@@ -309,7 +309,7 @@ class TestStagedRestorePoint:
             await svc.build_applier(change)(change)
 
         client.add_firewall_rule.assert_not_awaited()
-        client.close.assert_awaited()
+        client.close.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_the_load_puts_back_the_first_unloaded_write(self) -> None:
@@ -319,8 +319,12 @@ class TestStagedRestorePoint:
 
         await svc.build_applier(change)(change)
 
-        svc._restore_point_for_load.assert_awaited_once_with(change.controller_id)
-        client.apply_firewall_changes.assert_awaited_once_with(force=True, restore_to=POINT)
+        svc._restore_point_for_load.assert_awaited_once_with(change.controller_id, client)
+        # The rules and the alias tables under one guard (E208).
+        client.apply_firewall_changes.assert_awaited_once_with(
+            force=True, restore_to=POINT, aliases=True
+        )
+        client.apply_alias_changes.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_lockout_put_back_marks_the_undone_writes(self) -> None:
@@ -343,32 +347,33 @@ class TestStagedRestorePoint:
         assert caught.value.status_code == 502
         assert caught.value.detail.startswith("put back ")
         assert "applied since the last load (2); they are marked failed" in caught.value.detail
-        assert "It also took out 3 other staged OPNsense changes" in caught.value.detail
+        assert "It also took out 3 other OPNsense changes" in caught.value.detail
         svc._mark_undone.assert_awaited_once_with(change.controller_id, POINT)
         svc._mark_also_undone.assert_awaited_once_with(change.controller_id, POINT)
 
     @pytest.mark.asyncio
-    async def test_the_26_1_timer_says_alias_changes_stay(self) -> None:
-        """Up to 26.1 OPNsense's timer restores the Filter section only: the
-        staged alias tables stay loaded, so nothing is marked."""
-        svc, client = _make_service()
+    async def test_the_26_1_timer_says_what_it_undoes(self) -> None:
+        """Up to 26.1 OPNsense's timer restores the Filter section by itself, so
+        nothing is marked. It is not used with an alias or a port forward waiting
+        (E742), so nothing is said about those."""
+        svc, _client = _make_service()
         svc._restore_point_for_load = AsyncMock(return_value=POINT)  # type: ignore[method-assign]
         svc._mark_undone = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        client.apply_firewall_changes.side_effect = FirewallRollbackPending(
-            "restores within 60 seconds", adapter_id="opnsense"
+        load = AsyncMock(
+            side_effect=FirewallRollbackPending(
+                "restores within 60 seconds", adapter_id="opnsense"
+            )
         )
-        change = _make_change("opnsense.firewall.apply", "create")
 
         with pytest.raises(HTTPException) as caught:
-            await svc.build_applier(change)(change)
+            await svc._guarded_load(uuid4(), load)
 
-        # The Filter model holds the rules and source NAT; aliases and port
-        # forwards live elsewhere.
+        # The Filter model holds the rules and source NAT.
         assert (
             "staged rule and source NAT changes applied since then are undone"
             in caught.value.detail
         )
-        assert "staged alias changes and port forwards stay saved and loaded" in caught.value.detail
+        assert "stay saved" not in caught.value.detail
         svc._mark_undone.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -528,7 +533,7 @@ class TestNatStagedWrites:
         await svc.build_applier(change)(change)
 
         getattr(client, method).assert_awaited_once_with(force=True, restore_to=POINT)
-        svc._restore_point_for_load.assert_awaited_once_with(change.controller_id)
+        svc._restore_point_for_load.assert_awaited_once_with(change.controller_id, client)
 
     @pytest.mark.asyncio
     async def test_a_port_forward_that_cut_freesdn_off_fails_with_the_guards_text(self) -> None:
@@ -546,7 +551,7 @@ class TestNatStagedWrites:
         assert "rule, alias and NAT changes" in caught.value.detail
         assert "since the last load (2)" in caught.value.detail
         svc._mark_undone.assert_awaited_once_with(change.controller_id, POINT)
-        client.close.assert_awaited()
+        client.close.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_no_port_forward_load_without_a_way_back(self) -> None:
@@ -577,7 +582,7 @@ class TestNatStagedWrites:
 
         assert caught.value.status_code == 409
         assert caught.value.detail == "This OPNsense's source NAT is automatic"
-        client.close.assert_awaited()
+        client.close.assert_not_awaited()
 
 
 class TestNatFieldAllowList:

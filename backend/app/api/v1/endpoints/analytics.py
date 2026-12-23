@@ -72,7 +72,7 @@ from app.schemas.analytics import (
     WidgetUpdateRequest,
 )
 from app.schemas.core import MessageResponse
-from app.services.analytics import PersistentAnalyticsService
+from app.services.analytics import DEVICE_READING_FRESH_FOR, PersistentAnalyticsService
 
 router = APIRouter()
 
@@ -1255,6 +1255,7 @@ async def get_enterprise_analytics(
 
     from app.models.core import Controller
     from app.models.devices import (
+        RESOURCE_MEASURED_AT,
         Device,
         DeviceClient,
         DevicePort,
@@ -1269,10 +1270,10 @@ async def get_enterprise_analytics(
     # FailedLoginRecord / IPBlockRecord are PLATFORM-GLOBAL
     # (no organization_id / site_id column) so their counts are not
     # tenant-associable. Mirror the /security/summary fix: only a
-    # super_admin may see the platform figures; org/read-tier callers get 0
+    # super_admin may see the platform figures; org/read-tier callers get null
     # and the platform tables are not queried at all.
     # scope-aware — a scoped super_admin key without 'audit:read' is
-    # treated as a non-platform caller and gets 0 (platform tables not queried).
+    # treated as a non-platform caller and gets null (platform tables not queried).
     from app.core.dependencies import is_platform_super_admin
 
     is_super_admin = is_platform_super_admin(user)
@@ -1301,6 +1302,17 @@ async def get_enterprise_analytics(
 
     device_filter = _device_where()
 
+    # A figure stays on the row after the device stops reporting, so a device that went
+    # offline at 95 % last month still counted (E336). Only current readings do, by the
+    # rule the metric collector uses.
+    def _current(column: str) -> Any:
+        measured_at = getattr(Device, RESOURCE_MEASURED_AT[column])
+        return measured_at >= now - DEVICE_READING_FRESH_FOR
+
+    cpu_current = _current("cpu_usage_percent")
+    memory_current = _current("memory_usage_percent")
+    temperature_current = _current("temperature_celsius")
+
     # ── 1. Device Fleet ──────────────────────────────────────────────────────
     device_q = (
         select(
@@ -1308,12 +1320,12 @@ async def get_enterprise_analytics(
             func.count().filter(Device.status == DeviceStatus.ONLINE).label("online"),
             func.count().filter(Device.status == DeviceStatus.OFFLINE).label("offline"),
             func.count().filter(Device.status == DeviceStatus.DEGRADED).label("degraded"),
-            func.avg(Device.cpu_usage_percent).label("avg_cpu"),
-            func.avg(Device.memory_usage_percent).label("avg_mem"),
-            func.avg(Device.temperature_celsius).label("avg_temp"),
-            func.max(Device.cpu_usage_percent).label("max_cpu"),
-            func.max(Device.memory_usage_percent).label("max_mem"),
-            func.max(Device.temperature_celsius).label("max_temp"),
+            func.avg(Device.cpu_usage_percent).filter(cpu_current).label("avg_cpu"),
+            func.avg(Device.memory_usage_percent).filter(memory_current).label("avg_mem"),
+            func.avg(Device.temperature_celsius).filter(temperature_current).label("avg_temp"),
+            func.max(Device.cpu_usage_percent).filter(cpu_current).label("max_cpu"),
+            func.max(Device.memory_usage_percent).filter(memory_current).label("max_mem"),
+            func.max(Device.temperature_celsius).filter(temperature_current).label("max_temp"),
         )
         .select_from(Device)
         .where(device_filter)
@@ -1437,7 +1449,8 @@ async def get_enterprise_analytics(
             "devices": r.device_count,
             "online": r.online,
             "offline": r.offline,
-            "health": round(r.online / r.device_count * 100, 1) if r.device_count else 100,
+            # No devices, nothing to rate: that is not a perfect site (E490).
+            "health": round(r.online / r.device_count * 100, 1) if r.device_count else None,
         }
         for r in site_rows
     ]
@@ -1489,11 +1502,12 @@ async def get_enterprise_analytics(
     ]
 
     # ── 6. Security Posture (from audit schema) ─────────────────────────────
-    security: dict[str, Any] = {
-        "failed_logins_window": 0,
-        "active_ip_blocks": 0,
-        "unresolved_anomalies": 0,
-        "total_security_events": 0,
+    # null is "not counted": a 0 said that nobody had failed to sign in.
+    security: dict[str, int | None] = {
+        "failed_logins_window": None,
+        "active_ip_blocks": None,
+        "unresolved_anomalies": None,
+        "total_security_events": None,
     }
     try:
         from app.models.security_audit import (
@@ -1502,9 +1516,10 @@ async def get_enterprise_analytics(
             SecurityAnomalyRecord,
             SecurityEventRecord,
         )
+        from app.services.security_audit import anomalies_visible_to, counted
 
         # platform-global tables — only super_admin may see
-        # these figures. For org/read-tier callers leave the initialized 0
+        # these figures. For org/read-tier callers leave the initialized null
         # and DO NOT query the tables.
         if is_super_admin:
             fl_q = (
@@ -1512,7 +1527,7 @@ async def get_enterprise_analytics(
                 .select_from(FailedLoginRecord)
                 .where(FailedLoginRecord.timestamp >= window_start)
             )
-            security["failed_logins_window"] = (await session.execute(fl_q)).scalar() or 0
+            security["failed_logins_window"] = await counted(session, fl_q)
 
             ip_q = (
                 select(func.count())
@@ -1522,17 +1537,18 @@ async def get_enterprise_analytics(
                     or_(IPBlockRecord.expires_at.is_(None), IPBlockRecord.expires_at > now),
                 )
             )
-            security["active_ip_blocks"] = (await session.execute(ip_q)).scalar() or 0
+            security["active_ip_blocks"] = await counted(session, ip_q)
 
+        # As the security page's own count: a super admin also sees those of no organization.
         anom_q = (
             select(func.count())
             .select_from(SecurityAnomalyRecord)
             .where(
                 SecurityAnomalyRecord.resolved == False,  # noqa: E712
-                SecurityAnomalyRecord.organization_id == org,
+                *anomalies_visible_to(org, is_super_admin),
             )
         )
-        security["unresolved_anomalies"] = (await session.execute(anom_q)).scalar() or 0
+        security["unresolved_anomalies"] = await counted(session, anom_q)
 
         se_q = (
             select(func.count())
@@ -1542,9 +1558,9 @@ async def get_enterprise_analytics(
                 SecurityEventRecord.organization_id == org,
             )
         )
-        security["total_security_events"] = (await session.execute(se_q)).scalar() or 0
-    except (ImportError, SQLAlchemyError):
-        pass  # audit tables may not exist
+        security["total_security_events"] = await counted(session, se_q)
+    except ImportError:
+        pass
 
     # ── 7. Audit Trail (from audit schema) ───────────────────────────────────
     audit_stats: dict[str, Any] = {"total_events": 0, "by_level": {}, "by_source": {}}
@@ -1556,6 +1572,9 @@ async def get_enterprise_analytics(
         # analytics reader infers sibling-site audit activity. site_scope_filter is
         # a no-op for unrestricted admins.
         _audit_grant = site_scope_filter(user, AuditLogRecord.site_id)
+        if site_id:
+            # The numbers of every site stood under the chosen one's name (E489).
+            _audit_grant = and_(_audit_grant, AuditLogRecord.site_id == site_id)
         al_total = (
             select(func.count())
             .select_from(AuditLogRecord)
@@ -1595,15 +1614,26 @@ async def get_enterprise_analytics(
     # ── 8. Incidents ─────────────────────────────────────────────────────────
     incident_stats: dict[str, Any] = {"open": 0, "investigating": 0, "resolved": 0, "total": 0}
     try:
-        from app.models.correlation import Incident
+        from app.models.correlation import Incident, IncidentStatus
 
         # incident aggregates respect the per-user site grant too.
         inc_q = (
             select(Incident.status, func.count().label("c"))
             .where(Incident.organization_id == org)
             .where(site_scope_filter(user, Incident.site_id))
+            # Those of the chosen period: every one still going on, however old, and the
+            # ones that ended in it (E489).
+            .where(
+                or_(
+                    Incident.status.not_in([IncidentStatus.RESOLVED, IncidentStatus.CLOSED]),
+                    func.coalesce(Incident.resolved_at, Incident.closed_at, Incident.opened_at)
+                    >= window_start,
+                )
+            )
             .group_by(Incident.status)
         )
+        if site_id:
+            inc_q = inc_q.where(Incident.site_id == site_id)
         for row in (await session.execute(inc_q)).all():
             incident_stats[row.status] = row.c
             incident_stats["total"] += row.c
@@ -1614,7 +1644,7 @@ async def get_enterprise_analytics(
     top_cpu_q = (
         select(Device.id, Device.name, Device.device_type, Device.cpu_usage_percent, Device.status)
         .where(device_filter)
-        .where(Device.cpu_usage_percent.isnot(None))
+        .where(Device.cpu_usage_percent.isnot(None), cpu_current)
         .order_by(Device.cpu_usage_percent.desc())
         .limit(10)
     )
@@ -1634,7 +1664,7 @@ async def get_enterprise_analytics(
             Device.id, Device.name, Device.device_type, Device.memory_usage_percent, Device.status
         )
         .where(device_filter)
-        .where(Device.memory_usage_percent.isnot(None))
+        .where(Device.memory_usage_percent.isnot(None), memory_current)
         .order_by(Device.memory_usage_percent.desc())
         .limit(10)
     )
@@ -1654,47 +1684,69 @@ async def get_enterprise_analytics(
     online_pct = (dr.online or 0) / total * 100
     avg_cpu = float(dr.avg_cpu or 0)
     avg_mem = float(dr.avg_mem or 0)
+    # 0 % is the best figure there is, so a part no device reports counted as perfect
+    # (E336). It is left out, and the parts that are known carry the whole score.
+    cpu_weight = 0.2 if dr.avg_cpu is not None else 0.0
+    mem_weight = 0.2 if dr.avg_mem is not None else 0.0
+
+    failed_logins = security["failed_logins_window"]
 
     health_score = max(
         0,
         min(
             100,
             round(
-                online_pct * 0.4
-                + max(0, 100 - avg_cpu) * 0.2
-                + max(0, 100 - avg_mem) * 0.2
-                + (
-                    # never deduct on a platform-global figure the
-                    # caller can't see. Non-super-admin callers always get the
-                    # full failed-login credit (failed_logins_window stays 0).
-                    (
+                (
+                    online_pct * 0.4
+                    + max(0, 100 - avg_cpu) * cpu_weight
+                    + max(0, 100 - avg_mem) * mem_weight
+                    + (
+                        # never deduct on a figure that was not counted. It is a
+                        # platform-global one, so non-super-admin callers always get
+                        # the full failed-login credit.
                         100
-                        if security["failed_logins_window"] < 5
+                        if failed_logins is None or failed_logins < 5
                         else 50
-                        if security["failed_logins_window"] < 20
+                        if failed_logins < 20
                         else 0
                     )
-                    if is_super_admin
-                    else 100
+                    * 0.1
+                    + (
+                        100
+                        if incident_stats["open"] == 0
+                        else 50
+                        if incident_stats["open"] < 3
+                        else 0
+                    )
+                    * 0.1
                 )
-                * 0.1
-                + (100 if incident_stats["open"] == 0 else 50 if incident_stats["open"] < 3 else 0)
-                * 0.1
+                / (0.6 + cpu_weight + mem_weight)
             ),
         ),
     )
 
+    # Security records name no site, so these stay as they are when one is asked for, and
+    # the page says so (E489). A caller who may not see the last two reads null there.
+    organization_wide: list[str] = []
+    if site_id:
+        organization_wide += ["security.unresolved_anomalies", "security.total_security_events"]
+        if is_super_admin:
+            organization_wide += ["security.failed_logins_window", "security.active_ip_blocks"]
+
     return {
         "timestamp": now.isoformat(),
         "hours": hours,
-        "health_score": health_score,
+        "organization_wide": organization_wide,
+        # null: no device, so nothing to rate; it read 60 (E490).
+        "health_score": health_score if dr.total else None,
         "fleet": {
             "total": dr.total or 0,
             "online": dr.online or 0,
             "offline": dr.offline or 0,
             "degraded": dr.degraded or 0,
-            "avg_cpu": round(avg_cpu, 1),
-            "avg_memory": round(float(dr.avg_mem or 0), 1),
+            # null: nobody reports it. 0 % is a reading (E490).
+            "avg_cpu": round(avg_cpu, 1) if dr.avg_cpu is not None else None,
+            "avg_memory": round(avg_mem, 1) if dr.avg_mem is not None else None,
             "avg_temp": round(float(dr.avg_temp or 0), 1) if dr.avg_temp else None,
             "max_cpu": round(float(dr.max_cpu or 0), 1) if dr.max_cpu else None,
             "max_memory": round(float(dr.max_mem or 0), 1) if dr.max_mem else None,

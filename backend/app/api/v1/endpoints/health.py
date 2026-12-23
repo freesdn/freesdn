@@ -108,7 +108,7 @@ async def check_database(session: AsyncSession) -> ComponentHealth:
     except Exception as e:
         return ComponentHealth(
             status=HealthStatus.UNHEALTHY,
-            error=reply_text(str(e)),
+            error=reply_text(e),
         )
 
 
@@ -144,7 +144,7 @@ async def check_redis() -> ComponentHealth:
     except Exception as e:
         return ComponentHealth(
             status=HealthStatus.UNHEALTHY,
-            error=reply_text(str(e)),
+            error=reply_text(e),
         )
 
 

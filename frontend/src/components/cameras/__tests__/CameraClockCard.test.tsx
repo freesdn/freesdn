@@ -44,7 +44,7 @@ describe('CameraClockCard', () => {
     renderWithProviders(<CameraClockCard cameraId="cam-1" />);
     expect(await screen.findByText('2026-12-08T09:30:00+08:00')).toBeInTheDocument();
     expect(screen.getByText('CST-8:00:00')).toBeInTheDocument();
-    expect(screen.getByLabelText('NTP server')).toHaveValue('192.0.2.10');
+    await waitFor(() => expect(screen.getByLabelText('NTP server')).toHaveValue('192.0.2.10'));
     expect(screen.getByLabelText('Sync every (minutes)')).toHaveValue('30');
   });
 

@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 FreeSDN
 import { describe, it, expect } from 'vitest';
 import { buildSections, flattenItems } from '../nav-data';
+import appSource from '@/App.tsx?raw';
 
 describe('buildSections', () => {
   it('returns at least the 8 known sections', () => {
@@ -86,4 +87,19 @@ describe('flattenItems', () => {
       expect(item.sectionTitle).toBeTruthy();
     });
   });
+});
+
+it('marks as admin-only exactly the pages whose route asks for an organization admin', () => {
+  const guarded = [...appSource.matchAll(/path="(\/[a-z-]+)"\s+element=\{\s*<ProtectedRoute requireOrgAdmin>/g)].map((m) => m[1]);
+  expect(guarded.length).toBeGreaterThan(5);
+  const marked = flattenItems(buildSections()).filter((i) => i.orgAdminOnly).map((i) => i.href);
+  expect(marked.sort()).toEqual(guarded.sort());
+});
+
+it('names for each entry the permission its route asks for', () => {
+  const guarded = [...appSource.matchAll(/path="(\/[a-z/-]+)"\s+element=\{\s*(?:\/\/[^\n]*\n\s*)*<ProtectedRoute requiredPermissions=\{\['([a-z:]+)'\]\}>/g)]
+    .map((m) => [m[1], m[2]]).filter(([path]) => path !== '/settings');
+  expect(guarded.length).toBeGreaterThan(5);
+  const marked = flattenItems(buildSections()).filter((i) => i.permission).map((i) => [i.href, i.permission]);
+  expect(marked.sort()).toEqual(guarded.sort());
 });

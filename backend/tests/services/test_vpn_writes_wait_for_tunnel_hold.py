@@ -21,8 +21,16 @@ from fastapi import HTTPException
 
 from app.adapters.base import AdapterResult
 from app.models.staging import AdapterPendingChange
+from app.modules.firewall.models import GatewayConnection
 from app.services.vpn_orchestration import HELD_BY_ANOTHER_TUNNEL, side_identity
-from tests.services.test_change_groups import mode, world  # noqa: F401
+from tests.services.gateway._opnsense_left_behind import left_behind
+from tests.services.test_change_groups import (  # noqa: F401
+    _Gateway,
+    _service,
+    _tunnel,
+    mode,
+    world,
+)
 
 
 async def _tunnel_write(db, world, status: str, *, on: int = 0, destination: str = "") -> None:  # noqa: F811
@@ -183,6 +191,110 @@ async def test_the_last_check_renews_the_writes_claim_only_when_nothing_holds(
     await _tunnel_write(db_session, world, "applying")
     assert await svc.held_for_a_vpn_write(ctrl.id, side_identity(ctrl)) is not None
     assert renewed == [True]
+
+
+async def test_a_tunnel_is_not_written_while_staged_rules_wait(
+    db_session,
+    world,  # noqa: F811
+    monkeypatch,
+) -> None:
+    """E503: OPNsense reloads its firewall rules when WireGuard is applied, so a tunnel's
+    push (or its removal) loaded the staged rules that wait there, without the guard that
+    puts them back when they cut FreeSDN off. E709: so it does with OpenVPN."""
+    from datetime import UTC, datetime
+
+    from app.services import adapter_staging
+    from app.services.vpn_orchestration import VPNOrchestrationService
+
+    async def _renewed() -> None:
+        return None
+
+    monkeypatch.setattr(adapter_staging, "claim_renewed", _renewed)
+    ctrl = world.ctrls[0]
+    svc = VPNOrchestrationService(db_session)
+
+    async def held(vpn_type: str, on: Any = ctrl) -> str | None:
+        tunnel = SimpleNamespace(id=uuid4(), config_a={"vpn_type": vpn_type})
+        return await svc.held_when_written(tunnel, None, on, side_identity(on))
+
+    assert await held("wireguard") is None
+    assert await held("openvpn") is None
+    db_session.add(
+        AdapterPendingChange(
+            organization_id=world.org.id,
+            controller_id=ctrl.id,
+            site_id=world.sites[0].id,
+            feature="opnsense.firewall.rule",
+            operation="create",
+            payload={},
+            status="applied",
+            applied_at=datetime.now(UTC),
+            applied_response={"restore_point": "config-1796474000.0001.xml"},
+        )
+    )
+    await db_session.commit()
+
+    assert "are waiting to be loaded" in (await held("wireguard") or "")
+    assert "are waiting to be loaded" in (await held("openvpn") or "")
+    assert await held("wireguard", world.ctrls[1]) is None
+
+
+@pytest.mark.parametrize(
+    ("resolved", "what"),
+    [(True, "firewall_rule"), (False, "firewall_rule"), (True, "alias")],
+    ids=["alert-resolved", "alert-open", "alias"],
+)
+@pytest.mark.parametrize("change", ["push", "removal"])
+@pytest.mark.parametrize("vpn_type", ["wireguard", "openvpn"])
+async def test_a_tunnel_is_not_changed_on_one_side_only(
+    db_session,
+    world,  # noqa: F811
+    mode,  # noqa: F811
+    vpn_type: str,
+    change: str,
+    resolved: bool,
+    what: str,
+) -> None:
+    """E503, E705, E709: a gateway holds a rule (or an alias) that cuts FreeSDN off, and the
+    tunnel's service would start it. With the alert about it resolved, the tunnel's write
+    started it. While that was open the write was refused at that side's turn, when the other
+    side had been written: a tunnel was gone from one gateway and left on the other."""
+    log: list[str] = []
+    a, b = world.gateways
+    svc = _service(db_session, {a.id: _Gateway(log, "a"), b.id: _Gateway(log, "b")})
+    tunnel = _tunnel(world)
+    tunnel.config_a["vpn_type"] = tunnel.config_b["vpn_type"] = vpn_type
+    if change == "removal":
+        assert await svc._push_to_gateways(tunnel) is True
+        log.clear()
+    holds = world.ctrls[1]
+    db_session.add(
+        GatewayConnection(
+            id=holds.id,
+            org_id=world.org.id,
+            site_id=world.sites[1].id,
+            name="gw1",
+            vendor="opnsense",
+            host=holds.host,
+            port=holds.port,
+        )
+    )
+    await db_session.flush()
+    feature = f"direct.gateway.{what}"
+    db_session.add(left_behind(world.org.id, holds.id, resolved=resolved, feature=feature))
+    await db_session.commit()
+
+    done = await (
+        svc._push_to_gateways(tunnel) if change == "push" else svc._remove_from_gateways(tunnel)
+    )
+
+    assert done is False and log == []
+    assert "Side b" in tunnel.error_message
+    if resolved:
+        assert f"{feature} create of " in tunnel.error_message
+        assert "on the gateway's own page, where that can be confirmed" in tunnel.error_message
+    else:
+        assert "load the staged changes first" in tunnel.error_message
 
 
 # ── the gateway routes ───────────────────────────────────────────────────────

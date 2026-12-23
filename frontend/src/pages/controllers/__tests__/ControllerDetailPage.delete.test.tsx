@@ -93,4 +93,17 @@ describe('ControllerDetailPage delete confirmation', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Delete controller' }));
     await waitFor(() => expect(controllersApi.delete).toHaveBeenCalledWith('c-1'));
   });
+
+  it.each([
+    ['delete', 'This controller belongs to the PBX "Head office": delete the PBX instead.'],
+    ['sync', 'Sync is switched off for this controller.'],
+  ] as const)('gives the reason of the server when it refuses a %s', async (action, message) => {
+    const user = userEvent.setup();
+    vi.mocked(controllersApi[action]).mockRejectedValue({ isAxiosError: true, response: { status: 409, data: { error: { code: 409, message } } } });
+    mount(12);
+    const button = action === 'delete' ? 'Delete controller' : 'Sync now';
+    await user.click(await screen.findByRole('button', { name: button }));
+    if (action === 'delete') await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: button }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
 });

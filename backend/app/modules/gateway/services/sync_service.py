@@ -20,12 +20,16 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters import io_policy
+from app.adapters.mikrotik import ipsec as routeros_ipsec
+from app.adapters.mikrotik import wireguard as routeros_wireguard
 from app.core.device_slot import device_slots, gateway_slot_key
 from app.core.events import Event, EventCategory, get_event_bus
+from app.core.tls_errors import failure_name
+from app.modules.firewall.gateway_tables import with_interface_state
 from app.modules.firewall.models import (
     GatewayConnection,
     GatewaySyncLog,
@@ -138,6 +142,13 @@ class _DeviceReads:
     failure_kind: str | None = None
 
 
+def _unread_vpn_types(data: Any) -> list[str]:
+    """The tunnel types a gateway answered only in part (MikroTik and OpenWrt read each
+    on its own): their stored rows stay as they are (E268)."""
+    unread = data.get("unread") if isinstance(data, dict) else None
+    return [str(vpn_type) for vpn_type in unread] if isinstance(unread, list) else []
+
+
 def _normalize_vpn_tunnels(data: Any) -> list[dict[str, Any]]:
     """Flatten a vendor's ``get_vpn_status`` payload into tunnel dicts.
 
@@ -181,18 +192,100 @@ def _normalize_vpn_tunnels(data: Any) -> list[dict[str, Any]]:
 
     for vpn_type in ("wireguard", "openvpn", "ipsec", "l2tp", "pptp"):
         section = root.get(vpn_type)
-        if section is None:
+        if section is None or vpn_type in _unread_vpn_types(data):
             continue
         if isinstance(section, list):
             _add(section, vpn_type)
         elif isinstance(section, dict):
-            # pfSense: {"tunnels": [...]}; OPNsense: {"status": ..., "peers": [...]};
-            # MikroTik: {"interfaces": [...], "peers": [...]}.
-            for key in ("tunnels", "interfaces", "instances", "providers", "peers", "status"):
-                if key in section:
-                    _add(section[key], vpn_type)
+            # pfSense: {"tunnels": [...]}; MikroTik: {"interfaces": [...], "peers": [...]};
+            # OPNsense: {"servers": {"rows": [...]}, "peers": {"rows": [...]}}, and IPsec's
+            # SAs as {"rows": [...]} itself. Its "status" is WireGuard's settings and its
+            # "providers" the export settings of the instances: they were stored as
+            # tunnels, and none of its real ones was (E445).
+            section = _routeros_live(vpn_type, section)
+            _add(_sa_tunnels(section.get("rows")), vpn_type)
+            for key in ("tunnels", "interfaces", "servers", "instances", "peers", "sessions"):
+                items = section.get(key)
+                if isinstance(items, dict) and "rows" in items:
+                    items = items["rows"]
+                _add(items, vpn_type)
 
     return out
+
+
+#: The vendors' words for a tunnel's state; one not known here is kept as given.
+_TUNNEL_STATES = {
+    "connected": "up",
+    "established": "up",
+    "mature": "up",  # an installed SA, and one that is being renewed
+    "dying": "up",
+    "disconnected": "down",
+}
+
+
+def _tunnel_state(row: dict[str, Any]) -> str:
+    """What the device says of a tunnel. One that is switched off is down; a device that
+    says nothing (OPNsense and OpenWrt list what is configured) leaves it unknown, and
+    not down, as every such tunnel was stored (E445)."""
+    if not _enabled(row):
+        return "down"
+    word = _cut(_first(row, "status", "state"), 20).lower()
+    return _TUNNEL_STATES.get(word, word) or "unknown"
+
+
+def _sa_tunnels(rows: Any) -> list[dict[str, Any]]:
+    """OPNsense's installed IPsec SAs, one row per tunnel: it lists each direction, and
+    the old pair while a new one takes over, as a row without a name."""
+    tunnels: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in _rows(rows):
+        if _tunnel_state(row) != "up":
+            continue
+        ends = sorted((str(row.get("src")), str(row.get("dst"))))
+        name = _first(row, "phase2desc", "phase1desc") or " - ".join(ends)
+        tunnels.setdefault((*ends, row.get("reqid")), {**row, "name": name})
+    return list(tunnels.values())
+
+
+def _routeros_live(vpn_type: str, section: dict[str, Any]) -> dict[str, Any]:
+    """A RouterOS section with "up" on the tunnels that are: a WireGuard peer with a recent
+    handshake and its interface, an IPsec peer with an established session. RouterOS has
+    no word for it, and an interface's ``running`` only says that it is switched on.
+    A session of no configured peer (one set up by its DNS name) is a row of its own."""
+
+    def marked(rows: list[dict[str, Any]], names: set[Any]) -> list[dict[str, Any]]:
+        return [{**row, "status": "up"} if row.get("name") in names else row for row in rows]
+
+    if vpn_type == "wireguard" and "interfaces" in section:
+        peers = _rows(section.get("peers"))
+        seen = routeros_wireguard.peers(peers, datetime.now(UTC).timestamp())["peers"]
+        live = [
+            row
+            for row, peer in zip(peers, seen, strict=True)
+            if peer["connected"] and peer["enabled"]
+        ]
+        return {
+            "interfaces": marked(
+                _rows(section["interfaces"]), {row.get("interface") for row in live}
+            ),
+            "peers": [{**row, "status": "up"} if row in live else row for row in peers],
+        }
+    if vpn_type == "ipsec" and "active" in section:
+        peers = _rows(section.get("peers"))
+        active = [
+            row
+            for row in _rows(section["active"])
+            if str(row.get("state") or "").lower() == "established"
+        ]
+        sessions = routeros_ipsec.status(active, peers, [], [])["sad"]
+        return {
+            "peers": marked(peers, {session["connection"] for session in sessions} - {""}),
+            "sessions": [
+                {**row, "name": row.get("remote-address")}
+                for row, session in zip(active, sessions, strict=True)
+                if not session["connection"]
+            ],
+        }
+    return section
 
 
 # ── Vendor values -> typed columns ───────────────────────────────────────────
@@ -254,6 +347,38 @@ def _first(row: dict[str, Any], *keys: str) -> Any:
         if value not in (None, ""):
             return value
     return None
+
+
+def _cut(value: Any, length: int) -> str:
+    """A vendor's value as the text a column of ``length`` characters holds: pfSense ids
+    are numbers and RouterOS comments have no limit, and one such row lost the whole
+    section (E116)."""
+    if isinstance(value, (list, tuple)):  # OpenWrt: proto ["tcp", "udp"]
+        value = " ".join(str(v) for v in value)
+    return "" if value is None else str(value)[:length]
+
+
+def _external_id(row: dict[str, Any], default: str = "") -> str:
+    value = _first(row, "uuid", "id", ".id")
+    return default if value is None else _cut(value, 100)
+
+
+def _title(row: dict[str, Any]) -> str:
+    """What the device calls a row: pfSense says ``descr``, a RouterOS rule ``comment``."""
+    return _cut(_first(row, "description", "descr", "name", "comment"), 100)
+
+
+#: The imported rules' verdicts, from RouterOS's and OpenWrt's words for them.
+_VERDICTS = {"accept": "pass", "allow": "pass", "drop": "block", "deny": "block"}
+
+
+def _verdict(row: dict[str, Any]) -> str:
+    """What a rule does with a packet: ``action`` (OPNsense, RouterOS), ``type``
+    (pfSense) or ``target`` (OpenWrt). Only ``action`` was read, with "pass" for a rule
+    without one, so every pfSense and OpenWrt block rule was listed as a pass rule
+    (E116). A word not known here is kept as the device gave it."""
+    word = _cut(_first(row, "action", "type", "target"), 20).lower()
+    return _VERDICTS.get(word, word) or "unknown"
 
 
 def _rows(data: Any, *keys: str) -> list[dict[str, Any]]:
@@ -483,22 +608,39 @@ class SyncService:
                 # {"rows": [...]} (so NAT was never imported), pfSense wraps
                 # lists in {"data": [...]} and RouterOS returns a bare list.
                 rows = _rows(reads.data.get(name), key, "rows", "data")
+                if name == "interfaces":
+                    rows = with_interface_state(rows, reads.data.get(name))
                 if rows:
                     try:
                         async with self.db.begin_nested():
+                            if name == "firewall_rules":
+                                rows += await self._old_page_rules_kept(gw, reads.data[name])
                             synced[name] = await upsert(gw, rows)
                     except Exception as exc:
-                        reads.errors[name] = type(exc).__name__
+                        reads.errors[name] = failure_name(exc)
                         logger.warning("Failed to store %s for %s: %s", name, gateway_id, exc)
             _apply_identity(gw, reads.identity)
             tunnels = _normalize_vpn_tunnels(reads.data.get("vpn_tunnels"))
+            unread = _unread_vpn_types(reads.data.get("vpn_tunnels"))
+            if unread:
+                reads.errors["vpn_tunnels"] = f"not read: {', '.join(unread)}"
             if tunnels:
                 try:
                     async with self.db.begin_nested():
-                        synced["vpn_tunnels"] = await self._upsert_vpn_tunnels(gw, tunnels)
+                        synced["vpn_tunnels"] = await self._upsert_vpn_tunnels(gw, tunnels, unread)
                 except Exception as exc:
-                    reads.errors["vpn_tunnels"] = type(exc).__name__
+                    reads.errors["vpn_tunnels"] = failure_name(exc)
                     logger.warning("Failed to store vpn_tunnels for %s: %s", gateway_id, exc)
+            elif "vpn_tunnels" in reads.data and "vpn_tunnels" not in reads.errors:
+                # The answer names no tunnel. OPNsense's was checked to be complete, so it
+                # has none; elsewhere the last known ones stay, and none is up any more.
+                stored = ImportedVPNTunnel.device_id == gw.id
+                if gw.vendor == "opnsense":
+                    await self.db.execute(delete(ImportedVPNTunnel).where(stored))
+                else:
+                    await self.db.execute(
+                        update(ImportedVPNTunnel).where(stored).values(status="unknown")
+                    )
 
         finished = datetime.now(UTC)
         elapsed = int((finished - t0).total_seconds() * 1000)
@@ -618,10 +760,10 @@ class SyncService:
                         res = await asyncio.wait_for(call(**kwargs), timeout=_SECTION_DEADLINE)
                     except Exception as exc:
                         if _is_device_failure_exc(exc):
-                            reads.device_failure = f"{name}: {type(exc).__name__}"
+                            reads.device_failure = f"{name}: {failure_name(exc)}"
                             reads.failure_kind = type(exc).__name__
                             break
-                        reads.errors[name] = type(exc).__name__
+                        reads.errors[name] = failure_name(exc)
                         logger.warning("Failed to sync %s: %s", name, exc)
                         continue
                     if getattr(res, "success", False) and getattr(res, "data", None):
@@ -643,7 +785,7 @@ class SyncService:
                 logger.debug("Gateway adapter disconnect failed: %s", exc)
             else:
                 # Raised by connect(): the device did not answer at all.
-                reads.device_failure = f"connect: {type(exc).__name__}"
+                reads.device_failure = f"connect: {failure_name(exc)}"
                 reads.failure_kind = type(exc).__name__
                 logger.warning("Gateway sync could not reach the device: %s", exc)
         return reads
@@ -663,13 +805,30 @@ class SyncService:
             found = await asyncio.wait_for(discover(), timeout=_SECTION_DEADLINE)
         except Exception as exc:
             if _is_device_failure_exc(exc):
-                reads.device_failure = f"identity: {type(exc).__name__}"
+                reads.device_failure = f"identity: {failure_name(exc)}"
                 reads.failure_kind = type(exc).__name__
             else:
-                reads.errors["identity"] = type(exc).__name__
+                reads.errors["identity"] = failure_name(exc)
             return
         if isinstance(found, list) and found:
             reads.identity = found[0]
+
+    async def _old_page_rules_kept(self, gw: GatewayConnection, data: Any) -> list[dict[str, Any]]:
+        """The imported rules of an OPNsense's old rules page, when this sync did not read
+        them (config.xml is downloaded every few hours only): the replace below deleted
+        them, and they were back only with the next download (E211)."""
+        if not isinstance(data, dict) or not data.get("legacy_skipped"):
+            return []
+        kept = await self.db.scalars(
+            select(ImportedFirewallRule.raw_data)
+            .where(
+                ImportedFirewallRule.device_id == gw.id,
+                # Read from config.xml: a rule OPNsense's API cannot change.
+                ImportedFirewallRule.raw_data["editable"].astext == "false",
+            )
+            .order_by(ImportedFirewallRule.rule_index)
+        )
+        return list(kept)
 
     # ── Upsert Helpers ───────────────────────────────────────────────────
 
@@ -688,13 +847,13 @@ class SyncService:
                 organization_id=gw.org_id,
                 site_id=gw.site_id,
                 device_id=gw.id,
-                external_id=r.get("uuid", r.get("id", str(idx))),
-                name=r.get("description", r.get("name", f"rule-{idx}")),
-                description=r.get("description"),
+                external_id=_external_id(r, str(idx)),
+                name=_title(r) or f"rule-{idx}",
+                description=_cut(_first(r, "description", "descr", "comment"), 500) or None,
                 rule_index=idx,
-                direction=r.get("direction", "in"),
-                action=r.get("action", "pass"),
-                protocol=r.get("protocol", "any"),
+                direction=_cut(_first(r, "direction"), 20) or "in",
+                action=_verdict(r),
+                protocol=_cut(_first(r, "protocol", "proto"), 20) or "any",
                 source=_rule_side(r, "source"),
                 destination=_rule_side(r, "destination"),
                 is_enabled=_enabled(r),
@@ -715,8 +874,8 @@ class SyncService:
                 organization_id=gw.org_id,
                 site_id=gw.site_id,
                 device_id=gw.id,
-                external_id=r.get("uuid", r.get("id", "")),
-                name=r.get("description", ""),
+                external_id=_external_id(r),
+                name=_title(r),
                 nat_type=nat_type,
                 source=source,
                 destination=destination,
@@ -730,22 +889,27 @@ class SyncService:
         return len(rules)
 
     async def _upsert_vpn_tunnels(
-        self, gw: GatewayConnection, tunnels: list[dict[str, Any]]
+        self, gw: GatewayConnection, tunnels: list[dict[str, Any]], unread: list[str]
     ) -> int:
         now = datetime.now(UTC)
-        await self.db.execute(delete(ImportedVPNTunnel).where(ImportedVPNTunnel.device_id == gw.id))
+        await self.db.execute(
+            delete(ImportedVPNTunnel).where(
+                ImportedVPNTunnel.device_id == gw.id, ImportedVPNTunnel.vpn_type.not_in(unread)
+            )
+        )
         for t in tunnels:
             row = ImportedVPNTunnel(
                 organization_id=gw.org_id,
                 site_id=gw.site_id,
                 device_id=gw.id,
-                external_id=t.get("uuid", t.get("id", "")),
-                name=t.get("description", t.get("name", "")),
+                external_id=_external_id(t),
+                name=_title(t) or _cut(_first(t, "con_id"), 100) or _external_id(t),
                 vpn_type=t.get("type", "ipsec"),
-                status=t.get("status", "down"),
-                local_config=t.get("local", {}),
-                remote_config=t.get("remote", {}),
-                stats=t.get("stats", {}),
+                status=_tunnel_state(t),
+                # OpenVPN's are an address or a host name, and the reply has dicts.
+                local_config=_as_side(t.get("local")),
+                remote_config=_as_side(t.get("remote")),
+                stats=t["stats"] if isinstance(t.get("stats"), dict) else {},
                 last_synced_at=now,
                 raw_data=t,
             )

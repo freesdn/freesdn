@@ -31,18 +31,45 @@ logger = logging.getLogger(__name__)
 #: their ids that long, apart from the other events'
 #: (50,000 other events evicted one; G05-8 for the firing's). A distribution run's
 #: end is published again under its own id until one publish reaches another
-#: process, for up to 12 hours (SORT row 144).
+#: process, for up to 12 hours (SORT row 144). So is an incident the correlation engine
+#: opened, for a day (E135).
 REPUBLISHED_EVENT_TYPES = frozenset(
     {
         "alert.fired",
         "alert.resolved",
         "gateway.distribution.completed",
         "gateway.distribution.failed",
+        "incident.created",
     }
 )
 REPUBLISH_HORIZON_SECONDS = 26 * 3600
 #: At most this many remembered; past it the oldest go first (and it is logged).
 REPUBLISHED_IDS_MAX = 1_000_000
+
+#: Payload fields that hold an error's text, at any depth. An event reaches the browser,
+#: webhooks, plugins and automations, and the text can be a device's own words.
+_ERROR_FIELDS = frozenset(
+    {"detail", "error", "error_message", "errors", "failure_reason", "last_error", "reason"}
+)
+
+
+def _error_texts_judged(value: Any, depth: int = 0) -> Any:
+    """``value`` with every error text in it as a reply may show it
+    (:func:`app.core.url_secrets.reply_text`). Judged here, once, for every publisher
+    (SORT E88: a staged change's refusal went out as the device had worded it).
+    Anything nested deeper than the bound is hidden rather than sent unread."""
+    from app.core.url_secrets import REPLY_TEXT_HIDDEN, reply_text
+
+    if depth >= 16 and isinstance(value, (dict, list)):
+        return REPLY_TEXT_HIDDEN
+    if isinstance(value, dict):
+        return {
+            key: reply_text(item) if key in _ERROR_FIELDS else _error_texts_judged(item, depth + 1)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_error_texts_judged(item, depth + 1) for item in value]
+    return value
 
 
 class EventNotDelivered(RuntimeError):
@@ -196,6 +223,7 @@ class Event:
             correlation_id=parent.correlation_id,
             causation_id=parent.id,
             metadata=self.metadata,
+            organization_id=self.organization_id,
         )
 
 
@@ -574,6 +602,8 @@ class EventBus:
         strictly increasing values **within this process** — it is not
         cluster-wide. See :attr:`Event.sequence`.
         """
+        event.payload = _error_texts_judged(event.payload)
+
         # Stamp sequence under lock so concurrent publishers see strictly
         # increasing values. Only stamp if not already set (caller may have
         # forwarded an event with an existing sequence, e.g. replay tooling).
@@ -870,7 +900,13 @@ class EventBus:
         for prio, handler in handlers:
             by_priority.setdefault(prio, []).append(handler)
 
+        from app.core.audit_context import request_context
+
         async def _safe_invoke(handler: Callable[[Event], Coroutine[Any, Any, None]]) -> None:
+            # What a rule or a connection does about an event is not an act of the user
+            # whose request published it, and no record says so (E655). ``gather`` runs
+            # this in a task of its own: the request keeps its context.
+            request_context.set({})
             try:
                 await asyncio.wait_for(handler(event), timeout=self._HANDLER_TIMEOUT_SECONDS)
             except TimeoutError:

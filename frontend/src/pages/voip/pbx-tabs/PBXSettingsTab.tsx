@@ -20,6 +20,7 @@ import type { UseMutationResult } from '@tanstack/react-query';
 import {
   Save, Plug, Loader2, Trash2, Eye, EyeOff,
 } from 'lucide-react';
+import { useMayWrite, useSiteAllows } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { DisabledReason } from '@/components/ui/disabled-reason';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -62,6 +63,10 @@ export function PBXSettingsTab({
   deletePBXMutation,
 }: PBXSettingsTabProps) {
   const { t } = useTranslation('voip');
+  // The server's own rule for every change here (modules/voip/api.py).
+  const mayWrite = useMayWrite('voip.manage_phones');
+  // Deleting removes a record, which takes an "admin" level at the site.
+  const mayDelete = useSiteAllows('admin') && mayWrite;
   const confirm = useConfirm();
   const [settingsInitialized, setSettingsInitialized] = useState(false);
   const [settingsForm, setSettingsForm] = useState({
@@ -178,7 +183,7 @@ export function PBXSettingsTab({
                 api_password: settingsForm.api_password || undefined,
               })}
               // The add form requires a name and an address; saving them emptied left a PBX FreeSDN could not reach.
-              disabled={updatePBXMutation.isPending || !settingsForm.name.trim() || !settingsForm.ip_address.trim() || netProblem('address', settingsForm.ip_address)}
+              disabled={!mayWrite || updatePBXMutation.isPending || !settingsForm.name.trim() || !settingsForm.ip_address.trim() || netProblem('address', settingsForm.ip_address)}
             >
               {updatePBXMutation.isPending
                 ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -188,7 +193,7 @@ export function PBXSettingsTab({
             <DisabledReason reason={unsavedConnection ? t('PBXSettingsTab.actions.testNeedsSave') : undefined}>
               <Button variant="outline"
                 onClick={() => connectMutation.mutate()}
-                disabled={connectMutation.isPending || unsavedConnection}
+                disabled={!mayWrite || connectMutation.isPending || unsavedConnection}
               >
                 {connectMutation.isPending
                   ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
@@ -206,7 +211,7 @@ export function PBXSettingsTab({
           <CardDescription>{t('PBXSettingsTab.dangerZone.description')}</CardDescription>
         </CardHeader>
         <CardContent>
-          <Button disabled={deletePBXMutation.isPending} variant="destructive" size="sm"
+          <Button disabled={!mayDelete || deletePBXMutation.isPending} variant="destructive" size="sm"
             onClick={async () => {
               const ok = await confirm({
                 title: t('VoIPPage.confirm.deletePbxTitle', { name: pbxName }),

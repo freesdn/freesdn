@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import Update
 
 from app.services import remote_agent as ra
 from app.services.remote_agent import AgentReport, AgentReportType
@@ -26,8 +27,12 @@ class _Db:
         self.task = task
         self.task_reads: list = []
         self.commits = 0
+        self.counted: list = []
 
     async def execute(self, statement):
+        if isinstance(statement, Update):  # The agent's count of finished tasks
+            self.counted.append(statement)
+            return None
         tables = {getattr(t, "name", "") for t in statement.get_final_froms()}
         if "agent_tasks" in tables:
             self.task_reads.append(statement)
@@ -106,7 +111,7 @@ async def _deliver(registry, report: AgentReport) -> None:
 
 async def test_a_result_sent_again_saves_its_hosts_once(world) -> None:
     task = _task()
-    world.using(task)
+    db = world.using(task)
     world.registry.register_interactive_task(str(task.id))
     report = _result(task.id, [{"ip_address": "192.0.2.5"}, {"ip_address": "192.0.2.6"}])
 
@@ -114,6 +119,7 @@ async def test_a_result_sent_again_saves_its_hosts_once(world) -> None:
     await _deliver(world.registry, report)
 
     assert len(world.saved) == 1, "the replay saved the scan's hosts again"
+    assert len(db.counted) == 1, "the replay counted the agent's task again"
     assert task.status == "completed"
     assert task.result == {"devices": report.payload["devices"], "total": 2}
 

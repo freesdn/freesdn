@@ -335,28 +335,26 @@ async def download_config_version(
     config-download endpoints and audit-logged before decryption; if the audit
     entry cannot be written the download is refused.
     """
-    from app.services.audit import AuditAction, AuditService, ResourceType
+    from app.services.audit import AuditAction, ResourceType, record_before_handing_out
     from app.services.device_config_backup import unseal
 
     target = await _target(session, current_user, target_id)
     snapshot = await _snapshot(DeviceConfigBackupService(session), target_id, version)
-    try:
-        await AuditService(db=session).log(
-            action=AuditAction.EXPORT,
-            resource_type=ResourceType.BACKUP,
-            resource_id=snapshot.id,
-            organization_id=target.organization_id,
-            site_id=target.site_id,
-            actor_id=current_user.id,
-            extra_metadata={
-                "source": "device-config-backup",
-                "target_id": str(target.id),
-                "version": snapshot.version,
-            },
-        )
-        await session.commit()
-    except Exception as exc:
-        raise HTTPException(503, detail="audit log unavailable; refusing config download") from exc
+    await record_before_handing_out(
+        session,
+        refusal="audit log unavailable; refusing config download",
+        action=AuditAction.EXPORT,
+        resource_type=ResourceType.BACKUP,
+        resource_id=snapshot.id,
+        organization_id=target.organization_id,
+        site_id=target.site_id,
+        actor_id=current_user.id,
+        extra_metadata={
+            "source": "device-config-backup",
+            "target_id": str(target.id),
+            "version": snapshot.version,
+        },
+    )
     try:
         raw = unseal(snapshot.ciphertext)
     except SnapshotUnavailable:

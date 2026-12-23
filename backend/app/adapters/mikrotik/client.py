@@ -24,6 +24,7 @@ import logging
 import re
 import time
 from typing import Any
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -43,6 +44,7 @@ from app.adapters.exceptions import (
 )
 from app.adapters.http_utils import CircuitBreaker
 from app.core.http_client import build_async_client
+from app.core.tls_errors import with_tls_reason
 from app.core.url_host import url_host
 
 logger = logging.getLogger(__name__)
@@ -383,7 +385,11 @@ class MikroTikClient:
 
         request_start = time.monotonic()
         try:
-            kw: dict[str, Any] = {"params": params}
+            kw: dict[str, Any] = {}
+            # Not by httpx's ``params``: it writes a space as "+", which RouterOS takes
+            # for a plus. The entries of an address list named "lab one" came back as
+            # none (lab CHR 7.25.2, 2026-12-22).
+            query = f"?{urlencode(params, quote_via=quote)}" if params else ""
             if method_upper in ("POST", "PUT", "PATCH"):
                 kw["json"] = data
 
@@ -391,7 +397,7 @@ class MikroTikClient:
             # end in some other page's answer.
             if is_write:
                 kw["follow_redirects"] = False
-            response = await self._client.request(method_upper, path, **kw)
+            response = await self._client.request(method_upper, path + query, **kw)
             from app.adapters._response_limits import check_response_size
 
             check_response_size(response)  # bound device body before read
@@ -608,9 +614,10 @@ class MikroTikClient:
             # which carries the controller host:port and reveals the
             # vendor by signature. Surface only the exception class
             # name; the full repr stays in the server-side log via
-            # ``log.exception`` upstream.
+            # ``log.exception`` upstream. A certificate that was not
+            # accepted is added in fixed words.
             raise AdapterConnectionError(
-                f"MikroTik connection error ({type(exc).__name__})",
+                with_tls_reason(f"MikroTik connection error ({type(exc).__name__})", exc),
                 adapter_id="mikrotik",
             ) from exc
 
@@ -817,6 +824,10 @@ class MikroTikClient:
     async def get_ethernet_interfaces(self) -> list[dict[str, Any]]:
         return await self.get("/interface/ethernet")
 
+    async def get_bonding_interfaces(self) -> list[dict[str, Any]]:
+        """The bonds; ``slaves`` names the interfaces of each."""
+        return await self._optional_menu("/interface/bonding", [])
+
     async def get_bridge_interfaces(self) -> list[dict[str, Any]]:
         return await self.get("/interface/bridge")
 
@@ -948,6 +959,15 @@ class MikroTikClient:
     # ═══════════════════════════════════════════════════════════════════════
     # Firewall Filter
     # ═══════════════════════════════════════════════════════════════════════
+
+    async def get_interface_lists(self) -> list[dict[str, Any]]:
+        """The interface lists: name, and the lists each includes and excludes."""
+        return await self.get("/interface/list")
+
+    async def get_interface_list_members(self) -> list[dict[str, Any]]:
+        """Which interface is on which list. Members a list takes from another
+        (``include``) are not rows of their own."""
+        return await self.get("/interface/list/member")
 
     async def get_firewall_filter_rules(
         self,
@@ -1093,6 +1113,10 @@ class MikroTikClient:
     # Firewall Mangle
     # ═══════════════════════════════════════════════════════════════════════
 
+    async def get_firewall_raw_rules(self) -> list[dict[str, Any]]:
+        """The rules before connection tracking. Read only: FreeSDN writes none."""
+        return await self.get("/ip/firewall/raw")
+
     async def get_firewall_mangle_rules(self) -> list[dict[str, Any]]:
         return await self.get("/ip/firewall/mangle")
 
@@ -1111,8 +1135,17 @@ class MikroTikClient:
     # Address Lists (alias-equivalent)
     # ═══════════════════════════════════════════════════════════════════════
 
-    async def get_firewall_address_lists(self) -> list[dict[str, Any]]:
-        return await self.get("/ip/firewall/address-list")
+    async def get_firewall_address_lists(
+        self, *, list_name: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List address-list entries, of one list only when ``list_name`` is given: a
+        router may hold a block list of a hundred thousand beside it."""
+        params = {"list": list_name} if list_name else None
+        return await self.get("/ip/firewall/address-list", params=params)
+
+    async def get_firewall_address_list(self, eid: str) -> dict[str, Any]:
+        """One address-list entry by its ``.id``."""
+        return self._first(await self.get(f"/ip/firewall/address-list/{eid}"))
 
     async def add_firewall_address_list(
         self,
@@ -1265,6 +1298,10 @@ class MikroTikClient:
 
     async def get_routes(self) -> list[dict[str, Any]]:
         return await self.get("/ip/route")
+
+    async def get_routing_rules(self) -> list[dict[str, Any]]:
+        """The policy routing rules: which connections use another table than main."""
+        return await self._optional_menu("/routing/rule", [])
 
     async def add_route(self, data: dict[str, Any], *, force: bool = False) -> Any:
         # Accepts a full payload dict so the staging applier can pass
@@ -1489,6 +1526,10 @@ class MikroTikClient:
 
     async def get_users(self) -> list[dict[str, Any]]:
         return await self.get("/user")
+
+    async def get_user_groups(self) -> list[dict[str, Any]]:
+        """The login groups with their ``policy`` (what each may do; ``!`` is a no)."""
+        return await self.get("/user/group")
 
     async def get_active_sessions(self) -> list[dict[str, Any]]:
         """Who is logged in now, and from where (``/user/active``: name, via, address)."""
@@ -2886,13 +2927,16 @@ class MikroTikClient:
 
     @classmethod
     def _snmp_v3_row(cls, row: dict[str, Any]) -> dict[str, Any]:
-        """A v3 community as a user row: name and protocols, never a password."""
+        """A v3 community as a user row: its name, protocols, allowed addresses and
+        comment, never a password."""
         private = row.get("security") == "private"
         return {
             ".id": row.get(".id"),
             "name": row.get("name"),
             "auth-protocol": row.get("authentication-protocol"),
             "encryption-protocol": row.get("encryption-protocol") if private else "-",
+            "addresses": row.get("addresses"),
+            "comment": row.get("comment"),
         }
 
     async def _snmp_v3_community(self, uid: str, force: bool) -> dict[str, Any]:

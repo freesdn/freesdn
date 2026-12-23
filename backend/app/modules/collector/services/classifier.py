@@ -9,6 +9,8 @@ Classifies NetFlow records into application names and categories.
 """
 
 import logging
+from collections.abc import Sequence
+from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 from uuid import UUID
 
 from sqlalchemy import or_, select
@@ -105,6 +107,20 @@ BUILTIN_RULES: list[tuple[int, int, str, str]] = [
 ]
 
 
+#: (destination, protocol or None for any, ports or none for any, (name, category))
+_DestRule = tuple[IPv4Network | IPv6Network, int | None, list[range], tuple[str, str]]
+
+
+def _dest_rule(rule: ApplicationClassificationRule) -> _DestRule:
+    ports = []
+    if rule.port is not None:
+        ports.append(range(rule.port, rule.port + 1))
+    if rule.port_range_start is not None and rule.port_range_end is not None:
+        ports.append(range(rule.port_range_start, rule.port_range_end + 1))
+    network = ip_network(str(rule.dest_ip_pattern), strict=False)
+    return network, rule.protocol, ports, (rule.name, rule.app_category)
+
+
 class ApplicationClassifier:
     """
     Port+protocol based traffic classification with O(1) lookup.
@@ -133,15 +149,20 @@ class ApplicationClassifier:
         # A per-org map is what lets one shared listener honour them without
         # letting org A's naming leak onto org B's flows.
         self._org_port_maps: dict[UUID, dict[tuple[int, int], tuple[str, str]]] = {}
+        # Rules for one destination, by organization (None: the system's), best first:
+        # they cannot be a key of the maps above, and there they named every flow of
+        # their port, whatever its destination (E391).
+        self._dest_rules: dict[UUID | None, list[_DestRule]] = {}
         self._loaded: bool = False
 
     async def load_rules(self, session: AsyncSession, organization_id: UUID | None = None) -> None:
-        """Load all rules into memory. Called once at startup."""
-        # 1. Load built-in rules
-        for proto, port, name, category in BUILTIN_RULES:
-            self._port_map[(proto, port)] = (name, category)
+        """Load all rules into memory, in place of the ones loaded before.
 
-        # 2. Load custom rules from DB (override built-in by priority)
+        Called at startup and after each write of flows, so a rule made, changed or
+        deleted in the API counts from the next minute (E391). A read that fails keeps
+        the rules in use.
+        """
+        custom_rules: Sequence[ApplicationClassificationRule] = ()
         try:
             query = (
                 select(ApplicationClassificationRule)
@@ -162,6 +183,18 @@ class ApplicationClassifier:
             # which is what made every operator-created rule inert.
             result = await session.execute(query)
             custom_rules = result.scalars().all()
+        except Exception:
+            logger.warning("Failed to load custom DPI rules from DB", exc_info=True)
+            if self._loaded:
+                return
+
+        # 1. Built-in rules
+        self._port_map = {(p, port): (name, cat) for p, port, name, cat in BUILTIN_RULES}
+        self._org_port_maps = {}
+        self._dest_rules = {}
+
+        # 2. Custom rules from the DB (override built-in by priority)
+        try:
             for rule in custom_rules:
                 # A system rule is the global fallback; an org's rule goes in
                 # that org's own map so it cannot rename another tenant's
@@ -175,11 +208,16 @@ class ApplicationClassifier:
                 else:
                     target = self._org_port_maps.setdefault(rule.organization_id, {})
 
-                if rule.port is not None and rule.protocol is not None:
-                    target[(rule.protocol, rule.port)] = (
-                        rule.name,
-                        rule.app_category,
-                    )
+                # A rule without a protocol is for TCP and UDP.
+                protocols = (6, 17) if rule.protocol is None else (rule.protocol,)
+                if rule.dest_ip_pattern:
+                    shared = target is self._port_map
+                    owner = None if shared else rule.organization_id
+                    self._dest_rules.setdefault(owner, []).insert(0, _dest_rule(rule))
+                    continue
+                if rule.port is not None:
+                    for proto in protocols:
+                        target[(proto, rule.port)] = (rule.name, rule.app_category)
                 # Handle port ranges
                 if rule.port_range_start is not None and rule.port_range_end is not None:
                     range_size = rule.port_range_end - rule.port_range_start + 1
@@ -188,18 +226,18 @@ class ApplicationClassifier:
                             "Skipping rule %s: port range too large (%d)", rule.name, range_size
                         )
                         continue
-                    proto = rule.protocol or 6
-                    for p in range(rule.port_range_start, rule.port_range_end + 1):
-                        target[(proto, p)] = (rule.name, rule.app_category)
+                    for proto in protocols:
+                        for p in range(rule.port_range_start, rule.port_range_end + 1):
+                            target[(proto, p)] = (rule.name, rule.app_category)
 
-            logger.info(
+            logger.debug(
                 "Application classifier loaded: %d rules (%d built-in + %d custom)",
                 len(self._port_map),
                 len(BUILTIN_RULES),
                 len(custom_rules),
             )
         except Exception:
-            logger.warning("Failed to load custom DPI rules from DB", exc_info=True)
+            logger.warning("Failed to apply custom DPI rules", exc_info=True)
 
         self._loaded = True
 
@@ -208,9 +246,13 @@ class ApplicationClassifier:
         protocol: int,
         dest_port: int | None,
         organization_id: UUID | None = None,
+        dest_ip: str | None = None,
     ) -> tuple[str | None, str | None]:
         """
         O(1) lookup: returns (app_name, app_category) or (None, None).
+
+        A rule for one destination is asked first, before the same organization's
+        rules for a port.
 
         An organization's own rules win over the built-in / system map, which
         is the point of letting an operator define one. Passing no
@@ -221,17 +263,41 @@ class ApplicationClassifier:
             return (None, None)
         key = (protocol, dest_port)
         if organization_id is not None:
+            if named := self._by_destination(organization_id, protocol, dest_port, dest_ip):
+                return named
             org_map = self._org_port_maps.get(organization_id)
             if org_map is not None and key in org_map:
                 return org_map[key]
+        if named := self._by_destination(None, protocol, dest_port, dest_ip):
+            return named
         return self._port_map.get(key, (None, None))
+
+    def _by_destination(
+        self, owner: UUID | None, protocol: int, dest_port: int, dest_ip: str | None
+    ) -> tuple[str, str] | None:
+        rules = self._dest_rules.get(owner)
+        if not rules or not dest_ip:
+            return None
+        address = ip_address(dest_ip)
+        for network, proto, ports, name in rules:
+            if (
+                address in network
+                and proto in (None, protocol)
+                and (not ports or any(dest_port in r for r in ports))
+            ):
+                return name
+        return None
 
     @property
     def is_loaded(self) -> bool:
         return self._loaded
 
     def rule_count(self) -> int:
-        return len(self._port_map) + sum(len(m) for m in self._org_port_maps.values())
+        return (
+            len(self._port_map)
+            + sum(len(m) for m in self._org_port_maps.values())
+            + sum(len(r) for r in self._dest_rules.values())
+        )
 
 
 async def seed_builtin_rules(session: AsyncSession) -> int:

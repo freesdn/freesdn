@@ -22,7 +22,7 @@ const urls: string[] = [];
 beforeEach(() => {
   urls.length = 0;
   useAuthStore.setState({
-    user: { id: 'u', username: 'u', organization_id: 'o', role: 'admin', is_active: true, permissions: ['*'], roles: ['admin'] } as unknown as User,
+    user: { id: 'u', username: 'u', organization_id: 'o', role: 'admin', is_org_admin: true, is_active: true, permissions: ['*'], roles: ['admin'] } as unknown as User,
     isAuthenticated: true,
   });
   api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {

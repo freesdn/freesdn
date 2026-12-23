@@ -2,10 +2,9 @@
 // Copyright (C) 2024-2026 FreeSDN
 import * as React from 'react';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
 import { cn } from '../../lib/utils';
 import { scrollBehavior } from '@/lib/motion';
+import { StripArrows, scrollStrip } from './strip-arrows';
 
 const Tabs = TabsPrimitive.Root;
 
@@ -18,12 +17,13 @@ const Tabs = TabsPrimitive.Root;
  *  - Chevron buttons on either side scroll by ~80% viewport when overflowing
  *  - The active tab auto-scrolls into view (smooth, centered) on state change
  *  - Keyboard arrow keys still work via Radix primitive
+ *
+ * The line under the tabs belongs to the box around them: put space below on TabsContent, not on the list.
  */
 const TabsList = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.List>,
   React.ComponentPropsWithoutRef<typeof TabsPrimitive.List>
 >(({ className, children, ...props }, ref) => {
-  const { t } = useTranslation('common');
   const innerRef = React.useRef<HTMLDivElement | null>(null);
   const [showLeftFade, setShowLeftFade] = React.useState(false);
   const [showRightFade, setShowRightFade] = React.useState(false);
@@ -125,74 +125,9 @@ const TabsList = React.forwardRef<
     };
   }, [updateFades, scrollActiveIntoView]);
 
-  const scrollBy = (dir: 'left' | 'right') => {
-    const el = innerRef.current;
-    if (!el) return;
-    const delta = el.clientWidth * 0.8 * (dir === 'left' ? -1 : 1);
-    el.scrollBy({ left: delta, behavior: scrollBehavior() });
-  };
-
   return (
     <div className="relative w-full border-b border-border">
-      {/* Left chevron · only when overflowing left */}
-      {showLeftFade && (
-        <button
-          type="button"
-          aria-label={t('Tabs.aria.scrollLeft')}
-          tabIndex={-1}
-          onClick={() => scrollBy('left')}
-          className={cn(
-            'absolute left-0 top-1/2 z-20 -translate-y-1/2',
-            'flex h-7 w-7 items-center justify-center rounded-full',
-            'bg-background/95 text-muted-foreground shadow-sm ring-1 ring-border',
-            'hover:text-foreground hover:bg-background',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
-          )}
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
-      )}
-
-      {/* Left edge fade */}
-      <div
-        aria-hidden
-        className={cn(
-          'pointer-events-none absolute inset-y-0 left-0 z-10 w-8',
-          'bg-gradient-to-r from-background to-transparent',
-          'transition-opacity duration-150',
-          showLeftFade ? 'opacity-100' : 'opacity-0'
-        )}
-      />
-
-      {/* Right edge fade */}
-      <div
-        aria-hidden
-        className={cn(
-          'pointer-events-none absolute inset-y-0 right-0 z-10 w-8',
-          'bg-gradient-to-l from-background to-transparent',
-          'transition-opacity duration-150',
-          showRightFade ? 'opacity-100' : 'opacity-0'
-        )}
-      />
-
-      {/* Right chevron · only when overflowing right */}
-      {showRightFade && (
-        <button
-          type="button"
-          aria-label={t('Tabs.aria.scrollRight')}
-          tabIndex={-1}
-          onClick={() => scrollBy('right')}
-          className={cn(
-            'absolute right-0 top-1/2 z-20 -translate-y-1/2',
-            'flex h-7 w-7 items-center justify-center rounded-full',
-            'bg-background/95 text-muted-foreground shadow-sm ring-1 ring-border',
-            'hover:text-foreground hover:bg-background',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
-          )}
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-      )}
+      <StripArrows hidden={{ left: showLeftFade, right: showRightFade }} onScroll={(side) => scrollStrip(innerRef.current, side)} />
 
       <TabsPrimitive.List
         ref={setRefs}

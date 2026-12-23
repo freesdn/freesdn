@@ -247,6 +247,11 @@ COPY --chown=appuser:appgroup scripts/migrate.py ./scripts/migrate.py
 COPY --chown=appuser:appgroup scripts/migrate_logdb.py ./scripts/migrate_logdb.py
 COPY --chown=appuser:appgroup scripts/migration_lock.py ./scripts/migration_lock.py
 COPY --chown=appuser:appgroup scripts/encrypt_vpn_site_configs.py ./scripts/encrypt_vpn_site_configs.py
+# The ways out when nobody can sign in: a blocked address, a locked or lost account.
+COPY --chown=appuser:appgroup scripts/ip_blocks.py ./scripts/ip_blocks.py
+COPY --chown=appuser:appgroup scripts/manage.py ./scripts/manage.py
+# Migration 022 names it when it refuses to run.
+COPY --chown=appuser:appgroup scripts/audit_sso_bindings.py ./scripts/audit_sso_bindings.py
 
 # Create writable directories for appuser (celerybeat schedule, plus the
 # persistent /data subdirs that get backed by named volumes at runtime). Owning

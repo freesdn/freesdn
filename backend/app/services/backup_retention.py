@@ -13,6 +13,13 @@ collected), a list of ids partial, and NULL for an archive recorded before 27.01
 older archives cannot be judged: a Celery worker child used to store core-only archives
 as complete without a word. So a schedule's newest complete archive is always kept, and
 until a schedule has one, none of its older archives is deleted by count or expiry.
+
+A full backup (``.fsdnvault``) can lack a secret this instance could not open (E614):
+``metadata_json["secrets_left_out"]`` on its row counts them by kind, and is ``{}`` for one
+that has them all. A row without that key is from before 27.01, when a full backup was
+refused for such a secret, so it has them all too. No schedule makes full backups, so only
+the expiry date can remove one: the last whole one outlives it until there is a newer one
+that can be restored.
 """
 
 from __future__ import annotations
@@ -21,10 +28,23 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, exists, func, select
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    Select,
+    Text,
+    and_,
+    cast,
+    exists,
+    func,
+    or_,
+    select,
+    tuple_,
+)
 from sqlalchemy.orm import aliased
 
-from app.modules.backup.models import Backup, BackupSchedule, BackupStatus
+from app.core.security_utils import MAX_BACKUP_IMPORT_BYTES
+from app.modules.backup.models import Backup, BackupSchedule, BackupStatus, StorageLocation
 
 
 def _is_complete(model: Any = Backup) -> ColumnElement[bool]:
@@ -67,6 +87,72 @@ def older_archives_of_schedules_without_a_complete_one() -> Select[UUID]:
                 _is_complete(complete),
             ),
         )
+    )
+
+
+def _is_whole_vault(model: Any = Backup) -> ColumnElement[bool]:
+    """A full backup that lacks no secret and that nothing was left out of: neither the
+    accounts, nor devices or automation rules."""
+    left_out = model.metadata_json["secrets_left_out"]
+    return and_(
+        model.status == BackupStatus.COMPLETED,
+        model.include_secrets.is_(True),
+        or_(left_out.is_(None), left_out == {}),
+        model.include_users.is_(True),
+        model.include_devices.is_(True),
+        model.include_automation.is_(True),
+        func.coalesce(cast(model.device_ids, Text), "[]").in_(("[]", "null")),
+    )
+
+
+def _can_be_restored(model: Any) -> ColumnElement[bool]:
+    """What the database knows of whether a restore can read the file: the storage location
+    is there and switched on, and the recorded identity of the file is one it accepts. An
+    archive from before 27.01 may have none (``recorded_identity``)."""
+    identity = model.metadata_json["artifact_identity"]
+    size = cast(identity["bytes"], Text)
+    here = and_(model.storage_location_id.is_(None), model.storage_type == "local")
+    elsewhere = exists().where(
+        StorageLocation.id == model.storage_location_id,
+        StorageLocation.organization_id.is_not_distinct_from(model.organization_id),
+        StorageLocation.is_active.is_not(False),
+    )
+    sound = and_(
+        cast(identity["version"], Text) == "1",
+        identity["sha256"].astext.regexp_match("^[0-9a-f]{64}$"),
+        size.regexp_match("^[1-9][0-9]{0,8}$"),
+        cast(func.substring(size, "^[0-9]{1,9}$"), BigInteger) <= MAX_BACKUP_IMPORT_BYTES,
+    )
+    return and_(
+        model.storage_path.is_not(None),
+        or_(here, elsewhere),
+        or_(~model.metadata_json.has_key("artifact_identity"), sound),
+    )
+
+
+def whole_vaults() -> Select[UUID]:
+    """The full backups that expire only when a newer one stands in (``newer_whole_vaults``)."""
+    return select(Backup.id).where(_is_whole_vault())
+
+
+def newer_whole_vaults(backup: Backup) -> Select[Backup]:
+    """The newer whole full backups that may stand in for ``backup``, newest first: of the
+    organization or, for the backup of one site, of that site. A backup of one site does not
+    stand in for the rest.
+
+    Whether the file can be read, only its storage knows: a deleted storage location leaves
+    no trace on the row.
+    """
+    return (
+        select(Backup)
+        .where(
+            Backup.organization_id.is_not_distinct_from(backup.organization_id),
+            or_(Backup.site_id.is_(None), Backup.site_id == backup.site_id),
+            tuple_(Backup.created_at, Backup.id) > (backup.created_at, backup.id),
+            _is_whole_vault(),
+            _can_be_restored(Backup),
+        )
+        .order_by(Backup.created_at.desc(), Backup.id.desc())
     )
 
 

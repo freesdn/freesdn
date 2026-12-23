@@ -11,6 +11,7 @@
  */
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import {
   CheckCircle2,
   XCircle,
@@ -37,6 +38,7 @@ import type { AgentTask } from '@/lib/api/types';
 import { getApiErrorMessage } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
 import { formatPercent } from '@/lib/number';
+import { FailedRead } from '@/components/ui/empty-state';
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 
@@ -49,7 +51,7 @@ export function AdHocScansPanel({ agentId }: Props) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: tasks = [], isLoading } = useQuery({
+  const scansQuery = useQuery({
     queryKey: ['agent-ad-hoc-scans', agentId],
     queryFn: async () => {
       const resp = await agentsApi.listAdHocScans(agentId, 25);
@@ -62,7 +64,9 @@ export function AdHocScansPanel({ agentId }: Props) {
       return hasRunning ? 2000 : 15000;
     },
   });
+  const { data: tasks = [], isLoading } = scansQuery;
 
+  const mayWrite = useMayWrite('agent:write');
   const cancelMutation = useMutation({
     mutationFn: async (taskId: string) => {
       await agentsApi.cancelTask(taskId);
@@ -98,6 +102,8 @@ export function AdHocScansPanel({ agentId }: Props) {
       </Card>
     );
   }
+
+  if (scansQuery.isError && !scansQuery.data) return <FailedRead read={scansQuery} />;
 
   if (interactive.length === 0) {
     return (
@@ -207,7 +213,7 @@ export function AdHocScansPanel({ agentId }: Props) {
                         size="sm"
                         variant="ghost"
                         onClick={() => cancelMutation.mutate(task.id)}
-                        disabled={cancelMutation.isPending}
+                        disabled={!mayWrite || cancelMutation.isPending}
                       >
                         {t('AdHocScansPanel.actions.cancel')}
                       </Button>

@@ -22,7 +22,7 @@ from app.core.site_access import assert_site_access_for_request
 from app.models.core import Controller, Site
 from app.modules.hypervisor.schemas import TaskStopRequest, TaskStopResponse, TaskStopTarget
 from app.schemas.gateway_vpn import ProviderTaskResponse
-from app.services.adapter_preflight_common import payload_confirmed
+from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
 from app.services.hypervisor_operations import HypervisorOperationService
 
@@ -108,7 +108,7 @@ async def review_state(adapter: Any, target: TaskStopTarget) -> dict[str, Any]:
 async def apply_task_stop(domain: Any, change: Any) -> AdapterResult:
     plan = validated_plan(change)
     if not payload_confirmed(change.payload):
-        raise HTTPException(409, detail="Task termination requires explicit confirmation")
+        raise confirmation_required("Task termination requires explicit confirmation")
     target = (
         await domain.db.execute(
             select(Controller, Site)
@@ -197,7 +197,7 @@ class HypervisorTaskControlService:
                 403, detail="Task termination requires ADAPTER_READ_ONLY=false and force=true"
             )
         if body.confirmed is not True:
-            raise HTTPException(409, detail="Task termination requires explicit confirmation")
+            raise confirmation_required("Task termination requires explicit confirmation")
         change = await self.ops._record(
             controller_id,
             body.request_id,

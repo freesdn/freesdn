@@ -92,6 +92,17 @@ async def test_ceph_refusals_do_not_open_the_breaker(cluster):
     assert adapter._client._circuit.state == "closed"
 
 
+async def test_ceph_that_was_never_set_up_is_said(cluster):
+    """E509: with the packages alone Proxmox has other words, which read as a failure."""
+    message = "pveceph configuration not initialized - missing '/etc/pve/ceph.conf'\n"
+    cluster.routes["/nodes/pve1/ceph/status"] = lambda: httpx.Response(
+        500, json={"data": None, "message": message}
+    )
+    adapter = await _adapter()
+    result = await adapter.get_ceph_status("pve1")
+    assert result.error == "Ceph is installed but not set up on node pve1"
+
+
 async def test_a_500_without_proxmox_envelope_still_opens_the_breaker(cluster):
     """A proxy's or a broken server's 500 (no JSON envelope) is still a health failure."""
     cluster.routes["/nodes"] = lambda: httpx.Response(

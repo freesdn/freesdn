@@ -147,6 +147,8 @@ async def test_HTTP_keeps_one_validated_device_outcome(db_session, scenario, act
     elif scenario not in {"clean-success", "cleanup-after-success"}:
         expected = 500
     assert response.status_code == expected
+    if action == "locate":
+        assert "duration" not in response.json()  # no controller takes one (E571)
     assert len(f.factories) == f.entered == 1
     assert len(f.calls) == (0 if scenario.startswith("enter-") else 1)
     assert f.exits == (0 if scenario.startswith("enter-") else 1)

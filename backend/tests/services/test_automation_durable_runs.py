@@ -214,7 +214,9 @@ async def _stopped_run(db_session, world, record, **values: Any) -> AutomationRu
         triggered_at=datetime.now(UTC) - timedelta(minutes=5),
         trigger_data={"device": "sw1"},
         lease_token=uuid4(),
-        lease_until=datetime.now(UTC) - timedelta(seconds=1),
+        # The database's now() stands still from the start of the test's transaction: a
+        # lease one second back was still held when the setup before it took longer.
+        lease_until=datetime.now(UTC) - timedelta(minutes=1),
         **values,
     )
     db_session.add(run)
@@ -465,7 +467,7 @@ async def test_two_recoveries_close_a_stopped_run_once(monkeypatch) -> None:
                 triggered_at=datetime.now(UTC) - timedelta(minutes=5),
                 trigger_data={"device": "sw1"},
                 lease_token=uuid4(),
-                lease_until=datetime.now(UTC) - timedelta(seconds=1),
+                lease_until=datetime.now(UTC) - timedelta(minutes=1),
                 next_action=0,
                 results=[],
                 action_started_at=datetime.now(UTC) - timedelta(minutes=2),
@@ -575,7 +577,7 @@ async def test_a_chain_ended_by_a_failure_stays_ended_after_a_restart(db_session
     await world.drain()
     world.runtime._finish_run = finish
     await db_session.execute(
-        update(AutomationRunRecord).values(lease_until=datetime.now(UTC) - timedelta(seconds=1))
+        update(AutomationRunRecord).values(lease_until=datetime.now(UTC) - timedelta(minutes=1))
     )
     await db_session.commit()
 
@@ -600,7 +602,7 @@ async def test_a_run_claimed_but_never_admitted_is_checked_again(db_session, wor
     (run,) = await _runs(db_session)
     assert await world.runtime._claim_run(run.id, uuid4()) is not None
     await db_session.execute(
-        update(AutomationRunRecord).values(lease_until=datetime.now(UTC) - timedelta(seconds=1))
+        update(AutomationRunRecord).values(lease_until=datetime.now(UTC) - timedelta(minutes=1))
     )
     await db_session.commit()
     world.runtime._check_throttle = AsyncMock(return_value=False)
@@ -687,7 +689,7 @@ async def test_recovery_leaves_an_action_the_driver_finished_since(db_session, w
                 results=[first],
                 action_started_at=datetime.now(UTC),
                 lease_token=uuid4(),
-                lease_until=datetime.now(UTC) - timedelta(seconds=1),
+                lease_until=datetime.now(UTC) - timedelta(minutes=1),
             )
         )
         await db_session.commit()
@@ -6305,7 +6307,8 @@ async def test_a_slow_throttle_leaves_the_first_start_its_lease(
     renewal first could outlast what was left of the lease)."""
     import app.services.automation as automation
 
-    monkeypatch.setattr(automation, "RUN_LEASE_SECONDS", 1.2)
+    # The bounds are shares of the lease: with a short one a busy machine alone was too slow.
+    monkeypatch.setattr(automation, "RUN_LEASE_SECONDS", 4.8)
     await world.rule(_action(1, delay=60))
     step = world.runtime._step_run
     throttle = world.runtime._check_throttle
@@ -6314,7 +6317,7 @@ async def test_a_slow_throttle_leaves_the_first_start_its_lease(
 
     async def _steps(run_id: Any, token: Any, **values: Any) -> bool | None:
         if values.get("status") == "admitting":
-            await asyncio.sleep(0.55)  # a late answer: a little over the margin left
+            await asyncio.sleep(2.2)  # a late answer: a little over the margin left
             answer = await step(run_id, token, **values)
             log.append(("admitted", time.monotonic()))
             return answer
@@ -6335,7 +6338,7 @@ async def test_a_slow_throttle_leaves_the_first_start_its_lease(
         asking[0] = True
         log.append(("throttle", time.monotonic()))
         try:
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(2)
             return await throttle(rule)
         finally:
             asking[0] = False
@@ -6349,7 +6352,7 @@ async def test_a_slow_throttle_leaves_the_first_start_its_lease(
     names = [name for name, _ in log]
     asked = dict(log)["throttle"]
     first_try = next(at for name, at in log if name == "renewal unanswered")
-    assert first_try - asked < 0.15  # from the lease, not a third of a lease later
+    assert first_try - asked < 0.6  # from the lease, not a third of a lease later
     after = names[names.index("allowed") :]
     assert after[1:] == ["handed back"]  # no renewal first, no delay in what was left
     (run,) = await _runs(db_session)
@@ -6885,7 +6888,7 @@ async def test_a_step_not_recorded_leaves_the_result_to_recovery(db_session, wor
     await db_session.execute(
         update(AutomationRunRecord)
         .where(AutomationRunRecord.id == run.id)
-        .values(lease_until=datetime.now(UTC) - timedelta(seconds=1))
+        .values(lease_until=datetime.now(UTC) - timedelta(minutes=1))
     )
     await db_session.commit()
 

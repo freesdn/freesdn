@@ -436,13 +436,6 @@ class FirewallModule(BaseModule):
                         "description": "Firewall log retention period",
                     },
                     # Orchestration settings (from gateway)
-                    "sync_interval_minutes": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 1440,
-                        "default": 5,
-                        "description": "Data sync interval for brain devices (minutes)",
-                    },
                     "drift_check_interval_minutes": {
                         "type": "integer",
                         "minimum": 5,
@@ -478,7 +471,6 @@ class FirewallModule(BaseModule):
                 "ids_enabled": True,
                 "ids_mode": "detect",
                 "log_retention_days": 30,
-                "sync_interval_minutes": 5,
                 "drift_check_interval_minutes": 15,
                 "distribution_lock_ttl_seconds": 300,
                 "auto_remediate_drift": False,

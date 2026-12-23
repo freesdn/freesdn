@@ -119,6 +119,7 @@ def _template(subnet: str, gateway: str = "") -> Any:
         gateway_ip_template=gateway,
         purpose="general",
         dhcp_enabled=True,
+        dhcp_options={},
     )
 
 
@@ -161,8 +162,14 @@ def _brain_map() -> Any:
 
 @pytest.mark.parametrize(
     ("subnet", "gateway"),
-    [(PLACEHOLDER, ""), ("10.252.78.0/24", ""), ("10.252.78.0/24", "10.9.9.1"), (None, None)],
-    ids=["placeholder", "no-gateway", "gateway-outside", "nothing"],
+    [
+        (PLACEHOLDER, ""),
+        ("10.252.78.0/24", ""),
+        ("10.252.78.0/24", "10.9.9.1"),
+        (None, None),
+        ("0.0.0.0/0", "0.0.0.0"),  # an import up to 26.12 that could not read the address
+    ],
+    ids=["placeholder", "no-gateway", "gateway-outside", "nothing", "not-read"],
 )
 async def test_the_engine_refuses_a_vlan_its_brain_cannot_route(subnet, gateway) -> None:
     vlan = CanonicalVLAN(

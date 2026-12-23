@@ -43,3 +43,57 @@ describe('marketplace catalog feedback', () => {
     expect(await screen.findByText(message)).toBeInTheDocument();
   });
 });
+
+describe('ratings and installs', () => {
+  const plugin = (over: Record<string, unknown>) => ({
+    plugin_id: 'p', slug: 'p', name: 'Port Hygiene', short_description: 'Finds unused ports.', author_name: 'FreeSDN', category: 'monitoring',
+    tags: [], latest_version: '1.0.1', icon_url: null, download_count: 0, rating: 0, rating_count: 0, is_verified: false, is_featured: false,
+    status: 'published', ...over,
+  });
+  const answer = (row: Record<string, unknown>) => vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: url === '/plugins' ? [] : url.endsWith('/categories') ? { categories: [] } : { plugins: [row], total: 1, page: 1, per_page: 20, pages: 1 },
+  } as Awaited<ReturnType<typeof api.get>>));
+
+  it('shows no 0.0 stars for a plugin nobody rated', async () => {
+    answer(plugin({}));
+    renderWithProviders(<MarketplacePage />);
+    expect(await screen.findByText('Port Hygiene')).toBeInTheDocument();
+    expect(screen.queryByText('(0)')).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/Installed/)).not.toBeInTheDocument();
+  });
+
+  it('shows what this server counted', async () => {
+    answer(plugin({ rating: 4, rating_count: 2, download_count: 3 }));
+    renderWithProviders(<MarketplacePage />);
+    expect(await screen.findByText('(2)')).toBeInTheDocument();
+    expect(screen.getByTitle('Installed 3 times on this FreeSDN')).toBeInTheDocument();
+  });
+});
+
+describe('a plugin that is installed but does not run', () => {
+  const show = (status: string) => {
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: url === '/plugins' ? [{ plugin_id: 'p', version: '1.0.0', status }] : url.endsWith('/categories') ? { categories: [] } : {
+        plugins: [{
+          plugin_id: 'p', slug: 'p', name: 'Port Hygiene', short_description: 'Finds unused ports.', author_name: 'FreeSDN', category: 'monitoring',
+          tags: [], latest_version: '1.0.1', icon_url: null, download_count: 0, rating: 0, rating_count: 0, is_verified: false, is_featured: false, status: 'published',
+        }],
+        total: 1, page: 1, per_page: 20, pages: 1,
+      },
+    } as Awaited<ReturnType<typeof api.get>>));
+    renderWithProviders(<MarketplacePage />);
+  };
+
+  // The server updates only a plugin that runs, and answered "not installed" for the others.
+  it.each([['disabled', 'Installed, disabled'], ['error', 'Installed, not running']])('is shown as such (%s), and offers no update', async (status, label) => {
+    show(status);
+    expect(await screen.findByRole('button', { name: label })).toBeDisabled();
+    expect(screen.getByText(/Version 1\.0\.1 is available\. Enable the plugin first/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /update to/i })).not.toBeInTheDocument();
+  });
+
+  it('offers the update of one that runs', async () => {
+    show('installed');
+    expect(await screen.findByRole('button', { name: /update to/i })).toBeEnabled();
+  });
+});

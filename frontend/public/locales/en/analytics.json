@@ -8,9 +8,11 @@
       "loadFailed": "Failed to load analytics data"
     },
     "subtitle": {
-      "updated": "Updated {{timestamp}} · {{window}} window",
+      "updated": "Updated {{timestamp}}",
       "default": "Real-time fleet, security, client and traffic insights"
     },
+    "timeRange": "Period for logins, security events and audit events. Everything else is current.",
+    "allSitesShort": "All sites, not only the selected one",
     "tabs": {
       "overview": "Overview",
       "insights": "Insights",
@@ -51,9 +53,9 @@
         "devicesDesc": "{{online}} online · {{offline}} offline",
         "networkClients": "Network clients",
         "networkClientsDesc": "{{online}} online",
-        "activeAlerts": "Active alerts",
-        "activeAlertsDesc": "{{total}} total incidents",
-        "activeAlertsDesc_one": "{{total}} incident in total",
+        "activeIncidents": "Active incidents",
+        "activeIncidentsDesc": "{{total}} incidents in total",
+        "activeIncidentsDesc_one": "{{total}} incident in total",
         "avgCpu": "Avg CPU",
         "avgMemory": "Avg memory",
         "avgTemperature": "Avg temperature",
@@ -67,6 +69,7 @@
         "critical": "Critical"
       },
       "siteHealth": {
+        "noData": "No data (no devices): {{sites}}",
         "title": "Site health",
         "description": "Per-site health score across the organization",
         "empty": "No sites configured",
@@ -90,17 +93,19 @@
       },
       "topCpu": {
         "title": "Top CPU consumers",
-        "description": "Highest CPU utilization in the window",
+        "description": "Highest CPU utilization now",
         "empty": "No CPU telemetry"
       },
       "topMemory": {
         "title": "Top memory consumers",
-        "description": "Highest memory utilization in the window",
+        "description": "Highest memory utilization now",
         "empty": "No memory telemetry"
       }
     },
     "insights": {
+      "allSitesSecurity": "The security numbers are counted for all sites, not only the selected one.",
       "securityPosture": "Security posture",
+      "allSites": "Security, audit and incidents are counted for all sites, not only the selected one.",
       "eventsLabel": "Events",
       "totalLabel": "Total",
       "stats": {
@@ -109,9 +114,10 @@
         "totalTrafficDesc": "{{tx}} TX · {{rx}} RX",
         "devicesOnline": "Devices online",
         "devicesOnlineDesc": "{{degraded}} degraded · {{offline}} offline",
-        "avgClientSignal": "Avg client Signal"
+        "avgClientSignal": "Avg client signal"
       },
       "security": {
+        "platformOnly": "Platform admins only",
         "failedLogins": "Failed logins",
         "activeIpBlocks": "Active IP blocks",
         "unresolvedAnomalies": "Unresolved anomalies",
@@ -124,10 +130,10 @@
         "resolved": "Resolved",
         "other": "Other"
       },
-      "auditByLevel": {
-        "title": "Audit events by level",
-        "description": "{{count}} total events",
-        "description_one": "{{count}} total event",
+      "auditByResult": {
+        "title": "Audit events by result",
+        "description": "{{count}} events in the last {{hours}} h",
+        "description_one": "{{count}} event in the last {{hours}} h",
         "empty": "No audit data"
       },
       "auditBySource": {
@@ -170,8 +176,9 @@
         "empty": "No SSID data"
       },
       "healthProfile": {
-        "title": "Wi-fi health profile",
-        "description": "Composite score across signal, quality, diversity and uptime",
+        "title": "Wi-Fi health profile",
+        "description": "Scores for signal, quality, bands and clients online",
+        "empty": "No wireless clients with a signal reading",
         "radarName": "Health"
       }
     },
@@ -203,7 +210,7 @@
         "empty": "No SSID data"
       },
       "signalQuality": {
-        "title": "Client Signal quality",
+        "title": "Client signal quality",
         "description": "Distribution across dBm buckets",
         "empty": "No signal data available"
       },
@@ -214,7 +221,7 @@
         "downloadRx": "Download (RX)"
       },
       "avgSignalStrength": {
-        "title": "Average Signal strength",
+        "title": "Average signal strength",
         "description": "Across all wireless clients",
         "empty": "No signal data",
         "dbmAverage": "dBm average"
@@ -263,14 +270,14 @@
         "empty": "No traffic recorded"
       },
       "poeBudget": {
-        "title": "PoE power budget",
+        "title": "PoE power",
         "description": "{{count}} PoE-enabled ports",
         "description_one": "{{count}} PoE-enabled port",
         "wattsConsumed": "Watts consumed"
       },
       "portErrors": {
         "title": "Port errors",
-        "recentDetected": "Recent errors detected",
+        "recentDetected": "Counted by the ports since their last reset",
         "healthy": "Healthy · no errors",
         "totalErrors": "Total port errors",
         "noErrorsDetected": "No port errors detected"

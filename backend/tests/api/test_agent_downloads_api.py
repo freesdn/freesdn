@@ -330,6 +330,16 @@ class TestDownloadsPage:
         assert platforms["linux"]["daemon"] is not None
         # Install commands come from PLATFORM_META in the endpoint.
         assert any("register" in cmd for cmd in platforms["windows"]["install_commands"])
+        # The agent refuses a registration without a site; its own tests try each command on
+        # its parser (agent/tests/test_install_commands.py).
+        for platform in ("windows", "linux"):
+            commands = platforms[platform]["install_commands"]
+            (register,) = [cmd for cmd in commands if "register --server" in cmd]
+            assert "--site-id <SITE-UUID>" in register
+        # On Linux the service reads only what its own account registered.
+        assert register.startswith(
+            "sudo -u freesdn-agent env XDG_CONFIG_HOME=/opt/freesdn-agent/config "
+        )
 
     @pytest.mark.asyncio
     async def test_empty_returns_no_platforms(self, app_factory) -> None:

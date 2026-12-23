@@ -19,8 +19,10 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import dataclasses
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Literal
+from uuid import UUID
 
 _apply_window: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "adapter_apply_window", default=False
@@ -127,11 +129,17 @@ class DeviceWriteLedger:
     an answer that says so. An adapter method that makes several writes can report
     one failure after the device took the first; the staging chokepoint reads this
     instead of the adapter's word for it.
+
+    ``sent_to``: how many of those the device took, or may have, went to which path. A
+    configuration history names its saves by that (OPNsense). ``change_id``: the staged
+    row being applied.
     """
 
     accepted: int = 0
     refused: int = 0
     lost: int = 0
+    sent_to: Counter[str] = dataclasses.field(default_factory=Counter)
+    change_id: UUID | None = None
 
     def took_any(self) -> bool:
         """The device took a write of this apply, or may have."""
@@ -174,14 +182,25 @@ def undoing_own_writes(count: int) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def counting_device_writes() -> Iterator[DeviceWriteLedger]:
+def counting_device_writes(change_id: UUID | None = None) -> Iterator[DeviceWriteLedger]:
     """Count the device writes of the staged apply this wraps (task-local)."""
-    ledger = DeviceWriteLedger()
+    ledger = DeviceWriteLedger(change_id=change_id)
     token = _write_ledger.set(ledger)
     try:
         yield ledger
     finally:
         _write_ledger.reset(token)
+
+
+def open_write_ledger() -> DeviceWriteLedger | None:
+    """The writes of the staged apply that is open, so far."""
+    return _write_ledger.get()
+
+
+def device_took_a_write() -> bool:
+    """Whether the device took, or may have taken, a write of the staged apply that is open."""
+    ledger = _write_ledger.get()
+    return ledger is not None and ledger.took_any()
 
 
 def answered_as_refused() -> None:
@@ -344,14 +363,15 @@ async def count_device_read[T](send: Awaitable[T]) -> T:
 
 
 async def count_device_write[T](
-    send: Awaitable[T], judge: Callable[[T], WriteVerdict] | None = None
+    send: Awaitable[T], judge: Callable[[T], WriteVerdict] | None = None, path: str | None = None
 ) -> T:
     """Await one write a client sends, counting its answer in the open ledger.
 
     Outside a staged apply this only awaits ``send``. A write a client sends from
     inside another counted one (a re-login retry) is counted once, by the outer.
     ``judge`` reads an answer the client returns rather than raises on (an HTTP
-    response, ``http_answer_verdict``); without it an answer is a write made.
+    response, ``http_answer_verdict``); without it an answer is a write made. ``path``:
+    where it goes, for a device whose history names that (``sent_to``).
     """
     ledger = _write_ledger.get()
     if ledger is None or _counting_one.get():
@@ -364,6 +384,8 @@ async def count_device_write[T](
             ledger.refused += 1
         else:
             ledger.lost += 1
+            if path is not None:
+                ledger.sent_to[path] += 1
         raise
     finally:
         _counting_one.reset(token)
@@ -371,6 +393,8 @@ async def count_device_write[T](
     if verdict == "refused":
         ledger.refused += 1
         return answer
+    if path is not None:
+        ledger.sent_to[path] += 1
     if verdict == "lost":
         ledger.lost += 1
         return answer

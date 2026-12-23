@@ -104,7 +104,7 @@ async def create_template(
         )
         return VLANTemplateResponse.model_validate(tmpl)
     except TemplateConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
 
 
 # ── Update ───────────────────────────────────────────────────────────────
@@ -130,7 +130,7 @@ async def update_template(
     except TemplateNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Template not found")
     except TemplateConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
 
 
 # ── Delete ───────────────────────────────────────────────────────────────
@@ -173,16 +173,19 @@ async def apply_template_to_site(
             site_id,
             created_by=current_user.id,
         )
+        said = f"Created canonical VLAN {vlan.vlan_id} from template"
+        if svc.left_out:
+            said += f", without these DHCP options: {reply_text('; '.join(svc.left_out))}"
         return {
             "id": str(vlan.id),
             "vlan_id": vlan.vlan_id,
             "name": vlan.name,
             "site_id": str(vlan.site_id),
-            "message": f"Created canonical VLAN {vlan.vlan_id} from template",
+            "message": said,
         }
     except TemplateNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Template not found")
     except TemplateConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_409_CONFLICT, reply_text(exc))
     except TemplateInvalidError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reply_text(str(exc)))
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reply_text(exc))

@@ -157,3 +157,23 @@ async def test_scheduled_run_leaves_an_unreachable_controller_to_the_health_chec
     called.clear()
     await discovery._discover_all_devices(str(org.id))  # an operator's "Sync now"
     assert str(rows["never"].id) in called
+
+
+async def test_the_schedule_keeps_the_interval_that_was_saved(db_session, monkeypatch):
+    """Review of the second round, point 9: the schedule had a floor of its own (300)
+    beside the setting that the saved interval is raised to."""
+    from app.core.config import settings
+    from app.schemas.core import ControllerUpdate
+
+    _org, rows = await _graph(db_session)
+    monkeypatch.setattr(settings, "CONTROLLER_SYNC_MIN_INTERVAL_SECONDS", 120)
+    saved = ControllerUpdate(sync_interval_seconds=60).sync_interval_seconds
+    rows["due"].sync_interval_seconds = saved
+    rows["due"].last_sync = datetime.now(UTC) - timedelta(seconds=saved + 80)
+    await db_session.flush()
+    called = _stub(monkeypatch, db_session)
+
+    await discovery._discover_all_devices()
+
+    assert saved == 120
+    assert str(rows["due"].id) in called

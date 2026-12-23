@@ -40,8 +40,6 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from fastapi import HTTPException
-
 
 class Risk(StrEnum):
     SAFE = "safe"
@@ -171,16 +169,14 @@ async def assess(
 
 def gate(result: PreflightResult, payload: dict[str, Any] | None) -> None:
     """Raise 409 if a CATASTROPHIC op lacks explicit ``confirmed=true`` in payload."""
-    from app.services.adapter_preflight_common import payload_confirmed
+    from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 
     if result.requires_confirmation and not payload_confirmed(payload):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{result.feature} ({result.operation}) is catastrophic ("
-                + "; ".join(result.warnings)
-                + "); re-stage with confirmed=true to proceed"
-            ),
+        raise confirmation_required(
+            f"{result.feature} ({result.operation}) is catastrophic ("
+            + "; ".join(result.warnings)
+            + "); re-apply with confirmed=true "
+            "(the Pending-Changes drawer's typed-APPLY step)"
         )
 
 
@@ -198,16 +194,14 @@ def enforce_omada_preflight(
     """
     if (controller_type or "").lower() != "omada":
         return
-    from app.services.adapter_preflight_common import payload_confirmed
+    from app.services.adapter_preflight_common import confirmation_required, payload_confirmed
 
     catastrophic = classify(feature or "", operation or "") is Risk.CATASTROPHIC
     if catastrophic and not payload_confirmed(payload):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{feature} ({operation}) is a catastrophic / irreversible Omada "
-                "operation; re-stage the change with confirmed=true to proceed"
-            ),
+        raise confirmation_required(
+            f"{feature} ({operation}) is a catastrophic / irreversible Omada "
+            "operation; re-apply with confirmed=true "
+            "(the Pending-Changes drawer's typed-APPLY step)"
         )
 
 

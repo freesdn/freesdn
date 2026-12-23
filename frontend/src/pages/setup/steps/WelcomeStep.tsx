@@ -8,6 +8,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getSetupCode, setSetupCode, setupApi, type WelcomeResponse, type SystemRequirement } from '@/lib/setup-api';
 import { getApiErrorMessage } from '@/lib/api';
+import { refusalOr } from '@/lib/api/errors';
 import { useSetupStore } from '@/stores/setupStore';
 import { FRONTEND_VERSIONS } from '@/lib/build-info';
 import { Button } from '@/components/ui/button';
@@ -51,6 +52,8 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
   const [restoring, setRestoring] = useState(false);
   const restoreInFlight = useRef(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  // What a finished restore left for the operator to do; the page used to go to the sign-in and drop it.
+  const [restoreNotes, setRestoreNotes] = useState<string[]>([]);
 
   const handleRestore = async () => {
     if (restoreInFlight.current || !restoreFile || restorePass.length < 12) return;
@@ -73,8 +76,11 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
         setRestoreError(t('WelcomeStep.restore.unconfirmed'));
         return;
       }
-      // The backend has committed a complete recovery with an active administrator.
-      navigate('/login');
+      // The backend has committed a complete recovery with an active administrator. Its warnings name controllers
+      // without a login and closed accounts, and no other page shows them again.
+      const notes = [...new Set((report?.contributors ?? []).flatMap((entry) => entry.warnings ?? []))];
+      if (notes.length > 0) setRestoreNotes(notes);
+      else navigate('/login');
     } catch (err: unknown) {
       setRestoreError(getApiErrorMessage(err, t('WelcomeStep.restore.failed')));
     } finally {
@@ -92,8 +98,8 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
         if (response.environment) {
           setEnvironment(response.environment);
         }
-      } catch (_err) {
-        setError(t('WelcomeStep.errors.checkFailed'));
+      } catch (err) {
+        setError(refusalOr(err, t('WelcomeStep.errors.checkFailed')));
       } finally {
         setLoading(false);
       }
@@ -122,6 +128,31 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
           <Button className="mt-4" onClick={() => window.location.reload()}>
             {t('WelcomeStep.actions.retry')}
           </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (restoreNotes.length > 0) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <CheckCircle2 className="h-5 w-5 text-success" />
+            {t('WelcomeStep.restore.doneTitle')}
+          </CardTitle>
+          <CardDescription>{t('WelcomeStep.restore.doneNotes')}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <ul className="space-y-2 text-sm">
+            {restoreNotes.map((note) => (
+              <li key={note} className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-warning" />
+                <span className="min-w-0 break-words">{note}</span>
+              </li>
+            ))}
+          </ul>
+          <Button onClick={() => navigate('/login')}>{t('WelcomeStep.restore.toSignIn')}</Button>
         </CardContent>
       </Card>
     );

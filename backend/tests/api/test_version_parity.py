@@ -40,7 +40,7 @@ from app.services.release_signing import parse_agent_version as backend_parse
 #: only ``backend/`` anyway -- so the comparison would have raised locally and
 #: skipped silently in CI, proving nothing. Edit one table and its own suite
 #: fails on this digest.
-VECTORS_DIGEST = "a0fce4fd19183543"
+VECTORS_DIGEST = "b327c7685df09869"
 
 #: The shared grammar, as behaviour rather than implementation. Each entry is
 #: (version_string, expected_normalised_tuple).
@@ -61,6 +61,9 @@ VECTORS: list[tuple[str, tuple[int, ...]]] = [
     # pre-release / build suffixes read as their numeric prefix
     ("2.0.0-beta", (2,)),
     ("1.4.2+build7", (1, 4, 2)),
+    # a digit is 0 to 9: a superscript two is one for isdigit(), and int() refuses it
+    ("1.0.²", (1,)),
+    ("²", ()),
     # unparseable can never look newer
     ("", ()),
     ("latest", ()),

@@ -14,12 +14,15 @@
  * patrol and two-way audio answer 403 adapter_read_only. Stopping a move or a patrol still goes through (owner
  * 2026-12-17/18), so a camera is never left turning. `liveBlocked` is that state; Stop and Stop tour ignore it.
  */
+import { useSiteAllows } from '@/components/auth/writeAccess';
 import { useAuthStore } from '@/stores/authStore';
 import { useUIStore } from '@/stores';
 
 export function useCameraControlPermissions() {
-  const canPtz = useAuthStore((s) => s.hasPermission('cameras.ptz'));
-  const canManagePtz = useAuthStore((s) => s.hasPermission('cameras.manage_ptz'));
+  // A user with a "read" level at the camera's site may not move it either.
+  const siteAllows = useSiteAllows('write');
+  const canPtz = useAuthStore((s) => s.hasPermission('cameras.ptz')) && siteAllows;
+  const canManagePtz = useAuthStore((s) => s.hasPermission('cameras.manage_ptz')) && siteAllows;
   const liveBlocked = useUIStore((s) => s.readOnlyMode);
   return { canPtz, canManagePtz, liveBlocked };
 }

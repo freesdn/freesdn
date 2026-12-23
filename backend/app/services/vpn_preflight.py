@@ -10,6 +10,7 @@ Validates that the VPN tunnel to a site is up before attempting management opera
 """
 
 import asyncio
+import ipaddress
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -24,6 +25,47 @@ from app.models.vpn import SiteVPNConfiguration, VPNStatus
 logger = logging.getLogger(__name__)
 
 
+def _host(endpoint: str) -> str:
+    """The host of ``host``, ``host:port`` or ``[v6]:port``, in one spelling."""
+    text = endpoint.strip().lower()
+    if text.startswith("["):
+        text = text[1:].partition("]")[0]
+    elif text.count(":") == 1:
+        text = text.partition(":")[0]
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return text
+
+
+def site_health_address(config: Any) -> str | None:
+    """The address a site's VPN check pings, None when it has none.
+
+    The VPN server's own address is none: it answers with the tunnel down, a private one
+    too where FreeSDN reaches that gateway directly. Until 27.01 an import from the site's
+    gateway saved it as the health check IP.
+    """
+    address = config.health_check_ip
+    if not address:
+        return None
+    servers = {_host(e) for e in (config.vpn_endpoint, config.wireguard_endpoint) if e}
+    return None if _host(address) in servers else address
+
+
+def not_checked_reason(config: Any) -> str:
+    """Why the check of a site's tunnel looked at nothing, for the person who asked for it."""
+    if config.health_check_ip:
+        return (
+            f"Not checked: {config.health_check_ip} is the VPN server's own address, which "
+            "can answer without the tunnel. Set the health check IP to another address behind "
+            "the tunnel, for example a device on the site's network."
+        )
+    return (
+        f"Not checked: FreeSDN cannot see the state of this {config.vpn_type} tunnel. "
+        "Set a health check IP to have it pinged."
+    )
+
+
 @dataclass
 class PreflightResult:
     """Result of a VPN pre-flight check."""
@@ -34,6 +76,9 @@ class PreflightResult:
     vpn_status: str | None = None
     error: str | None = None
     skipped: bool = False  # True if site has no VPN config (direct access)
+    # True for a tunnel nothing here can see the state of. Its reply is "skipped" with the
+    # reason in ``error``: it is not known to be down.
+    unchecked: bool = False
 
 
 @dataclass
@@ -86,25 +131,32 @@ class VPNPreflightService:
         # Try live status check from provider
         try:
             live_ok, latency = await self._check_provider_status(config)
-            result.reachable = live_ok
+            result.unchecked = live_ok is None
+            result.reachable = live_ok is not False
             result.latency_ms = latency
-            if not live_ok:
+            if live_ok is False:
                 result.error = f"{config.vpn_type} tunnel not healthy"
         except Exception as exc:
             result.reachable = False
-            result.error = reply_text(str(exc))[:200]
+            result.error = reply_text(exc)[:200]
 
         # If provider says OK but we have a health_check_ip, verify with ping
-        if result.reachable and config.health_check_ip:
+        address = site_health_address(config)
+        if result.reachable and address:
+            result.unchecked = False
             try:
-                latency = await self._ping(config.health_check_ip)
+                latency = await self._ping(address)
                 if latency is not None:
                     result.latency_ms = latency
                 else:
                     result.reachable = False
-                    result.error = f"Health check IP {config.health_check_ip} unreachable"
+                    result.error = f"Health check IP {address} unreachable"
             except Exception as exc:
-                result.error = reply_text(str(exc))[:200]
+                result.error = reply_text(exc)[:200]
+
+        if result.unchecked:
+            result.skipped = True
+            result.error = not_checked_reason(config)
 
         return result
 
@@ -149,9 +201,11 @@ class VPNPreflightService:
         result = await self.check_site_reachable(site_id)
 
         # If site VPN is up, also try pinging the device
-        if result.reachable and not result.skipped:
+        if result.reachable and (result.unchecked or not result.skipped):
             device_ip = getattr(device, "ip_address", None) or getattr(device, "host", None)
             if device_ip:
+                if result.unchecked:  # the device's own answer decides
+                    result.unchecked, result.skipped, result.error = False, False, None
                 latency = await self._ping(str(device_ip))
                 if latency is not None:
                     result.latency_ms = latency
@@ -242,7 +296,7 @@ class VPNPreflightService:
                 except TimeoutError:
                     dr.error = "Ping timeout"
                 except Exception as exc:
-                    dr.error = reply_text(str(exc))[:100]
+                    dr.error = reply_text(exc)[:100]
             return dr
 
         try:
@@ -276,8 +330,13 @@ class VPNPreflightService:
     async def _check_provider_status(
         self,
         config: SiteVPNConfiguration,
-    ) -> tuple[bool, float | None]:
-        """Check live VPN status from the provider CLI. Returns (is_healthy, latency_ms)."""
+    ) -> tuple[bool | None, float | None]:
+        """Check live VPN status from the provider CLI. Returns (is_healthy, latency_ms).
+
+        ``is_healthy`` is None for a tunnel nothing here can see: IPsec, ZeroTier, generic,
+        and a WireGuard or OpenVPN config that names no interface or profile of ours (an
+        agent's own tunnel, an uploaded profile). These answered with the stored status,
+        which nothing sets, so such a site always read as down."""
         from app.services.vpn_integration import get_vpn_manager
 
         vpn_type = config.vpn_type
@@ -285,8 +344,7 @@ class VPNPreflightService:
 
         if vpn_type == "tailscale":
             status = await manager.tailscale.get_status(refresh=True)
-            connected = status.get("connected", False) if status else False
-            return connected, None
+            return status.is_connected, None
 
         elif vpn_type == "wireguard" and config.wireguard_interface:
             health = await manager.wireguard.check_tunnel_health(config.wireguard_interface)
@@ -303,10 +361,8 @@ class VPNPreflightService:
                 name = name.rsplit("/", 1)[-1].replace(".conf", "")
                 health = await manager.openvpn.check_health(name)
                 return health.get("healthy", False), health.get("latency_ms")
-            return False, None
 
-        # For types we can't check live, trust cached status
-        return config.status == VPNStatus.CONNECTED, None
+        return None, None
 
     @staticmethod
     def _validate_ping_target(target: str) -> None:

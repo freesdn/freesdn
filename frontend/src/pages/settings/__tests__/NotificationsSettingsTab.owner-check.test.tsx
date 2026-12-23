@@ -10,7 +10,8 @@ import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { AxiosHeaders } from 'axios';
 import { api } from '@/lib/api/client';
 import { demoAxiosAdapter } from '@/demo/mockApi';
-import { renderWithProviders } from '@/test-utils';
+import { useAuthStore } from '@/stores/authStore';
+import { makeUser, renderWithProviders } from '@/test-utils';
 import { NotificationsSettingsTab } from '../NotificationsSettingsTab';
 
 const base = {
@@ -19,7 +20,9 @@ const base = {
   updated_at: '2026-12-01T10:00:00Z', config_summary: {},
 };
 const oldAdapter = api.defaults.adapter;
+const oldUser = useAuthStore.getState().user;
 beforeEach(() => {
+  useAuthStore.setState({ user: makeUser({ role: 'org_admin', is_org_admin: true }) });
   api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
     if (config.method === 'get' && /\/notifications\/providers\/?$/.test(String(config.url))) {
       return {
@@ -33,10 +36,21 @@ beforeEach(() => {
     return demoAxiosAdapter(config);
   };
 });
-afterEach(() => { api.defaults.adapter = oldAdapter; });
+afterEach(() => { api.defaults.adapter = oldAdapter; useAuthStore.setState({ user: oldUser }); });
 
 it('counts providers waiting for an owner check and links to the providers page', async () => {
   renderWithProviders(<NotificationsSettingsTab />);
   expect(await screen.findByText('1 provider needs an owner check')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Check providers' })).toHaveAttribute('href', '/notification-providers');
+});
+
+it('leaves the providers out for an account that may not read them', async () => {
+  useAuthStore.setState({ user: makeUser({ role: 'operator', is_org_admin: false, is_superuser: false }) });
+  const asked: string[] = [];
+  const answer = api.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+  api.defaults.adapter = (config) => { asked.push(String(config.url)); return answer(config); };
+  renderWithProviders(<NotificationsSettingsTab />);
+  expect(await screen.findByRole('button', { name: /Save/ })).toBeInTheDocument();
+  expect(asked.filter((url) => url.includes('/notifications/providers'))).toEqual([]);
+  expect(screen.queryByRole('link', { name: /providers/i })).not.toBeInTheDocument();
 });

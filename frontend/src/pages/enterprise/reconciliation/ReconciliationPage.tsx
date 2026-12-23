@@ -21,6 +21,7 @@ import {
   ArrowRight,
   EyeOff,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { PageHeader, PageToolbar } from '@/components/layout';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -42,8 +43,11 @@ import { ErrorState } from '@/components/ui/empty-state';
 import { SearchBar } from '@/components/ui/search-bar';
 import { Badge } from '@/components/ui/badge';
 import { enterpriseApi, devicesApi } from '@/lib/api';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { getApiErrorMessage, isNotFoundError } from '@/lib/api/errors';
 import { formatDateTime } from '@/lib/formatLocale';
+import { statusText } from '@/lib/statusText';
+import { ListCapNote } from '@/components/ui/list-cap-note';
+import { RecordsOnlyNote } from '../components/RecordsOnlyNote';
 
 interface DeviceWithConfig {
   id: string;
@@ -52,6 +56,12 @@ interface DeviceWithConfig {
   device_type?: string;
   site_id?: string;
 }
+
+/** How the 404 for a device without a config entry starts (enterprise.py get_device_config). */
+const NO_CONFIG = 'Device config not found';
+
+/** The largest page GET /devices/ takes; its default is 25. */
+const PAGE_LIMIT = 500;
 
 export default function ReconciliationPage() {
   const { t } = useTranslation('enterprise');
@@ -63,27 +73,37 @@ export default function ReconciliationPage() {
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   const { toast } = useToast();
+  // The server's own rule for a run and for a device's settings (enterprise.py).
+  const mayWrite = useMayWrite('config:write');
+
   const errToast = (title: string) => (err: unknown) => {
     const detail = getApiErrorMessage(err, t('ReconciliationPage.errors.unknown'));
     toast({ variant: 'destructive', title, description: String(detail) });
   };
 
-  const { data: devices, isLoading: devicesLoading, isError: devicesError, refetch } = useQuery({
-    queryKey: ['devices', 'list', { siteId: selectedSiteId }],
+  const { data: deviceList, isLoading: devicesLoading, isError: devicesError, refetch } = useQuery({
+    // A key of its own: it holds the rows and the total, not the bare list others keep.
+    queryKey: ['devices', 'list', 'reconciliation', { siteId: selectedSiteId }],
     // Forward site context so the device list actually narrows when the
     // user picks a site, previously the queryKey split the cache but
     // the request returned org-wide data.
-    queryFn: () => devicesApi.getAll(
-      selectedSiteId ? { site_id: selectedSiteId } : undefined,
-    ).then(r => {
+    queryFn: () => devicesApi.getAll({
+      ...(selectedSiteId ? { site_id: selectedSiteId } : {}),
+      per_page: PAGE_LIMIT,
+    }).then(r => {
       const d = r.data;
-      if (Array.isArray(d)) return d as DeviceWithConfig[];
-      if (d && Array.isArray(d.items)) return d.items as DeviceWithConfig[];
-      return [] as DeviceWithConfig[];
+      const items = (Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : []) as DeviceWithConfig[];
+      return { items, total: typeof d?.total === 'number' ? (d.total as number) : items.length };
     }),
   });
+  const devices = deviceList?.items;
 
-  const { data: deviceConfig, isLoading: configLoading } = useQuery({
+  const {
+    data: deviceConfig,
+    isLoading: configLoading,
+    error: configError,
+    refetch: refetchConfig,
+  } = useQuery({
     queryKey: ['enterprise', 'device-config', selectedDeviceId, { siteId: selectedSiteId }],
     queryFn: () => enterpriseApi.getDeviceConfig(selectedDeviceId!).then(r => r.data),
     enabled: !!selectedDeviceId,
@@ -93,6 +113,7 @@ export default function ReconciliationPage() {
     data: resolvedConfig,
     isLoading: resolvedLoading,
     isError: resolvedError,
+    refetch: refetchResolved,
   } = useQuery({
     queryKey: ['enterprise', 'resolved-config', selectedDeviceId, { siteId: selectedSiteId }],
     queryFn: () => enterpriseApi.getResolvedConfig(selectedDeviceId!).then(r => r.data),
@@ -143,7 +164,7 @@ export default function ReconciliationPage() {
     const parts = [
       t('HealthDashboardPage.toast.reconcileDispatched.description', { count: ok }),
     ];
-    if (failed > 0) parts.push(`${failed} ${t('BulkOperationsPage.status.failed')}`);
+    if (failed > 0) parts.push(t('ReconciliationPage.toast.failed', { count: failed }));
     toast({
       variant: failed > 0 ? 'destructive' : undefined,
       title: failed > 0
@@ -173,7 +194,7 @@ export default function ReconciliationPage() {
     const parts = [
       t('ReconciliationPage.toast.dismissed', { count: ok }),
     ];
-    if (failed > 0) parts.push(`${failed} ${t('BulkOperationsPage.status.failed')}`);
+    if (failed > 0) parts.push(t('ReconciliationPage.toast.failed', { count: failed }));
     toast({
       variant: failed > 0 ? 'destructive' : undefined,
       title: failed > 0
@@ -184,6 +205,13 @@ export default function ReconciliationPage() {
   };
 
   const allDevices = useMemo(() => devices ?? [], [devices]);
+  const inspected = allDevices.find((d) => d.id === selectedDeviceId);
+  // Without a recorded configuration nothing was compared: "no drift" is not "compliant". An older server leaves that
+  // to the page.
+  const recorded = [deviceConfig?.pushed_config, deviceConfig?.running_config].some((c) => c && Object.keys(c).length > 0);
+  const driftCheck = deviceConfig?.drift_check
+    ?? (deviceConfig?.has_drift ? 'drifted' : recorded ? 'compliant' : 'not_checked');
+  const inspectedName = inspected?.name || inspected?.ip_address || t('ReconciliationPage.unnamed');
 
   const filtered = useMemo(() => {
     if (!search) return allDevices;
@@ -192,6 +220,30 @@ export default function ReconciliationPage() {
       (d.name || '').toLowerCase().includes(q) || (d.ip_address || '').includes(search),
     );
   }, [allDevices, search]);
+
+  // The endpoint answers for every device, with or without a config entry. Loading, failed and empty each say so.
+  const resolvedView = resolvedLoading ? (
+    <div className="py-8 text-center text-muted-foreground">{t('ReconciliationPage.inspector.loading')}</div>
+  ) : resolvedError ? (
+    <ErrorState variant="compact" message={t('ReconciliationPage.resolved.failed')} onRetry={() => void refetchResolved()} />
+  ) : resolvedConfig?.template_chain.length ? (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-sm font-medium">{t('ReconciliationPage.resolved.templateChain')}</span>
+        {resolvedConfig.template_chain.map((name, i) => (
+          <div key={i} className="flex items-center gap-1">
+            {i > 0 && <ArrowRight className="h-3 w-3 text-muted-foreground" />}
+            <Badge variant="outline" className="text-xs">{name}</Badge>
+          </div>
+        ))}
+      </div>
+      <pre className="bg-muted/50 rounded-lg p-4 text-xs font-mono overflow-auto max-h-96 border border-border">
+        {JSON.stringify(resolvedConfig.resolved_config, null, 2)}
+      </pre>
+    </div>
+  ) : (
+    <p className="text-muted-foreground text-center py-8">{t('ReconciliationPage.resolved.empty')}</p>
+  );
 
   const columns: DataTableColumn<DeviceWithConfig>[] = [
     {
@@ -218,7 +270,7 @@ export default function ReconciliationPage() {
             variant="ghost"
             size="sm"
             onClick={() => reconcileMutation.mutate({ scope: 'device', scope_id: r.id })}
-            disabled={reconcileMutation.isPending}
+            disabled={!mayWrite || reconcileMutation.isPending}
           >
             <GitCompareArrows className="h-4 w-4 mr-1" /> {t('ReconciliationPage.actions.reconcile')}
           </Button>
@@ -250,7 +302,8 @@ export default function ReconciliationPage() {
         refreshing={devicesLoading}
         secondaryActions={[
           {
-            label: t('ReconciliationPage.actions.reconcileAll'),
+            // The page shows the site in the header, so the run covers that site.
+            label: t(selectedSiteId ? 'ReconciliationPage.actions.reconcileSite' : 'ReconciliationPage.actions.reconcileAll'),
             icon: Play,
             onClick: () => {
               // Backend ignores scope_id for ``scope=organization`` and
@@ -258,12 +311,21 @@ export default function ReconciliationPage() {
               // UUID as a placeholder is a footgun if pydantic ever
               // tightens UUID validation on ReconcileRequest. The FE API
               // signature now permits omitting scope_id; do that here.
-              reconcileMutation.mutate({ scope: 'organization' });
+              reconcileMutation.mutate(
+                selectedSiteId ? { scope: 'site', scope_id: selectedSiteId } : { scope: 'organization' },
+              );
             },
             loading: reconcileMutation.isPending,
+            disabled: !mayWrite,
           },
         ]}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
+
+      <RecordsOnlyNote page="reconciliation" />
+
+      <ListCapNote shown={allDevices.length} total={deviceList?.total} />
 
       <PageToolbar>
         <SearchBar
@@ -284,7 +346,7 @@ export default function ReconciliationPage() {
         data={filtered} searchQuery={search}
         columns={columns}
         isLoading={devicesLoading}
-        selectable
+        selectable={mayWrite}
         onSelectionChange={setSelectedDevices}
         searchable={false}
         getRowId={r => r.id}
@@ -314,32 +376,46 @@ export default function ReconciliationPage() {
         <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{t('ReconciliationPage.inspector.title')}</DialogTitle>
-            <DialogDescription>{t('ReconciliationPage.inspector.description', { id: selectedDeviceId?.slice(0, 8) })}</DialogDescription>
+            <DialogDescription>{t('ReconciliationPage.inspector.description', { name: inspectedName })}</DialogDescription>
           </DialogHeader>
 
           {configLoading ? (
             <div className="py-8 text-center text-muted-foreground">{t('ReconciliationPage.inspector.loading')}</div>
           ) : deviceConfig ? (
-            <div className="space-y-4">
+            <div className="min-w-0 space-y-4">
               <div className="flex items-center gap-4 flex-wrap">
                 <div className="flex items-center gap-2">
-                  {deviceConfig.has_drift
+                  {driftCheck === 'drifted'
                     ? <StatusBadge variant="error">{t('ReconciliationPage.status.driftDetected')}</StatusBadge>
-                    : <StatusBadge variant="success">{t('ReconciliationPage.status.compliant')}</StatusBadge>}
+                    : driftCheck === 'compliant'
+                      ? <StatusBadge variant="success">{t('ReconciliationPage.status.compliant')}</StatusBadge>
+                      : <StatusBadge variant="neutral">{t('ReconciliationPage.status.notCompared')}</StatusBadge>}
+                  {driftCheck === 'drifted' && deviceConfig.drift_acknowledged && (
+                    <Badge variant="outline">{t('ReconciliationPage.status.dismissed')}</Badge>
+                  )}
                 </div>
-                <Badge variant="outline">{t('ReconciliationPage.inspector.push', { value: deviceConfig.push_result ?? t('ReconciliationPage.inspector.neverPushed') })}</Badge>
+                <Badge variant="outline">{t('ReconciliationPage.inspector.push', { value: deviceConfig.push_result ? statusText(t, deviceConfig.push_result) : t('ReconciliationPage.inspector.neverPushed') })}</Badge>
                 <Badge variant="outline">{t('ReconciliationPage.inspector.version', { value: deviceConfig.config_version })}</Badge>
                 <div className="flex items-center gap-2 ml-auto">
                   <Switch
                     aria-label={t('ReconciliationPage.inspector.autoRemediate')}
                     checked={deviceConfig.auto_remediate}
+                    // Every remediation is refused (services/enterprise.py): it can only be switched off.
+                    disabled={!mayWrite || !deviceConfig.auto_remediate || settingsMutation.isPending}
                     onCheckedChange={v => settingsMutation.mutate({ deviceId: selectedDeviceId!, settings: { auto_remediate: v } })}
                   />
                   <Label className="text-sm">{t('ReconciliationPage.inspector.autoRemediate')}</Label>
                 </div>
               </div>
+              <p className="text-xs text-muted-foreground">
+                {t(deviceConfig.auto_remediate ? 'ReconciliationPage.inspector.autoRemediateOnHint' : 'ReconciliationPage.inspector.autoRemediateHint')}
+              </p>
 
-              {deviceConfig.has_drift && deviceConfig.drift_details && (
+              {driftCheck === 'not_checked' && (
+                <p className="text-xs text-muted-foreground">{t('ReconciliationPage.status.notComparedHint')}</p>
+              )}
+
+              {driftCheck === 'drifted' && deviceConfig.drift_details && (
                 <Card className="border-destructive/30 bg-destructive/5">
                   <CardContent noOffset className="p-4">
                     <h3 className="text-sm font-medium text-destructive mb-2">{t('ReconciliationPage.driftDetails')}</h3>
@@ -349,7 +425,8 @@ export default function ReconciliationPage() {
               )}
 
               <Tabs value={configTab} onValueChange={setConfigTab}>
-                <TabsList>
+                {/* Longer than a phone in es: the list scrolls, the dialog does not. */}
+                <TabsList className="max-w-full justify-start overflow-x-auto">
                   <TabsTrigger value="three-state">{t('ReconciliationPage.tabs.threeState')}</TabsTrigger>
                   <TabsTrigger value="resolved">{t('ReconciliationPage.tabs.resolved')}</TabsTrigger>
                   <TabsTrigger value="overrides">{t('ReconciliationPage.tabs.overrides')}</TabsTrigger>
@@ -392,32 +469,7 @@ export default function ReconciliationPage() {
                 </TabsContent>
 
                 <TabsContent value="resolved" className="mt-4">
-                  {/* Three-state branch: previously loading, error and
-                      genuinely-empty all collapsed into the single "empty"
-                      message, which lied to the operator while the query was
-                      still in flight or had failed. */}
-                  {resolvedLoading ? (
-                    <div className="py-8 text-center text-muted-foreground">{t('ReconciliationPage.inspector.loading')}</div>
-                  ) : resolvedError ? (
-                    <p className="text-destructive text-center py-8">{t('common:error')}</p>
-                  ) : resolvedConfig ? (
-                    <div className="space-y-3">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-medium">{t('ReconciliationPage.resolved.templateChain')}</span>
-                        {resolvedConfig.template_chain.map((name, i) => (
-                          <div key={i} className="flex items-center gap-1">
-                            {i > 0 && <ArrowRight className="h-3 w-3 text-muted-foreground" />}
-                            <Badge variant="outline" className="text-xs">{name}</Badge>
-                          </div>
-                        ))}
-                      </div>
-                      <pre className="bg-muted/50 rounded-lg p-4 text-xs font-mono overflow-auto max-h-96 border border-border">
-                        {JSON.stringify(resolvedConfig.resolved_config, null, 2)}
-                      </pre>
-                    </div>
-                  ) : (
-                    <p className="text-muted-foreground text-center py-8">{t('ReconciliationPage.resolved.empty')}</p>
-                  )}
+                  {resolvedView}
                 </TabsContent>
 
                 <TabsContent value="overrides" className="mt-4">
@@ -427,11 +479,18 @@ export default function ReconciliationPage() {
                 </TabsContent>
               </Tabs>
             </div>
+          ) : configError && !(isNotFoundError(configError) && getApiErrorMessage(configError, '').startsWith(NO_CONFIG)) ? (
+            // Only the server's own "no config" is one: a read that failed says nothing about the device.
+            <ErrorState message={t('ReconciliationPage.inspector.failed')} onRetry={() => void refetchConfig()} />
           ) : (
-            <div className="py-8 text-center text-muted-foreground">
-              <FileCode2 className="h-12 w-12 mx-auto mb-4 opacity-30" />
-              <p>{t('ReconciliationPage.noConfig.title')}</p>
-              <p className="text-sm mt-1">{t('ReconciliationPage.noConfig.description')}</p>
+            <div className="min-w-0 space-y-4">
+              <div className="py-4 text-center text-muted-foreground">
+                <FileCode2 className="h-12 w-12 mx-auto mb-4 opacity-30" />
+                <p>{t('ReconciliationPage.noConfig.title')}</p>
+                <p className="text-sm mt-1">{t('ReconciliationPage.noConfig.description')}</p>
+              </div>
+              <h3 className="text-sm font-medium">{t('ReconciliationPage.tabs.resolved')}</h3>
+              {resolvedView}
             </div>
           )}
         </DialogContent>

@@ -58,8 +58,9 @@ class TestInteractiveScanRequest:
     def test_timeout_max(self) -> None:
         from app.schemas.agents import InteractiveScanRequest
 
+        # E321: the agent ends every scan after 600 s (test_valid_full asks for that).
         with pytest.raises(ValidationError):
-            InteractiveScanRequest(timeout_seconds=3600)
+            InteractiveScanRequest(timeout_seconds=601)
 
     def test_valid_full(self) -> None:
         from app.schemas.agents import InteractiveScanRequest
@@ -382,3 +383,67 @@ class TestInteractiveTaskRegistry:
         registry = AgentRegistryService(None)  # type: ignore[arg-type]
         # Should not raise
         registry.unregister_interactive_task(str(uuid4()))
+
+
+class TestWhatTheAgentReportsIsCounted:
+    async def _report(self, db: AsyncSession, fixture, kind: str, payload: dict) -> None:
+        from app.services.remote_agent import AgentRegistryService, AgentReport, AgentReportType
+
+        task = fixture["task"]
+        report = AgentReport(type=AgentReportType(kind), payload=payload, command_id=str(task.id))
+        report.agent_id = str(fixture["agent"].id)
+        await AgentRegistryService(db)._apply_interactive_report(db, task.id, report)
+        await db.commit()
+        await db.refresh(task)
+        await db.refresh(fixture["agent"])
+
+    async def test_an_action_that_answers_an_error_failed(
+        self, db_session: AsyncSession, scan_task_fixture
+    ) -> None:
+        """E320: the agent's handlers return ``{"error": ...}`` for what they could not
+        do ("Updater service not available"); the task showed as completed."""
+        answer = {"error": "Updater service not available"}
+
+        await self._report(db_session, scan_task_fixture, "action_result", {"result": answer})
+
+        task = scan_task_fixture["task"]
+        assert (task.status, task.error_message) == ("failed", answer["error"])
+        assert task.result == answer and task.completed_at is not None
+
+    async def test_an_action_that_answers_a_result_completed(
+        self, db_session: AsyncSession, scan_task_fixture
+    ) -> None:
+        """E320, the control: an empty ``error`` is none."""
+        answer = {"reachable": True, "error": None}
+
+        await self._report(db_session, scan_task_fixture, "action_result", {"result": answer})
+
+        task = scan_task_fixture["task"]
+        assert (task.status, task.error_message, task.progress) == ("completed", None, 100)
+
+    async def test_the_agents_counters_move_once_per_task(
+        self, db_session: AsyncSession, scan_task_fixture
+    ) -> None:
+        """E321: they stood still for all work sent over the socket. A scan ends with two
+        reports, its result and the action's."""
+        agent = scan_task_fixture["agent"]
+        await self._report(db_session, scan_task_fixture, "scan_result", {"devices": []})
+        await self._report(
+            db_session, scan_task_fixture, "action_result", {"result": {"total_devices": 0}}
+        )
+        assert (agent.total_tasks_executed, agent.failed_tasks) == (1, 0)
+
+    @pytest.mark.parametrize(
+        ("kind", "payload"),
+        [
+            ("error", {"message": "Command timed out after 600s"}),
+            ("action_result", {"result": {"error": "No ip_address in payload"}}),
+        ],
+    )
+    async def test_a_failed_task_is_counted_as_failed(
+        self, db_session: AsyncSession, scan_task_fixture, kind: str, payload: dict
+    ) -> None:
+        """E321."""
+        agent = scan_task_fixture["agent"]
+        await self._report(db_session, scan_task_fixture, kind, payload)
+        assert (agent.total_tasks_executed, agent.failed_tasks) == (1, 1)

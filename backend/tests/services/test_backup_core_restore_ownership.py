@@ -194,7 +194,23 @@ async def test_rejected_archived_parent_cannot_authorize_a_site_grant(owned_core
     if endpoint == "site":
         data["sites"] = [{"id": str(parent.id), "organization_id": str(f.org.id)}]
     result = await restore(f, data, dry_run=dry_run, overwrite=False)
-    assert result.status == "error" and result.errors
+    if endpoint == "user" and scope == "deleted":
+        # An account deleted here is left out with its grant and named (E617).
+        assert result.status == ("dry_run_ok" if dry_run else "ok")
+        assert not any(result.created.values())
+        assert account["username"] in " ".join(result.warnings)
+    elif endpoint == "site" and scope == "deleted":
+        # The account comes back limited to that site, which is access to nothing: one
+        # site deleted since the backup refused every account (E617).
+        assert result.status == ("dry_run_ok" if dry_run else "ok")
+        assert (result.created["users"], result.created["user_site_access"]) == (1, 1)
+        assert result.created["sites"] == 0 and f.site.deleted_at is not None
+        if not dry_run:
+            grant = await f.db.get(UserSiteAccess, identity)
+            assert (grant.user_id, grant.site_id) == (subject_id, f.site.id)
+        return
+    else:
+        assert result.status == "error" and result.errors
     assert await f.db.get(UserSiteAccess, identity) is None
     if endpoint == "site":
         assert await f.db.get(User, subject_id) is None
@@ -296,7 +312,9 @@ async def test_core_parent_move_checks_final_retained_graph(owned_core_rows, mon
             field = "controller_id" if kind == "controller" else "credential_id"
             data["devices"] = [{"id": str(device_id), field: None}]
     report = await dispatch(f, data, monkeypatch, dry_run=dry_run)
-    rejected = mode == "stranded"
+    # A device or controller may use a credential of another site, as in the app
+    # itself (E330): only a controller that leaves its devices behind is refused.
+    rejected = mode == "stranded" and kind == "controller"
     assert report["summary"]["contributors_failed"] == int(rejected)
     assert bool(report["summary"]["total_errors"]) == rejected
     assert f.db.is_active
@@ -337,11 +355,14 @@ async def test_core_credential_reference_requires_owned_compatible_scope(owned_c
     row = getattr(f, consumer)
     key = "controllers" if consumer == "controller" else "devices"
     result = await restore(f, {key: [{"id": str(row.id), "credential_id": str(f.credential.id)}]}, dry_run=dry_run)
-    accepted = scope in {"owned-site", "organization-wide"}
-    assert not result.errors and bool(result.warnings) == (not accepted)
+    # One of another site is fine, as in the app itself. A deleted one is left out and
+    # the record is restored without it (E330). Another organization's costs the record.
+    linked = scope in {"owned-site", "organization-wide", "other-site"}
+    accepted = linked or scope == "deleted"
+    assert not result.errors and bool(result.warnings) == (not linked)
     assert result.updated[key] == int(accepted and not dry_run)
     await f.db.refresh(row)
-    assert row.credential_id == (f.credential.id if accepted and not dry_run else None)
+    assert row.credential_id == (f.credential.id if linked and not dry_run else None)
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -355,7 +376,9 @@ async def test_core_device_controller_must_share_site_even_within_one_org(owned_
     await f.db.flush()
     original = f.device.controller_id
     result = await restore(f, {"devices": [{"id": str(f.device.id), "controller_id": str(controller.id)}]}, dry_run=dry_run)
-    assert not result.errors and result.warnings and result.updated["devices"] == 0
+    # The device is updated, never tied to that controller: it keeps the one it has (E330).
+    assert not result.errors and result.updated["devices"] == (0 if dry_run else 1)
+    assert any("does not serve" in warning for warning in result.warnings)
     await f.db.refresh(f.device)
     assert f.device.controller_id == original
 

@@ -1,11 +1,13 @@
 """Actual cleanup task waits, cancellation and Redis progress hooks.
 
-Native owned peers and real task/service code. Session subclass only records its
-physical PID. Explicit lifecycle hooks are not a deployed Celery worker proof.
+Native owned peers and real task/service code. The task's session runs on one connection
+here, whose physical PID is recorded. Explicit lifecycle hooks are not a deployed Celery
+worker proof.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import queue
@@ -22,6 +24,7 @@ from sqlalchemy.pool import NullPool
 
 from app.models.security_audit import AuditLogRecord, SecurityAnomalyRecord, SecurityEventRecord
 from app.services.audit import _AUDIT_CHAIN_LOCK_KEY, AuditService
+from app.services.audit_retention import RETENTION_KINDS
 from app.tasks import base
 from app.tasks import security_audit as tasks
 from tests.harness_wait import HARNESS_WAIT_SECONDS
@@ -39,15 +42,16 @@ class OwnedCase:
         self.triggers = []
         self.old = datetime.now(UTC) - timedelta(days=120)
         self.recent = datetime.now(UTC)
-        owner = self
 
-        class ObservedSession(AsyncSession):
-            async def __aenter__(self):
-                session = await super().__aenter__()
-                owner.pids.put(await session.scalar(text("SELECT pg_backend_pid()")))
-                return session
+        @contextlib.asynccontextmanager
+        async def observed_session():
+            async with self.engine.connect() as connection:
+                self.pids.put(await connection.scalar(text("SELECT pg_backend_pid()")))
+                await connection.commit()
+                async with AsyncSession(connection, expire_on_commit=False) as session:
+                    yield session
 
-        monkeypatch.setattr(tasks, "AsyncSessionLocal", lambda: ObservedSession(self.engine, expire_on_commit=False))
+        monkeypatch.setattr(tasks, "AsyncSessionLocal", observed_session)
 
         def observe_error(context):
             self.sqlstates.append(getattr(context.original_exception, "sqlstate", None))
@@ -161,7 +165,7 @@ async def owned(monkeypatch):
 
 
 @pytest.mark.parametrize("target", ["domain", "chain"])
-async def test_actual_lock_timeout_releases_all_cleanup_changes(owned, target, record_property):
+async def test_actual_lock_timeout_keeps_only_what_it_waited_for(owned, target, record_property):
     await owned.seed([owned.old], events=1, anomalies=1)
     before = await owned.counts()
     async with owned.engine.connect() as locker, owned.engine.connect() as observer:
@@ -183,7 +187,30 @@ async def test_actual_lock_timeout_releases_all_cleanup_changes(owned, target, r
                     "sqlstates": owned.sqlstates, "before": before, "after": after}))
     assert outcome["error"]["type"] == "RuntimeError"
     assert "55P03" in owned.sqlstates and 4.0 <= outcome["elapsed"] < 12
-    assert after == before
+    kept = "events" if target == "domain" else "audit"
+    assert after == {name: int(name == kept) for name in before}
+
+
+async def test_a_failure_before_the_work_of_one_kind_counts_for_that_kind(owned, monkeypatch):
+    """The limits of a kind's transaction could not be set: the generator behind it ended
+    without a value, and the kinds after it were not cleaned at all."""
+    await owned.seed([owned.old], events=1, anomalies=1)
+    real, refused = AsyncSession.execute, []
+
+    async def _execute(session, statement, *args, **kwargs):
+        if "lock_timeout" in str(statement) and not refused:
+            refused.append(1)
+            raise ConnectionError("no limits for the first kind")
+        return await real(session, statement, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "execute", _execute)
+    outcome = await owned.start()
+    assert outcome["error"] == {
+        "type": "RuntimeError",
+        "message": "Audit cleanup did not complete; inspect the last committed batch",
+    }
+    first = RETENTION_KINDS[0].removesuffix("_logs").removeprefix("security_")
+    assert await owned.counts() == {n: int(n == first) for n in ("audit", "events", "anomalies")}
 
 
 @pytest.mark.parametrize("target", ["domain", "seal"])
@@ -212,7 +239,8 @@ async def test_actual_statement_timeout_rolls_back_late_cleanup(owned, target, r
                     "outcome": outcome, "sqlstates": owned.sqlstates, "before": before, "after": after}))
     assert outcome["error"]["type"] == "RuntimeError"
     assert "57014" in owned.sqlstates and 9 <= outcome["elapsed"] < 15
-    assert after == before
+    kept = "events" if target == "domain" else "audit"
+    assert after == {name: int(name == kept) for name in before}
 
 
 async def test_two_actual_cleaners_share_a_backlog_without_deadlock(owned, record_property):

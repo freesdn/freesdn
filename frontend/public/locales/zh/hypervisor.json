@@ -42,7 +42,8 @@
       "loadBanner": "无法加载备份时长报告。下方数据可能已过期或为空。",
       "loadReport": "无法加载备份时长报告",
       "selectNodeStorage": "请选择节点和存储",
-      "incomplete": "部分备份存储无法读取。在所有存储恢复可访问之前，无法确认备份是否缺失或过期。已观察到的近期备份仍会显示。"
+      "incomplete": "部分备份存储无法读取。在所有存储恢复可访问之前，无法确认备份是否缺失或过期。已观察到的近期备份仍会显示。",
+      "loadStorage": "无法读取存储。"
     },
     "actions": {
       "retry": "重试",
@@ -63,12 +64,15 @@
       "keepYearly": "保留每年",
       "vmidFilter": "VMID 筛选（可选）",
       "allVMs": "所有虚拟机",
-      "keepRange": "每个保留值必须是 1 到 365 之间的整数。"
+      "keepRange": "每个保留值必须是 1 到 365 之间的整数。",
+      "loadingStorage": "正在加载…",
+      "noStorage": "此节点没有可存放备份的存储。"
     },
     "dialog": {
       "title": "清理备份",
-      "description": "此操作将永久删除 {{storage}}（节点 {{node}}）上所有不符合以下保留策略的备份。被清理的备份无法恢复。",
-      "confirmLabel": "清理备份"
+      "description": "此操作将永久删除 {{storage}}（节点 {{node}}）上{{guests}}中未被以下保留值保留的备份：{{keep}}。已删除的备份无法恢复。在“待处理更改”中应用此更改之前，不会删除任何内容。",
+      "confirmLabel": "清理备份",
+      "allGuests": "所有 VM 和容器"
     },
     "previewTable": {
       "backup": "备份",
@@ -91,6 +95,7 @@
   },
   "CephTab": {
     "status": {
+      "unreadParts": "无法读取：{{parts}}。缺少表格并不表示集群中没有这些内容。",
       "unknown": "未知",
       "clusterStatus": "集群状态",
       "osds": "OSD",
@@ -113,7 +118,7 @@
       },
       "notAvailable": {
         "title": "Ceph 不可用",
-        "description": "此集群似乎未配置 Ceph。请在 Proxmox 节点上安装并配置 Ceph 以启用分布式存储。"
+        "description": "在线节点均未返回 Ceph 状态：{{reason}}"
       },
       "statusUnavailable": {
         "title": "Ceph 状态不可用",
@@ -242,9 +247,9 @@
     }
   },
   "AddHypervisorDialog": {
-    "title": "添加虚拟机管理程序",
+    "title": "添加虚拟化平台",
     "description": "连接 Proxmox VE 服务器以管理虚拟机和容器。",
-    "submitLabel": "添加虚拟机管理程序",
+    "submitLabel": "添加虚拟化平台",
     "proxmoxVe": "Proxmox VE",
     "tokenIdFormatPrefix": "格式：",
     "fields": {
@@ -540,7 +545,8 @@
       "osType": "操作系统类型",
       "haState": "HA 状态",
       "lock": "锁定",
-      "tags": "标签"
+      "tags": "标签",
+      "osOther": "其他"
     },
     "firewall": {
       "heading": "客机防火墙规则",
@@ -705,7 +711,7 @@
       "totalBackups": "备份总数",
       "keep": "保留",
       "remove": "移除",
-      "storageRetention": "这些计数遵循存储自身的保留设置。“清理备份”会预览你选择的值。"
+      "storageRetention": "这些计数遵循存储自身的保留设置。“清理备份”会预览您选择的值。"
     },
     "empty": {
       "noStorage": {
@@ -713,8 +719,8 @@
         "description": "此节点未配置 PBS 或支持备份的存储。请添加 Proxmox Backup Server 存储以启用备份管理。"
       },
       "notPbs": {
-        "title": "此存储不支持清理",
-        "description": "不支持清理预览。仅 Proxmox Backup Server (PBS) 存储支持备份清理。",
+        "title": "不是 Proxmox Backup Server 存储",
+        "description": "不在此处显示：此标签页仅预览 Proxmox Backup Server 存储。请在“备份时效”标签页中清理其他存储上的备份。",
         "noPbsConfigured": "此节点上未配置 PBS 存储。"
       },
       "noStorageOnNode": "此节点上未找到支持备份的存储。",
@@ -732,7 +738,8 @@
     },
     "mark": {
       "keep": "保留",
-      "remove": "移除"
+      "remove": "移除",
+      "protected": "受保护"
     },
     "dialog": {
       "title": "清理备份",
@@ -750,20 +757,25 @@
       "previewNothing_other": "按这些值，{{count}} 个备份中不会删除任何备份。",
       "previewResult_one": "按这些值，将删除 {{count}} 个备份中的 {{remove}} 个。",
       "previewResult_other": "按这些值，将删除 {{count}} 个备份中的 {{remove}} 个。",
-      "keepRange": "每个保留值必须是 1 到 365 之间的整数。"
+      "keepRange": "每个保留值必须是 1 到 365 之间的整数。",
+      "allGuests": "此操作涵盖该存储上的所有 VM 和容器。"
     }
   },
   "ReplicationTab": {
+    "neverSynced": "从未",
     "title": "复制任务",
     "jobCount": {
       "one": "{{count}} 个任务",
       "other": "{{count}} 个任务"
     },
     "status": {
+      "unknownHint": "FreeSDN 无法从该任务的客户机所在节点读取其状态。",
+      "notRunYet": "尚未运行",
       "disabled": "已禁用",
       "error": "错误",
       "degraded": "降级",
-      "ok": "正常"
+      "ok": "正常",
+      "unknown": "未知"
     },
     "columns": {
       "id": "ID",
@@ -917,8 +929,7 @@
       "unknown": "未知"
     },
     "errors": {
-      "fetchFailed": "无法从一个或多个节点获取订阅数据。",
-      "partialBanner": "一个或多个订阅查询失败, 下方的计数可能不完整。受影响的节点在表中显示为“未知”状态。"
+      "fetchFailed": "无法从一个或多个节点获取订阅数据。"
     },
     "table": {
       "title": "节点订阅",
@@ -960,7 +971,8 @@
       "name": "名称",
       "targetNode": "目标节点",
       "sameNode": "同一节点",
-      "fullClone": "完整克隆(独立副本)"
+      "fullClone": "完整克隆(独立副本)",
+      "waiting": "尚未部署：此更改正在“待处理更改”中等待处理。"
     },
     "toast": {
       "deployStarted": {
@@ -975,8 +987,8 @@
   "UpdatesTab": {
     "toast": {
       "refreshed": {
-        "title": "APT 已刷新",
-        "description": "已在 {{node}} 上刷新软件包索引"
+        "title": "已开始刷新软件包列表",
+        "description": "{{node}} 正在读取软件包列表。任务结束后（请查看“任务”），请重新打开此标签页查看结果。"
       },
       "refreshFailed": {
         "title": "刷新失败",
@@ -995,7 +1007,8 @@
       "refreshNode": "刷新 {{node}}"
     },
     "empty": {
-      "upToDate": "所有节点均为最新。"
+      "upToDate": "所有节点均为最新。",
+      "answeredUpToDate": "已应答的节点均为最新。"
     },
     "table": {
       "node": "节点",
@@ -1185,6 +1198,17 @@
         "cpuModel": "CPU 型号",
         "pveVersion": "PVE 版本",
         "kernel": "内核"
+      },
+      "diskHealth": {
+        "passed": "正常",
+        "failed": "故障",
+        "unknown": "未知"
+      },
+      "smartVerdict": {
+        "passed": "正常",
+        "failingNow": "正在失败",
+        "failedPast": "曾经失败",
+        "unknown": "未知"
       }
     },
     "vmTable": {
@@ -1217,19 +1241,19 @@
     },
     "vmConfirm": {
       "shutdown": {
-        "title": "关闭 VM {{vmid}}",
-        "description": "向节点 {{node}} 上的 {{name}}（{{kind}} {{vmid}}）发送正常关机信号。客户机操作系统有机会刷新数据并干净退出。如果它忽略该信号，VM 将保持运行。"
+        "title": "关闭 {{kind}} {{vmid}}",
+        "description": "向节点 {{node}} 上的 {{name}}（{{kind}} {{vmid}}）发送正常关机信号。客户机操作系统有机会刷新数据并干净退出。如果它忽略该信号，{{kind}} {{vmid}} 将保持运行。"
       },
       "reboot": {
-        "title": "重启 VM {{vmid}}",
+        "title": "重启 {{kind}} {{vmid}}",
         "description": "重启节点 {{node}} 上的 {{name}}（{{kind}} {{vmid}}）。客户机操作系统执行其正常的重启周期。"
       },
       "suspend": {
-        "title": "挂起 VM {{vmid}}",
+        "title": "挂起 {{kind}} {{vmid}}",
         "description": "暂停节点 {{node}} 上的 {{name}}（{{kind}} {{vmid}}）。网络连接断开；客户机在内存中冻结直至恢复。"
       },
       "forceStop": {
-        "title": "强制停止 VM {{vmid}}",
+        "title": "强制停止 {{kind}} {{vmid}}",
         "description": "立即终止节点 {{node}} 上 {{name}}（{{kind}} {{vmid}}）的 qemu/lxc 进程。相当于拔掉电源线--未刷新的磁盘写入将丢失；客户机内的数据库可能损坏。除非客户机已挂起，否则优先使用关机。"
       }
     },
@@ -1252,7 +1276,9 @@
         "backups": "备份",
         "diskImages": "磁盘镜像",
         "snippets": "代码片段"
-      }
+      },
+      "noUploadTarget": "{{node}} 上没有可存放 ISO 镜像或容器模板的活动存储。",
+      "restoreNamed": "恢复 {{name}}"
     },
     "tasks": {
       "loadError": "加载任务失败",
@@ -1353,7 +1379,8 @@
       "nodeAffinities": {
         "positive": "在这些节点上运行",
         "negative": "避开这些节点"
-      }
+      },
+      "managerStatus": "管理器状态"
     },
     "pools": {
       "loadError": "加载资源池失败",
@@ -1377,7 +1404,6 @@
       "haGroupCreationFailed": "创建 HA 组失败",
       "haGroupDeleted": "已删除 HA 组",
       "haGroupDeleteFailed": "删除 HA 组失败",
-      "actionSent": "已发送{{action}}",
       "vmOnNode": "{{node}} 上的 VM {{vmid}}",
       "actionFailed": "操作失败",
       "shutdownInitiated": "已启动关机",
@@ -1412,7 +1438,7 @@
       "consoleNoTicket": "Proxmox 未返回此客户机的控制台票据。",
       "restoreStaged": {
         "title": "还原已暂存",
-        "description": "请在“待处理更改”中查看并应用。还原会覆盖目标虚拟机。"
+        "description": "请在“待处理更改”中查看并应用。FreeSDN 不会要求 Proxmox 覆盖：已被使用的 VMID 会被拒绝。"
       },
       "actionNeedsReview": "操作需要核查",
       "powerTracked": "操作 {{id}} 已保存。请在待处理更改中查看完成状态。",
@@ -1421,22 +1447,30 @@
       "operationTracked": "操作 {{id}} 已在待处理更改中跟踪。接受请求不代表操作已完成。",
       "operationResponseLost": "结果需要检查。发起另一项操作前，请检查待处理更改。重新提交未修改的此对话框会复用相同的请求 ID。",
       "recoveryResponseLost": "结果需要检查。发起另一项恢复操作前，请检查待处理更改。新的请求 ID 可能会提交另一项操作。",
-      "guestChangeVerified": "已验证来宾状态",
+      "guestChangeVerified": "已验证客户机状态",
       "pendingRestart": "配置已保存，仍需重启",
       "reviewUnavailable": "需要已验证的配置和磁盘大小。请关闭后重新打开以重新加载。",
-      "intentChanged": "此请求已提交。更改请求前，请先检查其结果。"
+      "intentChanged": "此请求已提交。更改请求前，请先检查其结果。",
+      "powerSent": {
+        "start": "已向 {{kind}} {{vmid}} 发送启动请求",
+        "shutdown": "已向 {{kind}} {{vmid}} 发送关机请求",
+        "reboot": "已向 {{kind}} {{vmid}} 发送重启请求",
+        "suspend": "已向 {{kind}} {{vmid}} 发送挂起请求",
+        "resume": "已向 {{kind}} {{vmid}} 发送恢复请求",
+        "stop": "已向 {{kind}} {{vmid}} 发送强制停止请求"
+      }
     },
     "snapshotDialog": {
       "title": "创建快照",
-      "description": "为 {{node}} 上的 VM {{vmid}} 创建时间点快照",
+      "description": "为 {{node}} 上的 {{kind}} {{vmid}} 创建时间点快照",
       "nameLabel": "快照名称",
       "descLabel": "描述（可选）",
       "descPlaceholder": "升级前…",
       "nameRule": "以字母开头，后接字母、数字、\"-\" 或 \"_\"（至少 2 个字符）。"
     },
     "snapshotListDialog": {
-      "title": "快照 · VM {{vmid}}",
-      "description": "管理 {{node}} 上 VM {{vmid}} 的快照",
+      "title": "快照 · {{kind}} {{vmid}}",
+      "description": "管理 {{node}} 上 {{kind}} {{vmid}} 的快照",
       "empty": "未找到快照。",
       "created": "创建时间",
       "rollbackConfirm": {
@@ -1450,7 +1484,7 @@
       }
     },
     "cloneDialog": {
-      "title": "克隆 VM {{vmid}}",
+      "title": "克隆 {{kind}} {{vmid}}",
       "description": "从 {{node}} 克隆“{{name}}”",
       "newVmid": "新 VMID",
       "vmidPlaceholder": "例如：200",
@@ -1458,7 +1492,7 @@
       "cloning": "正在克隆…"
     },
     "migrateDialog": {
-      "title": "迁移 VM {{vmid}}",
+      "title": "迁移 {{kind}} {{vmid}}",
       "description": "从 {{node}} 迁移到另一个节点",
       "targetNode": "目标节点",
       "selectTargetNode": "选择目标节点",
@@ -1468,15 +1502,17 @@
       "restartWarning": "容器迁移不支持实时迁移。迁移运行中的容器需启用重启迁移并允许停机；否则只能迁移已停止的容器。"
     },
     "resizeDialog": {
-      "title": "调整磁盘大小 · VM {{vmid}}",
+      "title": "调整磁盘大小 · {{kind}} {{vmid}}",
       "description": "扩展 {{node}} 上的磁盘大小",
       "sizeHint": "使用 +10G 增加 10GB，或使用 50G 设置绝对大小",
       "resizing": "正在调整大小…",
       "resize": "调整大小",
-      "reviewedSize": "已审阅的磁盘大小：{{size}} GiB。来宾文件系统可能需要单独扩容。"
+      "reviewedSize": "当前大小：{{size}}。客户机文件系统可能需要单独扩容。",
+      "readingDisks": "正在读取客户机的磁盘…",
+      "noDisks": "此客户机没有可在此处调整大小的磁盘。"
     },
     "backupDialog": {
-      "title": "备份 VM {{vmid}}",
+      "title": "备份 {{kind}} {{vmid}}",
       "description": "在 {{node}} 上运行手动备份",
       "compression": "压缩",
       "modeSnapshot": "快照",
@@ -1551,7 +1587,10 @@
       "vmidRequired": "VMID（必填）",
       "targetStorage": "目标存储",
       "startAfterRestore": "恢复后启动",
-      "uniqueMac": "唯一 MAC 地址"
+      "uniqueMac": "唯一 MAC 地址",
+      "noOverwrite": "FreeSDN 不会要求 Proxmox 覆盖：已被使用的 VMID 会被拒绝。",
+      "asInBackup": "与备份中相同",
+      "chooseStorage": "选择存储"
     },
     "haRuleDialog": {
       "createTitle": "添加 HA 规则",
@@ -1584,40 +1623,43 @@
     "accepted": "请求已记录。请在待处理更改中检查提供商任务是否完成；已接受不代表已删除。",
     "notAccepted": "请求未被接受",
     "type": "输入 DELETE 以确认这些已审核的目标",
-    "submit": "提交删除"
+    "submit": "提交删除",
+    "sent": "Proxmox 已接受；删除正在其上执行。",
+    "waiting": "正在“待处理更改”中等待；尚未删除任何内容。",
+    "unclear": "结果未知。请在“待处理更改”中查看。"
   },
   "CreateGuestDialog": {
     "title": "审核虚拟机或容器创建",
-    "warning": "请选择明确的 VMID。建议的 ID 不会被预留；分配冲突将阻止本次请求。",
+    "warning": "请选择 VMID。建议的 ID 不会被预留：如果先被占用，本次请求将停止。",
     "vmid": "VMID",
     "suggest": "建议可用 ID",
     "review": "审核创建",
     "submit": "提交创建",
-    "frozen": "本次审核已固定。如响应丢失，请重新提交同一请求；检查待处理更改后再发起新的创建请求。",
-    "receipt": "已记录创建回执。接受请求并不表示客户机或应用程序已就绪。请在待处理更改中跟踪此操作。",
+    "frozen": "这些设置已无法更改。如果没有收到响应，请重新发送同一请求。发起新请求之前，请先检查待处理更改。",
+    "receipt": "请求已记录。这并不表示客户机或其应用程序已就绪。请在待处理更改中跟踪。",
     "invalid": "审核前请输入有效的 VMID、节点、名称、磁盘大小以及容器模板。虚拟机可设置 1 到 512 个 CPU 核心，容器可设置 1 到 128 个。名称只能包含字母、数字和连字符，各部分之间用点分隔。",
-    "suggestFailed": "无法获取建议 ID。请输入并审核明确的 ID。",
+    "suggestFailed": "无法获取建议 ID。请自行输入。",
     "changed": "控制器已更改。请关闭对话框并在目标控制器上重新审核。",
     "password": "容器 root 密码（可选）",
-    "passwordHint": "密码在操作记录中加密存储，不会显示在回执中。"
+    "passwordHint": "密码会加密存储，不会显示在待处理更改中。"
   },
   "ClusterOperationDialog": {
     "title": "审核集群操作",
     "review": "审核影响",
     "warning": "节点电源操作可能中断所有客户机及集群访问。HA 更改可能启动、停止或迁移工作负载。请先确认维护计划、备份及恢复访问。",
     "limits": "此审核不能证明操作后的仲裁、存储可用性、隔离安全性或所有 ACL 下的完整客户机可见性。外部更改可能与最终检查同时发生。",
-    "manual": "FreeSDN 会从集群监视该节点，最长 15 分钟：节点以新的启动时间应答即视为重启完成，集群报告节点离线即视为关机完成。单节点或 FreeSDN 连接的节点无法这样监视：请通过独立管理通道进行验证，并在待处理更改中解决回执。在更改被确认或解决之前，FreeSDN 会拒绝对此 Proxmox 控制器的后续写入。",
+    "manual": "FreeSDN 会从集群监视该节点，最长 15 分钟：节点以新的启动时间应答即视为重启完成，集群报告节点离线即视为关机完成。单节点或 FreeSDN 所连接的节点无法这样监视：请用其他方式检查，例如通过其控制台，然后在待处理更改中将该更改标记为已解决。在更改被确认或解决之前，FreeSDN 会拒绝对此 Proxmox 控制器的更多更改。",
     "ha": "HA 回读仅验证配置，不验证工作负载健康或故障转移。组操作需要旧版组 API。删除资源不会清除 HA 规则。",
     "failed": "无法审核影响。未发送命令。请关闭对话框并重新审核。",
     "loading": "正在读取集群影响…",
     "confirm": "输入准确的目标以确认：{{target}}",
     "submit": "提交已审核操作",
     "changed": "所选控制器或操作已更改。请关闭并重新审核。",
-    "receipt": "请求已记录。接受不代表完成；请在待处理更改中检查回执。",
+    "receipt": "请求已记录。这并不表示已完成：请在待处理更改中跟踪。",
     "guests": "可见客户机（整个集群）",
     "nodes": "集群成员",
     "resources": "HA 配置",
-    "options": "已固定的操作参数",
+    "options": "本次请求的设置，已无法更改",
     "quorum": "当前仲裁",
     "retry": "响应丢失或被拒绝。请检查待处理更改。在此手动重试会复用相同请求 ID 和已审核参数。",
     "ruleMoves": "启用的规则会立即生效：Proxmox 可能会迁移正在运行的虚拟机以符合该规则。",
@@ -1662,7 +1704,7 @@
     "domains": "已审核的 ACME 域名",
     "confirm": "输入准确的节点名称以确认：{{node}}",
     "changed": "目标已改变。请关闭并重新审核。",
-    "retry": "未收到响应。请先检查待处理更改。此处重试会保留请求 ID 和审核内容；请勿盲目创建新操作。",
+    "retry": "未收到响应。请先检查待处理更改。在此重试会再次发送同一请求；检查之前请勿发起新请求。",
     "receipt": "请求已记录。接受请求不代表证书已生效。请在待处理更改中跟踪操作，并独立核实不确定的结果。",
     "submit": "提交已审核的证书更改",
     "remove": "移除自定义证书",
@@ -1679,7 +1721,7 @@
     "reviewFailed": "存储审核不可用或不安全。重试前请检查存储状态、权限和引用。",
     "confirm": "输入完整卷 ID：{{volume}}",
     "changed": "目标已更改。请关闭对话框并重新审核。",
-    "failed": "未收到已验证的回执。发起新请求前请检查待处理更改。在此重试会保留相同请求 ID 和文件。",
+    "failed": "无法确认该请求。发起新请求前，请先检查待处理更改。在此重试会使用同一文件发送同一请求。",
     "cancel": "取消",
     "submit": "提交已审核操作",
     "sizeLine": "{{size}}（{{bytes}} 字节）· {{type}}"
@@ -1688,8 +1730,8 @@
     "create": "创建经审核的备份计划",
     "update": "更新经审核的备份计划",
     "delete": "删除经审核的备份计划",
-    "warning": "保存计划不能证明备份已运行或可恢复。删除计划不会删除备份文件或停止正在运行的任务。",
-    "limits": "请明确选择同一节点上的 1 到 64 个客户机 ID。使用 HH:MM 或星期加 HH:MM，时间以节点本地时间为准。新任务保留所有备份，请监控存储容量。现有保留策略和通知设置保持不变。停止或挂起模式可能中断客户机。启用的任务可能在回读验证完成前运行。",
+    "warning": "保存计划不能证明备份已运行或可恢复。",
+    "limits": "请在同一节点上选择 1 到 64 个客户机。输入 HH:MM，或星期加 HH:MM，以节点本地时间为准。新任务会保留所有备份，请留意存储空间。现有的保留策略和通知设置保持不变。停止和挂起模式可能中断客户机。启用的任务可能在 FreeSDN 完成检查之前运行。",
     "node": "节点",
     "storage": "备份存储",
     "schedule": "计划时间",
@@ -1700,7 +1742,8 @@
     "review": "审核备份计划",
     "submit": "提交已审核的计划",
     "inherited": "继承设置",
-    "nativeSelection": "原生选择"
+    "nativeSelection": "原生选择",
+    "deleteWarning": "删除计划不会删除其备份，也不会停止正在进行的运行。它所涵盖的客户机将不再由该计划定期备份。"
   },
   "TaskStop": {
     "title": "审核任务终止",
@@ -1738,23 +1781,27 @@
       "dest": "目标",
       "dport": "目标端口",
       "proto": "协议",
-      "comment": "注释"
+      "comment": "注释",
+      "macro": "服务（宏）",
+      "sport": "源端口",
+      "iface": "接口",
+      "log": "日志"
     },
     "toggle": "审核切换启用状态",
     "first": "审核移至首位"
   },
   "SdnInspection": {
     "title": "SDN 配置检查",
-    "refresh": "刷新观测",
-    "writeBoundary": "在经过审查的原生锁工作流程完成验证之前，FreeSDN 暂不支持修改和应用 SDN 配置。",
-    "visibility": "这些观测受权限过滤，并非原子快照或完整快照。运行配置不能证明节点已重载或网络可达。",
-    "recovery": "请使用 Proxmox 原生管理工具进行修改，并确保具有独立的恢复访问方式。不要仅凭本次检查就应用管理网络变更。",
+    "refresh": "重新读取",
+    "writeBoundary": "目前还不能通过 FreeSDN 修改或应用 SDN 配置。此页面仅供读取。",
+    "visibility": "仅显示 FreeSDN 账户可以看到的内容，且各部分读取时间略有不同，因此可能不完整。运行中的配置不能证明节点已重新加载该配置或网络正常工作。",
+    "recovery": "请直接在 Proxmox 中进行修改，并保留网络故障时访问主机的其他方式。请勿仅根据此页面更改管理网络。",
     "pending": {
       "changes_detected": "检测到可见变更",
       "no_visible_changes": "可见配置中没有变更",
       "unknown": "待应用状态未知"
     },
-    "observed": "观测时间：{{time}}",
+    "observed": "读取时间：{{time}}",
     "refreshing": "正在读取当前状态…",
     "permissions": "权限查询：{{status}} · SDN.Audit：{{audit}} · SDN.Allocate：{{allocate}}。/sdn 的权限不能证明所有子对象均可见。",
     "unknown": "未知",
@@ -1767,7 +1814,7 @@
     "views": {
       "configured": "已配置（期望）",
       "running": "运行中（已提交）",
-      "pending": "原生待应用变更"
+      "pending": "Proxmox 中待应用的变更"
     },
     "status": {
       "available": "读取可用",
@@ -1776,7 +1823,7 @@
       "unavailable": "不可用",
       "invalid": "提供方响应无效"
     },
-    "failed": "SDN 观测失败。不能将之前的数据视为当前状态。",
+    "failed": "无法读取 SDN 配置。请勿依赖之前显示的内容。",
     "empty": "没有可见对象。权限可能隐藏其他对象。",
     "omitted": "已隐藏或不支持的字段：{{count}}",
     "dryRun": "节点试运行摘要",
@@ -1791,23 +1838,23 @@
   },
   "SdnDependencies": {
     "title": "SDN 依赖覆盖情况",
-    "boundary": "只读且按权限过滤的观测。这不是完整的依赖关系图，也不代表批准应用网络更改。检查最多并发执行三次读取，读取预算为 20 秒。秘密和不支持的策略字段会被隐藏。",
+    "boundary": "仅显示 FreeSDN 账户可以看到的内容。它不会显示所有依赖关系，也不代表批准更改网络。一次检查最多同时进行三次读取，并在 20 秒后停止。机密和 FreeSDN 不支持的字段会被省略。",
     "inspect": "检查依赖",
-    "refresh": "刷新依赖观测",
+    "refresh": "重新读取依赖",
     "reads": "已启动 {{used}} / {{limit}} 次集合读取（不计传输重试）",
     "parents": "已选择 {{selected}} 个可见 VNet（上限 {{limit}}）；另有 {{omitted}} 个可见 VNet 因数量限制被省略。还可能存在隐藏或不可用的 VNet。",
-    "limited": "已达到响应预算。部分集合未被观测，不能视为空集合。",
+    "limited": "响应内容过大。部分列表未被读取，不能视为空。",
     "unobserved": "仍未验证：{{resources}}。",
     "resource": "依赖类别",
     "view": "配置视图",
-    "noCollection": "未观测到此选项对应的集合。这不能证明不存在任何对象。",
+    "noCollection": "此选项没有读取到任何内容。这不能证明不存在任何对象。",
     "parent": "VNet：{{name}}",
-    "notObserved": "未观测",
-    "identitiesOnly": "仅显示目录标识。嵌套规则不属于此目录；请选择相应的策略条目类别查看独立观测。",
+    "notObserved": "未读取",
+    "identitiesOnly": "仅显示名称。其中的规则不在此列表中；请选择相应的规则或条目进行读取。",
     "displayLimit": "显示返回的 {{total}} 个条目中的前 {{limit}} 个。",
     "references": "可见对象引用",
     "referenceBoundary": "不可见可能表示不存在、被权限隐藏或在读取之间发生更改。目标可见不代表配置有效。运行配置中的 IPAM/DNS 引用使用其仅提供当前配置的目录。待处理字段不会被合并成依赖关系图。",
-    "noReferences": "未观测到此选项支持的引用；仍可能有未观测到的依赖。",
+    "noReferences": "未找到此选项的已知引用。可能还有 FreeSDN 未读取的引用。",
     "resources": {
       "zones": "区域",
       "vnets": "虚拟网络",
@@ -1829,7 +1876,7 @@
       "parent_inventory_unavailable": "至少一个 VNet 清单视图不可用；子网枚举不完整。"
     },
     "referenceStatus": {
-      "visible": "目标在此观测中可见",
+      "visible": "已找到目标",
       "not_visible": "目标不可见；尚未验证是否存在",
       "target_unavailable": "目标集合不可用"
     },
@@ -1851,10 +1898,10 @@
     "unsupportedFabricProtocol": "此读取器不支持该 fabric 协议。保留标识，但隐藏协议专用详细信息。"
   },
   "SdnAttachments": {
-    "title": "客户机网卡与主机接口观测",
-    "boundary": "只读且不完整的观测。名称匹配不能验证连通性，也不能构成完整的影响关系图。SDN 应用操作仍被阻止。",
+    "title": "客户机和主机的网络接口",
+    "boundary": "只读且不完整。名称匹配不能证明连接正常，也不会显示更改可能影响的所有内容。无法从 FreeSDN 应用 SDN 更改。",
     "inspect": "检查客户机与主机连接",
-    "refresh": "刷新连接观测",
+    "refresh": "重新读取接口",
     "guest_inventory": "可见客户机清单",
     "node_inventory": "可见节点清单",
     "selection": "已选择 {{total}} 个可见条目中的 {{selected}} 个（上限 {{limit}}）；因选择上限省略 {{omitted}} 个。",
@@ -1868,9 +1915,9 @@
       "current": "当前配置",
       "pending_merged": "包含待应用更改的配置"
     },
-    "noGuest": "未选择客户机观测",
+    "noGuest": "未读取任何客户机",
     "noNics": "此配置视图中没有可见的网卡条目。这不能排除直通设备或隐藏依赖。",
-    "noBridge": "无显式网桥",
+    "noBridge": "未设置网桥",
     "tag": "VLAN 标签：{{tag}}",
     "trunks": "VLAN 中继：{{trunks}}",
     "link_down": "配置的链路关闭标志：{{value}}",
@@ -1885,65 +1932,65 @@
     "match": {
       "visible": "名称可见；连通性未验证",
       "not_visible": "名称不可见；可能不存在、被隐藏或已更改",
-      "target_unavailable": "目标观测不可用",
-      "not_observed": "目标未观测或未选择",
-      "no_bridge": "无显式网桥引用"
+      "target_unavailable": "无法读取目标",
+      "not_observed": "目标未读取或未选择",
+      "no_bridge": "未设置网桥"
     },
     "omittedOptions": "已隐藏的其他网卡选项：{{count}}",
     "hostBoundary": "主机报告结合配置和运行标志，可能包含待应用设置。接口处于活动状态或存在并不能证明可达。未检查主机待应用差异和结果元数据。",
     "node": "所选主机",
-    "noHost": "未选择主机观测",
+    "noHost": "未读取任何主机",
     "active": "原生活动标志：{{value}}",
     "exists": "原生存在标志：{{value}}",
-    "noMembers": "无显式成员"
+    "noMembers": "未列出成员"
   },
   "DashboardObservation": {
     "freshness": {
-      "current": "最近采集",
-      "stale": "观测数据已过期",
-      "unavailable": "观测数据的新鲜度未知"
+      "current": "数据是最新的",
+      "stale": "数据已过时",
+      "unavailable": "不清楚这些数值的读取时间"
     },
     "coverage": {
-      "complete_visible": "可见观测完整",
-      "partial": "部分观测",
-      "unavailable": "没有可用观测"
+      "complete_visible": "已保存账户可见的内容均已读取",
+      "partial": "缺少部分数值",
+      "unavailable": "没有可用数值"
     },
-    "collected": "采集开始于 {{time}} · 观测时间距今 {{age}} 秒",
-    "visibleScope": "计数仅包含控制器凭据可见的资源。采集时间不能确定原生样本的时间；这不是原子快照。",
-    "storageScope": "磁盘容量表示节点文件系统，不代表数据存储容量或可安全分配的工作负载容量。",
-    "registrationScope": "集群总量按已注册控制器计算。未对物理集群去重，重复注册可能重复计算同一基础设施。节点覆盖范围不包括节点数量未知的失败控制器。",
+    "collected": "读取于 {{time}}，{{age}} 秒前",
+    "visibleScope": "仅统计已保存的 Proxmox 账户可见的内容。各数值的时间可能略有不同。",
+    "storageScope": "磁盘指节点自身的文件系统，不是存放虚拟机的存储。请勿据此判断虚拟机可以放在哪里。",
+    "registrationScope": "总数按此处添加的每个控制器计算：添加两次的集群会计算两次。无法读取的控制器的节点不计入。",
     "metrics": {
       "cpu": "CPU 使用率",
       "memory": "内存使用率",
       "node_filesystem": "节点文件系统使用率"
     },
     "metricStatus": {
-      "available": "已观测",
-      "partial": "部分观测",
+      "available": "已读取",
+      "partial": "部分读取",
       "unavailable": "不可用"
     },
-    "contributors": "{{expected}} 个已知节点中有 {{observed}} 个提供数据",
+    "contributors": "{{expected}} 个已知节点中的 {{observed}} 个",
     "reasons": {
-      "missing_statistics": "统计数据缺失",
-      "invalid_statistics": "统计数据无效",
-      "node_not_online": "未观测到节点在线",
-      "inventory_mismatch": "成员与资源视图不一致"
+      "missing_statistics": "缺少数值",
+      "invalid_statistics": "数值无效",
+      "node_not_online": "节点不在线",
+      "inventory_mismatch": "成员列表与资源列表不一致"
     },
-    "incompleteMetric": "完整指标不可用",
-    "refreshRequired": "在获得新的有效观测之前，当前数值将被隐藏。",
+    "incompleteMetric": "未读取所有节点",
+    "refreshRequired": "在重新读取成功之前，数值会被隐藏。",
     "readSucceeded": "读取成功",
     "readFailed": "读取失败",
-    "controllerCoverage": "已观测 {{observed}} / {{total}} 个控制器；{{failed}} 个失败",
-    "separateTasks": "任务计数有独立的采集周期，未通过上述仪表板观测进行验证。",
-    "loading": "正在等待仪表板观测",
+    "controllerCoverage": "已读取 {{observed}} / {{total}} 个控制器，{{failed}} 个失败",
+    "separateTasks": "任务计数单独读取，其时间可能与上方数值不同。",
+    "loading": "正在加载仪表板…",
     "exitKiosk": "退出信息屏模式",
     "nodeStatus": {
       "online": "在线",
       "offline": "离线",
       "unknown": "未知"
     },
-    "haServices": "可见 HA 服务",
-    "haBoundary": "可见条目不能证明 HA 健康或故障转移就绪。"
+    "haServices": "HA 服务",
+    "haBoundary": "此列表不能说明故障转移能否成功。"
   },
   "RefusedReceipt": {
     "title": "此更改失败。",
@@ -1952,5 +1999,8 @@
   },
   "GuestName": {
     "invalid": "名称只能包含字母、数字和连字符，各部分之间用点分隔，不能有空格，这是 Proxmox 的要求。"
+  },
+  "NodesWithoutAnswer": {
+    "message": "{{nodes}} 没有应答。此处仅显示已应答节点的数据。"
   }
 }

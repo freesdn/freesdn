@@ -21,6 +21,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_active_user
 from app.core.events import Event, EventType
@@ -216,6 +217,7 @@ class ConnectionInfo(BaseModel):
     connected_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     token_version: int = 0  # SECURITY: track for mid-session revocation
     access_jti: str | None = None  # SECURITY: per-device session revocation (W03/WS)
+    session_id: Any = None  # that sign-in's UserSession row, once the first check found it
     role: str | None = None  # a super admin's socket outlives its home org's retirement
     last_revalidated: datetime = Field(default_factory=lambda: datetime.now(UTC))
     # The same moment on the monotonic clock: the next check's deadline is measured on it.
@@ -656,6 +658,41 @@ async def handle_ws_control(payload: dict[str, Any]) -> None:
             await registry.run_relayed_command(payload)
 
 
+async def _sign_in_goes_on(session: AsyncSession, info: ConnectionInfo) -> bool:
+    """Whether the sign-in a connection was opened with has not been revoked.
+
+    A token refresh writes the new token's id over the old one on the sign-in's row, so
+    the id the connection holds finds no row from then on, and no row means not revoked:
+    signing a device out never reached its socket once its token had been refreshed. The
+    first check, at connect, therefore notes the row, and later checks ask for that row.
+    One that is gone has ended.
+    """
+    from sqlalchemy import select
+
+    from app.core.session_revocation import is_session_revoked_for_access_jti
+    from app.models import UserSession
+
+    if info.session_id is not None:
+        row = (
+            await session.execute(
+                select(UserSession.revoked_at, UserSession.is_revoked).where(
+                    UserSession.id == info.session_id
+                )
+            )
+        ).one_or_none()
+        return row is not None and row.revoked_at is None and not row.is_revoked
+    if not info.access_jti:
+        return True
+    if await is_session_revoked_for_access_jti(session, info.access_jti):
+        return False
+    info.session_id = (
+        await session.execute(
+            select(UserSession.id).where(UserSession.access_jti == info.access_jti).limit(1)
+        )
+    ).scalar_one_or_none()
+    return True
+
+
 async def _revalidate_ws_session(info: ConnectionInfo) -> bool:
     """Check if the user is still active and their token_version hasn't changed.
 
@@ -688,11 +725,8 @@ async def _revalidate_ws_session(info: ConnectionInfo) -> bool:
             # Per-device revocation: a targeted DELETE /auth/sessions/{id} flips
             # UserSession.revoked_at WITHOUT bumping token_version, so the tv check
             # above misses it. Mirror the REST chokepoint (get_current_user_optional).
-            if info.access_jti:
-                from app.core.session_revocation import is_session_revoked_for_access_jti
-
-                if await is_session_revoked_for_access_jti(session, info.access_jti):
-                    return False
+            if not await _sign_in_goes_on(session, info):
+                return False
             membership = (
                 await session.execute(
                     select(User.role, User.organization_id).where(User.id == UUID(info.user_id))

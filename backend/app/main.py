@@ -217,48 +217,43 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     # elsewhere so dev/recovery isn't bricked. Override only for an intentional
     # rotation after re-encryption (ALLOW_CREDENTIAL_KEY_MISMATCH).
     try:
-        from sqlalchemy import select
-
-        from app.core.crypto import verify_blobs
         from app.db import async_session_factory
-        from app.models.core import Controller
+        from app.services.credential_key_check import check_credential_key
 
-        blobs: list = []
         async with async_session_factory() as _db:
-            for c in (await _db.execute(select(Controller))).scalars().all():
-                cfg = c.config if isinstance(c.config, dict) else {}
-                blobs += [
-                    cfg[k]
-                    for k in ("token_secret", "password", "api_secret_enc")
-                    if isinstance(cfg.get(k), str)
-                ]
-            try:
-                from app.modules.firewall.models import GatewayConnection
-
-                for g in (await _db.execute(select(GatewayConnection))).scalars().all():
-                    if isinstance(g.credentials, dict):
-                        blobs.append(g.credentials)
-            except Exception:  # noqa: BLE001 — firewall module optional
-                pass
-        canary = verify_blobs(blobs)
+            canary = await check_credential_key(_db)
         if canary["status"] == "mismatch":
             logger.critical(
                 "CREDENTIAL KEY MISMATCH: %d of %d stored credentials cannot be "
-                "decrypted with the current SECRET_KEY. The app would re-encrypt "
-                "NEW secrets under a key that cannot read the existing ones "
-                "(silent data loss). Likely cause: wrong SECRET_KEY / wrong env "
-                "file (.env vs .env.dev). Set ALLOW_CREDENTIAL_KEY_MISMATCH=true "
-                "ONLY for an intentional rotation after re-encryption.",
+                "decrypted with the current SECRET_KEY and ENCRYPTION_SALT (%s). The app "
+                "would encrypt NEW secrets under a key that cannot read the existing "
+                "ones (silent data loss). Likely cause: wrong SECRET_KEY or "
+                "ENCRYPTION_SALT / wrong env file (.env vs .env.dev). Set "
+                "ALLOW_CREDENTIAL_KEY_MISMATCH=true ONLY after an intentional rotation, "
+                "or to go on without these credentials: then delete what they belong to "
+                "or enter them again, and take the setting out.",
                 canary["failed"],
                 canary["encrypted"],
+                ", ".join(f"{kind}: {rows}" for kind, rows in canary["kinds"].items()),
             )
             SUBSYSTEM_STATUS["credential_key"] = "mismatch"
             if settings.ENVIRONMENT == "production" and not settings.ALLOW_CREDENTIAL_KEY_MISMATCH:
                 raise RuntimeError(
-                    "SECRET_KEY cannot decrypt existing credentials — refusing to "
-                    "start (see CRITICAL log; ALLOW_CREDENTIAL_KEY_MISMATCH=true "
-                    "overrides for an intentional rotation)."
+                    "SECRET_KEY and ENCRYPTION_SALT cannot decrypt existing "
+                    "credentials: refusing to start (see CRITICAL log; "
+                    "ALLOW_CREDENTIAL_KEY_MISMATCH=true overrides for an intentional "
+                    "rotation)."
                 )
+        elif canary["status"] == "unreadable":
+            logger.critical(
+                "%d of %d stored credentials asked cannot be decrypted with the current SECRET_KEY "
+                "and ENCRYPTION_SALT. If they are left from an earlier key, enter them again. "
+                "If a key was changed by mistake (wrong env file), restore it before saving "
+                "new secrets.",
+                canary["failed"],
+                canary["encrypted"],
+            )
+            SUBSYSTEM_STATUS["credential_key"] = "unreadable"
         else:
             SUBSYSTEM_STATUS["credential_key"] = "healthy"
             if canary["encrypted"]:
@@ -577,9 +572,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     except Exception:
         logger.warning("Failed to start HLS reaper", exc_info=True)
 
+    # From here on agents can connect (app/core/api_uptime.py).
+    try:
+        import asyncio as _asyncio
+
+        from app.core.api_uptime import keep_api_up_since
+
+        app.state._api_up_since_task = _asyncio.create_task(keep_api_up_since())
+    except Exception:
+        logger.warning("Failed to start the API's sign of life", exc_info=True)
+
     yield
 
     # Shutdown
+    # No agent can connect any more, however long the rest of the stop takes.
+    up_since_task = getattr(app.state, "_api_up_since_task", None)
+    if up_since_task is not None:
+        up_since_task.cancel()
     # Durable automation takes no new work first: a delayed run waking during the
     # teardown entered its handler only to be cancelled.
     # Its stop starts here too, beside the rest of the teardown: its drivers' last
@@ -694,6 +703,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     except Exception:
         logger.debug("Error stopping automation engine", exc_info=True)
 
+    # A write that must not end half way goes on after its request was cancelled. It needs
+    # what is stopped from here on (events, the adapter pool, the database).
+    try:
+        from app.core.owned_async import admitted_work_done
+
+        await admitted_work_done()
+    except Exception:
+        logger.debug("Error waiting for the writes under way", exc_info=True)
+
     try:
         from app.services.webhook_events import webhook_event_forwarder
 
@@ -777,7 +795,11 @@ def create_application() -> FastAPI:
     # read that finds the device busy is answered here with its last response,
     # or a 503 (app/services/device_live_read.py), and the signal it raises
     # inside the endpoint must reach it without crossing another middleware.
-    from app.services.device_live_read import FRESHNESS_HEADERS, DeviceReadTurnMiddleware
+    from app.services.device_live_read import (
+        FRESHNESS_HEADERS,
+        SITE_HEADER,
+        DeviceReadTurnMiddleware,
+    )
 
     app.add_middleware(DeviceReadTurnMiddleware)
 
@@ -818,7 +840,9 @@ def create_application() -> FastAPI:
             "X-RateLimit-Remaining",
             "X-FreeSDN-Artifact-Integrity",
             "Content-Disposition",
+            "X-Export-Truncated",
             *FRESHNESS_HEADERS,
+            SITE_HEADER,
         ],
     )
 
@@ -895,6 +919,7 @@ async def root() -> dict[str, Any]:
     """Root endpoint with API information."""
     return {
         "app": settings.APP_NAME,
-        "docs": f"{settings.API_V1_PREFIX}/docs" if settings.ENABLE_DOCS else None,
+        # None where they are off: production and staging, whatever ENABLE_DOCS says.
+        "docs": app.docs_url,
         "api": settings.API_V1_PREFIX,
     }

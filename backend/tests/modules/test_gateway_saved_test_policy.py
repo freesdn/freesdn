@@ -356,3 +356,30 @@ async def test_saved_protocol_policy_with_real_HTTP_TLS_peers(
             await pool.aclose()
         if handlers:
             await asyncio.wait_for(asyncio.gather(*list(handlers)), 5)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+async def test_a_test_with_another_certificate_setting_stores_no_state(
+    db_session, owner, factory, saved
+):
+    """E540: a pass without the certificate check showed the gateway as online, and FreeSDN
+    cannot reach it as it is saved; a failure with the check showed a good one offline."""
+    _calls, adapter = factory
+    gateway = await saved_gateway(db_session, owner, "opnsense", {}, verify_ssl=saved)
+    gateway.is_online = not saved
+    await db_session.flush()
+    if not saved:
+        adapter.test_connection.return_value = AdapterResult.fail("certificate verify failed")
+
+    async def stored():
+        await db_session.refresh(gateway)
+        return gateway.is_online, gateway.last_seen_at, gateway.detected_hostname
+
+    service = GatewayService(db_session)
+    result = await service.test_existing_gateway(gateway.id, owner.id, verify_ssl=not saved)
+    assert result["success"] is saved  # the page still gets the answer
+    assert await stored() == (not saved, None, None)
+
+    # The saved setting, named or not, is the connection FreeSDN uses.
+    await service.test_existing_gateway(gateway.id, owner.id, verify_ssl=saved)
+    assert (await stored())[0] is saved

@@ -20,7 +20,7 @@ import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.celery_app import celery_app
@@ -338,6 +338,9 @@ def purge_old_metrics(self, retention_hours: int = 168) -> dict[str, Any]:
 # in it has no current value to check (a device that stopped reporting is the health
 # checks' concern), and the window keeps the read on the (name, time) index.
 THRESHOLD_SERIES_WINDOW = timedelta(hours=1)
+# An acknowledged alert is over once every reading of its series this long was within the
+# threshold again: three collections, so a value going to and fro keeps its one alert.
+THRESHOLD_RECOVERED_FOR = timedelta(minutes=15)
 # pg_advisory_xact_lock key serialising threshold checks.
 _THRESHOLD_CHECK_LOCK_KEY = 779_001_461
 # Most new threshold alerts one run opens for a metric. More series newly over a
@@ -385,6 +388,63 @@ async def _open_threshold_series(session: Any, metric_name: str) -> set[tuple[An
     return {tuple(row) for row in rows.all()}
 
 
+async def _resolve_recovered(
+    session: Any, logdb: Any, metric_name: str, over: tuple[str, float], now: datetime
+) -> int:
+    """Resolve the metric's acknowledged alerts whose series is back within its threshold.
+
+    An open alert keeps its series from opening another, and an acknowledged one stayed
+    open for three days whatever its series did: one that recovered and breached again
+    was alerted by nobody (E137). One nobody has acknowledged is still on the page as
+    active, and is left to the operator."""
+    from app.models.analytics import AlertStatus, AnalyticsAlert
+    from app.services.analytics import PersistentAnalyticsService as svc
+
+    series = AnalyticsAlert.metric_value["series"].astext
+    acknowledged = (
+        await session.execute(
+            select(
+                AnalyticsAlert.id,
+                AnalyticsAlert.organization_id,
+                AnalyticsAlert.site_id,
+                AnalyticsAlert.device_id,
+                series.label("series"),
+            ).where(
+                AnalyticsAlert.alert_type == "threshold",
+                AnalyticsAlert.metric_name == metric_name,
+                AnalyticsAlert.status == AlertStatus.ACKNOWLEDGED,
+                series.is_not(None),
+            )
+        )
+    ).all()
+    if not acknowledged:
+        return 0
+    recovered = {
+        _series_key(found)
+        for found in await svc.recovered_series(
+            logdb,
+            metric_name,
+            now - THRESHOLD_RECOVERED_FOR,
+            now,
+            over=over,
+            series=sorted({row.series for row in acknowledged}),
+        )
+    }
+    over_now = [row.id for row in acknowledged if tuple(row[1:]) in recovered]
+    if over_now:
+        await session.execute(
+            update(AnalyticsAlert)
+            .where(
+                AnalyticsAlert.id.in_(over_now),
+                AnalyticsAlert.status == AlertStatus.ACKNOWLEDGED,
+            )
+            .values(status=AlertStatus.RESOLVED, resolved_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        await session.commit()
+    return len(over_now)
+
+
 @celery_app.task(
     bind=True,
     base=FreeSDNTask,
@@ -410,6 +470,9 @@ def check_metric_thresholds(self) -> dict[str, Any]:
     ``_THRESHOLD_ALERTS_PER_RUN`` alerts per metric (the next runs take the rest), and
     each metric commits on its own, so a run stopped by its time limit keeps the
     alerts of the metrics it finished.
+
+    An acknowledged alert whose series has recovered is resolved first
+    (:func:`_resolve_recovered`), so the next breach is alerted (E137).
     """
 
     async def _run() -> dict[str, Any]:
@@ -450,6 +513,7 @@ def check_metric_thresholds(self) -> dict[str, Any]:
                         )
                         continue
                     try:
+                        await _resolve_recovered(session, logdb, defn.name, (operator, limit), now)
                         breaching = await svc.latest_metric_per_series(
                             logdb, defn.name, since, now, over=(operator, limit)
                         )
@@ -467,6 +531,7 @@ def check_metric_thresholds(self) -> dict[str, Any]:
                             breaching = [s for s in breaching if s.get("organization_id")]
                     except Exception as e:
                         await logdb.rollback()
+                        await session.rollback()
                         logger.warning(
                             "Threshold check for %s failed: %s", defn.name, type(e).__name__
                         )

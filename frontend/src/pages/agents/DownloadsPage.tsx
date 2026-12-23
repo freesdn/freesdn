@@ -32,8 +32,15 @@ import {
 } from '@/components/ui/alert';
 import {
   agentDownloadsApi,
+  sitePickerQuery,
   type PlatformInstallInfo,
+  type Site,
 } from '@/lib/api';
+import { useSiteStore } from '@/stores/siteStore';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { AgentHttpsNote } from '@/components/agent/AgentRegisterCommands';
+import { AGENT_PLATFORMS, installCommands } from '@/components/agent/installCommands';
 import { safeExternalUrl } from '@/lib/utils';
 import { formatBytes as formatByteSize } from '@/lib/bytes';
 
@@ -72,7 +79,7 @@ function InstallInstructions({ commands }: { commands: string[] }) {
     <div className="relative group">
       <pre className="on-dark bg-zinc-950 text-zinc-300 rounded-lg p-4 text-sm overflow-x-auto font-mono leading-relaxed">
         {commands.map((cmd, i) => (
-          <div key={i} className={cmd.startsWith('#') ? 'text-zinc-400' : ''}>
+          <div key={i} className={cmd.startsWith('#') ? 'whitespace-pre-wrap pr-8 text-zinc-400' : ''}>
             {cmd.startsWith('#') ? cmd : <><span className="text-green-400">$</span> {cmd}</>}
           </div>
         ))}
@@ -92,10 +99,13 @@ function InstallInstructions({ commands }: { commands: string[] }) {
 // Platform download card
 function PlatformCard({
   info,
+  siteId,
   isDetected,
   releasesUnknown = false,
 }: {
   info: PlatformInstallInfo;
+  /** The site the agent will be at; the commands need it. */
+  siteId: string;
   isDetected: boolean;
   /** The release list could not be read: the card cannot say no release exists. */
   releasesUnknown?: boolean;
@@ -105,6 +115,15 @@ function PlatformCard({
   const hasDaemon = info.daemon !== null;
   const hasDesktop = info.desktop !== null;
   const hasAny = hasDaemon || hasDesktop;
+  // Built here for the platforms we know: the server's own list has a placeholder address and no site.
+  const platform = AGENT_PLATFORMS.find((p) => p.id === info.platform)?.id;
+  const commands = platform
+    ? installCommands(platform, { siteId: siteId || t('DownloadsPage.site.placeholderId') }, t)
+    : info.install_commands;
+  const files = [
+    { release: info.daemon, label: t('DownloadsPage.buttons.daemonAgent') },
+    { release: info.desktop, label: t('DownloadsPage.buttons.desktopApp') },
+  ];
 
   return (
     <motion.div
@@ -175,21 +194,22 @@ function PlatformCard({
           </div>
 
           {/* File info */}
-          {hasDaemon && info.daemon && (
-            <div className="flex min-w-0 items-center gap-4 text-xs text-muted-foreground">
-              <span>{formatSize(info.daemon.file_size)}</span>
+          {files.map(({ release, label }) => release && (
+            <div key={label} className="flex min-w-0 flex-wrap items-center gap-x-4 text-xs text-muted-foreground">
+              {hasDaemon && hasDesktop && <span>{label}</span>}
+              <span>{formatSize(release.file_size)}</span>
               {/* The whole checksum is copyable: checking a download needs all 64 characters, not the first 16. */}
               <span className="flex min-w-0 items-center gap-1">
-                <span className="font-mono truncate max-w-[200px]" title={info.daemon.checksum_sha256}>
-                  SHA-256: {info.daemon.checksum_sha256}
+                <span className="font-mono truncate max-w-[200px]" title={release.checksum_sha256}>
+                  SHA-256: {release.checksum_sha256}
                 </span>
-                <CopyButton value={info.daemon.checksum_sha256} className="h-6 w-6 shrink-0" aria-label={t('DownloadsPage.copyChecksum')} />
+                <CopyButton value={release.checksum_sha256} className="h-6 w-6 shrink-0" aria-label={t('DownloadsPage.copyChecksum')} />
               </span>
             </div>
-          )}
+          ))}
 
           {/* Install instructions (expandable) */}
-          {info.install_commands.length > 0 && (
+          {commands.length > 0 && (
             <div>
               <button
                 aria-expanded={expanded}
@@ -201,7 +221,7 @@ function PlatformCard({
               </button>
               {expanded && (
                 <div className="mt-3">
-                  <InstallInstructions commands={info.install_commands} />
+                  <InstallInstructions commands={commands} />
                 </div>
               )}
             </div>
@@ -232,8 +252,12 @@ export function DownloadsPage() {
     return 0;
   });
 
-  // The address this browser reached FreeSDN on: the agent registers against the same server.
-  const serverUrl = window.location.origin;
+  // An agent registers for one site: the one picked here, else the page's own, else the only one there is.
+  const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
+  const [pickedSiteId, setPickedSiteId] = useState('');
+  const { data: sitesData, isError: sitesError } = useQuery(sitePickerQuery);
+  const sites = sitesData?.items ?? [];
+  const siteId = pickedSiteId || selectedSiteId || (sites.length === 1 ? sites[0].id : '');
 
   // If no releases exist yet, show all platforms with empty state
   const allPlatforms: PlatformInstallInfo[] = sortedPlatforms.length > 0
@@ -245,12 +269,7 @@ export function DownloadsPage() {
           icon: 'windows',
           daemon: null,
           desktop: null,
-          install_commands: [
-            '# Download and run the MSI installer, then:',
-            `freesdn-agent register --server ${serverUrl} --name "Office Agent"`,
-            '# Approve the agent in FreeSDN UI \u2192 Agents',
-            'freesdn-agent daemon',
-          ],
+          install_commands: [],
         },
         {
           platform: 'linux',
@@ -258,12 +277,7 @@ export function DownloadsPage() {
           icon: 'linux',
           daemon: null,
           desktop: null,
-          install_commands: [
-            'sudo dpkg -i freesdn-agent_*.deb',
-            `sudo freesdn-agent register --server ${serverUrl} --name "DC Agent"`,
-            '# Approve in FreeSDN UI \u2192 Agents',
-            'sudo systemctl enable --now freesdn-agent',
-          ],
+          install_commands: [],
         },
         {
           platform: 'macos',
@@ -271,12 +285,7 @@ export function DownloadsPage() {
           icon: 'apple',
           daemon: null,
           desktop: null,
-          install_commands: [
-            'sudo installer -pkg freesdn-agent-*.pkg -target /',
-            `sudo freesdn-agent register --server ${serverUrl} --name "Mac Agent"`,
-            '# Approve in FreeSDN UI \u2192 Agents',
-            'sudo launchctl load -w /Library/LaunchDaemons/com.freesdn.agent.plist',
-          ],
+          install_commands: [],
         },
       ].sort((a, b) => (a.platform === detectedOS ? -1 : b.platform === detectedOS ? 1 : 0));
 
@@ -343,6 +352,23 @@ export function DownloadsPage() {
         ))}
       </div>
 
+      {/* The site the install commands register the agent for */}
+      <div className="space-y-2">
+        <Label>{t('DownloadsPage.site.label')}</Label>
+        <Select value={siteId} onValueChange={setPickedSiteId}>
+          <SelectTrigger aria-label={t('DownloadsPage.site.label')} className="w-full sm:w-72">
+            <SelectValue placeholder={t('DownloadsPage.site.placeholder')} />
+          </SelectTrigger>
+          <SelectContent>
+            {sites.map((site: Site) => <SelectItem key={site.id} value={site.id}>{site.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground">
+          {sitesError && !sitesData ? t('DownloadsPage.site.unavailable') : t('DownloadsPage.site.help')}
+        </p>
+        <AgentHttpsNote />
+      </div>
+
       {/* Platform downloads */}
       {isLoading ? (
         <div className="grid grid-cols-1 gap-4">
@@ -356,6 +382,7 @@ export function DownloadsPage() {
             <PlatformCard
               key={info.platform}
               info={info}
+              siteId={siteId}
               isDetected={info.platform === detectedOS}
               releasesUnknown={isError && !data}
             />

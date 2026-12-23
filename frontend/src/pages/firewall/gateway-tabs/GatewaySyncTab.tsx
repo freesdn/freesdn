@@ -9,6 +9,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
@@ -30,6 +31,8 @@ export function GatewaySyncTab({
   isSyncing,
 }: GatewaySyncTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const readNotice = useGatewayReadNotice();
   return (
     <Card className="border-border/50">
@@ -43,7 +46,7 @@ export function GatewaySyncTab({
             variant="outline"
             size="sm"
             onClick={onSync}
-            disabled={isSyncing}
+            disabled={!mayWrite || isSyncing}
           >
             {isSyncing ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <RefreshCw className="h-4 w-4 mr-1" />}
             {t('GatewaySyncTab.actions.syncNow')}

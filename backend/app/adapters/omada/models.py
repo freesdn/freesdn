@@ -828,7 +828,7 @@ class NormalizedPort(BaseModel):
     port_number: int
     port_id: str | None = None
     name: str | None = None
-    enabled: bool = True
+    enabled: bool | None = None
     status: str = "down"  # "up" | "down"
     speed: int | str | None = None
     duplex: str | int | None = None
@@ -838,12 +838,13 @@ class NormalizedPort(BaseModel):
     is_mirror_port: bool = False
     # PoE
     poe_supported: bool = False
-    poe_enabled: bool = False
+    poe_enabled: bool | None = None  # what the read does not say is None, never "off"
     poe_power: float = 0.0
     poe_max_power: float | None = None
     # VLAN assignment
     native_vlan: int | None = None
     tagged_vlans: list[int] = Field(default_factory=list)
+    tagged_mode: str | None = None  # "all" | "none" | "list"; None: not known
     native_network_id: str | None = None
     tagged_network_ids: list[str] = Field(default_factory=list)
     untagged_network_ids: list[str] = Field(default_factory=list)
@@ -852,16 +853,16 @@ class NormalizedPort(BaseModel):
     profile_name: str | None = None
     profile_override_enabled: bool = False
     # L2 features
-    stp_enabled: bool = False
+    stp_enabled: bool | None = None
     stp_discarding: bool = False
-    lldp_med_enabled: bool = False
-    loopback_detect_enabled: bool = False
-    port_isolation_enabled: bool = False
-    flow_control_enabled: bool = False
-    eee_enabled: bool = False
+    lldp_med_enabled: bool | None = None
+    loopback_detect_enabled: bool | None = None
+    port_isolation_enabled: bool | None = None
+    flow_control_enabled: bool | None = None
+    eee_enabled: bool | None = None
     dot1x_mode: int | None = None  # 0=force_unauth, 1=force_auth, 2=auto
     # Voice VLAN
-    voice_vlan_enabled: bool = False
+    voice_vlan_enabled: bool | None = None
     voice_vlan_id: str | None = None
     # Bandwidth / storm control
     bandwidth_limit_mode: int | None = None
@@ -983,7 +984,13 @@ class NormalizedPortProfile(BaseModel):
     name: str | None = None
     native_vlan: int | None = None
     tagged_vlans: list[int] = Field(default_factory=list)
+    tagged_mode: str | None = None  # as on a port
     untagged_vlans: list[int] = Field(default_factory=list)
+    # The controller's ids: one without a VLAN beside it is a network FreeSDN did not find.
+    native_network_id: str | None = None
+    tagged_network_ids: list[str] | None = None
+    voice_vlan: int | None = None
+    voice_network_id: str | None = None
     type: str | None = None  # "access" | "trunk" | "general"
     poe_enabled: bool | None = None
     stp_enabled: bool | None = None
@@ -1035,7 +1042,7 @@ class NormalizedAPDetail(BaseModel):
     ip: str | None = None
     status: str = "unknown"
     firmware_version: str | None = None
-    clients: int = 0
+    clients: int | None = None  # None: the controller did not say
     radios: list[dict[str, Any]] = Field(default_factory=list)
     mesh_enabled: bool = False
     led_enabled: bool | None = None

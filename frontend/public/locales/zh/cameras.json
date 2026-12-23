@@ -45,8 +45,8 @@
       "backToCameras": "返回摄像头列表"
     },
     "invalidLink": {
-      "title": "无效的摄像机链接",
-      "description": "此地址不包含有效的摄像机 ID，因此无内容可显示。该链接可能被错误复制，或由过期页面生成。"
+      "title": "无效的摄像头链接",
+      "description": "此地址不包含有效的摄像头 ID，因此无内容可显示。该链接可能被错误复制，或由过期页面生成。"
     },
     "header": {
       "channel": "通道 {{channel}}",
@@ -107,7 +107,7 @@
       },
       "encryption": {
         "title": "视频流加密",
-        "description": "FreeSDN 无法播放开启了 Hikvision 码流加密的视频流。要在此查看该摄像机，请在摄像机或 NVR 上关闭码流加密。下方保存的密钥会被存储，但目前尚未使用。",
+        "description": "FreeSDN 无法播放开启了 Hikvision 码流加密的视频流。要在此查看该摄像头，请在摄像头或 NVR 上关闭码流加密。下方保存的密钥会被存储，但目前尚未使用。",
         "keyLabel": "加密密钥",
         "keyPlaceholder": "输入加密密钥（十六进制）",
         "saveKey": "保存密钥",
@@ -125,7 +125,7 @@
       "webPort": {
         "title": "Web 端口",
         "label": "Web API 端口",
-        "description": "摄像机 Web API（海康 ISAPI、ONVIF）的端口，用于快照和设置。视频流使用 RTSP 端口。留空：海康为 80，其他使用 RTSP 端口。",
+        "description": "摄像头 Web API（海康 ISAPI、ONVIF）的端口，用于快照和设置。视频流使用 RTSP 端口。留空：海康为 80，其他使用 RTSP 端口。",
         "placeholder": "未设置",
         "save": "保存端口",
         "savedToast": "Web 端口已保存",
@@ -150,7 +150,6 @@
       "speed": "速度",
       "presets": "预置位",
       "presetName": "预置位 {{id}}",
-      "noPresets": "未配置预置位",
       "commandFailed": "PTZ 命令失败"
     },
     "image": {
@@ -208,7 +207,7 @@
         "auto": "自动"
       },
       "wdrLevel": "级别 {{level}}",
-      "wdrHelp": "自动表示由摄像机自行控制宽动态。只支持开启和关闭的摄像机会拒绝自动，此更改将被回滚。"
+      "wdrHelp": "自动表示由摄像头自行控制宽动态。只支持开启和关闭的摄像头会拒绝自动，此更改将被回滚。"
     },
     "recordings": {
       "exportClip": {
@@ -251,7 +250,7 @@
         "durationLabel": "时长",
         "exportThisClip": "导出此片段",
         "empty": "此时间段内未找到录像",
-        "notSupported": "此摄像机的 NVR 不支持录像检索"
+        "notSupported": "此摄像头的 NVR 不支持录像检索"
       },
       "errors": {
         "endAfterStart": "结束时间必须晚于开始时间",
@@ -260,8 +259,8 @@
       }
     },
     "cameraTypes": {
-      "ip_camera": "IP 摄像机",
-      "ptz_camera": "PTZ 摄像机",
+      "ip_camera": "IP 摄像头",
+      "ptz_camera": "PTZ 摄像头",
       "doorbell": "门铃",
       "intercom": "对讲机",
       "fixed": "固定"
@@ -443,16 +442,6 @@
     "events": {
       "eventTypePlaceholder": "事件类型",
       "allTypes": "所有类型",
-      "types": {
-        "motion": "移动侦测",
-        "lineCross": "越界",
-        "intrusion": "入侵",
-        "tamper": "篡改",
-        "videoLoss": "视频丢失",
-        "faceDetect": "人脸检测",
-        "audioDetect": "音频检测",
-        "face": "人脸"
-      },
       "unacknowledged": "未确认",
       "acknowledged": "已确认",
       "acknowledgeN": "确认 {{count}} 个",
@@ -460,7 +449,9 @@
       "emptyTitle": "暂无事件",
       "emptyDescription": "检测到摄像头事件时将在此处显示。",
       "ack": "已确认",
-      "acknowledge": "确认"
+      "acknowledge": "确认",
+      "allSites": "此列表显示所有站点的事件。",
+      "cameraAtSite": "{{camera}}，{{site}}"
     },
     "health": {
       "loadFailed": "加载设备健康数据失败。",
@@ -471,23 +462,40 @@
       "healthy": "健康",
       "degraded": "降级",
       "emptyTitle": "暂无摄像头",
-      "emptyDescription": "添加摄像头以查看健康指标。"
+      "emptyDescription": "添加摄像头以查看健康指标。",
+      "noReading": "无读数"
     },
     "templates": {
       "title": "录制模板",
       "newTemplate": "新建模板",
-      "namePrompt": "模板名称：",
-      "descriptionPrompt": "描述（可选）：",
       "empty": "暂无录制模板。创建一个即可批量为摄像头应用计划。",
       "builtIn": "内置",
       "applyToSelected": "应用于已选的 {{count}} 个",
       "deleteTemplateAria": "删除模板 {{name}}",
       "createDialogTitle": "新建录像模板",
-      "createDialogDescription": "创建可批量应用于摄像机的模板。",
+      "createDialogDescription": "创建可批量应用于摄像头的模板。",
       "nameLabel": "模板名称",
       "namePlaceholder": "例如：24/7 连续",
       "descriptionLabel": "描述",
-      "descriptionPlaceholder": "简要描述…"
+      "descriptionPlaceholder": "简要描述…",
+      "says": {
+        "line": "{{what}}，{{days}}，{{hours}}",
+        "continuous": "连续录像",
+        "motion": "检测到移动时录像",
+        "alarm": "报警时录像",
+        "manual": "手动启动时录像",
+        "none": "不录像",
+        "other": "录像（{{type}}）",
+        "everyDay": "每天",
+        "weekdays": "周一至周五",
+        "allDay": "全天",
+        "hours": "{{from}} 至 {{to}}"
+      },
+      "newRecords": "{{schedule}}。此处无法创建其他时段的模板。",
+      "applyTitle": "用“{{name}}”替换录像计划？",
+      "applyDescription": "{{schedule}}。摄像头当前的录像计划不会保留。",
+      "applyDescriptionDays": "{{schedule}}。这些日期的当前计划不会保留，其他日期的计划保持不变。",
+      "applyConfirm": "替换计划"
     },
     "bulk": {
       "openInLiveWall": "在实时墙中打开",
@@ -507,7 +515,6 @@
       "tamper": "摄像头被篡改",
       "videoLoss": "视频信号丢失",
       "faceDetect": "检测到人脸",
-      "audioDetect": "检测到音频",
       "genericEvent": "摄像头事件"
     },
     "toasts": {
@@ -530,7 +537,8 @@
       "createTemplateFailed": "创建模板失败",
       "scheduleApplied": "已为 {{count}} 个摄像头应用计划",
       "applyScheduleFailed": "应用计划失败",
-      "groupMembersUnknown": "无法读取该组的摄像机，因此未添加任何摄像机。"
+      "groupMembersUnknown": "无法读取该组的摄像头，因此未添加任何摄像头。",
+      "scheduleAppliedPartial": "计划已应用于 {{total}} 个摄像头中的 {{succeeded}} 个，{{failed}} 个失败"
     },
     "deleteDialog": {
       "groupTitle": "删除分组？",
@@ -539,8 +547,8 @@
       "viewDescription": "删除视图“{{name}}”？此操作无法撤销。",
       "templateTitle": "删除模板？",
       "templateDescription": "删除模板“{{name}}”？此操作无法撤销。",
-      "bulkTitle": "删除摄像机？",
-      "bulkDescription": "删除 {{count}} 个摄像机？此操作无法撤销。"
+      "bulkTitle": "删除摄像头？",
+      "bulkDescription": "删除 {{count}} 个摄像头？此操作无法撤销。"
     }
   },
   "CameraWallPage": {
@@ -581,7 +589,8 @@
     "cell": {
       "cameraOffline": "摄像头离线",
       "streamError": "视频流错误",
-      "noRecording": "此时间点无录像"
+      "noRecording": "此时间点无录像",
+      "notSearchable": "无法搜索此摄像头的录像"
     },
     "picker": {
       "title": "摄像头",
@@ -593,7 +602,9 @@
       "back1Minute": "后退 1 分钟",
       "back10Seconds": "后退 10 秒",
       "forward10Seconds": "前进 10 秒",
-      "forward1Minute": "前进 1 分钟"
+      "forward1Minute": "前进 1 分钟",
+      "speed": "速度：{{speed}}x",
+      "speedSmooth": "流畅播放始终为正常速度。如需更改速度，请选择逐帧。"
     },
     "timeline": {
       "shared": "共享时间轴"
@@ -610,7 +621,7 @@
       "label": "回放模式",
       "smooth": "流畅",
       "frames": "逐帧",
-      "smoothHint": "“流畅”使用 HLS 视频（Hikvision 类 NVR）；“逐帧”每秒抓取 JPEG 快照，适用于所有 NVR。不支持流畅回放的摄像机会自动回退到逐帧。"
+      "smoothHint": "“流畅”使用 HLS 视频（Hikvision 类 NVR）；“逐帧”每秒抓取 JPEG 快照，适用于所有 NVR。不支持流畅回放的摄像头会自动回退到逐帧。"
     },
     "evidence": {
       "title": "证据导出",
@@ -618,19 +629,19 @@
       "start": "开始",
       "duration": "时长",
       "watermark": "水印",
-      "holdN": "保全 {{count}} 个摄像机",
-      "hint": "将网格中每个摄像机的同一时间段封存到防篡改存储，并附带 SHA-256 哈希--每个摄像机一段片段，符合法庭要求的证据链。",
-      "held": "已为 {{count}} 个摄像机创建证据保全, 正在后台归档",
+      "holdN": "保全 {{count}} 个摄像头",
+      "hint": "将网格中每个摄像头的同一时间段封存到防篡改存储，并附带 SHA-256 哈希--每个摄像头一段片段，符合法庭要求的证据链。",
+      "held": "已为 {{count}} 个摄像头创建证据保全, 正在后台归档",
       "failed": "无法创建证据保全",
       "releaseFailed": "无法释放证据保全",
-      "holdsTitle": "这些摄像机的保全",
+      "holdsTitle": "这些摄像头的保全",
       "downloadBundle": "下载打包 ({{count}})",
       "holdsUnavailable": "FreeSDN 无法加载这些摄像头的保全记录，因此可能存在此处未显示的保全。{{reason}}"
     }
   },
   "CameraReportsPage": {
-    "title": "摄像机报告",
-    "description": "每日摄像机系统摘要--在线率、在线摄像机数和事件量",
+    "title": "摄像头报告",
+    "description": "每日摄像头系统摘要--在线率、在线摄像头数和事件量",
     "dailySummary": "每日摘要",
     "uptime": "在线率",
     "online": "在线",
@@ -639,11 +650,11 @@
     "generated": "生成于",
     "empty": {
       "title": "暂无报告",
-      "description": "当摄像机开始上报健康状态后，每晚会自动生成一份每日摘要。"
+      "description": "当摄像头开始上报健康状态后，每晚会自动生成一份每日摘要。"
     },
     "error": {
       "title": "无法加载报告",
-      "description": "获取摄像机报告时出现问题。"
+      "description": "获取摄像头报告时出现问题。"
     }
   },
   "NVRDetailPage": {
@@ -725,7 +736,7 @@
       "firmware": "固件",
       "serialNumber": "序列号",
       "macAddress": "MAC 地址",
-      "channelCapacity": "通道容量",
+      "channelCapacity": "已发现的通道",
       "deviceType": "设备类型",
       "deviceId": "设备 ID",
       "hardwareVer": "硬件版本",
@@ -759,6 +770,14 @@
       }
     },
     "tracks": {
+      "recordingsTitle": "录像机上的录像（{{n}}）",
+      "recording": "录像",
+      "name": "名称",
+      "source": "来源",
+      "tracks": "轨道",
+      "kindVideo": "视频",
+      "kindAudio": "音频",
+      "kindMetadata": "元数据",
       "title": "录像轨道 ({{n}})",
       "trackId": "轨道 ID",
       "channel": "通道",
@@ -831,6 +850,7 @@
       "actionOpenDetail": "打开通道详情"
     },
     "storage": {
+      "noStatusFor_one": "录像机未说明 {{count}} 块磁盘是否正常。",
       "realtimeTitle": "实时存储与健康",
       "disksDetected": "检测到 {{count}} 块磁盘",
       "disksNeedAttention": "· {{count}} 块磁盘需要关注",
@@ -856,7 +876,11 @@
       "cachedNote": "缓存值 · 点击刷新获取实时数据",
       "unavailableOffline": "存储数据不可用。NVR 可能已离线。",
       "notAvailable": "存储数据不可用。",
-      "liveError": "无法加载实时存储数据--下方数值可能为缓存或不可用。"
+      "liveError": "无法加载实时存储数据--下方数值可能为缓存或不可用。",
+      "notKnown": "未知",
+      "noStatusFor_other": "录像机未说明 {{count}} 块磁盘是否正常。",
+      "noDisks": "录像机未列出任何磁盘。",
+      "reading": "正在读取磁盘…"
     },
     "forecast": {
       "title": "存储预测",
@@ -874,6 +898,7 @@
       "watchBody": "预计可用空间正在减少。请在采取措施前留意未来几天的使用情况。"
     },
     "disks": {
+      "noNumber": "无编号的磁盘",
       "title": "单个磁盘 ({{n}})",
       "diskN": "磁盘 {{n}}",
       "hddN": "HDD #{{n}}",
@@ -923,6 +948,7 @@
       "empty": "无可用的网络配置。"
     },
     "playback": {
+      "searchNotOffered": "此录像机不支持按通道和时间搜索录像。",
       "offline": "NVR 已离线。回放不可用。",
       "searchTitle": "录像搜索",
       "searchDescription": "按通道、日期和时间范围搜索录制的视频。",
@@ -963,7 +989,8 @@
       "fwd1m": "前进 1 分钟",
       "inlinePlayerTitle": "录像回放",
       "inlinePlayerFrom": "从 {{time}} 开始播放",
-      "inlinePlayerUnavailable": "无法内嵌回放：{{reason}}。请改用下方的 RTSP URL 在 VLC 或其他播放器中播放。"
+      "inlinePlayerUnavailable": "无法内嵌回放：{{reason}}。请改用下方的 RTSP URL 在 VLC 或其他播放器中播放。",
+      "searchFull": "搜索最多返回 {{count}} 段，因此可能还有更多录像。请选择更短的时间段以查看其余部分。"
     },
     "channelStatus": {
       "error": "加载通道状态失败。NVR 可能无法访问。",
@@ -973,6 +1000,8 @@
       "channelN": "通道 {{n}}"
     },
     "settings": {
+      "password": "NVR 密码",
+      "passwordHint": "更改端口需要重新输入 NVR 密码。它将替换已保存的密码。",
       "title": "NVR 设置",
       "description": "更新 NVR 配置。更改 IP 地址需要删除并重新导入。",
       "name": "名称",
@@ -1004,7 +1033,6 @@
     },
     "confirmDelete": {
       "title": "删除 NVR？",
-      "description": "这将从 FreeSDN 永久删除“{{name}}”及其通道关联。此操作无法撤销。",
       "cancel": "取消",
       "confirm": "删除"
     },
@@ -1027,13 +1055,10 @@
       "colEnabled": "已启用",
       "unnamed": "节假日 {{n}}",
       "toggleAria": "切换节假日 {{name}}",
-      "descriptionEditable": "添加、编辑或删除节假日计划条目，然后保存以应用到 NVR。",
-      "add": "添加节假日",
-      "emptyEditable": "未配置节假日条目。添加一个以开始。",
-      "newHolidayName": "新建节假日",
+      "descriptionEditable": "修改名称、日期以及启用哪些节假日，然后保存。FreeSDN 无法添加或删除节假日，也无法更改其模式：请在 NVR 上操作。",
+      "emptyEditable": "此 NVR 没有节假日。请在 NVR 上添加。",
       "colStart": "开始（月/日）",
       "colEnd": "结束（月/日）",
-      "colActions": "操作",
       "namePlaceholder": "节假日名称",
       "nameAria": "节假日 {{n}} 的名称",
       "mode": {
@@ -1045,7 +1070,6 @@
       "startDayAria": "节假日 {{n}} 的开始日期",
       "endMonthAria": "节假日 {{n}} 的结束月份",
       "endDayAria": "节假日 {{n}} 的结束日期",
-      "deleteAria": "删除节假日 {{name}}",
       "unsavedNote": "您有未保存的更改。点击保存以应用到 NVR。"
     },
     "csv": {
@@ -1149,24 +1173,24 @@
     },
     "bulk": {
       "itemName": "NVR",
-      "syncAll": "全部同步",
-      "deleteToast": {
-        "title": "批量删除",
-        "description": "为确保安全，请逐个删除 NVR。"
-      }
+      "syncAll": "全部同步"
     },
     "deleteDialog": {
-      "title": "删除 NVR",
-      "confirmPrefix": "确定要删除",
-      "confirmSuffix": "这将移除该 NVR 及所有关联的摄像头记录。此操作无法撤销。",
       "cancel": "取消",
       "deleting": "删除中…",
-      "delete": "删除"
+      "delete": "删除",
+      "title_other": "删除 {{count}} 台 NVR？",
+      "camerasDeleted_other": "在其上录像的 {{count}} 个摄像头也会从 FreeSDN 中删除。",
+      "camerasAll": "在其上录像的所有摄像头也会从 FreeSDN 中删除。",
+      "camerasNone": "没有摄像头在其上录像。",
+      "recorderStays": "录像机本身及其录像保持不变。此操作无法撤销。"
     },
     "toasts": {
       "syncSuccess": "已同步 {{count}} 个通道",
       "syncFailed": "同步 NVR 失败",
-      "deleteFailed": "删除 NVR 失败"
+      "deleteFailed": "删除 NVR 失败",
+      "deleted_other": "已删除 {{count}} 台 NVR",
+      "deletedPartial": "{{total}} 台 NVR 中已删除 {{succeeded}} 台，{{failed}} 台失败"
     }
   },
   "HLSPlayer": {
@@ -1183,13 +1207,13 @@
     "starting": "正在启动回放…",
     "startFailed": "无法启动录像回放。",
     "notSupported": "此设备不支持录像回放。",
-    "notDecodable": "此 NVR 无法回放该摄像机的录像--其录制的视频流无法解码。实时画面仍可正常查看。",
+    "notDecodable": "此 NVR 无法回放该摄像头的录像--其录制的视频流无法解码。实时画面仍可正常查看。",
     "relayMissing": "录像回放需要视频中继，但它未运行。它随 cameras 配置文件提供。",
     "recorderBehind": "录像机还没有这个时间的录像：它自己的时钟尚未到达这个时间。"
   },
   "CameraEventsPage": {
     "title": "事件回顾",
-    "description": "摄像机与 NVR 事件--移动侦测、智能检测、防拆与视频丢失告警。",
+    "description": "摄像头与 NVR 事件：移动侦测、智能检测、遮挡与视频丢失告警。",
     "unreviewed": "{{count}} 条未回顾",
     "reviewAllShown": "回顾全部显示项",
     "play": "回放",
@@ -1203,8 +1227,7 @@
       "line": "越界",
       "intrusion": "区域入侵",
       "face": "人脸",
-      "tamper": "篡改",
-      "audio": "音频"
+      "tamper": "遮挡"
     },
     "push": {
       "enable": "启用提醒",
@@ -1215,20 +1238,12 @@
       "disabledToast": "已停用推送提醒"
     },
     "filters": {
-      "camera": "摄像机",
-      "allCameras": "所有摄像机",
+      "camera": "摄像头",
+      "allCameras": "所有摄像头",
       "allTypes": "所有类型",
       "unreviewed": "未回顾",
       "reviewed": "已回顾",
       "allStatus": "全部"
-    },
-    "types": {
-      "motion": "移动侦测",
-      "lineCross": "越界侦测",
-      "intrusion": "区域入侵",
-      "face": "人脸",
-      "tamper": "防拆",
-      "videoLoss": "视频丢失"
     },
     "range": {
       "h1": "最近 1 小时",
@@ -1242,7 +1257,7 @@
       "title": "暂无事件",
       "description": "当 NVR 在所选时段内检测到移动、智能事件或告警时，事件将显示在此处。"
     },
-    "unknownCamera": "未知摄像机",
+    "unknownCamera": "未知摄像头",
     "new": "新",
     "reviewed": "已回顾",
     "review": "回顾",
@@ -1251,10 +1266,13 @@
     "toasts": {
       "ackFailed": "标记为已回顾失败",
       "bulkAcked": "已将 {{count}} 条事件标记为已回顾"
-    }
+    },
+    "unreviewedAllSites": "所有站点共 {{count}} 条未回顾",
+    "newestOnly": "仅查看了 {{total}} 条事件中最近的 {{n}} 条。",
+    "namesFailed": "无法加载摄像头名称。"
   },
   "RegionEditor": {
-    "snapshotAlt": "摄像机快照",
+    "snapshotAlt": "摄像头快照",
     "lineHint": "{{count}}/2 个点--点击放置绊线",
     "polygonHint": "{{count}}/{{max}} 个点--点击添加，拖动移动",
     "removePoint": "删除点",
@@ -1264,8 +1282,8 @@
   "RegionEditDialog": {
     "lineDesc": "在图像上点击两个点以放置绊线。",
     "polygonDesc": "点击添加点、拖动调整。至少 3 个点构成区域。",
-    "loadingSnapshot": "正在加载摄像机快照…",
-    "snapshotFailed": "无法加载摄像机快照。您仍可绘制区域；区域按其在画面中的位置放置。",
+    "loadingSnapshot": "正在加载摄像头快照…",
+    "snapshotFailed": "无法加载摄像头快照。您仍可绘制区域；区域按其在画面中的位置放置。",
     "cancel": "取消",
     "save": "保存区域"
   }

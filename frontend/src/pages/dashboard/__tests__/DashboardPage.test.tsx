@@ -38,7 +38,7 @@ vi.mock('@/lib/api', async () => {
 
 vi.mock('@/lib/api/sites', () => ({
   sitesApiV2: {
-    getAll: vi.fn().mockResolvedValue({ data: { items: [] } }),
+    list: vi.fn().mockResolvedValue({ data: { items: [] } }),
   },
 }));
 
@@ -54,4 +54,14 @@ describe('DashboardPage smoke', () => {
       await screen.findByRole('heading', { name: /dashboard/i }),
     ).toBeInTheDocument();
   });
+});
+
+it('counts the devices nobody has asked yet apart, and they do not colour the site', async () => {
+  const { sitesApiV2 } = await import('@/lib/api/sites');
+  const site = { id: 's-1', name: 'HQ Campus', controller_count: 1, device_count: 5, online_device_count: 3, unknown_device_count: 2 };
+  vi.mocked(sitesApiV2.list).mockResolvedValue({ data: { items: [site], total: 1 } } as never);
+  renderWithProviders(<DashboardPage />);
+  const tile = await screen.findByRole('button', { name: /HQ Campus/ });
+  expect(tile).toHaveTextContent('3/5 devices online · 2 unknown');
+  expect(tile).toHaveTextContent('Healthy');
 });

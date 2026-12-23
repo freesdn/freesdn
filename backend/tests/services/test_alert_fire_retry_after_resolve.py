@@ -299,6 +299,8 @@ async def test_dispatch_hands_the_alert_to_the_recorded_and_queued_retry(monkeyp
     monkeypatch.setattr(helpers, "NotificationService", lambda _db: service)
     queued = MagicMock(return_value=True)
     monkeypatch.setattr(retry, "schedule_retry", queued)
+    # Nobody has saved notification preferences (E124).
+    monkeypatch.setattr(helpers, "turned_off_by_user", AsyncMock(return_value=None))
     db = MagicMock()
     db.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
     alert = uuid4()
@@ -323,6 +325,8 @@ async def test_dispatch_without_an_alert_queues_as_before(monkeypatch) -> None:
     monkeypatch.setattr(helpers, "NotificationService", lambda _db: service)
     queued = MagicMock(return_value=True)
     monkeypatch.setattr(retry, "schedule_retry", queued)
+    # Nobody has saved notification preferences (E124).
+    monkeypatch.setattr(helpers, "turned_off_by_user", AsyncMock(return_value=None))
     db = MagicMock()
     db.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
 

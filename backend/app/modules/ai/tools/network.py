@@ -17,7 +17,8 @@ from sqlalchemy import String, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.site_access import site_scope_filter
-from app.modules.ai.tools import AITool, register_tool
+from app.models.alert_rules import AlertSeverity
+from app.modules.ai.tools import AITool, register_tool, total_rows
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +91,8 @@ async def _get_devices(
                 )
             )
         q = q.where(or_(*clauses))
-    q = q.limit(min(limit, 50))
-    result = await db.execute(q)
+    limit = min(limit, 50)
+    result = await db.execute(q.limit(limit))
     devices = result.scalars().all()
     return {
         "devices": [
@@ -108,7 +109,7 @@ async def _get_devices(
             }
             for d in devices
         ],
-        "total": len(devices),
+        "total": await total_rows(db, q, len(devices), limit),
     }
 
 
@@ -161,6 +162,7 @@ async def _get_vlans(
 ) -> dict[str, Any]:
     from app.models.core import Site
     from app.modules.network.models import Network
+    from app.services.controller_records import of_live_controller
 
     if not getattr(user, "organization_id", None):
         return {"error": "Organization context required", "vlans": []}
@@ -173,6 +175,7 @@ async def _get_vlans(
         # enumerate every org VLAN by omitting site_id.
         site_scope_filter(user, Network.site_id),
         Network.deleted_at.is_(None),
+        of_live_controller(Network.controller_id),
     )
     if site_id:
         try:
@@ -220,8 +223,8 @@ async def _get_alerts(
     )
     if severity:
         q = q.where(Alert.severity == severity)
-    q = q.order_by(Alert.created_at.desc()).limit(min(limit, 50))
-    result = await db.execute(q)
+    limit = min(limit, 50)
+    result = await db.execute(q.order_by(Alert.created_at.desc()).limit(limit))
     alerts = result.scalars().all()
     return {
         "alerts": [
@@ -236,7 +239,7 @@ async def _get_alerts(
             }
             for a in alerts
         ],
-        "total": len(alerts),
+        "total": await total_rows(db, q, len(alerts), limit),
     }
 
 
@@ -247,12 +250,13 @@ async def _get_sites(user: Any, db: AsyncSession, limit: int = 20, **kwargs) -> 
         return {"error": "Organization context required", "sites": []}
     q = select(Site).where(
         Site.organization_id == user.organization_id,
+        Site.deleted_at.is_(None),
         # per-user site grant — the assistant must not enumerate sites
         # the caller has no grant for. site_scope_filter targets Site.id here.
         site_scope_filter(user, Site.id),
     )
-    q = q.limit(min(limit, 50))
-    result = await db.execute(q)
+    limit = min(limit, 50)
+    result = await db.execute(q.limit(limit))
     sites = result.scalars().all()
     return {
         "sites": [
@@ -264,7 +268,7 @@ async def _get_sites(user: Any, db: AsyncSession, limit: int = 20, **kwargs) -> 
             }
             for s in sites
         ],
-        "total": len(sites),
+        "total": await total_rows(db, q, len(sites), limit),
     }
 
 
@@ -343,6 +347,7 @@ register_tool(
         },
         handler=_get_vlans,
         permission="network:read",
+        module="network",
     )
 )
 
@@ -355,7 +360,9 @@ register_tool(
             "properties": {
                 "severity": {
                     "type": "string",
-                    "enum": ["critical", "high", "medium", "low", "info"],
+                    # The severities an alert can have: a filter on "high" found
+                    # nothing, and the answer was that there are no alerts (E428).
+                    "enum": [s.value for s in AlertSeverity],
                     "description": "Filter by severity",
                 },
                 "limit": {

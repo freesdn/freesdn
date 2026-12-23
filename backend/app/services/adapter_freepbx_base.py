@@ -36,20 +36,153 @@ Design
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from collections.abc import Awaitable
 from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from app.adapters.apply_context import device_took_a_write
 from app.adapters.base import AdapterResult
+from app.adapters.exceptions import AdapterOutcomeUnknownError, AdapterPartlyDoneError
+from app.adapters.freepbx.exceptions import (
+    EXTENSION_NOT_CHANGED,
+    EXTENSION_USER_LOST,
+    EXTENSION_USER_NOT_READ,
+    USER_LOST_MARK,
+)
+from app.adapters.freepbx.rest_client import EMERGENCY_REFUSED, names_emergency_setting
 from app.core.site_access import assert_site_access_for_request
-from app.core.url_secrets import reply_text
-from app.models.core import Controller, Site
+from app.core.tenancy import tenant_filter
+from app.core.url_secrets import JudgedText, reply_text
+from app.models.core import Controller, Site, User, UserRole
 from app.services.adapter_base import GatewayServiceBase
 
+logger = logging.getLogger(__name__)
+
 _FREEPBX_CONTROLLER_TYPE = "freepbx"
+
+#: ``FreePBXRefusedChangeError``'s codes as HTTP answers.
+_REFUSED_CHANGE_CODES = {"INVALID_CONFIG": 422, "NOT_FOUND": 404, "CONFLICT": 409}
+
+#: The changes the administrators are told about, each with the notification's title.
+_ANNOUNCED = {
+    EXTENSION_USER_LOST: "PBX {name} lost an extension",
+    EXTENSION_USER_NOT_READ: "PBX {name} may have lost an extension",
+}
+
+
+def _reason(result: AdapterResult) -> str:
+    """Why a change failed. What to set by hand comes first and whole; only the PBX's own
+    words after it can be hidden (E587)."""
+    data = result.data if isinstance(result.data, dict) else {}
+    if by_hand := data.get("by_hand"):
+        said = reply_text(str(data.get("failure") or ""))
+        return JudgedText(f"{by_hand} {said}".strip())
+    return reply_text(result.error) or ""
+
+
+def failed_change(result: AdapterResult) -> HTTPException:
+    """The answer for a change that failed, with its reason: its own code for one FreeSDN
+    refused before it sent anything (E580, E587), else 502.
+
+    After a write the PBX took, the staging service answers and records a general text
+    unless the error itself comes from an unknown outcome: the reason names what to set by
+    hand (E587). For an extension that is as it was it says all there is to say.
+    """
+    took = device_took_a_write()
+    code = 502 if took else _REFUSED_CHANGE_CODES.get(result.error_code or "", 502)
+    failed = HTTPException(code, detail=_reason(result) or "freepbx rejected the change")
+    if took:
+        known = result.error_code == EXTENSION_NOT_CHANGED
+        cause = AdapterPartlyDoneError if known else AdapterOutcomeUnknownError
+        failed.__cause__ = cause(str(failed.detail))
+    return failed
+
+
+def waits_for_a_reload(result: AdapterResult) -> bool:
+    """Whether FreePBX may have a change that is not in use on Asterisk yet: also after one
+    that failed once the PBX had taken a write (E587). Not when the extension is as it was, and
+    not when its user is gone or may be: there is nothing to put in use then."""
+    if result.success:
+        return True
+    return device_took_a_write() and result.error_code not in (EXTENSION_NOT_CHANGED, *_ANNOUNCED)
+
+
+async def announce_lost_user(pbx_id: UUID, result: AdapterResult) -> None:
+    """Tell the administrators when a PBX lost an extension's user, or may have (E587): whoever
+    made the change reads it in the answer, and the extension does not work until it is mended.
+
+    In a session of its own, as the caller's holds the change's record.
+    """
+    title = _ANNOUNCED.get(result.error_code or "")
+    if title is None:
+        return
+    from app.db import async_session_factory
+    from app.modules.voip.models import PBX
+    from app.services.notification import (
+        NotificationCategory,
+        NotificationService,
+        NotificationSeverity,
+    )
+
+    try:
+        async with async_session_factory() as db:
+            pbx = (
+                await db.execute(
+                    select(PBX.name, Site.organization_id)
+                    .join(Site, PBX.site_id == Site.id)
+                    .where(PBX.id == pbx_id)
+                )
+            ).one()
+            admins = await db.scalars(
+                select(User.id).where(
+                    or_(
+                        User.role == UserRole.SUPER_ADMIN.value,
+                        and_(
+                            User.role == UserRole.ORG_ADMIN.value,
+                            tenant_filter(User, pbx),  # of the PBX's organization
+                        ),
+                    ),
+                    User.is_active.is_(True),
+                    User.deleted_at.is_(None),
+                )
+            )
+            for user_id in admins.all():
+                await NotificationService(db).create_in_app(
+                    user_id=user_id,
+                    title=title.format(name=pbx.name),
+                    body=_reason(result),
+                    category=NotificationCategory.SYSTEM,
+                    severity=NotificationSeverity.CRITICAL,
+                    action_url="/voip",
+                    data={"kind": result.error_code, "pbx_id": str(pbx_id)},
+                    commit=False,
+                )
+            await db.commit()
+    except Exception:
+        # The change's own record says it too, and must still be written.
+        logger.exception("Could not announce a lost extension of PBX %s", pbx_id)
+
+
+async def told_when_lost(pbx_id: UUID, change: Awaitable[Any]) -> Any:
+    """The result of an extension's ``change``, the administrators told when the PBX lost its
+    user; also when FreeSDN is stopped while the user is gone."""
+    try:
+        result = await change
+    except asyncio.CancelledError as exc:
+        if getattr(exc, USER_LOST_MARK, False):
+            lost = AdapterResult.fail("FreeSDN was stopped", error_code=EXTENSION_USER_LOST)
+            lost.data = {"by_hand": " ".join(getattr(exc, "__notes__", ()))}
+            await announce_lost_user(pbx_id, lost)
+        raise
+    if isinstance(result, AdapterResult):
+        await announce_lost_user(pbx_id, result)
+    return result
 
 
 class FreePBXServiceBase(GatewayServiceBase):
@@ -195,6 +328,7 @@ class FreePBXServiceBase(GatewayServiceBase):
                 pbx.ip_address = original_ip
         else:
             adapter = build_freepbx_adapter_from_pbx(pbx)
+        adapter.needs_ari = False  # none of these services controls calls
         if not getattr(adapter, "_connected", False):
             try:
                 await adapter.connect()
@@ -231,24 +365,37 @@ class FreePBXServiceBase(GatewayServiceBase):
         every few minutes, marked the PBX unreachable and raised a
         controller-unreachable event (lab, 2026-12-08; migration 042 fixes
         the rows made before).
+
+        A deleted pair is taken back into use, as a new one would be made: it has the
+        PBX's id, so no second one can be, and after an operator deleted it on the
+        controllers page every change of the PBX was refused as a race to retry (E539;
+        E240 is the same for a gateway). ``pbx`` itself is never a deleted one
+        (``_load_pbx``).
         """
+        fields: dict[str, Any] = {
+            "site_id": pbx.site_id,
+            "name": pbx.name,
+            "controller_type": _FREEPBX_CONTROLLER_TYPE,
+            "host": pbx.ip_address,
+            "port": pbx.api_port,
+            "use_ssl": True,
+            "verify_ssl": not bool(getattr(pbx, "tls_verify_disabled_acknowledged", False)),
+            "status": "unknown",
+            "sync_enabled": False,
+            "config": {"paired_from": "voip.pbx"},
+        }
         existing = await self.db.get(Controller, pbx.id)
-        if existing is not None and existing.deleted_at is None:
+        if existing is not None:
+            if existing.deleted_at is not None:
+                for key, value in fields.items():
+                    setattr(existing, key, value)
+                existing.deleted_at = None
+                existing.is_active = True
+                existing.last_error = None
+                await self.db.flush()
             return existing
 
-        ctrl = Controller(
-            id=pbx.id,
-            site_id=pbx.site_id,
-            name=pbx.name,
-            controller_type=_FREEPBX_CONTROLLER_TYPE,
-            host=pbx.ip_address,
-            port=pbx.api_port,
-            use_ssl=True,
-            verify_ssl=not bool(getattr(pbx, "tls_verify_disabled_acknowledged", False)),
-            status="unknown",
-            sync_enabled=False,
-            config={"paired_from": "voip.pbx"},
-        )
+        ctrl = Controller(id=pbx.id, **fields)
         self.db.add(ctrl)
         try:
             await self.db.flush()
@@ -263,6 +410,27 @@ class FreePBXServiceBase(GatewayServiceBase):
         return ctrl
 
     # ── Stage helper (subclasses validate feature, then call this) ──────
+
+    @staticmethod
+    def _refuse_emergency_settings(payload: Any) -> None:
+        """FreeSDN never touches emergency calling settings (owner rule, E567). Refused
+        when staged, and again at apply for a change staged before this refusal."""
+        if names_emergency_setting(payload):
+            raise HTTPException(422, detail=EMERGENCY_REFUSED)
+
+    def prepare_staged_change(
+        self,
+        *,
+        feature: str,
+        operation: str,
+        payload: dict[str, Any],
+        target_id: str | None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Every staged PBX change passes here, whatever its feature."""
+        self._refuse_emergency_settings(payload)
+        return super().prepare_staged_change(
+            feature=feature, operation=operation, payload=payload, target_id=target_id
+        )
 
     async def _stage(
         self,

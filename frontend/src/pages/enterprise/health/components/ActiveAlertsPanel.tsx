@@ -87,9 +87,10 @@ export function ActiveAlertsPanel({ siteId }: ActiveAlertsPanelProps) {
                     {alert.title ?? alert.message ?? t('ActiveAlertsPanel.fallbackTitle')}
                   </p>
                   {alert.device_id && (
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      {alert.device_id}
-                    </p>
+                    // The alert carries only the device's id; its page has the name.
+                    <Link to={`/devices/${alert.device_id}`} className="mt-0.5 inline-block text-xs text-primary hover:underline">
+                      {t('ActiveAlertsPanel.viewDevice')}
+                    </Link>
                   )}
                 </div>
                 <span className="text-xs text-muted-foreground whitespace-nowrap flex-shrink-0">

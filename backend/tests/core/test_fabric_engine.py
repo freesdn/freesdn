@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -24,6 +25,16 @@ from app.core.fabric.templating import resolve_template
 from tests.core.fabric_fakes import coordinated_negotiator
 
 ORG = uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _module_is_on(monkeypatch):
+    """These cases have no database behind them, and the executor asks it whether the
+    operation's module is switched off (E415). That question is pinned in
+    tests/core/test_fabric_module_disabled.py."""
+    monkeypatch.setattr(
+        "app.modules.enablement.is_module_explicitly_disabled", AsyncMock(return_value=False)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -338,7 +349,8 @@ class TestExecutorNativeWrite:
         res = await OperationExecutor().execute(op, ctx)
         assert res.success and res.staged_change_id == str(_FakeChange.id)
         # bytes are NOT in the payload — only a durable reference is
-        art = captured["payload"]["_artifact"]
+        assert "_artifact" not in captured["payload"]
+        art = captured["_own"]["_artifact"]  # FreeSDN's word: a caller's is dropped
         assert art["durable_token"] == "d" * 32 and art["sha256"] == "sha9" and art["size"] == 9
         assert captured["payload"]["dataset_path"] == "/mnt/s4_hdd/freesdn"
         assert captured["payload"]["filename"] == "cam.jpg"

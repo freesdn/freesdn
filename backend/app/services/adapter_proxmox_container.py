@@ -50,7 +50,11 @@ from app.adapters.validation import validate_id
 from app.core.url_secrets import reply_text
 from app.models.core import Controller
 from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_proxmox_vm import build_proxmox_adapter, close_proxmox_adapter
+from app.services.adapter_proxmox_vm import (
+    build_proxmox_adapter,
+    clone_options,
+    close_proxmox_adapter,
+)
 from app.services.adapter_redaction import redact_list, redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -140,6 +144,12 @@ _CT_CREATE_ALLOWED_PREFIXES: tuple[str, ...] = (
     "unused",
     "dev",
     "ipconfig",
+)
+
+
+#: What a clone takes; the create filter also lets guest settings through.
+_CT_CLONE_KEYS: frozenset[str] = frozenset(
+    {"hostname", "description", "target", "full", "storage", "pool", "snapname"}
 )
 
 
@@ -357,7 +367,7 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
                     if newid <= 0:
                         raise HTTPException(400, detail="clone payload requires newid")
                     raw = {k: v for k, v in payload.items() if k not in ("node", "vmid", "newid")}
-                    kwargs = _filter_ct_create_payload(raw)
+                    kwargs = clone_options(_filter_ct_create_payload(raw), _CT_CLONE_KEYS)
                     return await method(node, vmid, newid, force=True, **kwargs)
                 if f in (
                     "proxmox.container.start",
@@ -392,7 +402,6 @@ class GatewayProxmoxContainerService(GatewayServiceBase):
                         target_endpoint,
                         target_storage,
                         target_bridge=target_bridge,
-                        online=bool(payload.get("online", True)),
                         # Keep the source unless asked: the direct route's default and
                         # Proxmox's own (2026-12-10; this defaulted to deleting it).
                         delete_source=bool(payload.get("delete_source", False)),

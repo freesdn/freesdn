@@ -29,13 +29,17 @@ Covers:
 """
 
 import asyncio
+import contextlib
 import html
 import ipaddress
 import logging
 import random
 import re
 import time
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, ClassVar, NoReturn
 
 import httpx
@@ -46,10 +50,12 @@ from app.adapters.apply_context import (
     count_device_write,
     read_only_refuses_write,
 )
+from app.adapters.base import OUTCOME_UNKNOWN
 from app.adapters.exceptions import (
     AdapterAuthenticationError,
     AdapterConnectionError,
     AdapterError,
+    AdapterKnownOutcomeError,
     AdapterNotFoundError,
     AdapterOutcomeUnknownError,
     AdapterReadOnlyError,
@@ -57,12 +63,15 @@ from app.adapters.exceptions import (
     AdapterTimeoutError,
     AdapterUnreadableWriteError,
     CapabilityNotSupportedError,
+    mark_outcome_unknown,
 )
 from app.adapters.http_utils import CircuitBreaker
 from app.adapters.opnsense import dhcp26
 from app.adapters.sent_secrets import own_secrets, without_sent_secrets
 from app.core.http_client import _cap_connect_timeout, build_async_client
 from app.core.redaction import secret_values
+from app.core.task_time_limit import soft_limit_waits
+from app.core.transaction_keepalive import keep_alive
 from app.core.url_host import url_host
 from app.core.xml_utils import UnsafeXML, parse_untrusted_xml
 
@@ -76,9 +85,23 @@ _ROLLBACK_SECONDS = 60
 # search read whole (:meth:`OPNsenseClient._search_whole`) asks at most.
 _SEARCH_PAGE = 1000
 _SEARCH_PAGES_MAX = 100
+# The pages of a listing read for a page to show (:meth:`OPNsenseClient._search_listed`).
+_LISTED_PAGES_MAX = 10
 _PROBE_ATTEMPTS = 3
 _PROBE_TIMEOUT_SECONDS = 8
 _PROBE_PAUSE_SECONDS = 2.0
+# A gateway error (502 to 504) says the web server or a proxy got the request and
+# OPNsense's own service did not answer yet, as for some seconds after a reload: the
+# probe asks on for this long. With one last attempt it stays inside the timer above.
+_BUSY_STATUSES = frozenset({502, 503, 504})
+_PROBE_BUSY_SECONDS = 30.0
+# After a load OPNsense did not confirm: how long FreeSDN waits before it looks
+# whether it still gets in, as the load may still be running.
+_LATE_LOAD_SECONDS = 20.0
+# How long a load may run: OPNsense's API waits 120 s for its own backend, then answers.
+# The guard waits as long for that answer, and without one looks again until then: a
+# load that ends after FreeSDN looked cuts it off all the same.
+_LOAD_ENDS_SECONDS = 130.0
 # A savepoint revision is the config backup's timestamp, e.g. 1764835200.1234.
 _REVISION_RE = re.compile(r"\d{9,12}(?:\.\d{1,6})?")
 # A configuration history entry (``/api/core/backup/backups/this``): the
@@ -90,6 +113,13 @@ _BACKUP_ID_RE = re.compile(r"config-(\d{9,12}(?:\.\d{1,6})?)(_\d{1,20})?\.xml")
 # lighttpd: 30 s idle, 15 requests per connection): on OPNsense 26.7+ it is
 # FreeSDN's way back if the new rules lock it out.
 _KEEPALIVE_SECONDS = 10.0
+# ... and replaced by a new one after this many requests, well before the web server closes
+# it for their number. When a new one does not get in, this one is the way back and is read
+# half as often, and no more after ``_KEEPALIVE_LAST`` requests over its whole life: that
+# outlasts a load of ``_LOAD_ENDS_SECONDS`` and the probe, and leaves it the two requests
+# the put-back needs.
+_KEEPALIVE_READS = 4
+_KEEPALIVE_LAST = 13
 # The guard holds its one connection this long when idle. httpx closes an idle
 # pooled connection after 5 s by default and quietly dials a NEW one on the
 # next request, which the new rules may block: the lab lockout test of
@@ -109,14 +139,25 @@ class _GuardedLoad:
     # A load that can slow FreeSDN's traffic rather than block it (the shaper):
     # an answer that comes too late counts as cut off (see _slow_probe_deadline).
     slow_is_cut_off: bool = False
+    # The alias tables are loaded too, right after the rules and before the probe.
+    aliases: bool = False
 
 
+_ALIAS_RECONFIGURE = "/api/firewall/alias/reconfigure"
 _FILTER_LOAD = _GuardedLoad(
     name="rule",
     change="new rules",
     previous="rules",
     by_hand="the firewall rules",
     reload_path="/api/firewall/filter/apply",
+)
+_ALIAS_LOAD = _GuardedLoad(
+    name="rule and alias",
+    change="new rules and aliases",
+    previous="rules and aliases",
+    by_hand="the firewall rules and aliases",
+    reload_path="/api/firewall/filter/apply",
+    aliases=True,
 )
 _SHAPER_LOAD = _GuardedLoad(
     name="traffic shaper",
@@ -145,10 +186,22 @@ class ConfigRestorePoint:
     ``backup_id`` names the entry in OPNsense's configuration history that
     holds config.xml as it was; ``revision`` is its timestamp when the id maps
     back to one (what the 26.1 rollback timer takes).
+
+    ``saved_since``: the newest history entry, when changes FreeSDN did not make were
+    saved after ``backup_id``. A put-back then loads the old rules and leaves that
+    newer configuration saved, so nobody's change is dropped.
+
+    ``newest``: the newest entry when the history was read for this; None: ``backup_id``.
+
+    ``own_guard``: the load also starts a waiting alias or port forward. The rollback timer
+    up to 26.1 takes neither back, so FreeSDN guards that load itself on every version.
     """
 
     backup_id: str
     revision: str | None
+    saved_since: str | None = None
+    newest: str | None = field(default=None, compare=False)
+    own_guard: bool = False
 
     @classmethod
     def from_backup_id(cls, backup_id: object) -> "ConfigRestorePoint | None":
@@ -161,6 +214,60 @@ class ConfigRestorePoint:
         if match is None:
             return None
         return cls(backup_id=backup_id, revision=None if match.group(2) else match.group(1))
+
+
+@dataclass(frozen=True)
+class ConfigHistoryEntry:
+    """One entry of OPNsense's configuration history: the config.xml of one save, who
+    made it (``<user>@<address>``, or ``(root)`` for the box's own scripts) and what
+    OPNsense says about it."""
+
+    backup_id: str
+    username: str
+    description: str
+
+    @property
+    def saved_at(self) -> float | None:
+        """When it was saved, by the box's clock (the timestamp in its id)."""
+        match = _BACKUP_ID_RE.fullmatch(self.backup_id)
+        return float(match.group(1)) if match else None
+
+
+# What OPNsense's own scripts write into the history by themselves: nobody's change.
+_BOX_BOOKKEEPING = frozenset(
+    {
+        # After a VPN service reload.
+        "Updated plugin interface configuration",
+        # Up to 26.1, when the rollback timer took a load's rules back.
+        "/usr/local/opnsense/scripts/filter/rollback_timer.php made changes",
+        # While it loads the rules: a plugin (CrowdSec) puts an alias of its own back.
+        "/usr/local/etc/rc.filter_configure made changes",
+    }
+)
+# Up to 26.1 a savepoint saves the configuration as it is (``savepointAction``), whoever
+# asked for it.
+_SAVEPOINT_ENTRY = re.compile(r"/api/firewall/\w+/savepoint\b")
+
+
+def box_time(text: Any) -> datetime | None:
+    """A time of ``system_time`` (``Tue Dec 22 05:00:00 UTC 2026``), in the box's own zone;
+    None when it is not one."""
+    words = str(text or "").split()
+    try:
+        return datetime.strptime(" ".join([*words[:4], *words[5:]]), "%a %b %d %H:%M:%S %Y")
+    except ValueError:
+        return None
+
+
+def saves_by_people(entries: list[ConfigHistoryEntry]) -> list[ConfigHistoryEntry]:
+    """``entries`` without what the box's own scripts note about themselves, and without
+    savepoints, which change nothing."""
+    return [
+        entry
+        for entry in entries
+        if not _SAVEPOINT_ENTRY.match(entry.description)
+        and ("@" in entry.username or entry.description not in _BOX_BOOKKEEPING)
+    ]
 
 
 def _summarize_reply(reply: Any) -> str:
@@ -471,12 +578,51 @@ class OPNsenseNotFoundError(OPNsenseAPIError, AdapterNotFoundError, AdapterRefus
         super().__init__(message, status_code=None)
 
 
+_ADDRESS_RECORDS = ("A", "AAAA")
+
+
+def host_record_type(value: Any) -> str:
+    """A host override's record type (``rr``) from a search row (``A``, or its label ``A
+    (IPv4 address)``) or a getter's option list; an address record when it names none."""
+    if isinstance(value, dict):
+        value = next(
+            (
+                key
+                for key, option in value.items()
+                if isinstance(option, dict) and str(option.get("selected", "0")) in ("1", "True")
+            ),
+            "",
+        )
+    words = str(value or "").split()
+    return words[0].upper() if words else "A"
+
+
 def _holds_item(reply: Any, key: str) -> bool:
     """Whether an MVC ``get*`` reply holds an item (``{key: {fields}}``). For an id
     the box does not hold every getter answers ``[]``, except the alias getter,
     which still lists the box's aliases under ``content`` (lab 26.7, 18 getters)."""
     item = reply.get(key) if isinstance(reply, dict) else None
     return isinstance(item, dict) and any(field != "content" for field in item)
+
+
+def _chosen(options: Any) -> list[str]:
+    """The keys a getter's option list has selected. Every other form is refused: read as none
+    selected, it would clear the field."""
+    unknown = OPNsenseAPIError(
+        "OPNsense answered in a form FreeSDN does not know, so nothing was changed."
+    )
+    if options == []:  # an empty list in PHP's JSON
+        return []
+    if not isinstance(options, dict):
+        raise unknown
+    chosen = []
+    for key, option in options.items():
+        mark = str(option.get("selected")) if isinstance(option, dict) else ""
+        if mark not in ("0", "1", "False", "True"):
+            raise unknown
+        if mark in ("1", "True"):
+            chosen.append(str(key))
+    return chosen
 
 
 class ServiceLockedError(OPNsenseAPIError, AdapterRefusedError):
@@ -651,7 +797,7 @@ _SNAT_MANUAL_MODES = frozenset({"hybrid", "advanced"})
 _SNAT_MODE_WORDS = {"automatic": "automatic", "disabled": "switched off"}
 
 
-class FirewallRollbackPending(AdapterConnectionError):
+class FirewallRollbackPending(AdapterConnectionError, AdapterKnownOutcomeError):
     """The new rules may cut FreeSDN off; OPNsense restores the savepoint.
 
     The message is safe to show (no device data) and tells the user the rules
@@ -666,18 +812,76 @@ class FirewallKeepUnknown(FirewallRollbackPending, AdapterOutcomeUnknownError):
     have succeeded)."""
 
 
-class FirewallLockoutReverted(AdapterConnectionError):
+class FirewallLockoutReverted(AdapterConnectionError, AdapterKnownOutcomeError):
     """The new rules cut FreeSDN off, and FreeSDN put the previous configuration
     back over the connection that was still open. The message is safe to show."""
 
 
-class FirewallRestoreFailed(AdapterConnectionError):
+class FirewallRestoreFailed(AdapterConnectionError, AdapterKnownOutcomeError):
     """The new rules cut FreeSDN off and FreeSDN could not put the previous
     configuration back. The message names the backup to restore by hand."""
 
 
+class FirewallNewerNotSaved(FirewallRestoreFailed):
+    """The previous rules run again, and the saved configuration is the old one: FreeSDN
+    could not put back the newest, which holds changes it did not make. No later load
+    brings those back; the message names the entry to restore by hand."""
+
+
+class FirewallLoadStopped(FirewallRollbackPending):
+    """OPNsense up to 26.1 stopped answering a load with its rollback timer: whether the new
+    rules run, and whether the timer started that takes them back, is not known."""
+
+
+class FirewallLoadUnclear(AdapterUnreadableWriteError):
+    """OPNsense gave no clear answer to a load and FreeSDN still gets in: whether the
+    new rules run is not known, and nothing was put back. The message is safe to show."""
+
+
+class FirewallRunsPreviousRules(AdapterConnectionError, AdapterKnownOutcomeError):
+    """The new rules cut FreeSDN off, and FreeSDN loaded the previous ones again. The
+    saved configuration is as it was before the load, new rules included, because it
+    also holds changes FreeSDN did not make. The message is safe to show."""
+
+
+# What the load's guard did, as an adapter result's ``error_code``: the gateway pages'
+# writes tell the staged writes they loaded by it (no HTTP status of their own: a 502).
+LOAD_PUT_BACK = "LOAD_PUT_BACK"
+LOAD_ROLLS_BACK = "LOAD_ROLLS_BACK"
+LOAD_MAY_ROLL_BACK = "LOAD_MAY_ROLL_BACK"
+LOAD_RUNS_PREVIOUS = "LOAD_RUNS_PREVIOUS"
+LOAD_NOT_PUT_BACK = "LOAD_NOT_PUT_BACK"
+LOAD_NEWER_NOT_SAVED = "LOAD_NEWER_NOT_SAVED"
+
+
+def load_guard_code(exc: BaseException) -> str | None:
+    """The guard's outcome behind a failed load, None for any other failure."""
+    if isinstance(exc, FirewallLockoutReverted):
+        return LOAD_PUT_BACK
+    if isinstance(exc, FirewallRunsPreviousRules):
+        return LOAD_RUNS_PREVIOUS
+    if isinstance(exc, FirewallNewerNotSaved):
+        return LOAD_NEWER_NOT_SAVED
+    if isinstance(exc, FirewallRestoreFailed):
+        return LOAD_NOT_PUT_BACK
+    if isinstance(exc, FirewallKeepUnknown):
+        return LOAD_MAY_ROLL_BACK
+    if isinstance(exc, (FirewallLoadUnclear, FirewallLoadStopped)):
+        return OUTCOME_UNKNOWN
+    return LOAD_ROLLS_BACK if isinstance(exc, FirewallRollbackPending) else None
+
+
 class OPNsenseUnsettledWriteError(OPNsenseAPIError, AdapterOutcomeUnknownError):
     """A write OPNsense answered with a server error (a 5xx): it may have been made."""
+
+
+# A write that got no answer that says what became of it.
+_NO_ANSWER = (
+    AdapterOutcomeUnknownError,
+    AdapterConnectionError,
+    AdapterTimeoutError,
+    httpx.HTTPError,
+)
 
 
 class OPNsenseUnusableIdError(OPNsenseUnsettledWriteError):
@@ -826,6 +1030,25 @@ class OPNsenseClient:
         self._client: httpx.AsyncClient | None = None
         # Set only on the lockout guard's own client (see _GUARD_HOLD_SECONDS).
         self._hold_seconds: float | None = None
+        # The last load did not let FreeSDN in, or gave no answer, and OPNsense's own timer
+        # puts the rules back: what it puts back can hold somebody else's saved change that
+        # cuts FreeSDN off as well (E875).
+        self.left_to_the_timer = False
+        # The web server (its ``Server`` header) and the class of the status (2 for 200)
+        # of the last answer, and of the box's own answer before a guarded load, which
+        # tells the box from another server a new rule sends FreeSDN to.
+        self._answered: tuple[str, int | None] | None = None
+        self._answered_before: tuple[str, int | None] | None = None
+        # The id of the item this client saved last (a rule, an alias, ...): who asks after a
+        # load that failed whether the item is still there needs it.
+        self.last_saved: str | None = None
+        # ... and what every write it made was sent to: OPNsense's history names it.
+        self._saves: list[str] = []
+        # How many of those it had made when it read the history with this newest entry.
+        self._saves_at: dict[str, int] = {}
+        # Requests sent over the connection that is open, and when the last one ended.
+        self._sent = 0
+        self._used_at = time.monotonic()
         # Tagged breaker: state transitions land in the shared
         # ``freesdn_adapter_circuit_state{adapter,host}`` gauge so
         # dashboards graph OPNsense alongside Omada/MikroTik.
@@ -904,7 +1127,7 @@ class OPNsenseClient:
             and not (method.upper() == "POST" and _is_read_only_post(path))
         ):
             return await send
-        return await count_device_write(send)
+        return await count_device_write(send, path=path)
 
     async def _request_uncounted(
         self,
@@ -1005,7 +1228,10 @@ class OPNsenseClient:
                 # as the write again. The redirect itself is the answer.
                 if is_write:
                     kw["follow_redirects"] = False
+                self._sent += 1
                 response = await self._client.request(method_upper, path, **kw)
+                self._used_at = time.monotonic()
+                self._answered = (response.headers.get("server", ""), response.status_code // 100)
                 from app.adapters._response_limits import check_response_size
 
                 check_response_size(response)  # bound device body before read
@@ -1221,6 +1447,11 @@ class OPNsenseClient:
                                 "OPNsense rejected the request (status=failed)",
                                 status_code=response.status_code,
                             )
+                    if is_write:
+                        self._saves.append(path)
+                    if is_write and (action := _MVC_WRITE_ACTION.search(path)):
+                        made = result.get("uuid") if isinstance(result, dict) else None
+                        self.last_saved = str(made or path[action.end() :].split("/")[0]) or None
                     self._circuit.record_success()
                     _record_request_metric(method_upper, "success")
                     _record_latency(method_upper, time.monotonic() - request_start)
@@ -1353,7 +1584,14 @@ class OPNsenseClient:
         return await self._request("GET", path, params=params)
 
     async def _set_existing(
-        self, api: str, item: str, uuid: str, body: dict[str, Any], *, force: bool
+        self,
+        api: str,
+        item: str,
+        uuid: str,
+        body: dict[str, Any],
+        *,
+        force: bool,
+        check: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Change item ``uuid`` through ``{api}/set{item}``, only if the box holds it.
 
@@ -1362,14 +1600,18 @@ class OPNsenseClient:
         over the defaults. An update of a rule, alias, route... deleted on the box
         since FreeSDN read it (an open page, a change staged earlier) put it back
         as a new one. The matching ``get*`` is read first; without the item nothing
-        is sent.
+        is sent. ``check`` is given the item as it is, and raises what refuses it or
+        adds to ``body`` what the change has to repeat.
         """
         (key,) = body
-        if not _holds_item(await self.get(f"{api}/get{item}/{uuid}"), key):
+        held = await self.get(f"{api}/get{item}/{uuid}")
+        if not _holds_item(held, key):
             raise OPNsenseNotFoundError(
                 f"OPNsense holds no {key} with the id {uuid}, so nothing was changed "
                 "(on OPNsense, an update of an unknown id would create it as a new one)."
             )
+        if check is not None:
+            check(held[key])
         return await self.post(f"{api}/set{item}/{uuid}", body, force=force)
 
     async def post(
@@ -1522,9 +1764,10 @@ class OPNsenseClient:
     # ═══════════════════════════════════════════════════════════════════════
 
     async def get_firewall_rules(self, search: str = "") -> dict[str, Any]:
-        return await self.post(
-            "/api/firewall/filter/searchRule",
-            {"current": 1, "rowCount": 1000, "searchPhrase": search},
+        """Every rule the search lists: its first 1,000 were taken for all of them, so a
+        rule past those could not be seen or switched (E541)."""
+        return await self._search_listed(
+            "/api/firewall/filter/searchRule", key="uuid", searchPhrase=search
         )
 
     async def get_firewall_rule(self, uuid: str) -> dict[str, Any]:
@@ -1575,10 +1818,40 @@ class OPNsenseClient:
                 "put the previous rules back if a change locked it out; nothing was "
                 "written."
             )
+        self._saves_at.setdefault(point.backup_id, len(self._saves))
         return point
 
+    async def config_history(self) -> list[ConfigHistoryEntry]:
+        """The entries OPNsense's configuration history holds now, newest first (it
+        keeps a limited number and drops the oldest)."""
+        raw = await self.get("/api/core/backup/backups/this")
+        items = raw.get("items") if isinstance(raw, dict) else None
+        entries = [
+            ConfigHistoryEntry(
+                backup_id=str(item["id"]),
+                username=str(item.get("username") or ""),
+                description=str(item.get("description") or ""),
+            )
+            for item in (items if isinstance(items, list) else [])
+            if isinstance(item, dict) and item.get("id")
+        ]
+        if entries:
+            self._saves_at.setdefault(entries[0].backup_id, len(self._saves))
+        return entries
+
+    async def running_rule_ids(self) -> set[str]:
+        """The labels of the rules pf runs now: a rule made through the API has its uuid
+        as its label (what the rules page reads its counters by)."""
+        raw = await self.get("/api/firewall/filter_util/ruleStats")
+        stats = raw.get("stats") if isinstance(raw, dict) else None
+        return {str(label) for label in stats} if isinstance(stats, dict) else set()
+
     async def apply_firewall_changes(
-        self, *, force: bool = False, restore_to: ConfigRestorePoint | None = None
+        self,
+        *,
+        force: bool = False,
+        restore_to: ConfigRestorePoint | None = None,
+        aliases: bool = False,
     ) -> dict[str, Any]:
         """Load the filter rules with a way back if they lock FreeSDN out.
 
@@ -1598,8 +1871,20 @@ class OPNsenseClient:
         OPNsense 26.7 removed the savepoint, apply-with-revision and
         cancelRollback actions (opnsense/core #10411). There FreeSDN guards the
         load itself (``_apply_with_own_guard``), which needs ``restore_to``;
-        without it FreeSDN does not load rules it could not take back.
+        without it FreeSDN does not load rules it could not take back. So it does on
+        every version when others saved changes since ``restore_to``: the timer would
+        take their rules out of the configuration too. And when an alias or a port forward
+        waits (``own_guard``, E742): the timer restores the Filter section only, so one that
+        cuts FreeSDN off stayed. The timer has one thing over that guard: it also puts the
+        rules back when FreeSDN itself stops or restarts during the load.
+
+        With ``aliases`` the alias tables are loaded too: up to 26.1 after the rules
+        were kept (``apply_alias_changes``, with its own guard), on 26.7 with them.
         """
+        self.left_to_the_timer = False
+        own_load = _ALIAS_LOAD if aliases else _FILTER_LOAD
+        if restore_to is not None and (restore_to.own_guard or restore_to.saved_since is not None):
+            return await self._apply_with_own_guard(restore_to, force=force, load=own_load)
         saved: Any = None
         try:
             saved = await self.post("/api/firewall/filter/savepoint", force=force)
@@ -1626,7 +1911,7 @@ class OPNsenseClient:
             no_savepoint = False
         # Outside the handler, so a guard error is not chained to the 404.
         if no_savepoint and restore_to is not None:
-            return await self._apply_with_own_guard(restore_to, force=force)
+            return await self._apply_with_own_guard(restore_to, force=force, load=own_load)
         revision = str(saved.get("revision") or "") if isinstance(saved, dict) else ""
         status = str(saved.get("status") or "").lower() if isinstance(saved, dict) else ""
         if status != "ok" or not _REVISION_RE.fullmatch(revision):
@@ -1648,14 +1933,29 @@ class OPNsenseClient:
             f"OPNsense restores the previous firewall rules within {_ROLLBACK_SECONDS} "
             f"seconds (savepoint {revision})."
         )
+        # The savepoint's answer: which server the box is (the status page may well be
+        # refused to this key, so its status says nothing about that page's).
+        self._answered_before = (self._answered[0], None) if self._answered else None
         try:
             applied = await self.post(f"/api/firewall/filter/apply/{revision}", force=force)
-        except (AdapterConnectionError, AdapterTimeoutError, httpx.HTTPError) as exc:
-            raise FirewallRollbackPending(
-                f"The firewall stopped answering while it loaded the new rules. {reverting}",
+        except (
+            OPNsenseUnsettledWriteError,
+            AdapterConnectionError,
+            AdapterTimeoutError,
+            httpx.HTTPError,
+        ) as exc:
+            stopped = FirewallLoadStopped(
+                "The firewall stopped answering while it loaded the new rules, so FreeSDN does "
+                "not know whether they run or whether OPNsense's rollback timer started. If it "
+                f"did, {reverting}",
                 adapter_id="opnsense",
-            ) from exc
+            )
+            # Whether it got as far as starting its timer is not known.
+            mark_outcome_unknown(stopped)
+            self.left_to_the_timer = True
+            raise stopped from exc
         if not await self._answers_on_a_new_connection():
+            self.left_to_the_timer = True
             raise FirewallRollbackPending(
                 "FreeSDN cannot reach the firewall after loading the new rules; the "
                 f"change would lock it out. {reverting}",
@@ -1699,6 +1999,8 @@ class OPNsenseClient:
                 f"cancelling the rollback). {reverting}",
                 adapter_id="opnsense",
             )
+        if aliases:
+            await self.apply_alias_changes(force=force, restore_to=restore_to)
         return applied
 
     def _sibling(
@@ -1724,35 +2026,60 @@ class OPNsenseClient:
         """A read over a fresh TCP connection, retried while the rollback runs.
         With ``deadline``, an answer must also come within that many seconds, and
         there is one attempt: on a slowed link every further handshake queues in
-        front of the guard's own way back (lab, 2026-12-06)."""
+        front of the guard's own way back (lab, 2026-12-06).
+
+        A gateway error (502 to 504) is neither: OPNsense answers these for some
+        seconds after a reload, and a good load was put back for it. It is asked again
+        for ``_PROBE_BUSY_SECONDS``, whatever the number of attempts. Any other error
+        answer proves the way in, but a 404: OPNsense has this page, and the web server
+        a new port forward sends FreeSDN to may not. Nor does the answer of another
+        server, or one of another kind than the box gave before the load
+        (``_answered_before``): that server's 403 or 500 was taken for the box."""
+        before = self._answered_before
         attempts = 1 if deadline is not None else _PROBE_ATTEMPTS
-        for attempt in range(attempts):
+        busy_until = time.monotonic() + _PROBE_BUSY_SECONDS
+        attempt = 0
+        while True:
             probe = self._sibling(
                 timeout=_PROBE_TIMEOUT_SECONDS, read_timeout=_PROBE_TIMEOUT_SECONDS
             )
+            error: Exception | None = None
             try:
                 if deadline is None:
                     await probe.get_system_status()
                 else:
                     await asyncio.wait_for(probe.get_system_status(), timeout=deadline)
-                return True
-            except AdapterAuthenticationError:
-                # It answered: the rules let FreeSDN in. A credential problem is
-                # not what the rollback protects against.
-                return True
             except (AdapterError, httpx.HTTPError, TimeoutError) as exc:
-                logger.warning(
-                    "OPNsense %s did not answer after a change (attempt %d): %s",
-                    self.host,
-                    attempt + 1,
-                    exc,
-                )
+                error = exc
             finally:
                 await probe.close()
-            if attempt + 1 < attempts:
-                await asyncio.sleep(_PROBE_PAUSE_SECONDS)
-        return False
+            status = getattr(error, "status_code", None)
+            busy = status in _BUSY_STATUSES
+            now = probe._answered
+            # An authentication error is an answer: a credential problem is not what the
+            # rollback protects against.
+            answered = error is None or isinstance(error, AdapterAuthenticationError)
+            if (answered or status not in (None, 404)) and not busy:
+                if before is None or now is None:
+                    return True
+                # A box that was busy before the load says only which server it is.
+                if now[0] == before[0] and before[1] in (None, 5, now[1]):
+                    return True
+                # The box's own server with an error it did not give before: busy.
+                busy = now[0] == before[0] and now[1] == 5
+            logger.warning(
+                "OPNsense %s did not answer after a change (attempt %d): %s",
+                self.host,
+                attempt + 1,
+                error or f"another server answered ({now})",
+            )
+            attempt += 1
+            if (time.monotonic() >= busy_until) if busy else (attempt >= attempts):
+                return False
+            await asyncio.sleep(_PROBE_PAUSE_SECONDS)
 
+    @soft_limit_waits()
+    @keep_alive()
     async def _apply_with_own_guard(
         self,
         restore_to: ConfigRestorePoint,
@@ -1776,41 +2103,152 @@ class OPNsenseClient:
         guard's own pool for ``_GUARD_HOLD_SECONDS`` (httpx drops an idle
         connection after 5 s by default and dials a new one); it then carries the
         restore: ``revert_backup`` (config.xml as it was before the change)
-        and a filter reload. About five requests in all, none more than
+        and a filter reload. None of its requests is more than
         ``_KEEPALIVE_SECONDS`` apart. ``load`` names what is loaded and what
         a put-back reloads (the filter rules by default).
+
+        A second connection is opened before the rules change: a request that times
+        out closes its connection, which must not be the only way back. It is read as
+        the first one is while that waits for the load, and takes over
+        when the load itself gets no answer. That is no lockout yet: FreeSDN looks
+        whether it still gets in, again until a load must have ended
+        (``_LOAD_ENDS_SECONDS``), and puts back only when it does not. With
+        ``load.aliases`` it also loads the alias tables, between the rules and the
+        probe (lists to download can take a while).
+
+        Its first answer, from before the load, tells the box from another server; and
+        the history read then tells a change somebody saves while all this runs. That is
+        read over a third connection, opened before the load as well: it must not use up
+        the way back, or close it by timing out.
+
+        The device's turn is renewed while this runs, and a worker's soft time limit waits
+        for the put-back: either ended the guard with the new rules loaded.
         """
         load = load or _FILTER_LOAD
         deadline = await self._slow_probe_deadline() if load.slow_is_cut_off else None
-        guard = self._sibling(
-            timeout=self.timeout, read_timeout=self.read_timeout, hold_seconds=_GUARD_HOLD_SECONDS
+        guard, spare, reader = (
+            self._sibling(
+                timeout=max(self.timeout, _LOAD_ENDS_SECONDS),
+                read_timeout=self.read_timeout,
+                hold_seconds=_GUARD_HOLD_SECONDS,
+            )
+            for _ in range(3)
         )
+        tables = load.aliases
+        unanswered = False  # a load got no answer: it may still run
+        not_confirmed: Exception | None = None
+        applied: dict[str, Any] = {}
         try:
+            with contextlib.suppress(OPNsenseAPIError):
+                await spare.get_system_status()  # any answer: it is open
+            for client in (self, guard, spare, reader):
+                client._answered_before = spare._answered
+            known = await reader._history_or_none()
+            restore_to = replace(restore_to, saved_since=self._saved_meanwhile(restore_to, known))
+            way_back = guard
+            asked_at = time.monotonic()
             try:
-                applied = await guard.post(apply_path, force=force)
-            except (AdapterConnectionError, AdapterTimeoutError, httpx.HTTPError) as exc:
-                # The load may have happened; whether FreeSDN is locked out is
-                # unknown, so put the previous configuration back.
+                async with spare._kept_warm(), reader._kept_warm():
+                    applied = await guard.post(apply_path, force=force)
+            except _NO_ANSWER as exc:
+                # The load may have happened, or still run.
                 logger.warning(
                     "OPNsense %s did not answer the %s load: %s", self.host, load.name, exc
                 )
-                await guard._restore_after_lockout(
+                not_confirmed = FirewallLoadUnclear(
+                    f"OPNsense did not say whether it loaded the {load.change}. FreeSDN still "
+                    "reaches the firewall, so it put nothing back; the change is saved. Check "
+                    "on the firewall whether it is active, or load it again.",
+                    adapter_id="opnsense",
+                )
+                not_confirmed.__cause__ = exc
+                way_back, tables, unanswered = spare, False, True
+            except OPNsenseAPIError as exc:
+                if exc.status_code != 403 or not load.aliases:
+                    raise
+                # A key with rights for the aliases only, as FreeSDN needed before it
+                # loaded the rules first: the alias reconfigure loads the rules itself.
+                load = replace(load, reload_path=_ALIAS_RECONFIGURE, aliases=False)
+            async with way_back._kept_warm():
+                async with reader._kept_warm():
+                    if tables:
+                        asked_at = time.monotonic()
+                        try:
+                            loaded = await spare.apply_alias_changes(force=force)
+                            applied = applied or loaded
+                        except (AdapterError, httpx.HTTPError) as exc:
+                            # The rules are loaded, and some tables may be: whether
+                            # FreeSDN still gets in comes first.
+                            not_confirmed = exc
+                            unanswered = isinstance(exc, _NO_ANSWER)
+                    while True:
+                        if unanswered:
+                            await asyncio.sleep(_LATE_LOAD_SECONDS)
+                        reachable = await self._answers_on_a_new_connection(deadline=deadline)
+                        ended = time.monotonic() - asked_at >= _LOAD_ENDS_SECONDS
+                        if not reachable or not unanswered or ended:
+                            break
+                if not reachable:
+                    saved_since = await reader._saved_by_others_now(restore_to, known)
+                    restore_to = replace(restore_to, saved_since=saved_since)
+            if not reachable:
+                await way_back._restore_after_lockout(
                     restore_to, force=force, load=load, deadline=deadline
                 )
-            stop = asyncio.Event()
-            warm = asyncio.create_task(guard._keep_connection_warm(stop))
-            try:
-                reachable = await self._answers_on_a_new_connection(deadline=deadline)
-            finally:
-                stop.set()
-                await warm
-            if reachable:
-                return applied
-            await guard._restore_after_lockout(
-                restore_to, force=force, load=load, deadline=deadline
-            )
         finally:
-            await guard.close()
+            for client in (guard, spare, reader):
+                await client.close()
+        if not_confirmed is not None:
+            raise not_confirmed
+        return applied
+
+    async def _history_or_none(self) -> list[ConfigHistoryEntry]:
+        """The configuration history; [] when it cannot be read (this key may not)."""
+        try:
+            return await self.config_history()
+        except (AdapterError, httpx.HTTPError) as exc:
+            logger.info(
+                "OPNsense %s: configuration history not read (%s)", self.host, type(exc).__name__
+            )
+            return []
+
+    async def _saved_by_others_now(
+        self, restore_to: ConfigRestorePoint, known: list[ConfigHistoryEntry]
+    ) -> str | None:
+        """``restore_to.saved_since`` as it is right before the put-back. It was read
+        before the load, minutes ago: a change somebody saved since was dropped by the
+        put-back, or was not in the entry made the saved one again. FreeSDN saves nothing
+        itself while a load runs, so what is not in ``known`` (the history from before it)
+        is somebody else's. As it was when the history cannot be read, or not soon: the
+        put-back does not wait for it."""
+        seen = {entry.backup_id for entry in known}
+        now: list[ConfigHistoryEntry] = []
+        if seen:
+            with contextlib.suppress(TimeoutError):
+                now = await asyncio.wait_for(self._history_or_none(), _PROBE_TIMEOUT_SECONDS)
+        meanwhile = saves_by_people([entry for entry in now if entry.backup_id not in seen])
+        if not now or (restore_to.saved_since is None and not meanwhile):
+            return restore_to.saved_since
+        return now[0].backup_id
+
+    def _saved_meanwhile(
+        self, restore_to: ConfigRestorePoint, known: list[ConfigHistoryEntry]
+    ) -> str | None:
+        """``restore_to.saved_since`` with what came to the history between the read behind
+        ``restore_to`` and ``known``, right before the load: this client's own saves, which
+        the history names by where they were sent, and somebody else's, which were in
+        neither and went with the put-back. Own are at most as many entries as this client
+        sent there since that read, all of one user: an admin can use the same page of the
+        API."""
+        ids = [entry.backup_id for entry in known]
+        read = restore_to.newest or restore_to.backup_id
+        if read not in ids:
+            return restore_to.saved_since
+        since = [entry for entry in saves_by_people(known[: ids.index(read)]) if entry.description]
+        sent = Counter(self._saves[self._saves_at.get(read, 0) :])
+        made = Counter(entry.description.split(" ", 1)[0].split("?", 1)[0] for entry in since)
+        theirs = made - sent or len({entry.username for entry in since}) > 1
+        return ids[0] if theirs or restore_to.saved_since is not None else None
 
     async def _slow_probe_deadline(self) -> float:
         """How long a read over a new connection may take after a load that can
@@ -1832,20 +2270,60 @@ class OPNsenseClient:
             _SLOW_PROBE_CAP_SECONDS, max(_SLOW_PROBE_FLOOR_SECONDS, _SLOW_PROBE_FACTOR * took)
         )
 
+    @contextlib.asynccontextmanager
+    async def _kept_warm(self) -> AsyncIterator[None]:
+        """While the block runs, this client's connection is read so the web server does
+        not close it (``_keep_connection_warm``). A read under way ends before it is
+        used for anything else."""
+        stop = asyncio.Event()
+        warm = asyncio.create_task(self._keep_connection_warm(stop))
+        try:
+            yield
+        finally:
+            stop.set()
+            await warm
+
+    async def _renew_connection(self) -> bool:
+        """Open a new connection and keep it in place of this one, which the web server
+        closes after a number of requests. False, and nothing changed, when a new one does
+        not get in, or gets to another server: this one is the way back then."""
+        fresh = self._sibling(
+            timeout=self.timeout, read_timeout=self.read_timeout, hold_seconds=self._hold_seconds
+        )
+        await fresh.connect()
+        assert fresh._client is not None
+        answered: tuple[str, int | None] | None = None
+        with contextlib.suppress(httpx.HTTPError):
+            response = await fresh._client.get(
+                "/api/core/system/status", timeout=_cap_connect_timeout(_PROBE_TIMEOUT_SECONDS)
+            )
+            answered = (response.headers.get("server", ""), response.status_code // 100)
+        if answered is None or answered != self._answered_before:
+            await fresh.close()
+            return False
+        old, self._client = self._client, fresh._client
+        self._sent, self._used_at = 1, time.monotonic()
+        if old is not None:
+            await old.aclose()
+        return True
+
     async def _keep_connection_warm(self, stop: asyncio.Event) -> None:
         """Read over the open connection until ``stop`` is set (see
         ``_apply_with_own_guard``). Failures are ignored: this only keeps the
         connection from going idle, and it bypasses the circuit breaker so a
-        blocked attempt cannot close the way back."""
-        while True:
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=_KEEPALIVE_SECONDS)
+        blocked attempt cannot close the way back. Every request the connection carried
+        counts, whoever sent it: the web server counts them all. A new one is tried right
+        after a read, when this one can be left alone for longest."""
+        renews, pause = True, _KEEPALIVE_SECONDS
+        while not stop.is_set():
+            idle = time.monotonic() - self._used_at
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=max(pause - idle, 0.001))
                 return
-            except TimeoutError:
-                pass
             client = self._client
-            if client is None or client.is_closed:
+            if client is None or client.is_closed or self._sent >= _KEEPALIVE_LAST:
                 return
+            self._sent += 1
             try:
                 # The read timeout of the guard's own requests, not the probe's: a
                 # read that times out closes this connection, the way back. On a
@@ -1856,6 +2334,10 @@ class OPNsenseClient:
                 )
             except httpx.HTTPError:
                 pass
+            self._used_at = time.monotonic()
+            if renews and self._sent >= _KEEPALIVE_READS and not stop.is_set():
+                renews = await self._renew_connection()
+                pause = _KEEPALIVE_SECONDS if renews else 2 * _KEEPALIVE_SECONDS
 
     async def _restore_after_lockout(
         self,
@@ -1867,7 +2349,9 @@ class OPNsenseClient:
     ) -> NoReturn:
         """Put the configuration from before the change back, load it, and say
         what happened. Always raises: FirewallLockoutReverted when FreeSDN can
-        reach the firewall again, FirewallRestoreFailed otherwise."""
+        reach the firewall again (FirewallRunsPreviousRules when the configuration
+        saved since was kept, ``restore_to.saved_since``), FirewallRestoreFailed
+        otherwise."""
         load = load or _FILTER_LOAD
         by_hand = (
             f"Restore configuration history entry {restore_to.backup_id} on the OPNsense "
@@ -1894,16 +2378,73 @@ class OPNsenseClient:
                 f"configuration back failed ({type(exc).__name__}). " + by_hand,
                 adapter_id="opnsense",
             ) from exc
+        tables = ""
+        if load.aliases:
+            try:
+                await self.apply_alias_changes(force=force)
+            except (AdapterError, httpx.HTTPError) as exc:
+                # The previous rules are loaded; whether FreeSDN gets in is asked below.
+                logger.warning(
+                    "OPNsense %s did not confirm loading the previous aliases: %s",
+                    self.host,
+                    type(exc).__name__,
+                )
+                tables = (
+                    " OPNsense did not confirm loading the previous alias entries: press "
+                    "Apply under Firewall > Aliases on it."
+                )
         if await self._answers_on_a_new_connection(deadline=deadline):
+            if restore_to.saved_since is not None:
+                await self._save_the_newer_again(
+                    restore_to, restore_to.saved_since, load, tables, force=force
+                )
             raise FirewallLockoutReverted(
                 f"The {load.change} would have cut FreeSDN off from the firewall, so FreeSDN put "
                 "the configuration from before the change back and reloaded it. The firewall "
-                f"runs its previous {load.previous}; the change is not on it.",
+                f"runs its previous {load.previous}; the change is not on it.{tables}",
                 adapter_id="opnsense",
             )
         raise FirewallRestoreFailed(
             f"The {load.change} cut FreeSDN off from the firewall. FreeSDN put the configuration "
             "from before the change back, but still cannot reach the firewall. " + by_hand,
+            adapter_id="opnsense",
+        )
+
+    async def _save_the_newer_again(
+        self,
+        restored: ConfigRestorePoint,
+        newest: str,
+        load: _GuardedLoad,
+        tables: str,
+        *,
+        force: bool,
+    ) -> NoReturn:
+        """After the previous configuration was loaded: make ``newest`` the saved one
+        again without loading it, as it holds changes FreeSDN did not make. Always
+        raises: FirewallRunsPreviousRules, or FirewallNewerNotSaved naming the entry."""
+        try:
+            reply = await self.post(f"/api/core/backup/revert_backup/{newest}", force=force)
+            kept = isinstance(reply, dict) and reply.get("status") == "reverted"
+        except (AdapterError, httpx.HTTPError):
+            kept = False
+        ran = (
+            f"The {load.change} would have cut FreeSDN off from the firewall, so FreeSDN loaded "
+            f"the previous {load.previous} again (configuration history entry "
+            f"{restored.backup_id}).{tables} "
+        )
+        if not kept:
+            raise FirewallNewerNotSaved(
+                f"{ran}Changes made outside FreeSDN since then are not in the firewall's saved "
+                f"configuration now, and FreeSDN could not put them back: restore configuration "
+                f"history entry {newest} in the OPNsense GUI (System > Configuration > History). "
+                "That entry also holds the change that cuts FreeSDN off: undo it there before "
+                "the firewall loads its rules or restarts.",
+                adapter_id="opnsense",
+            )
+        raise FirewallRunsPreviousRules(
+            f"{ran}Changes made outside FreeSDN were saved since then, so FreeSDN left the saved "
+            "configuration as it is, with the change that cuts FreeSDN off still in it: it starts "
+            "with the firewall's next reload or restart. Undo that change first, then load again.",
             adapter_id="opnsense",
         )
 
@@ -1941,10 +2482,26 @@ class OPNsenseClient:
             "an alias", await self.post(f"/api/firewall/alias/delItem/{uuid}", force=force)
         )
 
-    async def apply_alias_changes(self, *, force: bool = False) -> dict[str, Any]:
+    async def apply_alias_changes(
+        self, *, force: bool = False, restore_to: ConfigRestorePoint | None = None
+    ) -> dict[str, Any]:
+        """Load the aliases, and with ``restore_to`` the rules first, with FreeSDN's own
+        guard on every version (E208).
+
+        ``alias/reconfigure`` is a rule load too: it runs ``filter reload skip_alias``
+        before it fills the tables (26.7, ``AliasController``), so every saved rule
+        starts to work with it. And the tables decide who a rule matches: a block rule
+        lets FreeSDN in while its new alias is empty, and a pass rule on one keeps it
+        out. So the rules and then the tables are loaded under one guard, and FreeSDN
+        looks whether it still gets in after both. Aliases are not in the Filter model,
+        so the rollback timer up to 26.1 would not put them back.
+
+        Without ``restore_to`` nothing could be put back: only the reconfigure."""
+        if restore_to is not None:
+            return await self._apply_with_own_guard(restore_to, force=force, load=_ALIAS_LOAD)
         # Only an ok says the aliases were loaded (lab 26.7: {"status": "ok"}): an
         # answer that said otherwise was taken as done.
-        return _applied("aliases", await self.post("/api/firewall/alias/reconfigure", force=force))
+        return _applied("aliases", await self.post(_ALIAS_RECONFIGURE, force=force))
 
     # ═══════════════════════════════════════════════════════════════════════
     # NAT
@@ -2053,6 +2610,33 @@ class OPNsenseClient:
 
     async def get_wireguard_servers(self) -> dict[str, Any]:
         return await self._search_whole("/api/wireguard/server/searchServer")
+
+    async def _search_listed(self, path: str, *, key: str, **query: str) -> dict[str, Any]:
+        """A saved search for a page to show: its rows, up to ``_LISTED_PAGES_MAX`` pages
+        of 1,000, put together as one first page. Where :meth:`_search_whole` (a removal
+        relies on it) gives up, this gives what it read, and the ``total`` in the answer
+        says how many there are. ``key``: the field a row is known by; one that a change
+        on the box moved to the next page meanwhile is not listed twice."""
+        first = await self.post(path, {"current": 1, "rowCount": _SEARCH_PAGE, **query})
+        batch = first.get("rows") if isinstance(first, dict) else None
+        total = first.get("total") if isinstance(first, dict) else None
+        if not isinstance(batch, list) or type(total) is not int:
+            return first
+        rows = list(batch)
+        seen = {row.get(key) for row in rows if isinstance(row, dict)}
+        for page in range(2, _LISTED_PAGES_MAX + 1):
+            if len(rows) >= total or len(batch) < _SEARCH_PAGE:
+                break
+            answer = await self.post(path, {"current": page, "rowCount": _SEARCH_PAGE, **query})
+            batch = answer.get("rows") if isinstance(answer, dict) else None
+            if not isinstance(batch, list):
+                break
+            new = [row for row in batch if isinstance(row, dict) and row.get(key) not in seen]
+            if not new:
+                break
+            rows += new
+            seen.update(row.get(key) for row in new)
+        return {**first, "rows": rows, "rowCount": len(rows)}
 
     async def _search_whole(self, path: str) -> dict[str, Any]:
         """A saved search read whole: its first page as always (1000 rows) and, while
@@ -2584,12 +3168,26 @@ class OPNsenseClient:
     async def update_dns_override(
         self, uuid: str, override: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        """Change a host override. An MX or TXT record stays what it is: an edit that
+        would make it an address record is refused (E531)."""
+
+        def _same_kind(held: dict[str, Any]) -> None:
+            now = host_record_type(held.get("rr"))
+            if override.get("rr") in _ADDRESS_RECORDS and now not in _ADDRESS_RECORDS:
+                raise NotInEffectError(
+                    f"This host override is a {now} record. FreeSDN edits address records "
+                    "(A and AAAA) only, and this edit would have made it one, so nothing was "
+                    "changed. Edit it in OPNsense (Services > Unbound DNS > Overrides).",
+                    status_code=409,
+                )
+
         return await self._set_existing(
             "/api/unbound/settings",
             "HostOverride",
             uuid,
             {"host": override},
             force=force,
+            check=_same_kind,
         )
 
     # Domain overrides are Unbound's Query Forwarding entries (the ``dot`` model,
@@ -2710,13 +3308,27 @@ class OPNsenseClient:
     async def update_wireguard_peer(
         self, uuid: str, peer: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        """Change a peer; it stays on its servers unless ``peer`` names others in ``servers``.
+
+        OPNsense takes a peer off every server that its change does not name
+        (``ClientController::setClientAction``, lab 26.7). FreeSDN sends the changed fields
+        only, so an edit of an address or the keepalive ended the tunnel and was reported as
+        done.
+        """
         await self.refuse_wireguard_off()
+        changes = dict(peer)
+
+        def keep_its_servers(held: dict[str, Any]) -> None:
+            if "servers" not in changes and "servers" in held:
+                changes["servers"] = ",".join(_chosen(held["servers"]))
+
         return await self._set_existing(
             "/api/wireguard/client",
             "Client",
             uuid,
-            {"client": peer},
+            {"client": changes},
             force=force,
+            check=keep_its_servers,
         )
 
     async def delete_wireguard_peer(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
@@ -2771,11 +3383,14 @@ class OPNsenseClient:
     async def add_openvpn_instance(
         self, instance: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
+        # An EMPTY vpnid makes OPNsense pick the first free one (its VPNIdField, legacy
+        # servers' ids reserved); a body without it is refused ("A value is required",
+        # lab 26.7). Here, so the staged create and a tunnel's push send it too (E218).
         return _created(
             "OpenVPN instance",
             await self.post(
                 "/api/openvpn/instances/add",
-                {"instance": instance},
+                {"instance": {"vpnid": "", **instance}},
                 force=force,
             ),
         )
@@ -2976,10 +3591,16 @@ class OPNsenseClient:
     ) -> dict[str, Any]:
         return await self.post("/api/ids/settings/set", settings, force=force)
 
-    async def get_ids_rules(self) -> dict[str, Any]:
+    async def get_ids_rules(
+        self, *, page: int | None = None, page_size: int = 100, search: str = ""
+    ) -> dict[str, Any]:
+        """The installed IDS rules, as :meth:`get_firewall_rules` (E541). With ``page``
+        that page of them alone, as OPNsense numbers them (from 1)."""
+        path = "/api/ids/settings/searchInstalledRules"
+        if page is None:
+            return await self._search_listed(path, key="sid")
         return await self.post(
-            "/api/ids/settings/searchInstalledRules",
-            {"current": 1, "rowCount": 1000},
+            path, {"current": page, "rowCount": page_size, "searchPhrase": search}
         )
 
     async def toggle_ids_rule(
@@ -2995,6 +3616,12 @@ class OPNsenseClient:
                 f"OPNsense has no installed IDS rule with SID {sid}, so nothing was changed."
             )
         return result
+
+    async def get_ids_rule(self, sid: str) -> dict[str, Any]:
+        """One installed rule by its signature id (``classtype``, ``msg``...), ``{}`` when
+        none has it (OPNsense answers an empty list)."""
+        rule = await self.get(f"/api/ids/settings/getRuleInfo/{sid}")
+        return rule if isinstance(rule, dict) else {}
 
     async def get_ids_alerts(self, limit: int = 500) -> dict[str, Any]:
         return await self.post(
@@ -3519,6 +4146,14 @@ class OPNsenseClient:
         self, dhcp_range: dict[str, Any], *, force: bool = False
     ) -> dict[str, Any]:
         return await self.post("/api/dnsmasq/settings/addRange", {"range": dhcp_range}, force=force)
+
+    async def set_dnsmasq_range(
+        self, uuid: str, dhcp_range: dict[str, Any], *, force: bool = False
+    ) -> dict[str, Any]:
+        """Update a Dnsmasq DHCP range (the item is ``range``, as for an add)."""
+        return await self._set_existing(
+            "/api/dnsmasq/settings", "Range", uuid, {"range": dhcp_range}, force=force
+        )
 
     async def del_dnsmasq_range(self, uuid: str, *, force: bool = False) -> dict[str, Any]:
         from app.adapters.validation import validate_id

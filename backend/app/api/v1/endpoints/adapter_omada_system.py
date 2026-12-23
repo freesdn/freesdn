@@ -89,28 +89,21 @@ async def download_backup(
     # compliance regimes (SOC2/HIPAA) require an audit trail for
     # backup access. Better to 503 a download than to leak a backup
     # silently.
-    from app.services.audit import AuditAction, AuditService, ResourceType
+    from app.services.audit import AuditAction, ResourceType, record_before_handing_out
 
-    audit = AuditService(db=session)
-    try:
-        await audit.log(
-            action=AuditAction.READ,
-            resource_type=ResourceType.BACKUP,
-            resource_id=controller_id,
-            organization_id=user.organization_id,
-            actor_id=user.id,
-            extra_metadata={
-                "backup_id": backup_id,
-                "source": "omada-controller",
-            },
-        )
-    except Exception as exc:
-        from fastapi import HTTPException
-
-        raise HTTPException(
-            503,
-            detail="audit log unavailable; refusing backup download",
-        ) from exc
+    await record_before_handing_out(
+        session,
+        refusal="audit log unavailable; refusing backup download",
+        action=AuditAction.READ,
+        resource_type=ResourceType.BACKUP,
+        resource_id=controller_id,
+        organization_id=user.organization_id,
+        actor_id=user.id,
+        extra_metadata={
+            "backup_id": backup_id,
+            "source": "omada-controller",
+        },
+    )
 
     svc = GatewaySystemService(session)
     raw = await svc.download_backup(controller_id, user.organization_id, backup_id)

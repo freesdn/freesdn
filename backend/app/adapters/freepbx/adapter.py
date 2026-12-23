@@ -33,6 +33,8 @@ from app.adapters.base import (
 from app.adapters.capabilities import Capability
 from app.adapters.exceptions import AdapterError
 from app.adapters.http_utils import CircuitBreaker
+from app.core.tls_errors import failure_name
+from app.core.url_secrets import exception_text
 
 from .ami_client import AMIClient
 from .ari_client import ARIClient
@@ -46,10 +48,24 @@ from .exceptions import (
     FreePBXAuthError,
     FreePBXConnectionError,
     FreePBXError,
+    FreePBXNotChangedError,
+    FreePBXRefusedChangeError,
+    FreePBXUnsettledWriteError,
 )
 from .rest_client import FreePBXRestClient
 
 logger = logging.getLogger("freesdn.adapters.freepbx")
+
+#: FreePBX makes a User Manager account for a new extension, named after its number. Its API
+#: deletes the extension without that account, and can only read the accounts (E589).
+USER_MANAGER_ACCOUNT_STAYS = (
+    "If FreePBX made a User Manager account for it, that account is still there: remove it in "
+    "FreePBX under Admin, User Management."
+)
+
+#: The interfaces (host, name) that did not connect last time. The PBX page reads the calls
+#: every few seconds: a PBX without AMI is logged once, and again when it answers.
+_NOT_CONNECTED: set[tuple[str, str]] = set()
 
 
 def _safe_error(exc: Exception) -> str:
@@ -58,18 +74,31 @@ def _safe_error(exc: Exception) -> str:
     ``FreePBXApiError`` carries the FreePBX/GraphQL *business-logic* message
     ("Extension 200 already exists", "Field destination of required type
     String! was not provided") — operator-useful for diagnosing a rejected
-    apply, and free of credentials/internal URLs — so we surface it (bounded).
+    apply, and free of credentials/internal URLs, so we surface it (bounded; long
+    enough for the settings an operator has to set by hand, E587).
 
     Every other FreePBX error (connection / auth) can carry REST response
     bodies or AMI authentication strings in ``str(exc)``, so those stay
     sanitized to the class name; the full repr is preserved server-side via
-    ``logger.exception`` upstream.
+    ``logger.exception`` upstream. A certificate that was not accepted is named
+    after it in fixed words, which hold none of the error's text.
     """
     if isinstance(exc, FreePBXApiError):
-        msg = str(exc).strip()
+        msg = exception_text(exc).strip()
         if msg:
-            return msg[:300]
-    return f"FreePBXError: {type(exc).__name__}"
+            return msg[:900]
+    return f"FreePBXError: {failure_name(exc)}"
+
+
+def _failed(exc: AdapterError) -> AdapterResult:
+    """A failed change. What is left to set by hand goes with it as a text of its own
+    (``FreePBXUnsettledWriteError.by_hand``)."""
+    failed = AdapterResult.fail(error=_safe_error(exc))
+    if isinstance(exc, (FreePBXUnsettledWriteError, FreePBXNotChangedError)):
+        failed.error_code = exc.error_code
+    if isinstance(exc, FreePBXUnsettledWriteError) and exc.by_hand:
+        failed.data = {"by_hand": exc.by_hand, "failure": exc.failure}
+    return failed
 
 
 # ── Gold-standard adapter contract ─────────────────────────────────────────
@@ -126,6 +155,11 @@ _PREMIUM_RATE_PREFIXES: tuple[str, ...] = (
     "00",
     "011",  # Bare international prefixes — must be tenant-confirmed
 )
+
+# Written without a "+", these also begin a short internal extension (1900, 19765). A
+# number to the outside that starts with them has more digits than that.
+_NANP_PREMIUM_PREFIXES = ("1900", "1976")
+_MAX_INTERNAL_DIGITS = 6
 
 # Destination number sanitisation: only digits, +, *, # allowed.
 _SAFE_DEST_RE = re.compile(r"^\+?[\d*#]{1,40}$")
@@ -285,6 +319,9 @@ class FreePBXAdapter(BaseAdapter):
         # — works on every FreePBX 15-17 install but limited surface.
         api_client_id: str | None = None,
         api_client_secret: str | None = None,
+        # An Asterisk without FreePBX: its files are the configuration, so an AMI reload
+        # applies them.
+        plain_asterisk: bool = False,
         **kwargs: Any,
     ):
         super().__init__(host, username, password, **kwargs)
@@ -292,6 +329,7 @@ class FreePBXAdapter(BaseAdapter):
         # None ⇒ the write gate resolves the LIVE runtime flag per call (so the
         # Settings-UI toggle works); an explicit bool pins it (tests/back-compat).
         self._read_only = read_only
+        self._plain_asterisk = plain_asterisk
         self._allowed_outbound_prefixes: tuple[str, ...] = tuple(
             p.strip() for p in (allowed_outbound_prefixes or ()) if p and p.strip()
         )
@@ -447,6 +485,8 @@ class FreePBXAdapter(BaseAdapter):
                 f"Unsafe dial destination: {destination!r} contains disallowed characters"
             )
         for blocked in _PREMIUM_RATE_PREFIXES:
+            if blocked in _NANP_PREMIUM_PREFIXES and len(destination) <= _MAX_INTERNAL_DIGITS:
+                continue  # an extension of the PBX's own, such as 1900 (E200)
             if destination.startswith(blocked):
                 # Allowed only if tenant has explicitly whitelisted the prefix
                 if not any(
@@ -461,6 +501,10 @@ class FreePBXAdapter(BaseAdapter):
     # ═══════════════════════════════════════════════════════════════════
     # BaseAdapter — Connection lifecycle
     # ═══════════════════════════════════════════════════════════════════
+
+    #: False for a configuration write: ARI only controls calls, and waiting for one behind a
+    #: firewall took eight seconds of the request (E587).
+    needs_ari = True
 
     async def connect(self) -> bool:
         """
@@ -490,7 +534,7 @@ class FreePBXAdapter(BaseAdapter):
             # error is definitive (same creds everywhere) and still propagates.
             ami_res, ari_res, rest_res = await asyncio.gather(
                 self._ami.connect(),
-                self._ari.connect(),
+                self._ari.connect() if self.needs_ari else asyncio.sleep(0),
                 self._rest.connect(),
                 return_exceptions=True,
             )
@@ -501,14 +545,27 @@ class FreePBXAdapter(BaseAdapter):
                 ("ARI", ari_res, "call-control features disabled"),
                 ("REST", rest_res, "config CRUD via REST disabled"),
             ):
+                _interface = (self.host, _name)
+                if _name == "ARI" and not self.needs_ari:
+                    continue
                 if isinstance(_res, Exception):
-                    logger.warning("FreePBX %s connect failed (%s); %s", _name, _res, _why)
+                    if _interface not in _NOT_CONNECTED:
+                        logger.warning("FreePBX %s connect failed (%s); %s", _name, _res, _why)
+                    _NOT_CONNECTED.add(_interface)
+                elif _interface in _NOT_CONNECTED:
+                    logger.info("FreePBX %s connected again", _name)
+                    _NOT_CONNECTED.discard(_interface)
 
             # At least one interface must be available
             if not (self._ami.connected or self._ari.connected or self._rest.api_available):
-                raise FreePBXConnectionError(
-                    "All interfaces failed: AMI, ARI, and REST are all unreachable"
+                rest_error = (
+                    rest_res if isinstance(rest_res, Exception) else self._rest.last_connect_error
                 )
+                tried = "AMI, ARI, and REST are all" if self.needs_ari else "AMI and REST are both"
+                raise FreePBXConnectionError(
+                    f"All interfaces failed: {tried} unreachable"
+                    + (f". FreePBX web or API login: {rest_error}" if rest_error else "")
+                ) from rest_error
         except Exception:
             with contextlib.suppress(Exception):
                 await self.disconnect()
@@ -527,7 +584,7 @@ class FreePBXAdapter(BaseAdapter):
             "FreePBX adapter connected — AMI:%s ARI:%s REST:%s",
             self._ami.connected,
             self._ari.connected,
-            self._rest.connected,
+            self._rest.api_available,
         )
         return True
 
@@ -565,9 +622,9 @@ class FreePBXAdapter(BaseAdapter):
             version = await ami.get_version()
             results["ami"] = {"connected": True, "ping": ok, "version": version}
         except (AMIConnectionError, AMIAuthError) as exc:
-            results["ami"] = {"connected": False, "error": str(exc)}
+            results["ami"] = {"connected": False, "error": exception_text(exc)}
         except Exception as exc:
-            results["ami"] = {"connected": False, "error": str(exc)}
+            results["ami"] = {"connected": False, "error": exception_text(exc)}
         finally:
             with contextlib.suppress(Exception):
                 await ami.disconnect()
@@ -584,9 +641,9 @@ class FreePBXAdapter(BaseAdapter):
             info = await ari.get_asterisk_info(only="build")
             results["ari"] = {"connected": True, "info": info}
         except (ARIConnectionError, ARIAuthError) as exc:
-            results["ari"] = {"connected": False, "error": str(exc)}
+            results["ari"] = {"connected": False, "error": exception_text(exc)}
         except Exception as exc:
-            results["ari"] = {"connected": False, "error": str(exc)}
+            results["ari"] = {"connected": False, "error": exception_text(exc)}
         finally:
             with contextlib.suppress(Exception):
                 await ari.disconnect()
@@ -607,12 +664,18 @@ class FreePBXAdapter(BaseAdapter):
         )
         try:
             await rest.connect()
+            if not rest.api_available:
+                # ``connect`` goes on without a login (AMI/ARI-only mode): in a test that
+                # is the answer, not a success (E257).
+                raise rest.last_connect_error or FreePBXConnectionError(
+                    "FreePBX's API and web login are not available"
+                )
             avail = await rest.check_availability()
             results["rest"] = {"connected": True, "modules": avail}
         except (FreePBXConnectionError, FreePBXAuthError) as exc:
-            results["rest"] = {"connected": False, "error": str(exc)}
+            results["rest"] = {"connected": False, "error": exception_text(exc)}
         except Exception as exc:
-            results["rest"] = {"connected": False, "error": str(exc)}
+            results["rest"] = {"connected": False, "error": exception_text(exc)}
         finally:
             with contextlib.suppress(Exception):
                 await rest.disconnect()
@@ -624,8 +687,10 @@ class FreePBXAdapter(BaseAdapter):
                 data=results,
                 message="FreePBX connection successful",
             )
+        rest_error = results.get("rest", {}).get("error")
         return AdapterResult.fail(
-            error="All interfaces failed: at least AMI or REST must connect",
+            error="All interfaces failed: at least AMI or REST must connect"
+            + (f". FreePBX web or API login: {rest_error}" if rest_error else ""),
             message=str(results),
         )
 
@@ -727,7 +792,7 @@ class FreePBXAdapter(BaseAdapter):
                 # Truly unexpected AMI failure — degrade to a status dict
                 # with an error field rather than a raw 500.
                 logger.warning("AMI get_extension_states failed for %s: %s", device_id, exc)
-                return {"extension": device_id, "state": "unknown", "error": str(exc)}
+                return {"extension": device_id, "state": "unknown", "error": exception_text(exc)}
             if states:
                 s = states[0]
                 return {
@@ -832,7 +897,9 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.create_extension(ext_number, data)
             return AdapterResult.ok(data=result, message=f"Extension {ext_number} created")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
+        except FreePBXRefusedChangeError as exc:
+            return AdapterResult.fail(error=_safe_error(exc), error_code=exc.error_code)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -844,12 +911,16 @@ class FreePBXAdapter(BaseAdapter):
             self._check_write_allowed(force, "update extension")
             if not self._rest.api_available:
                 return AdapterResult.fail(error="REST API required to update extensions")
-            result = await self._rest.update_extension(ext_number, data)
-            return AdapterResult.ok(data=result, message=f"Extension {ext_number} updated")
+            # AMI puts back what FreePBX resets in Asterisk's database (E587).
+            result = await self._rest.update_extension(ext_number, data, astdb=self._ami)
+            said = (result or {}).get("message") or f"Extension {ext_number} updated"
+            return AdapterResult.ok(data=result, message=said)
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
+        except FreePBXRefusedChangeError as exc:
+            return AdapterResult.fail(error=_safe_error(exc), error_code=exc.error_code)
         except AdapterError as exc:
-            return AdapterResult.fail(error=_safe_error(exc))
+            return _failed(exc)
 
     async def delete_extension(self, ext_number: str, *, force: bool = False) -> AdapterResult:
         """Delete an extension (read-only + force dual-gated)."""
@@ -858,9 +929,13 @@ class FreePBXAdapter(BaseAdapter):
             if not self._rest.api_available:
                 return AdapterResult.fail(error="REST API required to delete extensions")
             await self._rest.delete_extension(ext_number)
-            return AdapterResult.ok(message=f"Extension {ext_number} deleted")
+            return AdapterResult.ok(
+                message=f"Extension {ext_number} deleted. {USER_MANAGER_ACCOUNT_STAYS}"
+            )
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
+        except FreePBXRefusedChangeError as exc:
+            return AdapterResult.fail(error=_safe_error(exc), error_code=exc.error_code)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -921,7 +996,7 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.create_trunk(data)
             return AdapterResult.ok(data=result, message="Trunk created")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -936,7 +1011,7 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.update_trunk(trunk_id, data)
             return AdapterResult.ok(data=result, message=f"Trunk {trunk_id} updated")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -949,7 +1024,7 @@ class FreePBXAdapter(BaseAdapter):
             await self._rest.delete_trunk(trunk_id)
             return AdapterResult.ok(message=f"Trunk {trunk_id} deleted")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -999,7 +1074,9 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.create_ring_group(data)
             return AdapterResult.ok(data=result, message="Ring group created")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
+        except FreePBXRefusedChangeError as exc:
+            return AdapterResult.fail(error=_safe_error(exc), error_code=exc.error_code)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1014,7 +1091,9 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.update_ring_group(grpnum, data)
             return AdapterResult.ok(data=result, message=f"Ring group {grpnum} updated")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
+        except FreePBXRefusedChangeError as exc:
+            return AdapterResult.fail(error=_safe_error(exc), error_code=exc.error_code)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1027,7 +1106,7 @@ class FreePBXAdapter(BaseAdapter):
             await self._rest.delete_ring_group(grpnum)
             return AdapterResult.ok(message=f"Ring group {grpnum} deleted")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1071,7 +1150,7 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.create_queue(data)
             return AdapterResult.ok(data=result, message="Queue created")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1086,7 +1165,7 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.update_queue(queue_id, data)
             return AdapterResult.ok(data=result, message=f"Queue {queue_id} updated")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1099,7 +1178,7 @@ class FreePBXAdapter(BaseAdapter):
             await self._rest.delete_queue(queue_id)
             return AdapterResult.ok(message=f"Queue {queue_id} deleted")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1124,7 +1203,7 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.create_ivr(data)
             return AdapterResult.ok(data=result, message="IVR created")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1139,7 +1218,7 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.update_ivr(ivr_id, data)
             return AdapterResult.ok(data=result, message=f"IVR {ivr_id} updated")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1152,7 +1231,7 @@ class FreePBXAdapter(BaseAdapter):
             await self._rest.delete_ivr(ivr_id)
             return AdapterResult.ok(message=f"IVR {ivr_id} deleted")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1177,7 +1256,9 @@ class FreePBXAdapter(BaseAdapter):
             result = await self._rest.create_did(data)
             return AdapterResult.ok(data=result, message="Inbound route created")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
+        except FreePBXRefusedChangeError as exc:
+            return AdapterResult.fail(error=_safe_error(exc), error_code=exc.error_code)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1190,9 +1271,12 @@ class FreePBXAdapter(BaseAdapter):
             if not self._rest.api_available:
                 return AdapterResult.fail(error="REST API required to update inbound routes")
             result = await self._rest.update_did(did_id, data)
-            return AdapterResult.ok(data=result, message=f"Inbound route {did_id} updated")
+            said = (result or {}).get("message") or f"Inbound route {did_id} updated"
+            return AdapterResult.ok(data=result, message=said)
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
+        except FreePBXRefusedChangeError as exc:
+            return AdapterResult.fail(error=_safe_error(exc), error_code=exc.error_code)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1205,7 +1289,9 @@ class FreePBXAdapter(BaseAdapter):
             await self._rest.delete_did(did_id)
             return AdapterResult.ok(message=f"Inbound route {did_id} deleted")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
+        except FreePBXRefusedChangeError as exc:
+            return AdapterResult.fail(error=_safe_error(exc), error_code=exc.error_code)
         except AdapterError as exc:
             return AdapterResult.fail(error=_safe_error(exc))
 
@@ -1532,13 +1618,13 @@ class FreePBXAdapter(BaseAdapter):
             self._track_success()  # the PBX answered: a refusal is not an outage
             return _ami_refused(resp)
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             self._track_failure()
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except Exception as exc:
             self._track_failure()
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def hangup_call(self, channel: str, *, force: bool = False) -> AdapterResult:
         """Hang up a call via AMI.
@@ -1557,10 +1643,10 @@ class FreePBXAdapter(BaseAdapter):
             self._track_success()  # the PBX answered: a refusal is not an outage
             return _ami_refused(resp)
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except Exception as exc:
             self._track_failure()
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def transfer_call(
         self,
@@ -1587,13 +1673,13 @@ class FreePBXAdapter(BaseAdapter):
             self._track_success()  # the PBX answered: a refusal is not an outage
             return _ami_refused(resp)
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except AdapterError as exc:
             self._track_failure()
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
         except Exception as exc:
             self._track_failure()
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def get_active_calls(self) -> AdapterResult:
         """Get all active calls via AMI."""
@@ -1604,7 +1690,7 @@ class FreePBXAdapter(BaseAdapter):
                 message=f"{len(channels)} active channels",
             )
         except Exception as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     # ── Queue management ───────────────────────────────────────────────
 
@@ -1642,9 +1728,9 @@ class FreePBXAdapter(BaseAdapter):
             resp = await self._ami.queue_add(queue, interface, member_name=member_name)
             return self._ami_write_result(resp, f"{interface} added to queue {queue}")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except Exception as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def queue_remove_member(
         self, queue: str, interface: str, *, force: bool = False
@@ -1655,9 +1741,9 @@ class FreePBXAdapter(BaseAdapter):
             resp = await self._ami.queue_remove(queue, interface)
             return self._ami_write_result(resp, f"{interface} removed from queue {queue}")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except Exception as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def queue_pause_member(
         self,
@@ -1677,9 +1763,9 @@ class FreePBXAdapter(BaseAdapter):
                 f"{interface} {'paused' if paused else 'unpaused'} in queue {queue}",
             )
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except Exception as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     # ── Voicemail ──────────────────────────────────────────────────────
 
@@ -1702,7 +1788,7 @@ class FreePBXAdapter(BaseAdapter):
                 message="Voicemail fetched via AMI",
             )
         except Exception as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     # ── System ─────────────────────────────────────────────────────────
 
@@ -1716,29 +1802,39 @@ class FreePBXAdapter(BaseAdapter):
         """
         try:
             self._check_write_allowed(force, "PBX reload")
-            if self._rest.api_available:
-                result = await self._rest.apply_config()
-                if result is None:
-                    # A web-session connection has no reload (``apply_config``): nothing
-                    # was applied, so it is not reported as done, and the PBX keeps its
-                    # "Apply Config" flag.
-                    # An AMI module reload would not apply FreePBX's pending changes.
-                    return AdapterResult.fail(
-                        error=(
-                            "A FreePBX configuration reload needs the FreePBX API (OAuth2); "
-                            "this connection signed in with a web session. Apply the "
-                            "configuration in FreePBX, or add API credentials."
-                        ),
-                        error_code="NOT_SUPPORTED",
-                    )
-                return AdapterResult.ok(data=result, message="FreePBX config applied")
-            # Fallback: AMI reload
-            resp = await self._ami.reload_module()
-            return self._ami_write_result(resp, "Asterisk modules reloaded via AMI")
+            if not self._rest.api_available and self._plain_asterisk:
+                resp = await self._ami.reload_module()
+                return self._ami_write_result(resp, "Asterisk modules reloaded via AMI")
+            if not self._rest.api_available:
+                # An AMI module reload makes Asterisk read its files again, but FreePBX
+                # writes its pending changes to them only in its own reload: it was
+                # reported as done and cleared "Apply Config" (E193).
+                return AdapterResult.fail(
+                    error=(
+                        "A FreePBX configuration reload needs the FreePBX API (OAuth2), "
+                        "which is not available on this connection. Nothing was applied."
+                    ),
+                    error_code="NOT_SUPPORTED",
+                )
+            result = await self._rest.apply_config()
+            if result is None:
+                # A web-session connection has no reload (``apply_config``): nothing
+                # was applied, so it is not reported as done, and the PBX keeps its
+                # "Apply Config" flag.
+                # An AMI module reload would not apply FreePBX's pending changes.
+                return AdapterResult.fail(
+                    error=(
+                        "A FreePBX configuration reload needs the FreePBX API (OAuth2); "
+                        "this connection signed in with a web session. Apply the "
+                        "configuration in FreePBX, or add API credentials."
+                    ),
+                    error_code="NOT_SUPPORTED",
+                )
+            return AdapterResult.ok(data=result, message="FreePBX config applied")
         except FreePBXReadOnlyError as exc:
-            return AdapterResult.fail(error=str(exc), error_code=READ_ONLY_REFUSED)
+            return AdapterResult.fail(error=exception_text(exc), error_code=READ_ONLY_REFUSED)
         except Exception as exc:
-            return AdapterResult.fail(error=str(exc))
+            return AdapterResult.fail(error=exception_text(exc))
 
     async def get_system_info(self) -> AdapterResult:
         """Get combined PBX system information."""

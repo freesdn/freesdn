@@ -218,3 +218,4 @@ async def test_malformed_provider_json_is_private_and_not_a_configuration_refusa
     assert not result.success and result.error
     assert CANARY not in result.error and CANARY not in caplog.text
     assert is_transient_error(result.error)
+    assert result.unclear  # Gmail answered: no other provider sends it as well (E547)

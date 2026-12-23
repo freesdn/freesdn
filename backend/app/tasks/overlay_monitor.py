@@ -39,6 +39,9 @@ _STATE_KEY = "overlay:fabric_health:{org_id}"
 #: Transition state is transient; expire it after a week of no polls so a removed
 #: appliance's key doesn't linger. A miss just re-seeds (= first-poll behavior).
 _STATE_TTL = 7 * 24 * 3600
+#: Set while a snapshot has peers. With VPN mode "off" and no daemon answering, only an
+#: overlay that was there before can have gone away (see ``_poll_overlay_health``).
+_SEEN_KEY = "overlay:fabric_health:seen"
 
 
 def _state_get(org_id: str) -> dict[str, Any]:
@@ -48,7 +51,7 @@ def _state_get(org_id: str) -> dict[str, Any]:
 
         raw = _get_solo_redis().get(_STATE_KEY.format(org_id=org_id))
         return json.loads(raw) if raw else {}
-    except Exception:  # noqa: BLE001 — a state-store miss must never break the poll
+    except Exception:  # noqa: BLE001 - a state-store miss must never break the poll
         return {}
 
 
@@ -56,7 +59,19 @@ def _state_set(org_id: str, snapshot: dict[str, Any]) -> None:
     with contextlib.suppress(Exception):
         from app.core.celery_app import _get_solo_redis
 
-        _get_solo_redis().set(_STATE_KEY.format(org_id=org_id), json.dumps(snapshot), ex=_STATE_TTL)
+        redis = _get_solo_redis()
+        redis.set(_STATE_KEY.format(org_id=org_id), json.dumps(snapshot), ex=_STATE_TTL)
+        if snapshot.get("peers"):
+            redis.set(_SEEN_KEY, "1", ex=_STATE_TTL)
+
+
+def _overlay_was_seen() -> bool:
+    try:
+        from app.core.celery_app import _get_solo_redis
+
+        return bool(_get_solo_redis().exists(_SEEN_KEY))
+    except Exception:  # noqa: BLE001 - a state-store miss must never break the poll
+        return False
 
 
 def _mk_event(event_type: str, priority: Any, payload: dict[str, Any], org_id: str) -> Any:
@@ -86,38 +101,61 @@ def _metadata_changed(was: dict[str, Any], now: dict[str, Any]) -> bool:
     )
 
 
+#: The overlays as a person knows them.
+_OVERLAY_NAMES = {"tailscale": "Tailscale", "netbird": "NetBird"}
+
+
+def _names(overlays: set[str]) -> str:
+    return " and ".join(_OVERLAY_NAMES.get(name, name) for name in sorted(overlays))
+
+
+def _was_down(prev: dict[str, Any]) -> set[str]:
+    """The overlays that could not be read in the last snapshot."""
+    if "down" in prev or prev.get("reachable", True):
+        return set(prev.get("down") or ())
+    # A snapshot from before 27.01 has one state for all of them.
+    return {str(p.get("source")) for p in prev.get("peers") or []}
+
+
 def _transitions(
     prev: dict[str, Any],
     peers: list[dict[str, Any]] | None,
-    reachable: bool,
+    down: set[str],
     org_id: str,
 ) -> list[Any]:
     """Diff the previous snapshot against the current overlay reading → events.
 
     Mirrors ``hypervisor._transitions``: offline fires on transition AND
     first-seen-offline; online fires only on recovery; steady state is silent.
+    ``down`` are the overlays that cannot be read: their peers come with their last state,
+    and the other's changes still fire. Each overlay has its own state: with one for both,
+    an outage of the first hid that of the second, and its return.
     """
     from app.core.events import EventPriority
 
     events: list[Any] = []
-    prev_reachable = bool(prev.get("reachable", True))
-
-    if not reachable:
-        if prev_reachable:  # reachable → unreachable (overlay enumeration went down)
-            events.append(
-                _mk_event(
-                    "overlay.status.unreachable",
-                    EventPriority.HIGH,
-                    {"detail": "overlay enumeration unavailable"},
-                    org_id,
-                )
+    was_down = _was_down(prev)
+    if lost := down - was_down:
+        events.append(
+            _mk_event(
+                "overlay.status.unreachable",
+                EventPriority.HIGH,
+                {"detail": f"{_names(lost)}: the peers cannot be read"},
+                org_id,
             )
+        )
+    if back := was_down - down:
+        events.append(
+            _mk_event(
+                "overlay.status.online",
+                EventPriority.NORMAL,
+                {"detail": f"{_names(back)}: the peers can be read again"},
+                org_id,
+            )
+        )
+
+    if peers is None:
         return events
-
-    if not prev_reachable:  # unreachable → reachable
-        events.append(_mk_event("overlay.status.online", EventPriority.NORMAL, {}, org_id))
-
-    peers = peers or []
     prev_peers = {p["key"]: p for p in (prev.get("peers") or [])}
     now_peers = {_peer_key(p): p for p in peers}
 
@@ -156,9 +194,9 @@ def _transitions(
     return events
 
 
-def _snapshot(reachable: bool, peers: list[dict[str, Any]] | None) -> dict[str, Any]:
-    snap: dict[str, Any] = {"reachable": reachable}
-    if reachable:
+def _snapshot(down: set[str], peers: list[dict[str, Any]] | None) -> dict[str, Any]:
+    snap: dict[str, Any] = {"down": sorted(down)}
+    if peers is not None:
         snap["peers"] = [
             {
                 "key": _peer_key(p),
@@ -170,7 +208,7 @@ def _snapshot(reachable: bool, peers: list[dict[str, Any]] | None) -> dict[str, 
                 "tags": p.get("tags"),
                 "suggested_type": p.get("suggested_type"),
             }
-            for p in (peers or [])
+            for p in peers
         ]
     return snap
 
@@ -206,25 +244,39 @@ async def _appliance_org_id(session: Any) -> str | None:
         return None
 
 
+async def _managed_devices() -> list[tuple[Any, str | None, str | None]]:
+    """(id, address, name) of every managed device. The appliance has one organization
+    (``_appliance_org_id``), so these are its own."""
+    from app.models import Device, Site
+
+    async with CelerySessionLocal() as session:
+        rows = await session.execute(
+            select(Device.id, Device.ip_address, Device.name)
+            .join(Site, Device.site_id == Site.id)
+            .where(Device.deleted_at.is_(None), Site.deleted_at.is_(None))
+        )
+        return [(r.id, r.ip_address, r.name) for r in rows]
+
+
 async def _poll_overlay_health() -> dict[str, Any]:
-    from app.core.config import settings
-
-    # VPN off (the default, Omada/UniFi parity) → no overlay exists; emit nothing
-    # and never touch Redis. discover_overlay_devices() also short-circuits to [],
-    # but the explicit check avoids a spurious overlay.status.unreachable in off
-    # mode and skips the org query entirely.
-    if settings.resolved_vpn_mode == "off":
-        return {"success": True, "skipped": True, "reason": "vpn_off"}
-
     from app.services.overlay_discovery import (
-        discover_overlay_devices,
+        annotate_already_adopted,
         emit_overlay_discovery,
+        overlay_off,
+        read_overlay,
     )
+
+    # No overlay here (the default, Omada/UniFi parity) → emit nothing and skip the org
+    # query entirely. One that was here and stopped answering is polled: that is the
+    # overlay.status.unreachable event.
+    if await overlay_off() and not _overlay_was_seen():
+        return {"success": True, "skipped": True, "reason": "vpn_off"}
 
     emitted = 0
     pending_events: list[Any] = []
-    reachable = True
-    peers: list[dict[str, Any]] | None = None
+    peers: list[dict[str, Any]] = []
+    unread: set[str] = set()
+    off: set[str] = set()
 
     # Resolve the organization and close the session before the daemon is
     # asked anything: no database transaction waits on the overlay.
@@ -245,14 +297,25 @@ async def _poll_overlay_health() -> dict[str, Any]:
             logger.info("Overlay poll skipped: %s", turn.reason)
             return {"success": True, "skipped": True, "reason": turn.reason}
         try:
-            peers = await discover_overlay_devices()  # reuses the shipped read-op
+            peers, unread, off = await read_overlay()  # reuses the shipped read-op
         except Exception as exc:  # noqa: BLE001 — a bad daemon read must not crash the beat
-            reachable = False
+            unread = {"tailscale", "netbird"}
             logger.warning("Overlay poll unreachable: %s", exc)
 
     prev = _state_get(org_id)
-    pending_events = _transitions(prev, peers, reachable, org_id)
-    _state_set(org_id, _snapshot(reachable, peers))
+    # A provider that had peers and cannot be read now is one overlay.status.unreachable.
+    # Its peers keep their last state until it answers again: each was reported offline,
+    # and none came back online afterwards.
+    # One that its user disconnected keeps them too, and is no event: not unreachable,
+    # and after an outage not back online either.
+    known = prev.get("peers") or []
+    lost = [p for p in known if p.get("source") in unread]
+    resting = [p for p in known if p.get("source") in off]
+    down = {str(p.get("source")) for p in lost} | (_was_down(prev) & off)
+    found = [p for p in peers if p.get("source") not in unread | off]
+    current = found + lost + resting
+    pending_events = _transitions(prev, current, down, org_id)
+    _state_set(org_id, _snapshot(down, current))
 
     # Publish AFTER the snapshot is durably stored (steady state never re-fires).
     for ev in pending_events:
@@ -266,14 +329,16 @@ async def _poll_overlay_health() -> dict[str, Any]:
 
     # Reuse the shared discovery emitter so first-sighting overlay.peer.discovered
     # fires from the periodic loop too (deduped per (org, source, address)).
+    # Devices FreeSDN manages already are not news, as on the VPN page.
     discovered = 0
-    if reachable and peers:
+    if found:
         with contextlib.suppress(Exception):
-            discovered = await emit_overlay_discovery(peers, organization_id=org_id)
+            annotate_already_adopted(found, await _managed_devices())
+            discovered = await emit_overlay_discovery(found, organization_id=org_id)
 
     return {
         "success": True,
-        "polled": len(peers or []),
+        "polled": len(found),
         "events_emitted": emitted,
         "discovered": discovered,
     }

@@ -8,7 +8,6 @@
 
 import { motion } from 'framer-motion';
 import {
-  HardDrive,
   Cpu,
   MemoryStick,
   CheckCircle,
@@ -30,10 +29,10 @@ interface ServiceStatus {
 
 interface SystemStatusWidgetProps {
   services: ServiceStatus[];
-  resources?: {
-    cpu: number;
-    memory: number;
-    disk: number;
+  /** Average load of the managed devices, not of this server; null when no device reports it. */
+  averages?: {
+    cpu: number | null;
+    memory: number | null;
   };
   version?: string;
   className?: string;
@@ -62,7 +61,7 @@ const statusConfig = {
 
 export function SystemStatusWidget({
   services,
-  resources,
+  averages,
   version,
   className,
 }: SystemStatusWidgetProps) {
@@ -116,27 +115,17 @@ export function SystemStatusWidget({
         ))}
       </div>
 
-      {/* Resource usage */}
-      {resources && (
+      {averages && (averages.cpu !== null || averages.memory !== null) && (
         <div className="space-y-3 pt-2">
           <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-            {t('SystemStatusWidget.resources.heading')}
+            {t('SystemStatusWidget.averages.heading')}
           </p>
-          <ResourceBar
-            label={t('SystemStatusWidget.resources.cpu')}
-            value={resources.cpu}
-            icon={Cpu}
-          />
-          <ResourceBar
-            label={t('SystemStatusWidget.resources.memory')}
-            value={resources.memory}
-            icon={MemoryStick}
-          />
-          <ResourceBar
-            label={t('SystemStatusWidget.resources.disk')}
-            value={resources.disk}
-            icon={HardDrive}
-          />
+          {averages.cpu !== null && (
+            <ResourceBar label={t('SystemStatusWidget.averages.cpu')} value={averages.cpu} icon={Cpu} />
+          )}
+          {averages.memory !== null && (
+            <ResourceBar label={t('SystemStatusWidget.averages.memory')} value={averages.memory} icon={MemoryStick} />
+          )}
         </div>
       )}
     </div>

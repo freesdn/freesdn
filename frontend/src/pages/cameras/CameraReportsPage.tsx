@@ -38,7 +38,7 @@ export default function CameraReportsPage() {
   });
 
   return (
-    <div className="space-y-4 p-4">
+    <div className="space-y-6">
       <PageHeader
         title={t('CameraReportsPage.title')}
         description={t('CameraReportsPage.description')}
@@ -64,7 +64,7 @@ export default function CameraReportsPage() {
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {data.map((rep: CameraReport) => (
             <Card key={rep.id}>
-              <CardContent className="space-y-3 p-4">
+              <CardContent noOffset className="space-y-3 p-4">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-sm font-medium">
                     <CalendarDays className="h-4 w-4 text-muted-foreground" />

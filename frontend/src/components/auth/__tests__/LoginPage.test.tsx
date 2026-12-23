@@ -107,6 +107,32 @@ describe('LoginPage (routed)', () => {
     expect(screen.getByLabelText(/authentication code/i)).toBeInTheDocument();
   });
 
+  it.each([
+    ['an app code', '123456', '123456'],
+    ['an app code pasted with a space', '123 456 ', '123456'],
+    ['a backup code', 'A1B2C3D4E5', 'A1B2C3D4E5'],
+    ['a backup code in lower case with spaces', ' a1b2c3d4e5 ', 'A1B2C3D4E5'],
+  ])('sends %s', async (_name, typed, sent) => {
+    const user = userEvent.setup();
+    const verifyMfa = vi.fn().mockResolvedValue(true);
+    resetAuthStore({ mfaPending: true, mfaToken: 'mfa-xyz', verifyMfa });
+    renderWithProviders(<LoginPage />);
+
+    await user.click(await screen.findByLabelText(/authentication code/i));
+    await user.paste(typed);
+    await user.click(screen.getByRole('button', { name: /verify code/i }));
+
+    await waitFor(() => expect(verifyMfa).toHaveBeenCalledWith({ mfa_token: 'mfa-xyz', code: sent }));
+  });
+
+  it.each(['12345', '1234567', 'A1B2C3', 'A1B2C3D4E'])('does not send %s, which is neither kind of code', async (typed) => {
+    const user = userEvent.setup();
+    resetAuthStore({ mfaPending: true, mfaToken: 'mfa-xyz' });
+    renderWithProviders(<LoginPage />);
+    await user.type(await screen.findByLabelText(/authentication code/i), typed);
+    expect(screen.getByRole('button', { name: /verify code/i })).toBeDisabled();
+  });
+
   it('displays the error message from the auth store', async () => {
     resetAuthStore({ error: 'Invalid credentials' });
     renderWithProviders(<LoginPage />);

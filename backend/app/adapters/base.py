@@ -288,8 +288,28 @@ UNSETTLED_RESULT_CODES = frozenset(
         "PARTIAL_DELETE",
         # OpenWrt saved the configuration and could not load it: made, not running.
         "FIREWALL_NOT_LOADED",
+        # OPNsense's lockout guard: the change is saved and does not run, or could not
+        # be put back.
+        "LOAD_RUNS_PREVIOUS",
+        "LOAD_NOT_PUT_BACK",
+        "LOAD_NEWER_NOT_SAVED",
     }
 )
+#: Failed-result codes whose text says what the device runs now (what OPNsense's lockout
+#: guard did, ``AdapterKnownOutcomeError``): kept as the change's reason as it is. With
+#: the first two the change is not in use; the others are in the set above as well.
+KNOWN_OUTCOME_CODES = frozenset(
+    {
+        "LOAD_PUT_BACK",
+        "LOAD_ROLLS_BACK",
+        "LOAD_RUNS_PREVIOUS",
+        "LOAD_NOT_PUT_BACK",
+        "LOAD_NEWER_NOT_SAVED",
+    }
+)
+#: ``AdapterResult.error_code`` of one part of a write that was not sent, because the
+#: device had stopped answering or the time was over before its turn.
+NOT_SENT = "NOT_SENT"
 #: The key a staged change's ``applied_response`` keeps a failed write's answer under
 #: when its outcome is unknown: what the answer says was made (an OpenVPN instance's
 #: id, its create confirmed before its apply failed) stays with the change, apart from
@@ -354,6 +374,12 @@ class AdapterResult:
             "error_code": self.error_code,
             "timestamp": self.timestamp.isoformat(),
         }
+
+
+class AdapterPartsResult(AdapterResult):
+    """The result of one write with parts, such as many ports of a switch. ``data`` says
+    what became of each, and ``error`` names those that were not made and why: the staging
+    ledger keeps both with a change that failed, also when a part of it was made."""
 
 
 def already_existed(result: Any) -> bool:
@@ -674,7 +700,8 @@ class BaseAdapter(ABC):
         each as :meth:`get_device_status` answers it; None where the adapter reads them
         one at a time. An adapter whose status lookup reads its whole inventory answers
         here, so a status pass reads that inventory once, not once per device (baseline
-        review B35)."""
+        review B35). An id left out of the answer could not be read: its device's status
+        is not known to have changed."""
         return None
 
     @abstractmethod

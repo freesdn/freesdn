@@ -419,6 +419,15 @@ class DeviceConfig(Base, UUIDMixin, AuditMixin):
         nullable=False,
     )
 
+    @property
+    def drift_check(self) -> str:
+        """What the drift check found: "drifted", "compliant" or "not_checked". Without a
+        configuration that was pushed or read there is nothing to compare with the
+        desired one, and "compliant" was said of every device (E502)."""
+        if self.has_drift:
+            return "drifted"
+        return "compliant" if self.pushed_config or self.running_config else "not_checked"
+
     # ── Reconciliation Settings ──
 
     auto_remediate: Mapped[bool] = mapped_column(
@@ -505,7 +514,8 @@ class ConfigTemplate(Base, UUIDMixin, AuditMixin, SoftDeleteMixin):
         comment="Partial config fragment merged during template resolution",
     )
 
-    # Ordering within same scope level (lower = higher priority)
+    # Ordering within same scope level: merged in ascending order, so that of two
+    # templates that set the same key the one with the higher number wins
     priority: Mapped[int] = mapped_column(
         Integer,
         default=100,
@@ -742,7 +752,7 @@ class BulkOperation(Base, UUIDMixin, AuditMixin):
     Tracks a bulk operation job (push_config, reboot, firmware_update).
 
     Stores the target scope, rollout strategy, per-device results,
-    and enables staged rollouts with automatic rollback on failure.
+    and enables staged rollouts that stop when too many devices failed.
     """
 
     __tablename__ = "bulk_operations"

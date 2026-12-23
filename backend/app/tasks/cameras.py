@@ -12,13 +12,17 @@ Periodic Celery tasks for:
 
 import asyncio
 import contextlib
+import fcntl
 import logging
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 
 from app.core.celery_app import celery_app
 from app.core.url_secrets import reply_text
@@ -41,14 +45,16 @@ def _isapi_nvrs(nvr_model: Any) -> Any:
 
 
 async def _polled_nvr_ids(session: Any, nvr_model: Any) -> list[Any]:
-    """The ISAPI NVRs the periodic tasks poll, minus organizations that
-    switched the Cameras module off (disabling a module stops its polling)."""
-    from app.modules.poll_gate import orgs_with_module_disabled
+    """The ISAPI NVRs the periodic tasks poll, minus deleted sites and organizations
+    that switched the Cameras module off (disabling a module stops its polling)."""
+    from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
 
     rows = (
         await session.execute(
             select(nvr_model.id, nvr_model.organization_id).where(
-                nvr_model.deleted_at.is_(None), _isapi_nvrs(nvr_model)
+                nvr_model.deleted_at.is_(None),
+                _isapi_nvrs(nvr_model),
+                site_not_deleted(nvr_model.site_id),
             )
         )
     ).all()
@@ -77,14 +83,14 @@ def _isapi_standalone_cameras(camera_model: Any) -> Any:
 
 
 async def _polled_standalone_camera_ids(session: Any, camera_model: Any) -> list[Any]:
-    """The standalone ISAPI cameras the health poll reads, minus organizations that
-    switched the Cameras module off."""
-    from app.modules.poll_gate import orgs_with_module_disabled
+    """The standalone ISAPI cameras the health poll reads, minus deleted sites and
+    organizations that switched the Cameras module off."""
+    from app.modules.poll_gate import orgs_with_module_disabled, site_not_deleted
 
     rows = (
         await session.execute(
             select(camera_model.id, camera_model.organization_id).where(
-                _isapi_standalone_cameras(camera_model)
+                _isapi_standalone_cameras(camera_model), site_not_deleted(camera_model.site_id)
             )
         )
     ).all()
@@ -1027,43 +1033,166 @@ async def _require_window_coverage(
     return True
 
 
+#: The states a hold's export may start from. "ready" and "failed" are final: a message
+#: delivered again for one of them must not touch its file.
+_EVIDENCE_UNFINISHED = ("pending", "archiving")
+#: How often the sweep looks for exports whose worker died (its beat entry), and so how
+#: long the message it queues is worth starting.
+_EVIDENCE_SWEEP_SECONDS = 600
+#: An export started this long ago that no worker ever finished is given up: its worker
+#: dies each time, and a hold must not stay "archiving" for good (the operator can
+#: neither download nor delete it).
+_EVIDENCE_GIVE_UP_AFTER = timedelta(days=2)
+
+
+class _EvidenceFolderError(Exception):
+    """The evidence folder cannot be written, so no export can run."""
+
+
+@dataclass
+class _EvidenceClaim:
+    """The right to export one hold. ``started_at`` is when the first run that has not
+    finished took it; ``finished`` says that the hold reached a final state."""
+
+    started_at: datetime
+    finished: bool = False
+
+
+def _evidence_path(archive_id: UUID, suffix: str) -> str:
+    from app.core.config import settings
+
+    return os.path.join(settings.EVIDENCE_DIR, f"{archive_id}{suffix}")
+
+
+@contextlib.contextmanager
+def _evidence_claim(archive_id: UUID) -> Iterator[_EvidenceClaim | None]:
+    """Claim a hold for one run; None while another run has it.
+
+    The claim is a lock on a file in the evidence folder, which every worker mounts. The
+    kernel drops it when its process ends, however it ends, so a crashed worker leaves
+    no claim behind, and nothing has to renew it for the four hours an export may take.
+    (A PostgreSQL lock would not last that long: PgBouncer ends the idle transaction.)
+    The file itself stays when its worker dies, and its age says when the export began.
+    """
+    path = _evidence_path(archive_id, ".lock")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError as exc:
+        raise _EvidenceFolderError(
+            f"the evidence folder cannot be written ({exc.strerror})"
+        ) from exc
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = os.fstat(fd)
+            # A run that finished since the open removed the file: this lock guards
+            # nothing the next run would see.
+            mine = os.path.samestat(held, os.stat(path))
+        except (BlockingIOError, FileNotFoundError):
+            mine = False
+        if not mine:
+            yield None
+            return
+        claim = _EvidenceClaim(started_at=datetime.fromtimestamp(held.st_mtime, UTC))
+        try:
+            yield claim
+        finally:
+            if claim.finished:
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+    finally:
+        os.close(fd)
+
+
 async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
+    """Export one legal hold, once (E159).
+
+    The broker hands a task out again when its worker is lost or its visibility timeout
+    passes. A second run used to write over the file of the first, and to delete the
+    sealed file of a finished hold when its own export failed, with the recorder's copy
+    overwritten long since. So a run needs the hold's claim, and a hold in a final state
+    is left alone.
+    """
+    from sqlalchemy import update
+
+    from app.modules.cameras.models import EvidenceArchive
+
+    try:
+        with _evidence_claim(archive_id) as claim:
+            if claim is None:
+                logger.info("Evidence archive %s is already being exported", archive_id)
+                return {"archive_id": str(archive_id), "status": "already running"}
+            return await _export_evidence(archive_id, claim)
+    except _EvidenceFolderError as exc:
+        logger.error("Evidence archive %s failed: %s", archive_id, exc)
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                update(EvidenceArchive)
+                .where(
+                    EvidenceArchive.id == archive_id,
+                    EvidenceArchive.status.in_(_EVIDENCE_UNFINISHED),
+                )
+                .values(status="failed", error=reply_text(exc))
+            )
+            await session.commit()
+        return {"archive_id": str(archive_id), "status": "failed"}
+
+
+async def _export_evidence(archive_id: UUID, claim: _EvidenceClaim) -> dict[str, Any]:
     """Export the held time-window off the NVR to EVIDENCE_DIR, hashing as we go,
-    and stamp the EvidenceArchive row ready/failed. Runs in a Celery worker."""
+    and stamp the EvidenceArchive row ready/failed. Runs in a Celery worker, under the
+    hold's claim.
+
+    The clip is written under a temporary name and gets the hold's own name only when it
+    is complete, so nothing here ever opens or deletes a sealed file."""
     import hashlib
-    import os
 
     from sqlalchemy.orm.exc import StaleDataError
 
     from app.adapters.hikvision.adapter import HikvisionAdapter
-    from app.core.config import settings
     from app.core.crypto import decrypt_credential
     from app.modules.cameras.models import NVR as NVRModel
     from app.modules.cameras.models import Camera, EvidenceArchive
 
     async with AsyncSessionLocal() as session:
+        path = _evidence_path(archive_id, ".mp4")
+        part = _evidence_path(archive_id, ".mp4.part")
+
+        def drop_partial() -> None:
+            """Remove the unfinished clip, this run's or one a lost worker left."""
+            with contextlib.suppress(OSError):
+                os.remove(part)
+
         arch = await session.get(EvidenceArchive, archive_id)
         if arch is None:
+            drop_partial()
+            claim.finished = True
             return {"archive_id": str(archive_id), "error": "not found"}
+        if arch.status not in _EVIDENCE_UNFINISHED:
+            claim.finished = True
+            return {"archive_id": str(archive_id), "status": arch.status, "skipped": True}
         cam = await session.get(Camera, arch.camera_id)
         nvr = await session.get(NVRModel, cam.nvr_id) if cam and cam.nvr_id else None
         if cam is None or nvr is None or not nvr.password_encrypted:
+            drop_partial()
             arch.status = "failed"
             arch.error = "camera/NVR not found or missing credentials"
             await session.commit()
+            claim.finished = True
             return {"archive_id": str(archive_id), "status": "failed"}
         address, refused = await _pinned_nvr_host(nvr)
         if address is None:
+            drop_partial()
             arch.status = "failed"
             arch.error = f"NVR host refused: {refused}"[:500]
             await session.commit()
+            claim.finished = True
             return {"archive_id": str(archive_id), "status": "failed"}
 
         arch.status = "archiving"
         await session.commit()
 
-        os.makedirs(settings.EVIDENCE_DIR, exist_ok=True)
-        path = os.path.join(settings.EVIDENCE_DIR, f"{archive_id}.mp4")
         sha = hashlib.sha256()
         size = 0
         adapter = HikvisionAdapter(
@@ -1083,7 +1212,7 @@ async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
             # has no footage for yet fails here, saying what its clock reads.
             clock = await adapter.ensure_recorded(start_iso, end_iso)
             arch.recorder_clock = clock
-            with open(path, "wb") as f:
+            with open(part, "wb") as f:
                 if arch.watermarked:
                     overlay = (
                         f"{arch.camera_name or cam.name}  EVIDENCE "
@@ -1110,8 +1239,9 @@ async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
             # clocks (found in review of 26.11.3: original holds were never
             # checked, then sealed unchecked on four header bytes).
             await _require_window_coverage(
-                path, arch.start_time, arch.end_time, readable_required=arch.watermarked
+                part, arch.start_time, arch.end_time, readable_required=arch.watermarked
             )
+            os.replace(part, path)
             arch.status = "ready"
             arch.file_path = path
             arch.file_size = size
@@ -1120,12 +1250,15 @@ async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
         except Exception as exc:
             logger.warning("Evidence archive %s failed: %s", archive_id, exc)
             arch.status = "failed"
-            arch.error = reply_text(str(exc))[:500]
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-            except OSError:
-                pass
+            arch.error = reply_text(exc)[:500]
+            drop_partial()
+        except asyncio.CancelledError:
+            # The task's time limit ends the event loop, which cancels this run; the task
+            # is not sent again, so the hold stayed "archiving" for good.
+            arch.status = "failed"
+            arch.error = "the export was stopped before it finished (it ran past its time limit)"
+            drop_partial()
+            raise
         finally:
             with contextlib.suppress(Exception):
                 await adapter.disconnect()
@@ -1136,11 +1269,14 @@ async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
             # file so neither the task crashes nor the file leaks.
             try:
                 await session.commit()
+                claim.finished = True
             except StaleDataError:
                 await session.rollback()
+                claim.finished = True
+                # Under its own name too: no row names this file, so it is not sealed.
+                drop_partial()
                 with contextlib.suppress(OSError):
-                    if os.path.exists(path):
-                        os.remove(path)
+                    os.remove(path)
                 logger.info(
                     "Evidence archive %s row vanished during export — cleaned partial file",
                     archive_id,
@@ -1165,6 +1301,67 @@ async def _archive_evidence(archive_id: UUID) -> dict[str, Any]:
 async def archive_evidence(self: Any, archive_id: str) -> dict[str, Any]:
     """Export + persist + hash a legal-hold clip (dispatched on demand)."""
     return await _archive_evidence(UUID(archive_id))
+
+
+async def _sweep_interrupted_evidence() -> dict[str, Any]:
+    """Start again every export whose worker died; give up one that never finishes.
+
+    A hold is set to "archiving" only under its claim, so one without a claim has no run
+    left. Its message may be gone too, or not be handed out again for hours
+    (``BROKER_VISIBILITY_TIMEOUT_SECONDS``) while the recorder overwrites the footage.
+    A hold is work the operator asked for, not polling, so it is finished also when the
+    Cameras module was switched off meanwhile.
+    """
+    from sqlalchemy import update
+
+    from app.modules.cameras.models import EvidenceArchive
+
+    restarted = given_up = 0
+    async with AsyncSessionLocal() as session:
+        rows = await session.execute(
+            select(EvidenceArchive.id).where(EvidenceArchive.status == "archiving")
+        )
+        for archive_id in rows.scalars().all():
+            with _evidence_claim(archive_id) as claim:
+                if claim is None:
+                    continue  # being exported now
+                if datetime.now(UTC) - claim.started_at > _EVIDENCE_GIVE_UP_AFTER:
+                    await session.execute(
+                        update(EvidenceArchive)
+                        .where(
+                            EvidenceArchive.id == archive_id,
+                            EvidenceArchive.status == "archiving",
+                        )
+                        .values(
+                            status="failed",
+                            error="the export was interrupted each time it was started; "
+                            "place the hold again if the recorder still has the footage",
+                        )
+                    )
+                    await session.commit()
+                    with contextlib.suppress(OSError):
+                        os.remove(_evidence_path(archive_id, ".mp4.part"))
+                    claim.finished = True
+                    given_up += 1
+                    logger.warning("Evidence archive %s given up: never finished", archive_id)
+                    continue
+            # Sent after the claim is let go, or the run would find it taken. A message
+            # still waiting at the next sweep expires, so they do not pile up.
+            archive_evidence.apply_async(args=[str(archive_id)], expires=_EVIDENCE_SWEEP_SECONDS)
+            restarted += 1
+            logger.warning("Evidence archive %s was interrupted: started again", archive_id)
+    return {"restarted": restarted, "given_up": given_up}
+
+
+@celery_app.task(  # type: ignore[untyped-decorator]
+    name="cameras.sweep_interrupted_evidence",
+    soft_time_limit=60,
+    time_limit=120,
+)
+@async_task
+async def sweep_interrupted_evidence() -> dict[str, Any]:
+    """Every 10 minutes: legal holds whose export was cut off with its worker."""
+    return await _sweep_interrupted_evidence()
 
 
 # =========================================================================
@@ -1913,7 +2110,7 @@ async def _generate_daily_report() -> dict[str, Any]:
 
     For every org the report contains:
       - total cameras
-      - online cameras (last_seen within 5 min)
+      - online cameras (seen at the last poll or the one before)
       - total events in the last 24 h
       - uptime % derived from health snapshots in the period
     """
@@ -1926,7 +2123,9 @@ async def _generate_daily_report() -> dict[str, Any]:
 
     now = datetime.now(UTC)
     period_start = now - timedelta(hours=24)
-    online_cutoff = now - timedelta(minutes=5)
+    # Seen at the last poll or the one before, whatever the poll interval: a fixed five
+    # minutes missed most cameras polled every 15 minutes (E178).
+    online_cutoff = now - max(timedelta(minutes=5), _standalone_offline_grace())
 
     reports_created = 0
     errors = 0
@@ -1967,7 +2166,7 @@ async def _generate_daily_report() -> dict[str, Any]:
                 )
                 total_cameras: int = (await session.execute(total_q)).scalar_one()
 
-                # Online cameras (last_seen within 5 min)
+                # Online cameras (seen since the cutoff)
                 online_q = (
                     select(func.count())
                     .select_from(Camera)
@@ -2073,52 +2272,178 @@ async def generate_daily_report(self: Any) -> dict[str, Any]:
 # =========================================================================
 
 
+#: Cameras labeled per daily run: each is a snapshot and a call to the AI service.
+SCENE_LABELS_PER_RUN = 200
+
+
+def _told_key(organization_id: UUID) -> str:
+    return f"scene_labels_stopped:{organization_id}"
+
+
+async def _say_scene_labels_stopped(session: Any, organization_id: UUID, reason: str) -> None:
+    """Tell an organization's administrators, once, that its scene labels stopped and what
+    turns them on again. Until 27.01 they were made whatever the AI switch and policy said,
+    so with the upgrade they end without anybody having changed a setting.
+
+    Remembered in ``core.platform_settings``, not by the notice itself, which its reader may
+    delete, until labels are made again. The caller commits."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.models.core import User, UserRole
+    from app.models.platform_settings import PlatformSetting
+    from app.services.notification import NotificationService, NotificationSeverity
+    from app.services.notification_helpers import _EVERY_SITE_ROLES, _org_user_ids
+
+    first = await session.scalar(
+        pg_insert(PlatformSetting)
+        .values(key=_told_key(organization_id), value={"told": True})
+        .on_conflict_do_nothing()
+        .returning(PlatformSetting.key)
+    )
+    if first is None:
+        return
+    members = await _org_user_ids(session, organization_id)
+    platform_admin = and_(User.organization_id.is_(None), User.role == UserRole.SUPER_ADMIN.value)
+    admins = await session.scalars(
+        select(User.id).where(
+            User.is_active.is_(True),
+            User.deleted_at.is_(None),
+            or_(and_(User.id.in_(members), User.role.in_(_EVERY_SITE_ROLES)), platform_admin),
+        )
+    )
+    service = NotificationService(session)
+    for user_id in admins.all():
+        await service.create_in_app(
+            user_id=user_id,
+            title="AI scene labels of cameras have stopped",
+            body=(
+                "Camera pictures now go to an AI model only when the AI features allow it. "
+                f"No picture is sent: {reason}"
+            ),
+            severity=NotificationSeverity.WARNING,
+            action_url="/settings/ai",
+            data={"kind": "scene_labels_stopped"},
+            commit=False,
+        )
+
+
 async def _label_camera_scenes() -> dict[str, Any]:
     """
     Run AI scene analysis on cameras that haven't been labeled in the
-    last 7 days (or have never been labeled).
+    last 7 days (or have never been labeled). Not those of an organization that turned
+    Cameras off, nor any without an AI address to send the picture to (E177).
+
+    At most ``SCENE_LABELS_PER_RUN`` a run, those never tried first, then the ones whose
+    label or failed try is the longest ago. The run took 200 cameras in no order and only
+    then left out those that needed nothing, so with more some were never labeled (E535);
+    and 200 that fail every time must not come first every time.
     """
+    from app.models.platform_settings import PlatformSetting
+    from app.modules.ai.governance import LLM_REFUSALS, LLMBudgetExceededError
     from app.modules.cameras.models import Camera
     from app.modules.cameras.service import SceneLabelingService
+    from app.modules.poll_gate import module_not_disabled, site_not_deleted
 
     cutoff = datetime.now(UTC) - timedelta(days=7)
     labeled = 0
     errors = 0
+    worked: set[UUID] = set()
+    refused: dict[UUID, list[str]] = {}
+    stopped: dict[UUID, str] = {}
 
     async with AsyncSessionLocal() as session:
-        # Fetch active cameras (limit to 200 per run to prevent OOM)
-        result = await session.execute(select(Camera).where(Camera.deleted_at.is_(None)).limit(200))
-        cameras = result.scalars().all()
+        # Of every active camera only what decides whether it is due, not the whole row.
+        result = await session.execute(
+            select(
+                Camera.id,
+                Camera.organization_id,
+                Camera.settings["ai_vision_url"].as_string(),
+                Camera.settings[("scene_labels", "analyzed_at")].as_string(),
+                Camera.settings[("scene_labels", "failed_at")].as_string(),
+            )
+            .where(
+                Camera.deleted_at.is_(None),
+                site_not_deleted(Camera.site_id),
+                module_not_disabled(Camera.organization_id, "cameras"),
+            )
+            .order_by(func.random())  # among cameras equally due
+        )
 
         svc = SceneLabelingService(session)
+        never = datetime.min.replace(tzinfo=UTC)
 
-        for cam in cameras:
-            # Check if scene labels are recent enough
-            settings = cam.settings or {}
-            scene_labels = settings.get("scene_labels", {})
-            analyzed_at_str = scene_labels.get("analyzed_at")
-            if analyzed_at_str:
-                try:
-                    analyzed_at = datetime.fromisoformat(analyzed_at_str)
-                    if analyzed_at.tzinfo is None:
-                        analyzed_at = analyzed_at.replace(tzinfo=UTC)
-                    if analyzed_at >= cutoff:
-                        continue  # Still fresh — skip
-                except (ValueError, TypeError):
-                    pass  # Invalid date — re-analyze
-
+        def when(stored: str | None) -> datetime:
+            """A stored time; never for none, and for one that cannot be read."""
             try:
-                await svc.analyze_scene(
-                    camera_id=cam.id,
-                    organization_id=cam.organization_id,
-                )
+                at = datetime.fromisoformat(stored or "")
+            except ValueError:
+                return never
+            return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+
+        due: list[tuple[datetime, UUID, UUID]] = []
+        for camera_id, organization_id, own_url, analyzed_at, failed_at in result.all():
+            if not svc.vision_url(SimpleNamespace(settings={"ai_vision_url": own_url})):
+                continue
+            if when(analyzed_at) < cutoff:
+                last_try = max(when(analyzed_at), when(failed_at))
+                due.append((last_try, camera_id, organization_id))
+        due.sort(key=lambda each: each[0])
+
+        asked = 0
+        for _last_try, camera_id, organization_id in due:
+            if asked >= SCENE_LABELS_PER_RUN:
+                break
+            asked += 1
+            try:
+                await svc.analyze_scene(camera_id=camera_id, organization_id=organization_id)
                 labeled += 1
+                worked.add(organization_id)
+            except LLM_REFUSALS as exc:
+                # Not this camera's fault: said once for its organization, below (E517).
+                # No picture was taken, so it takes no other camera's turn.
+                asked -= 1
+                refused.setdefault(organization_id, []).append(str(exc))
+                # A spent budget has a notice of its own.
+                if not isinstance(exc, LLMBudgetExceededError):
+                    stopped.setdefault(organization_id, str(exc))
             except Exception as exc:
                 logger.warning(
-                    "Scene labeling failed for camera %s: %s", cam.id, type(exc).__name__
+                    "Scene labeling failed for camera %s: %s", camera_id, type(exc).__name__
                 )
                 errors += 1
+                await session.rollback()
+                camera = await session.get(
+                    Camera, camera_id, populate_existing=True, with_for_update=True
+                )
+                if camera is not None:
+                    labels = (camera.settings or {}).get("scene_labels") or {}
+                    camera.settings = {
+                        **(camera.settings or {}),
+                        "scene_labels": {**labels, "failed_at": datetime.now(UTC).isoformat()},
+                    }
+                await session.commit()
 
+        for organization_id, reason in stopped.items():
+            try:
+                await _say_scene_labels_stopped(session, organization_id, reason)
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                logger.exception("Could not tell organization %s about it", organization_id)
+        # They are made again, so when they stop once more, that is news.
+        again = [_told_key(org) for org in worked if org not in stopped]
+        if again:
+            await session.rollback()  # a camera's failed statement may have ended it
+            await session.execute(delete(PlatformSetting).where(PlatformSetting.key.in_(again)))
+            await session.commit()
+
+    for organization_id, reasons in refused.items():
+        logger.warning(
+            "Scene labeling skipped %d camera(s) of organization %s, no picture was taken: %s",
+            len(reasons),
+            organization_id,
+            reasons[0],
+        )
     logger.info("Scene labeling complete: %d labeled, %d errors", labeled, errors)
     return {"labeled": labeled, "errors": errors}
 

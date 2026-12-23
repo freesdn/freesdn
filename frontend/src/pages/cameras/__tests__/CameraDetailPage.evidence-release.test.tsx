@@ -25,7 +25,7 @@ const deletes: string[] = [];
 beforeEach(() => {
   deletes.length = 0;
   useAuthStore.setState({
-    user: { id: 'u1', username: 'u', email: 'u@example.invalid', organization_id: 'o1', role: 'admin', is_active: true, permissions: ['*'], roles: ['admin'] } as unknown as User,
+    user: { id: 'u1', username: 'u', email: 'u@example.invalid', organization_id: 'o1', role: 'admin', is_org_admin: true, is_active: true, permissions: ['*'], roles: ['admin'] } as unknown as User,
     isAuthenticated: true,
   });
   api.defaults.adapter = async (config) => {

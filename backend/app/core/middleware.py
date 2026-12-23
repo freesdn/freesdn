@@ -11,6 +11,7 @@ FastAPI middleware for:
 - Request ID tracking
 """
 
+import asyncio
 import functools
 import inspect
 import logging
@@ -26,6 +27,7 @@ from fastapi.routing import APIRoute
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
+from app.core.audit_context import AuditContextMiddleware
 from app.core.logging import request_id_var
 from app.core.url_secrets import reply_text
 
@@ -326,7 +328,7 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         # ``app/core/controller_reach.py``).
         from app.core.controller_reach import begin_operation, live_action_scope, operation_var
 
-        operation = begin_operation()
+        operation = begin_operation(arrived=asyncio.get_running_loop().time())
         try:
             # A live device action's hold on the read-only switch lasts the request (RO-2).
             async with live_action_scope():
@@ -419,10 +421,16 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         a Redis blip from taking the whole product down. The normal
         global request rate is much higher than the auth limits, so the
         DoS risk of skipping a few rate-limit decisions is acceptable.
+
+    ``enabled=False`` (RATE_LIMIT_ENABLED) lifts it for every route but the
+    authentication ones, whose limits cannot be turned off: those under ``/auth/``
+    and the others that take a password, a code or a key from somebody not signed in.
     """
 
     # Path prefix whose requests must be rejected on Redis failure.
     _FAIL_CLOSED_PREFIX = "/api/v1/auth/"
+    # Beside ``auth/``: OAuth2 clients and codes, an agent's key, the setup code.
+    _CREDENTIAL_ROUTES = ("oauth2/", "agents/auth/", "setup/")
 
     def __init__(
         self,
@@ -430,8 +438,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         requests_per_minute: int = 60,
         burst_limit: int = 10,
         auth_path_prefix: str | None = None,
+        enabled: bool = True,
     ):
         super().__init__(app)
+        self.enabled = enabled
         self.requests_per_minute = requests_per_minute
         self.burst_limit = burst_limit
         # Capture the actual application's auth namespace. Request headers and
@@ -446,6 +456,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         ):
             raise ValueError("Explicit canonical authentication path prefix required")
         self.auth_path_prefix = prefix
+        root = prefix.removesuffix("auth/")
+        self._always_limited = (prefix, *(root + route for route in self._CREDENTIAL_ROUTES))
         self._redis: Any = None
         self._redis_loop: Any = None
 
@@ -554,6 +566,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         # Stream tokens are lightweight JWT minting (already behind auth)
         if re.match(r"^/api/v1/cameras/[0-9a-fA-F\-]+/stream-token$", request.url.path):
+            return await call_next(request)
+        if not self.enabled and not path.startswith(self._always_limited):
             return await call_next(request)
 
         client_key = self._get_client_key(request)
@@ -688,7 +702,7 @@ def _outcome_unknown_response(request: Request, exc: Exception) -> JSONResponse:
     if cause is not exc:
         message = _OUTCOME_UNKNOWN_TEXT
     elif isinstance(exc, AdapterError):
-        message = reply_text(str(exc)) or _OUTCOME_UNKNOWN_TEXT
+        message = reply_text(exc) or _OUTCOME_UNKNOWN_TEXT
     elif isinstance(exc, HTTPException):
         message = reply_text(str(exc.detail)) if exc.detail else _OUTCOME_UNKNOWN_TEXT
     else:
@@ -751,7 +765,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 502,
                     "type": "adapter_connection_error",
-                    "message": reply_text(str(exc)),
+                    "message": reply_text(exc),
                     "request_id": request_id,
                 }
             },
@@ -770,7 +784,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 502,
                     "type": "adapter_authentication_error",
-                    "message": reply_text(str(exc)),
+                    "message": reply_text(exc),
                     "request_id": request_id,
                 }
             },
@@ -788,7 +802,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 404,
                     "type": "adapter_not_found",
-                    "message": reply_text(str(exc)),
+                    "message": reply_text(exc),
                     "request_id": request_id,
                 }
             },
@@ -805,7 +819,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 504,
                     "type": "adapter_timeout",
-                    "message": reply_text(str(exc)),
+                    "message": reply_text(exc),
                     "request_id": request_id,
                 }
             },
@@ -823,15 +837,18 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 429,
                     "type": "adapter_rate_limit",
-                    "message": reply_text(str(exc)),
+                    "message": reply_text(exc),
                     "request_id": request_id,
                 }
             },
         )
 
+    from app.services.adapter_preflight_common import ConfirmationRequiredError
+
+    @app.exception_handler(ConfirmationRequiredError)
     @app.exception_handler(AdapterConfirmationRequiredError)
     async def adapter_confirmation_required_handler(
-        request: Request, exc: AdapterConfirmationRequiredError
+        request: Request, exc: AdapterConfirmationRequiredError | ConfirmationRequiredError
     ) -> JSONResponse:
         """Destructive op needs explicit confirmation → 409 Conflict.
 
@@ -848,7 +865,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                     "type": "confirmation_required",
                     # Own fixed text (no raise passes a device's or a library's text)
                     # that the confirm dialog shows; reply_text would hide some of it.
-                    "message": str(exc),
+                    "message": exc.detail if isinstance(exc, HTTPException) else str(exc),
                     "request_id": request_id,
                 }
             },
@@ -874,7 +891,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 403,
                     "type": "adapter_read_only",
-                    "message": reply_text(str(exc)),
+                    "message": reply_text(exc),
                     "request_id": request_id,
                 }
             },
@@ -899,7 +916,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 501,
                     "type": "capability_not_supported",
-                    "message": reply_text(str(exc)),
+                    "message": reply_text(exc),
                     "request_id": request_id,
                 }
             },
@@ -931,7 +948,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": 404,
                     "type": "not_found",
-                    "message": reply_text(str(exc)),
+                    "message": reply_text(exc),
                     "request_id": request_id,
                 }
             },
@@ -986,7 +1003,7 @@ def setup_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": http_status,
                     "type": "adapter_error",
-                    "message": reply_text(str(exc)),
+                    "message": reply_text(exc),
                     "request_id": request_id,
                 }
             },
@@ -1059,17 +1076,13 @@ def setup_exception_handlers(app: FastAPI) -> None:
     async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
         """Handle HTTP exceptions with consistent format."""
         request_id = getattr(request.state, "request_id", None)
+        error = {"code": exc.status_code, "message": exc.detail, "request_id": request_id}
+        # What an error calls itself, where the UI must tell it from others of its status.
+        if error_type := getattr(exc, "error_type", None):
+            error["type"] = error_type
 
         return JSONResponse(
-            status_code=exc.status_code,
-            content={
-                "error": {
-                    "code": exc.status_code,
-                    "message": exc.detail,
-                    "request_id": request_id,
-                }
-            },
-            headers=exc.headers,
+            status_code=exc.status_code, content={"error": error}, headers=exc.headers
         )
 
     @app.exception_handler(RequestValidationError)
@@ -1590,6 +1603,9 @@ def setup_middleware(
     # inside every middleware below).
     app.add_middleware(UnhandledExceptionMiddleware)
 
+    # What the audit records of a request say of it (inside the request ID, which is part).
+    app.add_middleware(AuditContextMiddleware)
+
     # 1. Request ID (outermost)
     app.add_middleware(RequestIDMiddleware)
 
@@ -1623,6 +1639,7 @@ def setup_middleware(
             requests_per_minute=settings.RATE_LIMIT_RPM,
             burst_limit=settings.RATE_LIMIT_BURST,
             auth_path_prefix=auth_path_prefix,
+            enabled=settings.RATE_LIMIT_ENABLED,
         )
 
     # Setup exception handlers

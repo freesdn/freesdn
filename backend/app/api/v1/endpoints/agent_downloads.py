@@ -321,15 +321,21 @@ async def get_downloads_page(
         if not latest_version:
             latest_version = r.version
 
+    # The files are the ones an agent release has; there is no MSI and no .pkg. The commands
+    # are the agent's own (its tests read them here and try them on its parser): --site-id
+    # is required, and the .deb's service reads only what its own account registered. The
+    # panel's Downloads page and the demo hold the same text.
     PLATFORM_META = {
         "windows": {
             "display_name": "Windows",
             "icon": "windows",
             "install_commands": [
-                "# Download and run the MSI installer, then:",
-                'freesdn-agent register --server https://your-freesdn.com --name "Office Agent"',
+                "# Download win64-freesdn-agent.exe, then in its folder:",
+                "# (<SITE-UUID>: open the site in FreeSDN and take it from the address bar)",
+                ".\\win64-freesdn-agent.exe register --server https://your-freesdn.com "
+                '--site-id <SITE-UUID> --name "Office Agent"',
                 "# Approve the agent in FreeSDN UI → Agents",
-                "freesdn-agent daemon",
+                ".\\win64-freesdn-agent.exe daemon",
             ],
         },
         "linux": {
@@ -337,7 +343,11 @@ async def get_downloads_page(
             "icon": "linux",
             "install_commands": [
                 "sudo dpkg -i freesdn-agent_*.deb",
-                'sudo freesdn-agent register --server https://your-freesdn.com --name "DC Agent"',
+                "# Register as the service's account; what root registers it cannot read",
+                "# (<SITE-UUID>: open the site in FreeSDN and take it from the address bar)",
+                "sudo -u freesdn-agent env XDG_CONFIG_HOME=/opt/freesdn-agent/config "
+                "/opt/freesdn-agent/bin/freesdn-agent register --server https://your-freesdn.com "
+                '--site-id <SITE-UUID> --name "DC Agent"',
                 "# Approve in FreeSDN UI → Agents",
                 "sudo systemctl enable --now freesdn-agent",
             ],
@@ -346,10 +356,12 @@ async def get_downloads_page(
             "display_name": "macOS",
             "icon": "apple",
             "install_commands": [
-                "sudo installer -pkg freesdn-agent-*.pkg -target /",
-                'sudo freesdn-agent register --server https://your-freesdn.com --name "Mac Agent"',
+                "chmod +x macos-freesdn-agent",
+                "# (<SITE-UUID>: open the site in FreeSDN and take it from the address bar)",
+                "./macos-freesdn-agent register --server https://your-freesdn.com "
+                '--site-id <SITE-UUID> --name "Mac Agent"',
                 "# Approve in FreeSDN UI → Agents",
-                "sudo launchctl load -w /Library/LaunchDaemons/com.freesdn.agent.plist",
+                "./macos-freesdn-agent daemon",
             ],
         },
     }

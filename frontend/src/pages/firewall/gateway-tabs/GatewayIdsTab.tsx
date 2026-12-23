@@ -14,10 +14,12 @@ import { idsRuleEnabled } from './idsRuleEnabled';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pencil, Play, RefreshCw, RotateCcw, ShieldAlert, Square, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
+import { ListCapNote } from '@/components/ui/list-cap-note';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,6 +34,7 @@ import { useGatewayNotSupported, useGatewayReadNotice, useGatewayTableEmpty } fr
 import { idsServiceState } from './idsServiceState';
 import { formatDateTime } from '@/lib/formatLocale';
 import { flagOn } from '@/lib/vendorFlag';
+import { vendorWord } from './vendorWords';
 import { NewTabHint } from '@/components/ui/new-tab-hint';
 import { DisabledReason } from '@/components/ui/disabled-reason';
 
@@ -67,6 +70,9 @@ export interface GatewayIdsTabProps {
   idsStatusData: any;
   idsSettings: Record<string, any>;
   idsAlerts: any[];
+  /** The gateway's own number of alerts, and whether it holds more than were read; absent on an older server. */
+  idsAlertsCount?: number;
+  idsAlertsTruncated?: boolean;
   idsAlertsLoading: boolean;
   idsRulesetsData: any;
   idsRulesData: any;
@@ -82,10 +88,18 @@ export interface GatewayIdsTabProps {
   onToggleRule?: (sid: string, enabled?: boolean) => void;
 }
 
+// OPNsense's reads stopped at this many rows (backend opnsense/client.py) and the reply did not say how many there
+// are: a full list is "the first 1000", not a count of the firewall's rules or alerts. A server that sends `truncated`
+// counts them itself, and its answer comes before this guess.
+const RULE_LIMIT = 1000;
+const ALERT_LIMIT = 500;
+
 export function GatewayIdsTab({
   idsStatusData,
   idsSettings,
   idsAlerts,
+  idsAlertsCount,
+  idsAlertsTruncated,
   idsAlertsLoading,
   idsRulesetsData,
   idsRulesData,
@@ -100,9 +114,15 @@ export function GatewayIdsTab({
   onToggleRule,
 }: GatewayIdsTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const readNotice = useGatewayReadNotice();
   const notSupported = useGatewayNotSupported();
   const tableEmpty = useGatewayTableEmpty();
+  const alertsCut = typeof idsAlertsTruncated === 'boolean' ? idsAlertsTruncated : idsAlerts.length >= ALERT_LIMIT;
+  const idsRules: any[] = idsRulesData?.data?.rules || [];
+  const rulesSaid = typeof idsRulesData?.data?.truncated === 'boolean';
+  const rulesCut = rulesSaid ? idsRulesData.data.truncated : idsRules.length >= RULE_LIMIT;
   // Confirmations for destructive / long-running IDS actions.
   const [showClearAlerts, setShowClearAlerts] = useState(false);
   const [showUpdateRules, setShowUpdateRules] = useState(false);
@@ -113,7 +133,7 @@ export function GatewayIdsTab({
     )},
     { id: 'severity', header: t('GatewayIdsTab.alertColumns.severity'), cell: (r: any) => (
       <Badge variant={r.severity === 'critical' || r.severity === 'high' || r.severity === 1 ? 'destructive' : r.severity === 'medium' || r.severity === 2 ? 'default' : 'secondary'}>
-        {r.severity || '-'}
+        {vendorWord(t, 'severity', r.severity) || '-'}
       </Badge>
     )},
     // The adapter's NormalizedIDSAlert: source_ip / source_port, destination_ip / destination_port, alert_msg.
@@ -121,7 +141,7 @@ export function GatewayIdsTab({
     { id: 'source', header: t('GatewayIdsTab.alertColumns.source'), accessorFn: (r: any) => endpoint(r.source_ip || r.src_ip, r.source_port ?? r.src_port) },
     { id: 'dest', header: t('GatewayIdsTab.alertColumns.destination'), accessorFn: (r: any) => endpoint(r.destination_ip || r.dst_ip || r.dest_ip, r.destination_port ?? r.dst_port ?? r.dest_port) },
     { id: 'signature', header: t('GatewayIdsTab.alertColumns.signature'), accessorFn: (r: any) => r.alert_msg || r.alert?.signature || r.signature || r.msg || '-' },
-    { id: 'action', header: t('GatewayIdsTab.alertColumns.action'), accessorFn: (r: any) => r.alert?.action || r.action || '-' },
+    { id: 'action', header: t('GatewayIdsTab.alertColumns.action'), accessorFn: (r: any) => vendorWord(t, 'alertAction', r.alert?.action || r.action) || '-' },
   ];
 
   return (
@@ -140,16 +160,16 @@ export function GatewayIdsTab({
               )}
               {onControl && (
                 <>
-                  <Button size="sm" variant="outline" onClick={() => onControl('start')}>
+                  <Button disabled={!mayWrite} size="sm" variant="outline" onClick={() => onControl('start')}>
                     <Play className="h-3 w-3 mr-1" /> {t('GatewayIdsTab.actions.start')}
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => onControl('stop')}>
+                  <Button disabled={!mayWrite} size="sm" variant="outline" onClick={() => onControl('stop')}>
                     <Square className="h-3 w-3 mr-1" /> {t('GatewayIdsTab.actions.stop')}
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => onControl('restart')}>
+                  <Button disabled={!mayWrite} size="sm" variant="outline" onClick={() => onControl('restart')}>
                     <RotateCcw className="h-3 w-3 mr-1" /> {t('GatewayIdsTab.actions.restart')}
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => setShowUpdateRules(true)}>
+                  <Button disabled={!mayWrite} size="sm" variant="outline" onClick={() => setShowUpdateRules(true)}>
                     <RefreshCw className="h-3 w-3 mr-1" /> {t('GatewayIdsTab.actions.updateRules')}
                   </Button>
                 </>
@@ -159,7 +179,7 @@ export function GatewayIdsTab({
                 // were read (still reading, or the read failed) it offered IDS off with no interfaces, and Update
                 // wrote that to the gateway.
                 <DisabledReason reason={Object.keys(idsSettings).length > 0 ? undefined : t('GatewayIdsTab.actions.editNeedsRead')}>
-                  <Button size="sm" variant="outline" onClick={onEditSettings} disabled={Object.keys(idsSettings).length === 0}>
+                  <Button size="sm" variant="outline" onClick={onEditSettings} disabled={!mayWrite || Object.keys(idsSettings).length === 0}>
                     <Pencil className="h-4 w-4 mr-1" /> {t('GatewayIdsTab.actions.edit')}
                   </Button>
                 </DisabledReason>
@@ -169,16 +189,16 @@ export function GatewayIdsTab({
         </CardHeader>
         <CardContent>
           {Object.keys(idsSettings).length > 0 ? (
-            <dl className="grid grid-cols-2 gap-x-8 gap-y-2 text-sm">
+            <dl className="grid grid-cols-1 gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
               {[
                 ['enabled', t('GatewayIdsTab.settings.fields.enabled'), idsSettings.enabled != null ? (flagOn(idsSettings.enabled) ? t('GatewayIdsTab.common.yes') : t('GatewayIdsTab.common.no')) : '-'],
                 ['ipsMode', t('GatewayIdsTab.settings.fields.ipsMode'), idsSettings.ips_mode != null ? (idsSettings.ips_mode ? t('GatewayIdsTab.settings.values.activeDrop') : t('GatewayIdsTab.settings.values.alertOnly')) : '-'],
                 ['patternMatcher', t('GatewayIdsTab.settings.fields.patternMatcher'), idsSettings.pattern_matcher || '-'],
                 ['interfaces', t('GatewayIdsTab.settings.fields.interfaces'), Array.isArray(idsSettings.interfaces) ? idsSettings.interfaces.join(', ') : '-'],
               ].map(([key, label, val]) => (
-                <div key={key as string} className="flex justify-between">
+                <div key={key as string} className="flex justify-between gap-4">
                   <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="font-medium">{val}</dd>
+                  <dd className="min-w-0 break-words text-right font-medium">{val}</dd>
                 </div>
               ))}
             </dl>
@@ -192,11 +212,12 @@ export function GatewayIdsTab({
         <CardHeader className="pb-4">
           <div className="flex items-center justify-between">
             <div>
-              <CardTitle>{t('GatewayIdsTab.alerts.title', { count: idsAlerts.length })}</CardTitle>
-              <CardDescription>{t('GatewayIdsTab.alerts.description')}</CardDescription>
+              <CardTitle>{t(alertsCut ? 'GatewayIdsTab.alerts.titleFirst' : 'GatewayIdsTab.alerts.title', { count: idsAlerts.length })}</CardTitle>
+              <CardDescription>{t(alertsCut && idsAlertsTruncated === undefined ? 'GatewayIdsTab.alerts.descriptionFirst' : 'GatewayIdsTab.alerts.description')}</CardDescription>
+              {idsAlertsTruncated && <ListCapNote shown={idsAlerts.length} total={idsAlertsCount} className="mt-1" />}
             </div>
             {onClearAlerts && (
-              <Button variant="destructive" size="sm" onClick={() => setShowClearAlerts(true)}>
+              <Button disabled={!mayWrite} variant="destructive" size="sm" onClick={() => setShowClearAlerts(true)}>
                 <Trash2 className="h-4 w-4 mr-1" /> {t('GatewayIdsTab.actions.clearAlerts')}
               </Button>
             )}
@@ -264,14 +285,15 @@ export function GatewayIdsTab({
         );
       })()}
       {/* IDS Rules */}
-      {(idsRulesData?.data?.rules || []).length > 0 && (
+      {idsRules.length > 0 && (
         <Card className="border-border/50">
           <CardHeader className="pb-4">
-            <CardTitle>{t('GatewayIdsTab.rules.title', { count: idsRulesData?.data?.count || 0 })}</CardTitle>
-            <CardDescription>{t('GatewayIdsTab.rules.description')}</CardDescription>
+            <CardTitle>{t(rulesCut ? 'GatewayIdsTab.rules.titleFirst' : 'GatewayIdsTab.rules.title', { count: rulesCut ? idsRules.length : idsRulesData.data.count || 0 })}</CardTitle>
+            <CardDescription>{t(rulesCut && !rulesSaid ? 'GatewayIdsTab.rules.descriptionFirst' : 'GatewayIdsTab.rules.description')}</CardDescription>
+            {rulesSaid && rulesCut && <ListCapNote shown={idsRules.length} total={idsRulesData.data.count} className="mt-1" />}
           </CardHeader>
           <DataTable
-            data={idsRulesData?.data?.rules || []} emptyState={tableEmpty('ids-rules')}
+            data={idsRules} emptyState={tableEmpty('ids-rules')}
             isLoading={idsRulesLoading}
             columns={[
               { header: t('GatewayIdsTab.rules.columns.sid'), accessorKey: 'sid' },
@@ -280,6 +302,7 @@ export function GatewayIdsTab({
               { header: t('GatewayIdsTab.rules.columns.enabled'), accessorKey: 'enabled', cell: (r: any) => <Badge variant={idsRuleEnabled(r.enabled) ? 'default' : 'secondary'}>{idsRuleEnabled(r.enabled) ? t('GatewayIdsTab.common.yes') : t('GatewayIdsTab.common.no')}</Badge> },
               { header: t('GatewayIdsTab.rules.columns.actions'), id: 'actions', cell: (r: any) => onToggleRule && (
                 <Button
+                  disabled={!mayWrite}
                   variant="ghost"
                   size="sm"
                   onClick={() => {

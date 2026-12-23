@@ -267,6 +267,11 @@ FIRED_ANNOUNCED_KEY = "_fired_announced"
 FIRED_ATTEMPTS_KEY = "_fired_attempts"
 FIRED_CLAIM_KEY = "_fired_claim"
 FIRED_SENT_KEY = "_fired_sent"
+# An OPNsense load cut FreeSDN off, and what did it was, or can have been, a saved change
+# that is not FreeSDN's own: this on its alert is all that says so, also once a plugin or an
+# automation resolved that (``opnsense_waiting_loads.what_is_held``). Its value: the
+# configuration history entry FreeSDN got in with after that load, or true.
+UNRECORDED_CHANGE_KEY = "_unrecorded_change"
 # The server's bookkeeping in ``extra_metadata``: the API reply does not show it.
 INTERNAL_ALERT_KEYS = frozenset(
     {
@@ -280,6 +285,7 @@ INTERNAL_ALERT_KEYS = frozenset(
         FIRED_ATTEMPTS_KEY,
         FIRED_CLAIM_KEY,
         FIRED_SENT_KEY,
+        UNRECORDED_CHANGE_KEY,
         CLEAR_SEEN_KEY,
         CLEAR_BASIS_KEY,
         BREACH_SERIES_KEY,

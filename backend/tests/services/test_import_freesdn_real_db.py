@@ -19,6 +19,7 @@ import json
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 import yaml
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -212,3 +213,74 @@ async def test_the_export_carries_the_real_metadata(db_session: AsyncSession) ->
     assert "not-for-export" not in json.dumps(device["metadata"])
     assert "MetaData()" not in json.dumps(data, default=str)
     yaml.dump(data, default_flow_style=False, allow_unicode=True)  # as the YAML export does
+
+
+async def test_a_refused_row_says_why(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every row the database refused read "The error text is hidden: it may contain a
+    credential.", because the database's text is the whole statement (review of
+    7f1e26290)."""
+    from app.services import site_contents
+
+    org = await _org(db_session)
+    home = Site(name="HQ", slug="hq-" + uuid4().hex[:8], organization_id=org.id)
+    db_session.add(home)
+    await db_session.flush()
+    mac = "02:" + ":".join(uuid4().hex[i : i + 2].upper() for i in range(0, 10, 2))
+    db_session.add(Device(name="there", device_type="switch", site_id=home.id, mac_address=mac))
+    await db_session.flush()
+    real = site_contents.hold_live_sites
+
+    async def saved_meanwhile(session, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        """Another person adds a site of the same name after the names were read."""
+        held = await real(session, *args, **kwargs)
+        session.add(Site(name="Depot", slug="depot", organization_id=org.id))
+        await session.flush()
+        return held
+
+    monkeypatch.setattr(site_contents, "hold_live_sites", saved_meanwhile)
+    at_home = {"site_id": str(home.id)}
+    box = {**at_home, "controller_type": "opnsense", "host": "192.0.2.11"}
+    data = _native(
+        sites=[{"id": str(home.id), "name": "HQ"}, {"name": "Depot"}],
+        controllers=[
+            {**box, "name": "no port"},
+            {**box, "name": "port", "port": 99999999999},
+        ],
+        devices=[
+            {**at_home, "name": "same", "device_type": "switch", "mac_address": mac},
+            {**at_home, "name": "long", "device_type": "switch", "ip_address": "1" * 60},
+        ],
+    )
+
+    result = await DataImportExportService._import_freesdn(db_session, data, "skip", org.id)
+
+    assert [(e["name"], e["error"]) for e in result["errors"]] == [
+        ("Depot", "Another site already has the name Depot, or one like it"),
+        ("no port", "This controller has no port in the file"),
+        ("port", "The database could not store this controller; check the values of its row"),
+        ("same", f"Another device already has the MAC address {mac}"),
+        ("long", "The database could not store this device; check the values of its row"),
+    ]
+
+
+async def test_a_login_in_an_imported_host_is_refused(db_session: AsyncSession) -> None:
+    """It was stored and shown on the controllers page (review of 7f1e26290)."""
+    org = await _org(db_session)
+    box = {"site_id": "s", "controller_type": "opnsense", "port": 443}
+    data = _native(
+        sites=[{"id": "s", "name": "Depot"}],
+        controllers=[
+            {**box, "name": "login", "host": "admin:owned-secret@192.0.2.13"},
+            {**box, "name": "spaces", "host": " 192.0.2.14 "},
+        ],
+    )
+
+    result = await DataImportExportService._import_freesdn(db_session, data, "skip", org.id)
+
+    [error] = result["errors"]
+    assert error["name"] == "login" and "Enter the host without a login" in error["error"]
+    assert "owned-secret" not in json.dumps(result)
+    [row] = result["rollback_data"]["controllers"]
+    assert (await db_session.get(Controller, row)).host == "192.0.2.14"

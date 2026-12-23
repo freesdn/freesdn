@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from httpx import ASGITransport, AsyncClient
 
 from app.core.config import settings
@@ -62,6 +62,12 @@ def box():
     async def live_list() -> list[dict[str, Any]]:
         await read()
         return [{"name": "eth0"}]
+
+    @app.get("/of-one-site")
+    async def of_one_site(response: Response) -> dict[str, Any]:
+        await read()
+        response.headers["X-Controller-Site"] = "site-b"
+        return {"ssids": 2}
 
     @app.get("/has-own-cached")
     async def has_own_cached() -> dict[str, Any]:
@@ -150,6 +156,20 @@ async def test_a_busy_device_is_answered_from_the_last_read_without_contacting_i
     assert response.headers["x-freesdn-cached"] == "true"
     assert response.headers["x-freesdn-cache-reason"] == "device_busy"
     assert response.headers["x-freesdn-as-of"] == first["as_of"]
+
+
+async def test_a_remembered_answer_says_which_site_it_shows_too(box, quick_waits):
+    """A page of a controller with several sites names the one it shows in a header. The
+    answer that a busy controller gets came without it."""
+    live = await _get(box, "/of-one-site")
+    held = _hold()
+    try:
+        remembered = await _get(box, "/of-one-site")
+    finally:
+        device_slots.release(held)
+
+    assert [r.headers["x-freesdn-cached"] for r in (live, remembered)] == ["false", "true"]
+    assert [r.headers.get("x-controller-site") for r in (live, remembered)] == ["site-b"] * 2
 
 
 async def test_with_nothing_remembered_a_busy_device_answers_503_with_retry_after(box, quick_waits):

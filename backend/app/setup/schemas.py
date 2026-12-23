@@ -257,7 +257,9 @@ class ControllerAddRequest(BaseModel):
     adapter_id: str
     name: str = Field(..., min_length=1, max_length=100)
     host: str = Field(..., min_length=1, max_length=500)
-    port: int = 443
+    port: int | None = Field(
+        None, ge=1, le=65535, description="Left out: the port this controller type listens on"
+    )
     username: str
     password: str
     verify_ssl: bool = False
@@ -268,6 +270,13 @@ class ControllerAddRequest(BaseModel):
     omada_id: str | None = None
     cloud_region: str | None = None
     site_mappings: dict[str, str] | None = None
+
+    @field_validator("site_id", mode="before")
+    @classmethod
+    def _an_empty_site_is_no_site(cls, value: object) -> object:
+        """The wizard sent its form's empty text until a site was chosen, and a 422 for it
+        stopped every connection test (E652). A page still open after an upgrade sends it."""
+        return None if isinstance(value, str) and not value.strip() else value
 
 
 class ControllerTestResult(BaseModel):

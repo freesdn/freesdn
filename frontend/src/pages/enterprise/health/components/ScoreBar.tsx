@@ -3,7 +3,18 @@
 import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
 
-export function ScoreBar({ label, score, icon: Icon }: { label: string; score: number | null; icon: React.ElementType }) {
+export function ScoreBar({
+  label,
+  score,
+  icon: Icon,
+  neutral = false,
+}: {
+  label: string;
+  score: number | null;
+  icon: React.ElementType;
+  /** A share, not a score: a weight of 30 is not a critical 30. */
+  neutral?: boolean;
+}) {
   const { t } = useTranslation('enterprise');
   if (score === null || score === undefined) {
     return (
@@ -14,7 +25,7 @@ export function ScoreBar({ label, score, icon: Icon }: { label: string; score: n
       </div>
     );
   }
-  const color =
+  const color = neutral ? 'bg-muted-foreground' :
     score >= 90 ? 'bg-success' :
     score >= 70 ? 'bg-warning' :
     score >= 50 ? 'bg-degraded' :

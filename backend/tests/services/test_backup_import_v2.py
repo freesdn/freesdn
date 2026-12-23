@@ -917,14 +917,16 @@ async def test_import_rejects_duplicate_record_ids_in_preview_and_apply(
     "reference_kind",
     [
         "foreign-credential",
-        "other-site-credential",
         "foreign-site-group",
-        "deleted-site",
+        "absent-site",
     ],
 )
 async def test_import_requires_live_scoped_references(
     import_scope_database, reference_kind
 ):
+    """A parent of another organization, or in neither the file nor here, refuses the
+    file. One that was deleted here does not (E574, test_backup_empty_database_round_trip).
+    """
     from sqlalchemy import select
 
     from app.models import Controller, Credential, Site
@@ -956,22 +958,11 @@ async def test_import_requires_live_scoped_references(
             "site_group_id": str(group.id),
         }
         model, resource = Site, "sites"
-    elif reference_kind == "deleted-site":
-        local_site.deleted_at = datetime.now(UTC)
-        await session.commit()
+    elif reference_kind == "absent-site":
+        record["site_id"] = str(uuid.uuid4())
     else:
-        scoped_site = Site(
-            organization_id=organization_id,
-            name="Credential-only site",
-            slug=uuid.uuid4().hex,
-        )
-        session.add(scoped_site)
-        await session.flush()
         credential = Credential(
-            organization_id=foreign_site.organization_id
-            if reference_kind == "foreign-credential"
-            else organization_id,
-            site_id=None if reference_kind == "foreign-credential" else scoped_site.id,
+            organization_id=foreign_site.organization_id,
             name="Scoped fixture",
             credential_type="ssh",
         )
@@ -985,6 +976,19 @@ async def test_import_requires_live_scoped_references(
     assert (
         await session.execute(select(model).where(model.name == "Reference rejection"))
     ).scalars().all() == []
+
+
+def test_an_import_names_a_bounded_number_of_records():
+    """E574: a site with hundreds of devices was deleted; the reply stays readable."""
+    from app.models import Device
+    from app.services.backup_import import ConfigImportPlan
+
+    plan = ConfigImportPlan(
+        left_out={(Device, uuid.uuid4()): f"device sw-{n:03}" for n in range(300)}
+    )
+
+    (note,) = plan.notes()
+    assert "device sw-000, " in note and note.endswith("device sw-019 and 280 more")
 
 
 async def test_new_imported_profile_is_disabled_and_cannot_receive_archived_authentication(
@@ -1515,3 +1519,89 @@ async def test_a_controller_being_written_to_refuses_the_import_with_503(monkeyp
         )
     assert answered.value.status_code == 503
     assert answered.value.headers == {"Retry-After": "5"}
+
+
+async def test_import_accepts_what_the_app_itself_stores(import_scope_database):
+    """E330: a mapped site's device and a credential of another site refused the file."""
+    from app.models import Controller, Credential, Device, Site
+
+    session, organization_id, home, foreign_site, _controller, _device = (
+        import_scope_database
+    )
+    branch = Site(
+        organization_id=organization_id, name="Branch", slug=uuid.uuid4().hex
+    )
+    credential = Credential(
+        organization_id=organization_id,
+        site_id=home.id,
+        name="Home login",
+        credential_type="ssh",
+    )
+    session.add_all([branch, credential])
+    await session.commit()
+    controller_id, device_id = uuid.uuid4(), uuid.uuid4()
+    payload = {
+        "controllers": [
+            {
+                "id": str(controller_id),
+                "site_id": str(home.id),
+                "name": "Multi-site",
+                "controller_type": "omada",
+                "host": "192.0.2.91",
+                "port": 443,
+                "site_mappings": {
+                    "up-branch": str(branch.id),
+                    "up-foreign": str(foreign_site.id),
+                },
+            }
+        ],
+        "devices": [
+            {
+                "id": str(device_id),
+                "site_id": str(branch.id),
+                "controller_id": str(controller_id),
+                "credential_id": str(credential.id),
+                "name": "Branch switch",
+                "device_type": "switch",
+            }
+        ],
+    }
+    result = await BackupService(session).import_config(
+        _fsdn(payload), dry_run=False, organization_id=organization_id
+    )
+    assert result["success"] is True, result
+    device = await session.get(Device, device_id, populate_existing=True)
+    assert (device.site_id, device.controller_id, device.credential_id) == (
+        branch.id,
+        controller_id,
+        credential.id,
+    )
+    controller = await session.get(Controller, controller_id, populate_existing=True)
+    assert controller.site_mappings == {"up-branch": str(branch.id)}
+
+
+async def test_import_never_removes_a_secret_the_export_left_out(import_database):
+    """E332: an export skips such entries; importing it keeps the ones that are there."""
+    from app.models import Site
+
+    session, organization_id = import_database
+    site = Site(
+        organization_id=organization_id,
+        name="Main",
+        slug=uuid.uuid4().hex,
+        settings={"reach_mode": "direct", "wifi_password": "synthetic-free-secret"},
+    )
+    session.add(site)
+    await session.commit()
+    result = await BackupService(session).import_config(
+        _fsdn({"sites": [{"id": str(site.id), "settings": {"reach_mode": "agent"}}]}),
+        dry_run=False,
+        overwrite_existing=True,
+        organization_id=organization_id,
+    )
+    assert result["success"] is True, result
+    await session.refresh(site)
+    assert site.settings == {
+        "reach_mode": "agent",
+        "wifi_password": "synthetic-free-secret",
+    }

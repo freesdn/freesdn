@@ -25,22 +25,26 @@
     },
     "hero": {
       "title": "FreeSDN AI 助手",
-      "description": "向我询问有关网络设备、VLAN、告警等的问题。我可以运行诊断并帮助你排查故障。"
+      "description": "向我询问有关网络设备、VLAN、告警等的问题。我可以运行诊断并帮助您排查故障。"
     },
     "suggestions": {
       "offlineDevices": "列出所有离线设备",
       "activeAlerts": "显示活动告警",
-      "vlansOnSite": "site-1 上配置了哪些 VLAN？",
-      "switchHealth": "检查 switch-core-01 的健康状况"
+      "vlansOnSite": "每个站点配置了哪些 VLAN？",
+      "switchHealth": "哪些交换机需要关注？"
     },
     "status": {
       "thinking": "思考中…",
-      "sendFailed": "消息发送失败"
+      "sendFailed": "消息发送失败",
+      "providerHint": "该提供商可能尚未配置。请选择其他提供商或联系管理员。"
     },
     "input": {
-      "placeholder": "询问有关你的网络的问题…",
+      "placeholder": "询问有关您的网络的问题…",
       "hint": "按 Enter 发送",
-      "send": "发送"
+      "send": "发送",
+      "needsPermission": "需要 ai.chat 权限。",
+      "noProvider": "没有已启用的 AI 提供商。",
+      "setUpProvider": "去设置"
     },
     "deleteDialog": {
       "title": "删除对话？",

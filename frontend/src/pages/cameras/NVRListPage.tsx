@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
+import { NvrDeleteText } from './NvrDeleteText';
 import {
   HardDrive,
   Plus,
@@ -33,7 +34,9 @@ import {
   Camera,
   LayoutGrid,
   List,
+  Wrench,
 } from 'lucide-react';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -92,6 +95,7 @@ import { pollUntilFinal } from '@/lib/api/liveRead';
 
 interface NVRDevice {
   id: string;
+  site_id?: string;
   name: string;
   description?: string;
   ip_address: string;
@@ -126,6 +130,7 @@ function NVRStatusBadge({ status }: { status: string }) {
     offline: { label: t('NVRListPage.status.offline'), className: 'bg-destructive/10 text-destructive border-destructive/20', icon: WifiOff },
     recording: { label: t('NVRListPage.status.recording'), className: 'bg-info/10 text-info border-info/20', icon: Activity },
     error: { label: t('NVRListPage.status.error'), className: 'bg-warning/10 text-warning border-warning/20', icon: AlertTriangle },
+    maintenance: { label: t('common:statusValues.maintenance'), className: 'bg-warning/10 text-warning border-warning/20', icon: Wrench },
     unknown: { label: t('NVRListPage.status.unknown'), className: 'bg-muted text-muted-foreground border-muted', icon: HardDrive },
   };
   const c = config[status] || config.unknown;
@@ -187,6 +192,8 @@ function NVRCard({
   isSyncing: boolean;
 }) {
   const { t } = useTranslation('cameras');
+  const mayWriteAt = useMayWriteAt();
+  const mayWrite = mayWriteAt('cameras.nvr', nvr.site_id);
   const cameraCount = nvr.channel_count || nvr.cameras?.length || 0;
   const onlineCameras = nvr.cameras?.filter((c) => c.status === 'online').length ?? 0;
 
@@ -220,11 +227,12 @@ function NVRCard({
               <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onNavigate(nvr.id); }}>
                 <Settings className="h-4 w-4 mr-2" /> {t('NVRListPage.actions.viewDetails')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onSync(nvr.id); }} disabled={isSyncing}>
+              <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onSync(nvr.id); }} disabled={!mayWrite || isSyncing}>
                 <RefreshCw className={cn('h-4 w-4 mr-2', isSyncing && 'animate-spin')} /> {t('NVRListPage.actions.syncChannels')}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
+                disabled={!mayWriteAt('cameras.nvr', nvr.site_id, 'admin')}
                 className="text-destructive"
                 onClick={(e) => { e.stopPropagation(); onDelete(nvr); }}
               >
@@ -283,6 +291,10 @@ function NVRCard({
 
 export default function NVRListPage() {
   const { t } = useTranslation('cameras');
+  // The server's own rule for a change here (modules/cameras/api.py).
+  const mayWrite = useMayWrite('cameras.nvr');
+  // A row goes by its own site; deleting removes a record, which takes an "admin" level there.
+  const mayWriteAt = useMayWriteAt();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -426,30 +438,26 @@ export default function NVRListPage() {
   const bulkDeleteMut = useMutation({
     mutationFn: async (ids: string[]) => {
       const results = await Promise.allSettled(ids.map((id) => nvrApi.delete(id)));
-      const failed = results.filter((r) => r.status === 'rejected').length;
-      return { total: ids.length, failed };
+      const failures = results.filter((r) => r.status === 'rejected').map((r) => r.reason as unknown);
+      return { total: ids.length, failures };
     },
-    onSuccess: ({ total, failed }) => {
+    onSuccess: ({ total, failures }) => {
+      const failed = failures.length;
       queryClient.invalidateQueries({ queryKey: ['nvrs'] });
       queryClient.invalidateQueries({ queryKey: ['nvr-stats'] });
       queryClient.invalidateQueries({ queryKey: ['cameras'] });
       setSelected([]);
       setBulkDeleteOpen(false);
       if (failed === 0) {
-        toast({ title: t('CamerasPage.toasts.camerasDeleted', { count: total }) });
+        toast({ title: t('NVRListPage.toasts.deleted', { count: total }) });
       } else {
         toast({
-          title: t('CamerasPage.toasts.camerasDeletedPartial', { succeeded: total - failed, total, failed }),
+          title: t('NVRListPage.toasts.deletedPartial', { count: total, succeeded: total - failed, total, failed }),
+          description: getApiErrorMessage(failures[0]),
           variant: 'destructive',
         });
       }
     },
-    onError: (err) =>
-      toast({
-        title: t('CamerasPage.toasts.deleteCamerasFailed'),
-        description: getApiErrorMessage(err),
-        variant: 'destructive',
-      }),
   });
 
   // Loading skeleton
@@ -476,8 +484,10 @@ export default function NVRListPage() {
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[{ label: t('NVRListPage.actions.export'), icon: Download, onClick: handleExport }]}
-        primaryAction={{ label: t('NVRListPage.actions.addNvr'), icon: Plus, onClick: () => setAddDialogOpen(true) }}
+        primaryAction={{ label: t('NVRListPage.actions.addNvr'), icon: Plus, onClick: () => setAddDialogOpen(true), disabled: !mayWrite }}
       />
+
+      <ViewOnlyNote show={!mayWrite} />
 
       <StatsGrid
         columns={4}
@@ -502,7 +512,7 @@ export default function NVRListPage() {
             value: nvrCount(stats.offline),
             icon: WifiOff,
             variant: 'destructive',
-            description: t('NVRListPage.stats.needsAttention'),
+            description: stats.offline > 0 ? t('NVRListPage.stats.needsAttention') : undefined,
           },
           {
             title: t('NVRListPage.stats.activeStreams'),
@@ -588,7 +598,7 @@ export default function NVRListPage() {
             icon={Server}
             title={t('NVRListPage.empty.title')}
             description={t('NVRListPage.empty.description')}
-            action={{ label: t('NVRListPage.actions.addNvr'), onClick: () => setAddDialogOpen(true), icon: Plus }}
+            action={mayWrite ? { label: t('NVRListPage.actions.addNvr'), onClick: () => setAddDialogOpen(true), icon: Plus } : undefined}
             variant="card"
           />
         )
@@ -711,11 +721,12 @@ export default function NVRListPage() {
                       <DropdownMenuItem onClick={() => navigate(`/cameras/nvrs/${nvr.id}`)}>
                         <Settings className="h-4 w-4 mr-2" /> {t('NVRListPage.actions.viewDetails')}
                       </DropdownMenuItem>
-                      <DropdownMenuItem disabled={syncMut.isPending} onClick={() => syncMut.mutate(nvr.id)}>
+                      <DropdownMenuItem disabled={!mayWriteAt('cameras.nvr', nvr.site_id) || syncMut.isPending} onClick={() => syncMut.mutate(nvr.id)}>
                         <RefreshCw className="h-4 w-4 mr-2" /> {t('NVRListPage.actions.syncChannels')}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
+                        disabled={!mayWriteAt('cameras.nvr', nvr.site_id, 'admin')}
                         className="text-destructive focus:text-destructive"
                         onClick={() => setDeleteTarget(nvr)}
                       >
@@ -728,11 +739,12 @@ export default function NVRListPage() {
             },
           ] satisfies DataTableColumn<NVRDevice>[]}
           isLoading={false}
-          selectable
+          selectable={mayWrite}
           onSelectionChange={setSelected}
           searchable={false}
           itemName={t('NVRListPage.table.itemName')}
           getRowId={(row) => row.id}
+          getRowLabel={(row) => row.name}
         />
       )}
 
@@ -744,6 +756,7 @@ export default function NVRListPage() {
           {
             label: t('NVRListPage.bulk.syncAll'),
             icon: RefreshCw,
+            disabled: !selected.every((n) => mayWriteAt('cameras.nvr', n.site_id)),
             onClick: () => {
               selected.forEach((n) => syncMut.mutate(n.id));
               setSelected([]);
@@ -753,6 +766,7 @@ export default function NVRListPage() {
             label: t('NVRListPage.actions.delete'),
             icon: Trash2,
             variant: 'destructive',
+            disabled: !selected.every((n) => mayWriteAt('cameras.nvr', n.site_id, 'admin')),
             onClick: () => setBulkDeleteOpen(true),
           },
         ]}
@@ -769,11 +783,8 @@ export default function NVRListPage() {
       <AlertDialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('NVRListPage.deleteDialog.title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('NVRListPage.deleteDialog.confirmPrefix')} <strong>{deleteTarget?.name}</strong> ({deleteTarget?.ip_address})?
-              {' '}{t('NVRListPage.deleteDialog.confirmSuffix')}
-            </AlertDialogDescription>
+            <AlertDialogTitle>{t('NVRListPage.deleteDialog.title', { count: 1 })}</AlertDialogTitle>
+            <AlertDialogDescription><NvrDeleteText nvrs={deleteTarget ? [deleteTarget] : []} /></AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleteMut.isPending}>{t('NVRListPage.deleteDialog.cancel')}</AlertDialogCancel>
@@ -792,11 +803,8 @@ export default function NVRListPage() {
       <AlertDialog open={bulkDeleteOpen} onOpenChange={(open) => !open && setBulkDeleteOpen(false)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('NVRListPage.deleteDialog.title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('NVRListPage.deleteDialog.confirmPrefix')} <strong>{selected.length}</strong> {t('NVRListPage.bulk.itemName')}?
-              {' '}{t('NVRListPage.deleteDialog.confirmSuffix')}
-            </AlertDialogDescription>
+            <AlertDialogTitle>{t('NVRListPage.deleteDialog.title', { count: selected.length })}</AlertDialogTitle>
+            <AlertDialogDescription><NvrDeleteText nvrs={selected} /></AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={bulkDeleteMut.isPending}>{t('NVRListPage.deleteDialog.cancel')}</AlertDialogCancel>

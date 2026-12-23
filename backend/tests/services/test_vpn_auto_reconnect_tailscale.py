@@ -13,7 +13,7 @@
   the node's preferences to their defaults (Tailscale 1.104.5 up.go).
 
 Both now fail the attempt at once with an operator-readable reason, and no CLI
-runs. The backoff and failover state machine is unchanged.
+runs. The backoff state machine is unchanged.
 """
 
 from __future__ import annotations
@@ -100,7 +100,6 @@ async def _listening(path):
 
 
 CONN = SimpleNamespace(vpn_type="tailscale", name="tailnet", organization_id=None)
-CONFIG = SimpleNamespace(vpn_type="tailscale", wireguard_interface=None, openvpn_config_path=None)
 
 
 def _svc() -> VPNReconnectService:
@@ -123,14 +122,6 @@ async def test_reconnect_without_a_daemon_runs_no_cli(sock, cli, socket_file):
     assert cli.argvs == [], f"ran {cli.argvs} with no tailscaled behind the socket"
 
 
-async def test_failover_to_tailscale_without_a_daemon_runs_no_cli(sock, cli):
-    ok, error = await _svc()._attempt_reconnect_with_config(CONN, CONFIG)
-
-    assert not ok
-    assert error == vpn_reconnect.TAILSCALE_NOT_RUNNING
-    assert cli.ups() == []
-
-
 # ── logged out ───────────────────────────────────────────────────────────────
 
 
@@ -139,10 +130,9 @@ async def test_a_logged_out_node_is_not_sent_into_a_fresh_login(sock, cli):
     cli.backend_state = "NeedsLogin"
     async with _listening(sock):
         ok, error = await _svc()._attempt_reconnect(CONN)
-        failover_ok, failover_error = await _svc()._attempt_reconnect_with_config(CONN, CONFIG)
 
-    assert not ok and not failover_ok
-    assert error == failover_error == vpn_reconnect.TAILSCALE_NEEDS_LOGIN
+    assert not ok
+    assert error == vpn_reconnect.TAILSCALE_NEEDS_LOGIN
     assert cli.ups() == []
 
 
@@ -162,7 +152,6 @@ async def test_a_connected_node_needs_nothing(sock, cli):
     cli.backend_state = "Running"
     async with _listening(sock):
         ok, error = await _svc()._attempt_reconnect(CONN)
-        failover_ok, _ = await _svc()._attempt_reconnect_with_config(CONN, CONFIG)
 
-    assert ok and failover_ok and error is None
+    assert ok and error is None
     assert cli.ups() == []

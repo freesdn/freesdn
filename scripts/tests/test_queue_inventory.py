@@ -254,3 +254,58 @@ def test_qualification_refuses_optimized_python(tmp_path):
     assert result.returncode != 0
     assert "without Python optimization" in result.stderr
     assert not work.exists()
+
+
+@pytest.mark.parametrize("stranger", [False, True])
+def test_the_ended_probe_is_no_peer_and_a_stranger_beside_it_still_is(
+    tmp_path, monkeypatch, stranger
+):
+    """Docker can list the probe for a moment after it ended: the script then refused
+    its own finished inventory, now and then."""
+    tool = module()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SCRIPT),
+            "--source-container",
+            "source",
+            "--backend-image",
+            "trusted",
+            "--work-dir",
+            str(tmp_path / "run"),
+        ],
+    )
+    info, probe = source(), "c" * 64
+    state = {"name": None, "ended": False}
+
+    def docker(argv, **kwargs):
+        payload = b""
+        if argv[1] == "create":
+            state["name"] = argv[argv.index("--name") + 1]
+            payload = probe.encode()
+        elif argv[1] == "start":
+            state["ended"] = True
+            payload = json.dumps({"receipt": {"inventory_complete": True}}).encode()
+        elif argv[1] == "image":
+            payload = ("sha256:" + "d" * 64).encode()
+        elif argv[1] == "ps" and state["ended"]:
+            payload = "\n".join([probe] + ["e" * 64] * stranger).encode()
+        elif argv[1:3] == ["inspect", "--format={{.HostConfig.NetworkMode}}"]:
+            payload = ("container:" + info["Id"]).encode()
+        elif argv[1] == "inspect" and argv[-1] == probe:
+            labels = {tool.OWNER_LABEL: state["name"]}
+            payload = json.dumps([{"Id": probe, "Config": {"Labels": labels}}]).encode()
+        elif argv[1] == "inspect":
+            payload = json.dumps([info]).encode()
+        return subprocess.CompletedProcess(argv, 0, payload, b"")
+
+    monkeypatch.setattr(tool.subprocess, "run", docker)
+    code = tool.main()
+    receipt = json.loads((tmp_path / "run/receipt.json").read_text())
+    assert (code, receipt["inventory_complete"], receipt["failure_code"]) == (
+        (2, False, "source_has_network_namespace_peer")
+        if stranger
+        else (0, True, None)
+    )
+    assert receipt["probe_removed"]

@@ -79,7 +79,7 @@ async def test_bulk_replacement_preserves_requested_set(vault_db, tmp_path, monk
     async with client_for(g) as client:
         response = await client.put(f"/api/v1/organizations/{g.f.org.id}/site-access/bulk",
                                     json={"user_id": str(g.f.user.id), "site_ids": list(map(str, desired)),
-                                          "access_level": "write"})
+                                          "all_sites": not desired, "access_level": "write"})
     actual = await grant_state(g)
     request.node.user_properties.extend([("response_status", response.status_code),
                                           ("committed_grants", repr(actual))])
@@ -104,7 +104,8 @@ async def test_delete_checks_both_parent_organizations(vault_db, tmp_path, monke
             g.sites[0].organization_id = foreign.id
     await g.f.db.commit()
     async with client_for(g) as client:
-        response = await client.delete(f"/api/v1/organizations/{g.f.org.id}/site-access/{grant.id}")
+        grants = f"/api/v1/organizations/{g.f.org.id}/site-access"
+        response = await client.delete(f"{grants}/{grant.id}?all_sites=true")
     actual = await grant_state(g)
     request.node.user_properties.extend([("response_status", response.status_code),
                                           ("committed_grants", repr(actual))])
@@ -150,7 +151,7 @@ async def test_grant_write_rechecks_authority_after_final_wait(vault_db, tmp_pat
             task = asyncio.create_task(client.put(base + "/bulk", json={"user_id": str(g.f.user.id),
                                                                        "site_ids": [str(g.sites[0].id)], "access_level": "read"}))
         else:
-            task = asyncio.create_task(client.delete(base + "/" + str(grant.id)))
+            task = asyncio.create_task(client.delete(f"{base}/{grant.id}?all_sites=true"))
         try:
             async with asyncio.timeout(10):
                 while True:

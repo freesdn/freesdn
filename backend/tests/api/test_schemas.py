@@ -211,7 +211,7 @@ class TestVlanIdRange:
     def test_defaults(self):
         v = VlanConfig()
         assert v.mode == "access"
-        assert v.native_vlan == 1
+        assert v.native_vlan is None, "not known is not VLAN 1"
         assert v.tagged_vlans == []
         assert not hasattr(v, "voice_vlan"), "the dead voice_vlan field is back"
         assert not hasattr(v, "guest_vlan"), "the dead guest_vlan field is back"

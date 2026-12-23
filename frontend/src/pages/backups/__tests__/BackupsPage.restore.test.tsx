@@ -4,13 +4,17 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore } from '@/stores/authStore';
 import BackupsPage from '../BackupsPage';
+import { identity } from './vaultPageFixture';
 
 const network = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), manifest: vi.fn(), toast: vi.fn() }));
 vi.mock('@/lib/api', () => ({
   api: { get: network.get, post: network.post },
   backupApi: { previewManifest: network.manifest },
   getApiErrorMessage: (_error: unknown, fallback: string) => fallback,
+  sitePickerQuery: { queryKey: ['sites', 'picker'], queryFn: async () => ({ items: [] }) },
+  parseApiError: () => ({ status: null, requestId: null }),
 }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: network.toast }) }));
 
@@ -22,6 +26,8 @@ const backup = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // Restore is for a super administrator.
+  useAuthStore.setState({ user: identity('super_admin') });
   network.get.mockImplementation(async (path: string) => {
     if (path.startsWith('/backups?')) return { data: { items: [backup], total: 1 } };
     if (path.startsWith('/backups/stats?')) return { data: { total_backups: 1, completed_backups: 1 } };
@@ -42,7 +48,7 @@ async function openRestore() {
   fireEvent.click(await screen.findByRole('checkbox', { name: 'Select ' + backup.name }));
   fireEvent.click(screen.getByRole('button', { name: /^Restore$/ }));
   const dialog = await screen.findByRole('dialog', { name: 'Restore from backup' });
-  await within(dialog).findByRole('checkbox', { name: 'Restore core module' });
+  await within(dialog).findByRole('checkbox', { name: 'Restore Sites, devices and users module' });
   return dialog;
 }
 

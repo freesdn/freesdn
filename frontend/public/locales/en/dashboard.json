@@ -79,6 +79,7 @@
       }
     },
     "siteHealth": {
+      "devicesUnknown": "{{count}} unknown",
       "title": "Site health",
       "devicesOnline": "{{online}}/{{total}} devices online",
       "devicesOnline_one": "{{online}}/{{total}} device online",
@@ -103,13 +104,19 @@
       "loadFailed": "Could not load traffic data."
     },
     "networkHealth": {
-      "notAvailable": "N/A",
-      "windowLabel": "{{hours}}h window"
+      "notAvailable": "N/A"
+    },
+    "drag": {
+      "instructions": "To move a widget, press Space or Enter on its handle, move it with the arrow keys, and press Space or Enter again to drop it. Escape cancels.",
+      "start": "{{widget}} picked up.",
+      "over": "{{widget}} is over the place of {{target}}.",
+      "end": "{{widget}} moved to the place of {{target}}.",
+      "back": "{{widget}} stays where it was."
     },
     "services": {
       "apiServer": "API server",
       "database": "Database",
-      "redisCache": "Redis cache"
+      "redisCache": "Valkey cache"
     },
     "activity": {
       "severityStatus": "Severity: {{severity}} - status: {{status}}"
@@ -120,7 +127,7 @@
     "widgetCatalog": {
       "traffic": {
         "label": "Network traffic",
-        "description": "Aggregate upload / download over the last 24h"
+        "description": "Total upload and download, as the devices count it"
       },
       "alerts": {
         "label": "Active alerts",
@@ -139,7 +146,7 @@
         "description": "Open / investigating / resolved breakdown"
       },
       "network-health": {
-        "label": "Network Health",
+        "label": "Network health",
         "description": "Latency, throughput, packet loss and uptime"
       },
       "top-cpu": {
@@ -160,10 +167,10 @@
       },
       "audit-activity": {
         "label": "Audit activity",
-        "description": "Recent audit events grouped by severity level"
+        "description": "Recent audit events by result"
       },
       "wifi-bands": {
-        "label": "Wi-fi band mix",
+        "label": "Wi-Fi band mix",
         "description": "2.4 / 5 / 6 GHz client distribution"
       },
       "top-ssids": {
@@ -175,7 +182,7 @@
         "description": "Fleet vendor breakdown"
       },
       "poe-budget": {
-        "label": "PoE power budget",
+        "label": "PoE power",
         "description": "Total PoE wattage delivered across switches"
       },
       "quick-actions": {
@@ -192,7 +199,7 @@
       },
       "system-status": {
         "label": "System status",
-        "description": "Backend service health and resource usage"
+        "description": "Health of the FreeSDN services and average load of the devices"
       }
     },
     "widgetCategories": {
@@ -206,7 +213,8 @@
   "DashboardWidgetCard": {
     "dragHandle": {
       "ariaLabel": "Drag to reorder {{title}} widget",
-      "title": "Drag to reorder"
+      "title": "Drag to reorder",
+      "role": "movable widget"
     },
     "remove": {
       "ariaLabel": "Remove {{title}} widget",
@@ -214,6 +222,8 @@
     }
   },
   "extraWidgets": {
+    "loadFailed": "Could not load this data.",
+    "allSites": "All sites, not only the selected one",
     "cpu": {
       "empty": "No CPU telemetry yet"
     },
@@ -238,11 +248,12 @@
       "active": "Active"
     },
     "security": {
+      "platformOnly": "Failed logins and IP blocks: platform admins only",
       "failedLogins": "Failed logins",
       "ipBlocks": "IP blocks",
       "anomalies": "Anomalies",
       "secEvents": "Sec. events",
-      "lastHours": "Last {{hours}}h"
+      "lastHours": "Logins and events: last {{hours}} h"
     },
     "audit": {
       "empty": "No audit events",
@@ -250,7 +261,7 @@
     },
     "incidents": {
       "allClear": "All clear",
-      "noneInWindow": "No incidents in this window",
+      "none": "No incidents",
       "open": "Open",
       "investigating": "Investigating",
       "resolved": "Resolved",

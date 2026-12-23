@@ -28,6 +28,8 @@ import {
   Eye,
   KeyRound,
 } from 'lucide-react';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
+import { useAuthStore } from '@/stores/authStore';
 import { PageHeader, PageTabs, PageToolbar } from '@/components/layout';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -39,6 +41,8 @@ import { SearchBar } from '@/components/ui/search-bar';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
+import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ErrorState } from '@/components/ui/empty-state';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import {
@@ -94,6 +98,8 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { useToast } from '@/hooks/use-toast';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { downloadCsv, escapeCell } from '@/lib/csv';
+import { localDate } from '@/lib/localInput';
 import { pressable, PRESSABLE_FOCUS } from '@/lib/pressable';
 import { useRememberedState } from '@/hooks/useRememberedState';
 
@@ -129,6 +135,7 @@ type TypeFilter = 'all' | 'system' | 'custom';
 // display labels live under RolesPage.categories.<key> (see CATEGORY_LABEL_KEYS).
 type PermissionMeta = { value: string; labelKey: string; descriptionKey: string };
 
+// Only ids the server checks somewhere. A stored custom role may hold others: they are kept and not counted.
 const PERMISSION_CATEGORIES: Record<string, PermissionMeta[]> = {
   'Users & Access': [
     { value: 'user:read', labelKey: 'permissions.user.read.label', descriptionKey: 'permissions.user.read.description' },
@@ -142,36 +149,26 @@ const PERMISSION_CATEGORIES: Record<string, PermissionMeta[]> = {
   ],
   'Devices': [
     { value: 'device:read', labelKey: 'permissions.device.read.label', descriptionKey: 'permissions.device.read.description' },
-    { value: 'device:create', labelKey: 'permissions.device.create.label', descriptionKey: 'permissions.device.create.description' },
     { value: 'device:update', labelKey: 'permissions.device.update.label', descriptionKey: 'permissions.device.update.description' },
     { value: 'device:delete', labelKey: 'permissions.device.delete.label', descriptionKey: 'permissions.device.delete.description' },
-    { value: 'device:actions', labelKey: 'permissions.device.actions.label', descriptionKey: 'permissions.device.actions.description' },
   ],
   'Controllers': [
     { value: 'controller:read', labelKey: 'permissions.controller.read.label', descriptionKey: 'permissions.controller.read.description' },
     { value: 'controller:create', labelKey: 'permissions.controller.create.label', descriptionKey: 'permissions.controller.create.description' },
     { value: 'controller:update', labelKey: 'permissions.controller.update.label', descriptionKey: 'permissions.controller.update.description' },
     { value: 'controller:delete', labelKey: 'permissions.controller.delete.label', descriptionKey: 'permissions.controller.delete.description' },
-    { value: 'controller:sync', labelKey: 'permissions.controller.sync.label', descriptionKey: 'permissions.controller.sync.description' },
   ],
   'Sites': [
     { value: 'site:read', labelKey: 'permissions.site.read.label', descriptionKey: 'permissions.site.read.description' },
-    { value: 'site:create', labelKey: 'permissions.site.create.label', descriptionKey: 'permissions.site.create.description' },
-    { value: 'site:update', labelKey: 'permissions.site.update.label', descriptionKey: 'permissions.site.update.description' },
-    { value: 'site:delete', labelKey: 'permissions.site.delete.label', descriptionKey: 'permissions.site.delete.description' },
   ],
   'Monitoring & Alerts': [
     { value: 'alert:read', labelKey: 'permissions.alert.read.label', descriptionKey: 'permissions.alert.read.description' },
     { value: 'alert:create', labelKey: 'permissions.alert.create.label', descriptionKey: 'permissions.alert.create.description' },
     { value: 'alert:update', labelKey: 'permissions.alert.update.label', descriptionKey: 'permissions.alert.update.description' },
     { value: 'alert:delete', labelKey: 'permissions.alert.delete.label', descriptionKey: 'permissions.alert.delete.description' },
-    { value: 'alert:acknowledge', labelKey: 'permissions.alert.acknowledge.label', descriptionKey: 'permissions.alert.acknowledge.description' },
   ],
   'Security & Audit': [
     { value: 'audit:read', labelKey: 'permissions.audit.read.label', descriptionKey: 'permissions.audit.read.description' },
-    { value: 'audit:export', labelKey: 'permissions.audit.export.label', descriptionKey: 'permissions.audit.export.description' },
-    { value: 'audit:security', labelKey: 'permissions.audit.security.label', descriptionKey: 'permissions.audit.security.description' },
-    { value: 'security:manage', labelKey: 'permissions.security.manage.label', descriptionKey: 'permissions.security.manage.description' },
   ],
   'Settings': [
     // Backend vocabulary uses the plural `settings:` prefix (DEFAULT_ROLE_PERMISSIONS
@@ -179,9 +176,6 @@ const PERMISSION_CATEGORIES: Record<string, PermissionMeta[]> = {
     // previously used the singular `setting:` which never matched. The i18n
     // labelKeys stay under the existing `permissions.setting.*` namespace.
     { value: 'settings:read', labelKey: 'permissions.setting.read.label', descriptionKey: 'permissions.setting.read.description' },
-    { value: 'settings:update', labelKey: 'permissions.setting.update.label', descriptionKey: 'permissions.setting.update.description' },
-    { value: 'integration:read', labelKey: 'permissions.integration.read.label', descriptionKey: 'permissions.integration.read.description' },
-    { value: 'integration:manage', labelKey: 'permissions.integration.manage.label', descriptionKey: 'permissions.integration.manage.description' },
   ],
 };
 
@@ -250,6 +244,12 @@ function getGrantedPermissionCount(permissions: string[]): number {
   return ALL_PERMISSIONS.filter((p) => permissionGrants(permSet, p.value)).length;
 }
 
+/** What the table cannot show: rights the server gives by role, whatever the role's permissions say. */
+function RoleRightsNote() {
+  const { t } = useTranslation('roles');
+  return <p className="text-sm text-muted-foreground">{t('RolesPage.matrix.roleRightsNote')}</p>;
+}
+
 // ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
@@ -266,7 +266,7 @@ const rolesApi = {
 // Permission Matrix
 // ---------------------------------------------------------------------------
 
-function PermissionMatrix({ roles }: { roles: Role[] }) {
+function PermissionMatrix({ roles, isLoading }: { roles: Role[]; isLoading: boolean }) {
   const { t } = useTranslation('roles');
   const sortedRoles = useMemo(
     () => [...roles].sort((a, b) => b.level - a.level),
@@ -279,7 +279,11 @@ function PermissionMatrix({ roles }: { roles: Role[] }) {
     [sortedRoles]
   );
 
+  if (isLoading) return <Skeleton className="h-96 w-full" />;
+
   return (
+    <div className="space-y-3">
+    <RoleRightsNote />
     <Card>
       <div className="overflow-x-auto">
         <Table>
@@ -338,6 +342,7 @@ function PermissionMatrix({ roles }: { roles: Role[] }) {
         </Table>
       </div>
     </Card>
+    </div>
   );
 }
 
@@ -347,8 +352,17 @@ function PermissionMatrix({ roles }: { roles: Role[] }) {
 
 export default function RolesPage() {
   const { t } = useTranslation('roles');
+  // The server's own rule (roles.py `_require_role_admin`): an organization admin, or the permission for it.
+  const isOrgAdmin = useAuthStore((s) => !!s.user?.is_org_admin);
+  const holdsCreate = useMayWrite('role:create');
+  const holdsUpdate = useMayWrite('role:update');
+  const holdsDelete = useMayWrite('role:delete');
+  const mayCreate = isOrgAdmin || holdsCreate;
+  const mayUpdate = isOrgAdmin || holdsUpdate;
+  const mayDelete = isOrgAdmin || holdsDelete;
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const confirm = useConfirm();
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useRememberedState<TypeFilter>('typeFilter', 'all');
   const [addDialogOpen, setAddDialogOpen] = useState(false);
@@ -371,7 +385,20 @@ export default function RolesPage() {
     },
   });
 
-  const roles: Role[] = useMemo(() => rolesData?.items ?? [], [rolesData?.items]);
+  // The server names and describes the built-in roles in English; a custom role keeps what its author wrote.
+  const roles: Role[] = useMemo(
+    () =>
+      ((rolesData?.items ?? []) as Role[]).map((r) =>
+        r.is_system
+          ? {
+              ...r,
+              name: t(`RolesPage.systemRoles.${r.slug}.name`, { defaultValue: r.name }),
+              description: t(`RolesPage.systemRoles.${r.slug}.description`, { defaultValue: r.description ?? '' }),
+            }
+          : r,
+      ),
+    [rolesData?.items, t],
+  );
 
   // Delete mutation
   const deleteMutation = useMutation({
@@ -421,13 +448,16 @@ export default function RolesPage() {
     setTypeFilter('all');
   };
 
-  // Shared export handler used by both the PageHeader secondary action and the
-  // BulkActionsBar export button so they give identical feedback.
-  const handleExport = () =>
-    toast({
-      title: t('RolesPage.toasts.export.title'),
-      description: t('RolesPage.toasts.export.description'),
-    });
+  // The header exports the roles shown, the bulk bar the selected ones.
+  const exportRoles = (rows: Role[]) => {
+    const headers = ['name', 'slug', 'type', 'level', 'users', 'description', 'permissions'];
+    const lines = rows.map((r) =>
+      [r.name, r.slug, r.is_system ? 'system' : 'custom', r.level, r.user_count, r.description ?? '', r.permissions.join(' ')]
+        .map(escapeCell)
+        .join(','),
+    );
+    downloadCsv(`roles-${localDate()}.csv`, [headers.join(','), ...lines].join('\n'));
+  };
 
   // Bulk delete, wires the BulkActionsBar Delete action to the same single-row
   // delete API. System roles are skipped (mirrors the per-row guard, which
@@ -445,15 +475,25 @@ export default function RolesPage() {
       setSelectedRoles([]);
       return;
     }
+    const ok = await confirm({
+      title: t('RolesPage.bulkDeleteDialog.title', { count: deletable.length }),
+      description: skipped > 0
+        ? t('RolesPage.bulkDeleteDialog.descriptionSkipped', { count: skipped })
+        : t('RolesPage.bulkDeleteDialog.description'),
+      items: deletable.map((r) => r.name),
+      confirmLabel: t('RolesPage.actions.delete'),
+      destructive: true,
+    });
+    if (!ok) return;
     const results = await Promise.allSettled(
       deletable.map((r) => rolesApi.delete(r.id)),
     );
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.length - ok;
+    const deleted = results.filter((r) => r.status === 'fulfilled').length;
+    const failed = results.length - deleted;
     queryClient.invalidateQueries({ queryKey: ['roles'] });
     toast({
       title: t('RolesPage.toasts.bulkDelete.title'),
-      description: t('RolesPage.toasts.bulkDelete.summary', { ok, failed, skipped }),
+      description: t('RolesPage.toasts.bulkDelete.summary', { ok: deleted, failed, skipped }),
       variant: failed ? 'destructive' : 'default',
     });
     setSelectedRoles([]);
@@ -556,28 +596,28 @@ export default function RolesPage() {
         <div className="flex justify-end" onClick={(e) => e.stopPropagation()}>
           <TooltipProvider>
             <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Tooltip>
-                  <TooltipTrigger asChild>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
                     <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={t('RolesPage.actions.actionsForRole', { name: role.name })}>
                       <MoreHorizontal className="h-4 w-4" />
                     </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>{t('RolesPage.actions.actions')}</TooltipContent>
-                </Tooltip>
-              </DropdownMenuTrigger>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent>{t('RolesPage.actions.actions')}</TooltipContent>
+              </Tooltip>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={() => setViewingRole(role)}>
                   <Eye className="h-4 w-4 mr-2" /> {t('RolesPage.actions.viewPermissions')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setEditingRole(role)} disabled={role.is_system}>
+                <DropdownMenuItem onClick={() => setEditingRole(role)} disabled={role.is_system || !mayUpdate}>
                   <Edit className="h-4 w-4 mr-2" /> {t('RolesPage.actions.edit')}
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-destructive focus:text-destructive"
                   onClick={() => setDeleteTarget(role)}
-                  disabled={role.is_system}
+                  disabled={role.is_system || !mayDelete}
                 >
                   <Trash2 className="h-4 w-4 mr-2" /> {t('RolesPage.actions.delete')}
                 </DropdownMenuItem>
@@ -615,14 +655,16 @@ export default function RolesPage() {
         onRefresh={() => refetch()}
         refreshing={isLoading}
         secondaryActions={[
-          { label: t('RolesPage.actions.export'), icon: Download, onClick: handleExport },
+          { label: t('RolesPage.actions.export'), icon: Download, onClick: () => exportRoles(filteredRoles) },
         ]}
         primaryAction={{
           label: t('RolesPage.actions.createRole'),
           icon: Plus,
           onClick: () => setAddDialogOpen(true),
+          disabled: !mayCreate,
         }}
       />
+      <ViewOnlyNote show={!mayCreate && !mayUpdate && !mayDelete} />
 
       {/* Stats */}
       <StatsGrid
@@ -679,7 +721,7 @@ export default function RolesPage() {
               className="w-full sm:w-auto"
             />
             <Select value={typeFilter} onValueChange={(v) => setTypeFilter(v as TypeFilter)}>
-              <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-[160px]">
+              <SelectTrigger aria-label={t('common:filterLabels.type')} className="w-full sm:w-auto sm:min-w-[160px]">
                 <SelectValue placeholder={t('RolesPage.toolbar.allTypes')} />
               </SelectTrigger>
               <SelectContent>
@@ -702,6 +744,7 @@ export default function RolesPage() {
             isLoading={isLoading}
             selectable
             onSelectionChange={setSelectedRoles}
+            selectedRows={selectedRoles}
             searchable={false}
             itemName={t('RolesPage.itemNamePlural')}
             getRowId={(r) => r.id}
@@ -716,12 +759,13 @@ export default function RolesPage() {
                     {
                       label: t('RolesPage.actions.export'),
                       icon: Download,
-                      onClick: handleExport,
+                      onClick: () => exportRoles(selectedRoles),
                     },
                     {
                       label: t('RolesPage.actions.delete'),
                       icon: Trash2,
                       variant: 'destructive',
+                      disabled: !mayDelete,
                       onClick: handleBulkDelete,
                     },
                   ]}
@@ -732,7 +776,7 @@ export default function RolesPage() {
           {
             value: 'matrix',
             label: t('RolesPage.tabs.matrix'),
-            content: <PermissionMatrix roles={roles} />,
+            content: <PermissionMatrix roles={roles} isLoading={isLoading} />,
           },
         ]}
       />
@@ -759,6 +803,7 @@ export default function RolesPage() {
         open={!!viewingRole}
         onOpenChange={(open) => !open && setViewingRole(null)}
         role={viewingRole}
+        mayEdit={mayUpdate}
         onEdit={() => {
           setEditingRole(viewingRole);
           setViewingRole(null);
@@ -824,9 +869,11 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
     level: 50,
     is_default: false,
   });
+  const [nameMissing, setNameMissing] = useState(false);
 
   useEffect(() => {
     if (open) {
+      setNameMissing(false);
       if (role) {
         setFormData({
           name: role.name,
@@ -861,6 +908,10 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.name.trim()) {
+      setNameMissing(true);
+      return;
+    }
     const data = { ...formData };
     if (!data.slug) {
       data.slug = data.name.toLowerCase().replace(/\s+/g, '-');
@@ -888,7 +939,8 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
     }));
   };
 
-  const permPct = Math.round((formData.permissions.length / TOTAL_PERMISSIONS) * 100);
+  const selectedCount = ALL_PERMISSIONS.filter((p) => formData.permissions.includes(p.value)).length;
+  const permPct = Math.round((selectedCount / TOTAL_PERMISSIONS) * 100);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -902,20 +954,30 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
             {t('RolesPage.roleDialog.customRoleNote')}
           </p>
         </DialogHeader>
-        <form onSubmit={handleSubmit} className="flex-1 flex flex-col overflow-hidden">
+        <form onSubmit={handleSubmit} noValidate className="flex-1 flex flex-col overflow-hidden">
           <ScrollArea className="flex-1 pr-4">
             <div className="space-y-6 pb-2">
               <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <Label htmlFor="name">{t('RolesPage.roleDialog.nameLabel')}</Label>
                     <Input
                       id="name"
                       value={formData.name}
-                      onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
+                      onChange={(e) => {
+                        setNameMissing(false);
+                        setFormData((prev) => ({ ...prev, name: e.target.value }));
+                      }}
                       placeholder={t('RolesPage.roleDialog.namePlaceholder')}
                       required
+                      aria-invalid={nameMissing}
+                      aria-describedby={nameMissing ? 'name-missing' : undefined}
                     />
+                    {nameMissing && (
+                      <p id="name-missing" role="alert" className="text-sm text-destructive">
+                        {t('RolesPage.roleDialog.nameRequired')}
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="slug">{t('RolesPage.roleDialog.slugLabel')}</Label>
@@ -937,7 +999,7 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                     rows={2}
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <Label htmlFor="level">{t('RolesPage.roleDialog.levelLabel')}</Label>
                     <IntegerInput
@@ -972,7 +1034,7 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                   <Label className="text-base">{t('RolesPage.roleDialog.permissionsLabel')}</Label>
                   <div className="flex items-center gap-3">
                     <span className="text-sm text-muted-foreground">
-                      {t('RolesPage.roleDialog.permissionsCount', { selected: formData.permissions.length, total: TOTAL_PERMISSIONS })}
+                      {t('RolesPage.roleDialog.permissionsCount', { selected: selectedCount, total: TOTAL_PERMISSIONS })}
                     </span>
                     <div className="w-20">
                       <Progress value={permPct} className="h-1.5" />
@@ -982,8 +1044,8 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
 
                 <div className="space-y-3">
                   {Object.entries(PERMISSION_CATEGORIES).map(([category, permissions]) => {
-                    const selectedCount = permissions.filter((p) => formData.permissions.includes(p.value)).length;
-                    const allSelected = selectedCount === permissions.length;
+                    const chosen = permissions.filter((p) => formData.permissions.includes(p.value)).length;
+                    const allSelected = chosen === permissions.length;
 
                     return (
                       <div key={category} className="border rounded-lg overflow-hidden">
@@ -994,19 +1056,19 @@ function RoleDialog({ open, onOpenChange, role, onSuccess }: RoleDialogProps) {
                           <h3 className="text-sm font-medium">{t(`RolesPage.${CATEGORY_LABEL_KEYS[category]}`)}</h3>
                           <div className="flex items-center gap-2">
                             <span className="text-xs text-muted-foreground">
-                              {selectedCount}/{permissions.length}
+                              {chosen}/{permissions.length}
                             </span>
                             <div
                               className={cn(
                                 'w-5 h-5 rounded border flex items-center justify-center transition-colors',
                                 allSelected
                                   ? 'bg-primary border-primary'
-                                  : selectedCount > 0
+                                  : chosen > 0
                                   ? 'bg-primary/50 border-primary'
                                   : 'border-input'
                               )}
                             >
-                              {(allSelected || selectedCount > 0) && (
+                              {(allSelected || chosen > 0) && (
                                 <Check className="h-3 w-3 text-primary-foreground" />
                               )}
                             </div>
@@ -1075,9 +1137,10 @@ interface ViewRoleDialogProps {
   onOpenChange: (open: boolean) => void;
   role: Role | null;
   onEdit: () => void;
+  mayEdit: boolean;
 }
 
-function ViewRoleDialog({ open, onOpenChange, role, onEdit }: ViewRoleDialogProps) {
+function ViewRoleDialog({ open, onOpenChange, role, onEdit, mayEdit }: ViewRoleDialogProps) {
   const { t } = useTranslation('roles');
   if (!role) return null;
 
@@ -1135,6 +1198,7 @@ function ViewRoleDialog({ open, onOpenChange, role, onEdit }: ViewRoleDialogProp
 
             <div className="space-y-3">
               <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">{t('RolesPage.viewDialog.permissionBreakdown')}</h3>
+              {role.is_system && <RoleRightsNote />}
               {categoryCounts.map(({ category, granted, total }) => {
                 const perms = PERMISSION_CATEGORIES[category] || [];
                 const permSet = new Set(role.permissions);
@@ -1201,7 +1265,7 @@ function ViewRoleDialog({ open, onOpenChange, role, onEdit }: ViewRoleDialogProp
             {t('RolesPage.actions.close')}
           </Button>
           {!role.is_system && (
-            <Button onClick={onEdit}>
+            <Button onClick={onEdit} disabled={!mayEdit}>
               <Edit className="h-4 w-4 mr-2" />
               {t('RolesPage.actions.editRole')}
             </Button>

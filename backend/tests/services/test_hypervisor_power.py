@@ -389,6 +389,39 @@ async def test_bulk_power_has_per_target_receipts_and_safe_partial_retry(power):
     assert len(power.calls) == 2 and len(await rows(power)) == 2
 
 
+async def test_a_failed_bulk_row_says_why(power):
+    """E513: it said only "Check this operation in Pending Changes", the single action why."""
+
+    async def dispatch(request):
+        if "/102/" in request.url.path:
+            return httpx.Response(
+                403,
+                json={"data": None},
+                extensions={"reason_phrase": b"Permission check failed (/vms/102, VM.PowerMgmt)"},
+            )
+        return httpx.Response(200, json={"data": UPID})
+
+    power.handler = dispatch
+    async with power.sessions() as db:
+        done, refused = await api.bulk_action(
+            power.controller,
+            BulkActionRequest(
+                targets=[
+                    {"node": "pve1", "vm_type": "qemu", "vmid": vmid, "request_id": uuid4()}
+                    for vmid in (101, 102)
+                ],
+                action="stop",
+                force=True,
+            ),
+            False,
+            db,
+            power.user,
+        )
+    assert (done.status, done.failure_reason) == ("applied", None)
+    assert (refused.success, refused.status) == (False, "failed")
+    assert "VM.PowerMgmt on /vms/102" in refused.failure_reason
+
+
 @pytest.mark.parametrize("kind", ["missing", "duplicate_id", "duplicate_guest"])
 def test_bulk_contract_rejects_ambiguous_power_targets(kind):
     key = uuid4()

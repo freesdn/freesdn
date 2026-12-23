@@ -78,9 +78,14 @@
         "apiKey": "新地址需要再次输入 API 密钥：已保存的密钥绝不会发送到新地址。",
         "password": "新地址需要再次输入密码：已保存的密码绝不会发送到新地址。",
         "username": "新地址需要再次输入用户名。"
-      }
+      },
+      "testNeedsCredentials": "要测试新地址，请输入完整的凭据：已保存的凭据绝不会发送到新地址。",
+      "testNeedsWholeSet": "要测试新凭据，请输入全部凭据。"
     },
     "fields": {
+      "parentInterface": "新 VLAN 的父接口（可选）",
+      "parentInterfaceHint": "FreeSDN 在此网关上创建新 VLAN 时使用的端口或网桥，请填写设备上的名称。留空则由 FreeSDN 选择。此设置保存在 FreeSDN 中，下次向此网关发送 VLAN 时使用。",
+      "parentInterfaceError": "只能使用字母、数字和 . _ : -，最多 64 个字符。",
       "name": "名称",
       "namePlaceholder": "例如：总部办公室防火墙",
       "firewallSoftware": "防火墙软件",
@@ -210,7 +215,7 @@
       "remote": "远程",
       "status": "状态",
       "traffic": "流量",
-      "connected": "已连接"
+      "connected": "上次连接"
     },
     "alertColumns": {
       "severity": "严重程度",
@@ -256,6 +261,11 @@
       "gatewayFallback": "网关",
       "syncDone": "同步已完成",
       "syncFailed": "同步失败"
+    },
+    "records": {
+      "notSynced": "这些是 FreeSDN 自身的记录。网关同步不会填充此列表，因此列表为空并不表示网关上没有。",
+      "gatewaysLink": "要查看网关上的内容，请从“网关”中打开它。",
+      "card": "FreeSDN 自身的记录"
     }
   },
   "MikroTikFirewallTab": {
@@ -331,7 +341,8 @@
       "comment": "备注",
       "actions": "操作",
       "toAddrs": "目标地址",
-      "toPorts": "目标端口"
+      "toPorts": "目标端口",
+      "other": "其他设置"
     },
     "fields": {
       "chain": "链",
@@ -358,6 +369,14 @@
     "deleteDialog": {
       "title": "暂存删除 · {{kind}}？",
       "description": "确认前请查看下方的规则范围。此操作会暂存一次删除；更改将通过待处理更改面板应用。"
+    },
+    "drag": {
+      "role": "可排序的规则",
+      "instructions": "按空格键拿起规则。移动时使用方向键更改位置。再次按空格键放下，或按 Esc 键取消。",
+      "start": "已拿起规则 {{rule}}，位置 {{position}} / {{total}}。",
+      "over": "规则 {{rule}} 现在位于位置 {{position}} / {{total}}。",
+      "end": "规则 {{rule}} 已放到位置 {{position}} / {{total}}。请暂存新顺序以保留更改。",
+      "cancel": "已取消移动。规则 {{rule}} 保持原位。"
     }
   },
   "GatewayDetailPage": {
@@ -700,7 +719,8 @@
       "description": "{{vendor}} 上运行的服务 · 点击以启动 / 停止 / 重启",
       "running": "运行中",
       "stopped": "已停止",
-      "empty": "无可用的服务数据"
+      "empty": "无可用的服务数据",
+      "unknown": "未知"
     },
     "proxy": {
       "title": "Web 代理 (Squid)",
@@ -750,7 +770,9 @@
     },
     "confirm": {
       "title": "{{action}} {{name}}？",
-      "description": "{{action}} {{name}}？已连接的客户端可能会断开连接。"
+      "description": "{{action}} {{name}}？已连接的客户端可能会断开连接。",
+      "vpnStop": "FreeSDN 自身可能通过此 VPN 访问该网关。如果是这样，停止后 FreeSDN 也会断开连接，您必须在网关上重新启动它。",
+      "vpnRestart": "FreeSDN 自身可能通过此 VPN 访问该网关。如果是这样，在 VPN 恢复之前 FreeSDN 会断开连接。"
     },
     "common": {
       "yes": "是",
@@ -827,11 +849,15 @@
       "mtuLabel": "MTU（可选）"
     },
     "deleteDialog": {
+      "disableFirst": "该网桥处于启用状态。如果 FreeSDN 可能通过它连接路由器，则在禁用该网桥之前会拒绝删除。",
       "title": "删除网桥？",
       "descriptionPrefix": "暂存删除网桥",
       "descriptionSuffix": "。暂存的更改一旦应用即无法撤消。"
     },
     "toggleDialog": {
+      "disableBridgeTitle": "为网桥暂存禁用？",
+      "enableBridgeTitle": "为网桥暂存启用？",
+      "disableBridgeNote": "网桥关闭期间，通过它连接的所有设备都会离线。",
       "disableTitle": "为无线接口暂存禁用？",
       "enableTitle": "为无线接口暂存启用？",
       "descriptionPrefix": "这将为接口暂存一项更改",
@@ -873,7 +899,7 @@
     },
     "tree": {
       "title": "队列树 (HTB)",
-      "description": "目前为只读。计划提供层级编辑器；此处显示当前生效的队列树以供查看。",
+      "description": "只读：路由器当前的队列树。",
       "loadError": "加载队列树失败",
       "emptyTitle": "无队列树",
       "emptyDescription": "此路由器上没有队列树。"
@@ -1464,45 +1490,50 @@
     },
     "rule": {
       "title": "推送防火墙规则",
-      "description": "在网关上创建新的防火墙规则",
+      "description": "在网关上创建新的防火墙规则。",
       "successMsg": "防火墙规则已推送",
       "positionHint": "数字越小越先检查；规则页的“顺序”列显示当前编号。留空时，OPNsense 会把规则加在所有现有规则之后，此时阻止规则不会影响前面规则已放行的流量。",
       "titleEdit": "编辑防火墙规则",
-      "descriptionEdit": "在网关上修改此规则。只写入你更改的字段。",
+      "descriptionEdit": "在网关上修改此规则。只写入您更改的字段。",
       "updated": "防火墙规则已更新",
       "moveHint": "编号越小越先检查；规则选项卡的“顺序”列显示当前编号。修改编号即可移动规则。"
     },
     "dnsOverride": {
+      "otherAddresses": "此名称还有 {{addresses}}。在此保存只会更改下方的地址，其他地址保持不变。",
       "titleNew": "新建 DNS 主机覆盖",
       "titleEdit": "编辑 DNS 主机覆盖",
-      "description": "将主机名映射到 IP 地址",
+      "description": "将主机名映射到 IP 地址。",
       "created": "DNS 覆盖已创建",
-      "updated": "DNS 覆盖已更新"
+      "updated": "DNS 覆盖已更新",
+      "otherRecord": "这是 {{type}} 类型的记录。FreeSDN 只更改地址记录（A 和 AAAA）。请在防火墙上直接更改此条目。"
     },
     "dnsDomainOverride": {
+      "noServer": "此条目没有 DNS 服务器。FreeSDN 只能保存带有服务器的条目。如需保持没有服务器，请直接在防火墙上修改。",
       "titleNew": "新建 DNS 域覆盖",
       "titleEdit": "编辑 DNS 域覆盖",
-      "description": "将某个域的查询转发到指定服务器",
+      "description": "将某个域的查询转发到指定服务器。",
       "created": "域覆盖已创建",
       "updated": "域覆盖已更新"
     },
     "dhcpStatic": {
       "titleNew": "新建 DHCP 静态映射",
       "titleEdit": "编辑 DHCP 静态映射",
-      "description": "为指定 MAC 地址保留 IP",
+      "description": "为指定 MAC 地址保留 IP。",
       "created": "静态映射已创建",
       "updated": "静态映射已更新"
     },
     "portForward": {
+      "noTargetPort": "此转发没有目标端口，因此流量保持外部端口不变。FreeSDN 只能保存带有目标端口的转发。请输入外部端口以保持现状。",
       "titleNew": "新建端口转发",
       "titleEdit": "编辑端口转发",
-      "description": "将外部流量转发到内部主机",
+      "description": "将外部流量转发到内部主机。",
       "created": "端口转发已创建",
-      "updated": "端口转发已更新"
+      "updated": "端口转发已更新",
+      "otherDestination": "此转发在 {{address}} 上响应，而不是在接口自身的地址上。在此保存不会改变这一点；可以在防火墙上直接更改。"
     },
     "sourceNat": {
       "title": "新建源 NAT 规则",
-      "description": "对出站流量进行伪装或转换",
+      "description": "对出站流量进行伪装或转换。",
       "created": "源 NAT 规则已创建",
       "titleEdit": "编辑源 NAT 规则",
       "updated": "源 NAT 规则已更新"
@@ -1510,8 +1541,8 @@
     "alias": {
       "titleNew": "新建别名",
       "titleEdit": "编辑别名",
-      "description": "主机、网络或端口的命名分组",
-      "descriptionOpenwrt": "主机或网络的命名地址集",
+      "description": "主机、网络或端口的命名分组。",
+      "descriptionOpenwrt": "主机或网络的命名地址集。",
       "created": "别名已创建",
       "updated": "别名已更新",
       "addEntry": "添加条目",
@@ -1525,21 +1556,21 @@
     },
     "wireGuardServer": {
       "title": "新建 WireGuard 服务器",
-      "description": "创建新的 WireGuard 隧道接口",
+      "description": "创建新的 WireGuard 隧道接口。",
       "created": "WireGuard 服务器已创建",
       "titleEdit": "编辑 WireGuard 服务器",
       "updated": "WireGuard 服务器已更新"
     },
     "wireGuardPeer": {
       "title": "新建 WireGuard 对端",
-      "description": "向 WireGuard 服务器添加对端",
+      "description": "向 WireGuard 服务器添加对端。",
       "created": "WireGuard 对端已创建",
       "titleEdit": "编辑 WireGuard 对等端",
       "updated": "WireGuard 对等端已更新"
     },
     "openVpn": {
       "title": "新建 OpenVPN 实例",
-      "description": "创建 OpenVPN 服务器或客户端",
+      "description": "创建 OpenVPN 服务器或客户端。",
       "created": "OpenVPN 实例已创建",
       "noCertificates": "防火墙上没有由证书颁发机构签发的证书。请先在 OPNsense 的 System > Trust 中创建一个，然后再回来。",
       "noCertificatesPfsense": "防火墙上没有由证书颁发机构签发的证书。请先在 pfSense 的 System > Certificates 中创建一个，然后再回来。",
@@ -1551,32 +1582,32 @@
     },
     "staticRoute": {
       "title": "新建静态路由",
-      "description": "添加手动配置的路由",
+      "description": "添加手动配置的路由。",
       "created": "静态路由已创建",
       "titleEdit": "编辑静态路由",
-      "descriptionEdit": "按网关保存的内容修改这条路由",
+      "descriptionEdit": "按网关保存的内容修改这条路由。",
       "updated": "静态路由已更新",
       "interfaceHint": "路由出口所在的网络。除非另选，新路由位于 lan。"
     },
     "shaperPipe": {
       "title": "新建整形管道",
-      "description": "带宽限制管道",
+      "description": "带宽限制管道。",
       "created": "整形管道已创建",
       "titleEdit": "编辑整形管道",
-      "descriptionEdit": "按防火墙保存的内容修改管道",
+      "descriptionEdit": "按防火墙保存的内容修改管道。",
       "updated": "整形管道已更新"
     },
     "shaperQueue": {
       "title": "新建整形队列",
-      "description": "按权重分配管道带宽",
+      "description": "按权重分配管道带宽。",
       "created": "整形队列已创建",
       "titleEdit": "编辑整形队列",
-      "descriptionEdit": "按防火墙保存的内容修改队列",
+      "descriptionEdit": "按防火墙保存的内容修改队列。",
       "updated": "整形队列已更新"
     },
     "shaperRule": {
       "title": "新建整形规则",
-      "description": "将匹配的流量送往管道或队列",
+      "description": "将匹配的流量送往管道或队列。",
       "created": "整形规则已创建",
       "titleEdit": "编辑整形规则",
       "descriptionEdit": "按防火墙保存的内容修改规则。",
@@ -1584,7 +1615,7 @@
     },
     "ids": {
       "title": "编辑 IDS/IPS 设置",
-      "description": "更新入侵检测配置",
+      "description": "更新入侵检测配置。",
       "updated": "IDS 设置已更新"
     },
     "writesNow": "保存后会立即写入网关，不会暂存待审核。"
@@ -1880,7 +1911,7 @@
       "cancelStaged": "取消下载已暂存",
       "cancelFailed": "暂存取消失败",
       "installStaged": "固件安装已暂存",
-      "installStagedDescription": "应用待定更改后设备将重启。每 5 秒轮询一次状态。",
+      "installStagedDescription": "尚未安装任何内容。请在“待处理更改”中应用此更改：路由器随后会安装更新并重启。",
       "installFailed": "暂存安装失败",
       "enableStaged": "软件包启用已暂存",
       "enableFailed": "暂存启用失败",
@@ -1895,7 +1926,7 @@
       "loadError": "加载固件状态失败",
       "empty": {
         "title": "固件状态不可用",
-        "description": "/system/package/update 端点未响应, 此后端可能尚未配置该路由。"
+        "description": "路由器未返回固件状态。请确认其在线后重试。"
       },
       "installedVersion": "已安装版本",
       "currentChannel": "当前通道",
@@ -1906,9 +1937,7 @@
       "title": "可用更新",
       "description": "从已配置的通道检查、下载并安装 RouterOS 更新。",
       "latestAvailable": "最新可用版本",
-      "updateAvailable": "有可用更新",
-      "lastError": "上次错误",
-      "installInFlight": "安装进行中"
+      "updateAvailable": "有可用更新"
     },
     "channel": {
       "title": "更新通道",
@@ -1922,7 +1951,7 @@
       "loadError": "加载已安装的软件包失败",
       "empty": {
         "title": "未报告任何软件包",
-        "description": "/system/package 列表为空, 后端路由可能缺失，或设备为最小化安装。"
+        "description": "路由器未列出任何软件包。"
       },
       "columns": {
         "name": "名称",
@@ -2041,7 +2070,7 @@
         "enableLabel": "启用自动同步",
         "enableHelper": "定期从此网关拉取状态和配置",
         "intervalLabel": "同步间隔（秒）",
-        "intervalHelper": "最少 60 秒。推荐：300（5 分钟）"
+        "intervalHelper": "除非服务器另有设置，否则 FreeSDN 读取网关全部设置的间隔不会短于 30 分钟。在此填写更短的时间不起作用。"
       },
       "summary": {
         "heading": "摘要",
@@ -2094,8 +2123,9 @@
         "serial": "序列号",
         "factoryFirmware": "出厂固件",
         "currentFirmware": "当前固件",
-        "upgradeAvailable": "可用升级"
-      }
+        "upgradeAvailable": "引导固件升级"
+      },
+      "noUpgrade": "无"
     },
     "time": {
       "title": "时间与 NTP",
@@ -2107,7 +2137,7 @@
         "dst": "DST"
       },
       "dstUnknown": "未知",
-      "ntpNotice": "NTP 服务器通过暂存更改管道进行管理。当前值不会在此聚合读取中显示--编辑以覆盖主/从服务器，然后通过待处理更改面板应用。",
+      "ntpNotice": "此处不显示路由器的时间服务器。“编辑 NTP”会替换整个列表；更改会先暂存，然后在“待处理更改”中应用。",
       "dstOn": "已生效",
       "dstOff": "未生效"
     },
@@ -2139,7 +2169,9 @@
       "title": "编辑 NTP 服务器",
       "description": "暂存对 RouterOS /system/ntp/client 的更改。从待处理更改面板应用。",
       "primaryLabel": "主 NTP 服务器",
-      "secondaryLabel": "从 NTP 服务器（可选）"
+      "secondaryLabel": "从 NTP 服务器（可选）",
+      "replaceNote": "此处不显示路由器当前的时间服务器。此更改会替换整个列表：未在此处填写的服务器都会被移除。",
+      "replaceConfirm": "替换路由器的所有时间服务器"
     },
     "toasts": {
       "identityStaged": {
@@ -2203,7 +2235,9 @@
     "alerts": {
       "title": "IDS 告警 ({{count}})",
       "description": "最近的入侵检测告警",
-      "searchPlaceholder": "搜索告警…"
+      "searchPlaceholder": "搜索告警…",
+      "titleFirst": "IDS 告警（前 {{count}} 条）",
+      "descriptionFirst": "最近的入侵检测告警。FreeSDN 最多读取这么多条，防火墙上可能还有更多。"
     },
     "rulesets": {
       "title": "IDS 规则集",
@@ -2229,7 +2263,9 @@
         "severity": "严重程度",
         "enabled": "已启用",
         "actions": "操作"
-      }
+      },
+      "titleFirst": "IDS 规则（前 {{count}} 条）",
+      "descriptionFirst": "单条检测规则。FreeSDN 最多读取这么多条，防火墙上可能还有更多，搜索仅涵盖这些规则。"
     },
     "crowdsec": {
       "title": "CrowdSec IPS",
@@ -2380,7 +2416,7 @@
       "interfaceScope": "接口范围",
       "empty": {
         "title": "发现设置不可用",
-        "description": "/ip/neighbor/discovery-settings 端点未响应。"
+        "description": "路由器未返回邻居发现设置。请确认其在线后重试。"
       }
     },
     "lldp": {
@@ -2435,11 +2471,11 @@
       "description": "带宽管道"
     },
     "queues": {
-      "title": "整形队列 ({{count}})",
+      "title": "整形队列",
       "description": "加权公平队列"
     },
     "rules": {
-      "title": "整形规则 ({{count}})",
+      "title": "整形规则",
       "description": "流量分类规则"
     },
     "actions": {
@@ -2658,7 +2694,9 @@
         "target": "目标",
         "proto": "协议",
         "status": "状态"
-      }
+      },
+      "thisRouter": "本路由器",
+      "port": "端口 {{port}}"
     },
     "portForwards": {
       "title": "端口转发",
@@ -2672,7 +2710,8 @@
         "internal": "内部 (目标:端口)",
         "proto": "协议",
         "status": "状态"
-      }
+      },
+      "onlyFrom": "仅来自 {{address}}"
     },
     "dhcp": {
       "title": "DHCP 租约",
@@ -2747,7 +2786,7 @@
       "submit": "暂存保留"
     },
     "confirmStaged": {
-      "body": "路由器上暂时不会有任何更改。此删除会保留在待处理更改中，直到你在那里应用它。",
+      "body": "路由器上暂时不会有任何更改。此删除会保留在待处理更改中，直到您在那里应用它。",
       "action": "暂存删除"
     },
     "protocols": {
@@ -2817,7 +2856,11 @@
     "server": {
       "title": "SNMP 服务器",
       "description": "启用 SNMP 服务并设置 Trap 团体名、联系人和位置。",
-      "body": "使用对话框更新 SNMP 服务器的启用状态和基本元数据。/snmp/settings 读取属于现有的安全域--操作员可在应用前于待处理更改队列中核实暂存的更改。"
+      "state": "SNMP 服务",
+      "on": "开启",
+      "off": "关闭",
+      "checking": "正在检查…",
+      "unknown": "路由器未返回 SNMP 设置。"
     },
     "traps": {
       "title": "Trap 目标",
@@ -2953,12 +2996,12 @@
     },
     "active": {
       "title": "活动用户",
-      "description": "· 实时会话 · 每 15 秒刷新。断开连接功能计划推出（适配器接入待定）。",
+      "description": "· 实时会话 · 每 15 秒刷新。无法在此处结束会话。",
       "loadError": "加载活动会话失败",
       "emptyTitle": "没有活动会话",
       "emptyDescription": "当前没有客户端登录到热点。",
       "disconnect": "断开连接",
-      "disconnectTooltip": "断开连接功能计划推出, 适配器接入待定"
+      "disconnectTooltip": "无法在此处结束会话"
     },
     "aria": {
       "editServer": "编辑热点服务器 {{name}}",
@@ -3336,7 +3379,9 @@
     },
     "status": {
       "up": "已连接",
-      "down": "未连接"
+      "down": "未连接",
+      "disabled": "已禁用",
+      "unknown": "未知"
     },
     "columns": {
       "name": "名称",
@@ -3403,9 +3448,9 @@
     },
     "sstp": {
       "title": "SSTP 服务器",
-      "description": "SSTP 需要 TLS 证书。证书配置和服务器行设置计划发布（目前安全选项卡负责证书存储）。",
-      "emptyTitle": "暂未提供 SSTP 设置",
-      "emptyDescription": "请使用系统 / 证书面板管理证书存储；专用的 SSTP 设置对话框计划在未来版本中发布。"
+      "description": "SSTP 需要路由器上有 TLS 证书。",
+      "emptyTitle": "此处不显示 SSTP 设置",
+      "emptyDescription": "请在路由器上配置：服务器在 PPP 菜单下，证书在 System 的 Certificates 下。"
     },
     "dialog": {
       "titleL2tp": "编辑 L2TP 服务器",
@@ -3468,7 +3513,7 @@
     },
     "dynamicDns": {
       "title": "动态 DNS",
-      "description": "DynDNS 账户和更新状态 (os-dyndns)",
+      "description": "DynDNS 账户及更新状态（os-ddclient）",
       "columns": {
         "description": "描述",
         "service": "服务",
@@ -3481,7 +3526,7 @@
       "accountFallback": "账户 {{n}}",
       "enabled": "已启用",
       "disabled": "已禁用",
-      "empty": "未配置动态 DNS 账户。请安装 os-dyndns 以管理动态 DNS。"
+      "empty": "未配置动态 DNS 账户。请安装 os-ddclient 以管理动态 DNS。"
     }
   },
   "UniFiClientsTab": {
@@ -3864,7 +3909,7 @@
   "UniFiPortProfilesTab": {
     "title": "UniFi 端口配置文件",
     "siteLabel": "站点：",
-    "description": "暂存端口配置文件的创建/删除。转发、VLAN 和 PoE 的详细信息在面板的负载预览中细化。",
+    "description": "暂存端口配置文件的创建或删除。此处仅设置其名称。",
     "loading": "正在加载…",
     "loadError": "加载端口配置文件失败：",
     "unknownError": "未知错误",
@@ -3951,7 +3996,7 @@
   "UniFiWlanGroupsTab": {
     "title": "UniFi WLAN 组",
     "siteLabel": "站点：",
-    "description": "暂存 WLAN 组的创建/删除。SSID 成员在面板的负载预览中分配。",
+    "description": "暂存 WLAN 组的创建或删除。此处仅设置其名称。",
     "loading": "正在加载…",
     "loadError": "加载 WLAN 组失败：",
     "unknownError": "未知错误",
@@ -4034,7 +4079,8 @@
     "diagnostics": {
       "title": "网络诊断",
       "description": "从网关运行 ping、traceroute 和 DNS 查询",
-      "hostPlaceholder": "输入主机名或 IP（例如 8.8.8.8、google.com）"
+      "hostPlaceholder": "输入主机名或 IP（例如 8.8.8.8、google.com）",
+      "descriptionPing": "从网关运行 ping"
     },
     "actions": {
       "ping": "Ping",
@@ -4245,5 +4291,32 @@
     "cannotClearTitle": "无法在此清空该字段",
     "cannotClear": "RouterOS 不接受空的 {{fields}}：它会拒绝该值，或将其当作名称的开头。未暂存任何更改：请填写一个值，或在路由器上修改。",
     "nothingChanged": "没有更改，因此未暂存任何内容"
+  },
+  "GatewayWords": {
+    "lease": {
+      "active": "活动",
+      "expired": "已过期",
+      "static": "静态"
+    },
+    "severity": {
+      "low": "低",
+      "medium": "中",
+      "high": "高",
+      "critical": "严重"
+    },
+    "alertAction": {
+      "allowed": "已放行",
+      "blocked": "已阻止"
+    },
+    "mask": {
+      "none": "无",
+      "src-ip": "源地址",
+      "dst-ip": "目标地址",
+      "src-ip6": "源地址（IPv6）",
+      "dst-ip6": "目标地址（IPv6）"
+    },
+    "match": {
+      "any": "任意"
+    }
   }
 }

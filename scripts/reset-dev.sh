@@ -13,6 +13,19 @@ set -e
 # Resolve freesdn/ root (parent of scripts/)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FREESDN_ROOT="$(dirname "$SCRIPT_DIR")"
+cd "$FREESDN_ROOT"
+
+# The files of the installer, each named with -f: without one, Docker Compose takes those of
+# an exported COMPOSE_FILE, and this stopped and started another stack.
+PYTHON="$(command -v python3 || command -v python)" || {
+    echo "ERROR: Python not found. Install Python 3.10+ and try again."
+    exit 1
+}
+FILES="$("$PYTHON" scripts/install_config.py --compose-files)"
+COMPOSE_ARGS=()
+while IFS= read -r file; do
+    COMPOSE_ARGS+=(-f "${file%$'\r'}")
+done <<< "$FILES"
 
 echo "============================================"
 echo "FreeSDN Development Environment Reset"
@@ -20,7 +33,7 @@ echo "============================================"
 
 # Stop any running services
 echo -e "\n[1/5] Stopping services..."
-docker compose -f "$FREESDN_ROOT/docker-compose.yml" down 2>/dev/null || true
+docker compose "${COMPOSE_ARGS[@]}" down 2>/dev/null || true
 
 # Remove volumes for fresh start
 echo -e "\n[2/5] Removing database volumes..."
@@ -34,7 +47,7 @@ docker pull valkey/valkey:8.1.3-bookworm
 
 # Start fresh containers
 echo -e "\n[4/5] Starting fresh containers..."
-docker compose -f "$FREESDN_ROOT/docker-compose.yml" up -d
+docker compose "${COMPOSE_ARGS[@]}" up -d
 
 # Wait for postgres to be ready
 echo -e "\n[5/5] Waiting for PostgreSQL to be ready..."

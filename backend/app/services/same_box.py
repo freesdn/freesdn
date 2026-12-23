@@ -141,13 +141,19 @@ async def refuse_another_spelling(
     another record reaches the same box under another spelling of its address (a
     hostname and its address), and (422) one saved by a name that does not resolve
     now. Records spelled alike are one box already and pass.
-    The other spelling is named only to its own organization.
+    The other spelling is named only to its own organization. A host that holds a login
+    is refused (422) first, without repeating it: an import has no other check of it.
 
     The check's lock is held until the caller's transaction ends, so the caller must
     save its record in the same transaction."""
     spelling = normalize_host(host)
     if spelling is None:
         return
+    if "@" in str(host):
+        raise HTTPException(
+            status_code=422,
+            detail="Enter the host without a login; the login has its own fields.",
+        )
     # Resolved before the turn is taken: no other save waits on this name.
     mine = await _addresses(spelling)
     if not mine:

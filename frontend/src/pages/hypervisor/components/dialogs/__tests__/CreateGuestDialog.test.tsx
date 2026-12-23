@@ -8,6 +8,9 @@ import { CreateGuestDialog } from '../CreateGuestDialog';
 import { hypervisorApi } from '@/lib/api';
 import { useUIStore } from '@/stores';
 import { makeTestQueryClient, renderWithProviders } from '@/test-utils';
+
+// Whole pages and dialogs are filled in: more than the default 5 s on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
 vi.mock('@/lib/api', () => ({ hypervisorApi: { getNextVMID: vi.fn(), createVM: vi.fn(), createContainer: vi.fn() } }));
 const ok = <T,>(data: T) => ({ data, status: 202, statusText: 'Accepted', headers: {}, config: { headers: new AxiosHeaders() } });
 beforeEach(() => { vi.resetAllMocks(); useUIStore.setState({ readOnlyMode: false }); });
@@ -43,7 +46,7 @@ describe('reviewed guest creation', () => {
     await user.click(screen.getByRole('button', { name: 'Review creation' }));
     expect(screen.getByLabelText('Container root password (optional)')).toHaveValue('');
     await user.click(screen.getByRole('button', { name: 'Submit creation' }));
-    await screen.findByText(/Accepted does not mean the guest/);
+    await screen.findByText(/That does not mean that the guest/);
     expect(hypervisorApi.createContainer).toHaveBeenCalledWith('controller', expect.objectContaining({ password: 'test-secret', rootfs_size: '32', ostemplate: 'local:vztmpl/debian.tar.zst' }));
     expect(screen.queryByText('test-secret')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Submit creation' })).toBeDisabled();

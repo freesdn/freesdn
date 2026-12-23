@@ -12,6 +12,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, Trash2 } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -46,7 +47,8 @@ export interface GatewayInterfacesTabProps {
   ndpLoading: boolean;
   bridgesData: any;
   bridgesLoading: boolean;
-  onFlushArp: () => void;
+  /** Left out where the gateway has no ARP flush (pfSense): no button. */
+  onFlushArp?: () => void;
 }
 
 export function GatewayInterfacesTab({
@@ -67,6 +69,8 @@ export function GatewayInterfacesTab({
   onFlushArp,
 }: GatewayInterfacesTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const readNotice = useGatewayReadNotice();
   const tableEmpty = useGatewayTableEmpty();
   const readPending = useGatewayReadPending();
@@ -74,17 +78,27 @@ export function GatewayInterfacesTab({
   const [showFlushArp, setShowFlushArp] = useState(false);
 
   const counter = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  // OPNsense names its counters bytes_received / bytes_sent.
+  const received = (r: any) => counter(r.rx_bytes) ?? counter(r.bytes_received);
+  const sent = (r: any) => counter(r.tx_bytes) ?? counter(r.bytes_sent);
   // Each gateway fills a different set of these fields: a column no interface fills is left out, not shown as "-".
   const interfaceColumns = filledColumns<DataTableColumn<any>, any>(interfaces, [
     { id: 'name', header: t('GatewayInterfacesTab.columns.name'), accessorFn: (r: any) => r.name || r.description || r.descr || '-', sortable: true },
     { id: 'status', header: t('GatewayInterfacesTab.columns.status'), cell: (r: any) => {
       const up = r.status === 'up' || r.running === 'true' || r.running === true;
-      return <Badge variant={up ? 'default' : 'secondary'}>{up ? t('GatewayInterfacesTab.status.up') : t('GatewayInterfacesTab.status.down')}</Badge>;
+      if (up) return <Badge variant="default">{t('GatewayInterfacesTab.status.up')}</Badge>;
+      // pfSense's rows are its configuration: they say whether an interface is on, not whether it has a link.
+      if (r.status == null && r.running == null) {
+        return <Badge variant="outline">{r.enable === false ? t('GatewayInterfacesTab.status.disabled') : t('GatewayInterfacesTab.status.unknown')}</Badge>;
+      }
+      return <Badge variant="secondary">{t('GatewayInterfacesTab.status.down')}</Badge>;
     }},
     { id: 'address', header: t('GatewayInterfacesTab.columns.address'), cell: (r: any) => {
       const addr = r.ipv4_address || r.ipaddr || r.address;
-      const subnet = r.ipv4_subnet;
+      // pfSense keeps the prefix length in `subnet`, and "dhcp" in place of an address it gets by DHCP.
+      const subnet = r.ipv4_subnet || (r.ipaddr ? r.subnet : null);
       if (!addr) return <span className="text-muted-foreground">-</span>;
+      if (String(addr).toLowerCase() === 'dhcp') return <span className="text-xs">DHCP</span>;
       return <span className="font-mono text-xs">{addr}{subnet ? `/${subnet}` : ''}</span>;
     }},
     { id: 'vlan', header: t('GatewayInterfacesTab.columns.vlan'), cell: (r: any) => {
@@ -93,24 +107,24 @@ export function GatewayInterfacesTab({
       return <Badge variant="outline" className="font-mono text-xs">{tag}</Badge>;
     }, sortable: true },
     { id: 'parent', header: t('GatewayInterfacesTab.columns.parent'), accessorFn: (r: any) => r.parent_interface || '-' },
-    { id: 'device', header: t('GatewayInterfacesTab.columns.device'), accessorFn: (r: any) => r.device || r.identifier || '-' },
+    { id: 'device', header: t('GatewayInterfacesTab.columns.device'), accessorFn: (r: any) => r.device || r.identifier || r.if || '-' },
     { id: 'type', header: t('GatewayInterfacesTab.columns.type'), accessorFn: (r: any) => r.link_type || r.media || '-' },
     { id: 'mac', header: t('GatewayInterfacesTab.columns.mac'), accessorFn: (r: any) => r.mac_address || r.mac || '-' },
     { id: 'mtu', header: t('GatewayInterfacesTab.columns.mtu'), accessorFn: (r: any) => r.mtu || '-' },
     { id: 'traffic', header: t('GatewayInterfacesTab.columns.traffic'), cell: (r: any) => {
-      const rx = counter(r.rx_bytes);
-      const tx = counter(r.tx_bytes);
+      const rx = received(r);
+      const tx = sent(r);
       if (rx === null && tx === null) return <span className="text-muted-foreground">-</span>;
       return <span className="tabular-nums text-xs whitespace-nowrap">{rx === null ? '-' : formatBytes(rx)} / {tx === null ? '-' : formatBytes(tx)}</span>;
     }},
   ], {
     vlan: (r: any) => r.vlan_id || r.vlan_tag,
     parent: (r: any) => r.parent_interface,
-    device: (r: any) => r.device || r.identifier,
+    device: (r: any) => r.device || r.identifier || r.if,
     type: (r: any) => r.link_type || r.media,
     mac: (r: any) => r.mac_address || r.mac,
     mtu: (r: any) => r.mtu,
-    traffic: (r: any) => counter(r.rx_bytes) ?? counter(r.tx_bytes),
+    traffic: (r: any) => received(r) ?? sent(r),
   });
 
   return (
@@ -122,9 +136,11 @@ export function GatewayInterfacesTab({
               <CardTitle>{t('GatewayInterfacesTab.interfaces.title')}</CardTitle>
               <CardDescription>{t('GatewayInterfacesTab.interfaces.description')}</CardDescription>
             </div>
-            <Button variant="outline" size="sm" onClick={() => setShowFlushArp(true)}>
-              <Trash2 className="h-4 w-4 mr-1" /> {t('GatewayInterfacesTab.actions.flushArp')}
-            </Button>
+            {onFlushArp && (
+              <Button disabled={!mayWrite} variant="outline" size="sm" onClick={() => setShowFlushArp(true)}>
+                <Trash2 className="h-4 w-4 mr-1" /> {t('GatewayInterfacesTab.actions.flushArp')}
+              </Button>
+            )}
           </div>
         </CardHeader>
         <DataTable data={interfaces} emptyState={tableEmpty('interfaces')} columns={interfaceColumns} isLoading={interfacesLoading} searchable embedded />
@@ -176,7 +192,7 @@ export function GatewayInterfacesTab({
       <Card className="border-border/50">
         <CardHeader className="pb-4">
           <CardTitle>{t('GatewayInterfacesTab.virtualIps.title')}</CardTitle>
-          {!readPending('virtual-ips', 'vips') && <CardDescription>{t('GatewayInterfacesTab.virtualIps.description', { count: (virtualIpsData?.data?.virtual_ips || vipData?.data?.virtual_ips || []).length })}</CardDescription>}
+          {!readPending('virtual-ips', 'vips') && (virtualIpsData || vipData) && <CardDescription>{t('GatewayInterfacesTab.virtualIps.description', { count: (virtualIpsData?.data?.virtual_ips || vipData?.data?.virtual_ips || []).length })}</CardDescription>}
         </CardHeader>
         <DataTable
           data={virtualIpsData?.data?.virtual_ips || vipData?.data?.virtual_ips || []} emptyState={tableEmpty('virtual-ips', 'vips')}
@@ -256,7 +272,7 @@ export function GatewayInterfacesTab({
             <AlertDialogCancel>{t('GatewayInterfacesTab.actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
-                onFlushArp();
+                onFlushArp?.();
                 setShowFlushArp(false);
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"

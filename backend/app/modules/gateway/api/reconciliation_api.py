@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import CurrentUser, require_permissions
 from app.core.site_access import assert_can_access_site
+from app.core.tls_errors import failure_name
 from app.core.url_secrets import reply_text
 from app.db import get_session
 from app.modules.gateway.services.reconciliation_service import (
@@ -157,9 +158,10 @@ async def import_from_brain(
         logger.exception("import_from_brain failed for site %s", site_id)
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            reply_text(f"Import failed: {type(exc).__name__}"),
+            reply_text(f"Import failed: {failure_name(exc)}"),
         )
 
+    result.errors = reply_text(result.errors)
     return ImportResponse(**asdict(result))
 
 
@@ -189,7 +191,7 @@ async def check_alignment(
         logger.exception("check_alignment failed for site %s", site_id)
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            reply_text(f"Alignment check failed: {type(exc).__name__}"),
+            reply_text(f"Alignment check failed: {failure_name(exc)}"),
         )
 
     return AlignmentResponse(
@@ -214,7 +216,7 @@ async def check_alignment(
             )
             for i in report.items
         ],
-        errors=report.errors,
+        errors=reply_text(report.errors),
     )
 
 
@@ -254,7 +256,7 @@ async def distribute_to_limbs(
         logger.exception("distribute_to_limbs failed for site %s", site_id)
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            reply_text(f"Distribution failed: {type(exc).__name__}"),
+            reply_text(f"Distribution failed: {failure_name(exc)}"),
         )
 
     return DistributeResponse(**asdict(result))

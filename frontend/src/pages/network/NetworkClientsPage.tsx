@@ -13,6 +13,7 @@ import { statusText } from '@/lib/statusText';
 import type { TFunction } from 'i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSiteStore } from '@/stores/siteStore';
+import { getApiErrorMessage } from '@/lib/api/errors';
 import {
   Monitor,
   Wifi,
@@ -64,6 +65,7 @@ import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge } from '@/components/ui/status-indicator';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { PageHeader, PageToolbar } from '@/components/layout';
+import { useMayWrite, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { networkApi, type NetworkClient } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
@@ -317,6 +319,8 @@ export default function NetworkClientsPage() {
   const { t } = useTranslation('network');
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  // The server's own rule for blocking and unblocking (network.py).
+  const mayWrite = useMayWrite('device:update');
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -329,7 +333,8 @@ export default function NetworkClientsPage() {
   const confirmAction = useConfirm();
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['network-clients', { siteId: selectedSiteId }],
-    queryFn: () => networkApi.clients.list({ site_id: selectedSiteId ?? undefined, limit: 500 }),
+    // 1000 is the most the server sends in one answer.
+    queryFn: () => networkApi.clients.list({ site_id: selectedSiteId ?? undefined, limit: 1000 }),
   });
 
   const allClients: NetworkClient[] = data?.data?.items || [];
@@ -352,8 +357,10 @@ export default function NetworkClientsPage() {
     return true;
   });
 
+  // The other counts are of the loaded rows; the note above the list says so when there are more.
+  const totalClients = Math.max(data?.data?.total ?? 0, allClients.length);
   const stats = {
-    total: allClients.length,
+    total: totalClients,
     online: allClients.filter((c) => c.status === 'online').length,
     wireless: allClients.filter((c) => c.connection_type === 'wireless').length,
     wired: allClients.filter((c) => c.connection_type === 'wired').length,
@@ -367,8 +374,12 @@ export default function NetworkClientsPage() {
       setBlockingClient(undefined);
       toast({ title: t('NetworkClientsPage.toast.clientUpdated') });
     },
-    onError: () =>
-      toast({ title: t('NetworkClientsPage.toast.actionFailed'), variant: 'destructive' }),
+    onError: (err: unknown) =>
+      toast({
+        title: t('NetworkClientsPage.toast.actionFailed'),
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
   });
 
   const handleClearFilters = useCallback(() => {
@@ -547,6 +558,7 @@ export default function NetworkClientsPage() {
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
+                disabled={!mayWrite}
                 onClick={() => setBlockingClient(client)}
                 className={client.blocked ? '' : 'text-destructive focus:text-destructive'}
               >
@@ -586,6 +598,8 @@ export default function NetworkClientsPage() {
         ]}
       />
 
+      <ViewOnlyNote show={!mayWrite} />
+
       {!failedEmpty && (
       <StatsGrid
         columns={4}
@@ -604,9 +618,9 @@ export default function NetworkClientsPage() {
             icon: CheckCircle,
             variant: 'success',
             description:
-              stats.total > 0
+              allClients.length > 0
                 ? t('NetworkClientsPage.stats.connectedPercent', {
-                    percent: Math.round((stats.online / stats.total) * 100),
+                    percent: Math.round((stats.online / allClients.length) * 100),
                   })
                 : t('NetworkClientsPage.stats.noClients'),
           },
@@ -665,11 +679,17 @@ export default function NetworkClientsPage() {
         )}
       </PageToolbar>
 
+      {totalClients > allClients.length && allClients.length > 0 && (
+        <p role="note" className="text-sm text-muted-foreground">
+          {t('NetworkClientsPage.partial', { shown: allClients.length, total: totalClients })}
+        </p>
+      )}
+
       <DataTable
         data={clients} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
-        selectable
+        selectable={mayWrite}
         onSelectionChange={setSelected}
         selectedRows={selected}
         searchable={false}

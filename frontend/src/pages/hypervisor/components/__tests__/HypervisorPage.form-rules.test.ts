@@ -25,7 +25,8 @@ describe('guestIdOk', () => {
 
 it('the page gates its snapshot, restore, clone and HA group submits on these checks', () => {
   expect(page).toContain('disabled={!snapNameOk || createSnapshotMutation.isPending}');
-  expect(page).toContain('disabled={!guestIdOk(restoreVmid) || restoreBackupMutation.isPending}');
+  expect(page).toContain('const restoreReady = guestIdOk(restoreVmid) && ');
+  expect(page).toContain('disabled={!restoreReady || restoreBackupMutation.isPending}');
   // Until 2026-12-08 the clone dialog checked parseInt(cloneNewId) and sent it: "250.7" cloned to guest 250.
   expect(page).toContain('disabled={!guestIdOk(cloneNewId) || !cloneNameOk || cloneMutation.isPending}');
   expect(page).toContain('newid: Number(cloneNewId.trim()),');

@@ -14,6 +14,8 @@ import {
 } from 'recharts';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { ErrorState } from '@/components/ui/empty-state';
+import { Skeleton } from '@/components/ui/skeleton';
 import { enterpriseApi, type HealthDailySnapshotResponse } from '@/lib/api';
 import { formatLocale } from '@/lib/formatLocale';
 import { useRememberedState } from '@/hooks/useRememberedState';
@@ -27,12 +29,38 @@ const RANGES: Array<{ label: RangeKey }> = [
   { label: '90d' },
 ];
 
+/**
+ * One point per day. The API stores a row per site and day, so without a site it answers several rows for one date;
+ * each average counts by the devices it was measured on (a site with none has no average and is left out).
+ */
+function dailyTrend(snapshots: HealthDailySnapshotResponse[]) {
+  const days = new Map<string, { sum: number; devices: number }>();
+  for (const snap of snapshots) {
+    const day = days.get(snap.snapshot_date) ?? { sum: 0, devices: 0 };
+    if (snap.avg_health_score != null) {
+      const measured = snap.healthy_count + snap.warning_count + snap.degraded_count + snap.critical_count;
+      // An average with no counts beside it still is a measurement: it counts once.
+      const devices = measured > 0 ? measured : 1;
+      day.sum += snap.avg_health_score * devices;
+      day.devices += devices;
+    }
+    days.set(snap.snapshot_date, day);
+  }
+  return [...days.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, { sum, devices }]) => ({
+      // A date without a time is read as midnight UTC: shown in UTC too, or it is the day before in the Americas.
+      time: new Date(date).toLocaleDateString(formatLocale(), { month: 'short', day: 'numeric', timeZone: 'UTC' }),
+      score: devices > 0 ? Math.round(sum / devices) : null,
+    }));
+}
+
 export function HealthTrendChart({ siteId }: { siteId?: string }) {
   const { t } = useTranslation('enterprise');
   const [range, setRange] = useRememberedState<RangeKey>('healthTrendRange', '7d');
 
   // Fetch daily snapshots from API
-  const { data: dailySnapshots } = useQuery<HealthDailySnapshotResponse[]>({
+  const { data: dailySnapshots, isLoading, isError, refetch } = useQuery<HealthDailySnapshotResponse[]>({
     queryKey: ['health', 'history', range, siteId],
     queryFn: () =>
       enterpriseApi.getHealthHistory({ range, site_id: siteId }).then((r) => r.data),
@@ -40,13 +68,7 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
   });
 
   // Daily chart data from API snapshots
-  const chartData = useMemo(() => {
-    if (!dailySnapshots) return [];
-    return dailySnapshots.map((snap) => ({
-      time: new Date(snap.snapshot_date).toLocaleDateString(formatLocale(), { month: 'short', day: 'numeric' }),
-      score: snap.avg_health_score == null ? null : Math.round(snap.avg_health_score),
-    }));
-  }, [dailySnapshots]);
+  const chartData = useMemo(() => dailyTrend(dailySnapshots ?? []), [dailySnapshots]);
 
   const hasData = chartData.some((point) => point.score !== null);
 
@@ -70,7 +92,11 @@ export function HealthTrendChart({ siteId }: { siteId?: string }) {
         </div>
       </CardHeader>
       <CardContent>
-        {!hasData ? (
+        {isLoading ? (
+          <Skeleton className="h-48" />
+        ) : isError && !dailySnapshots ? (
+          <ErrorState variant="compact" message={t('HealthTrendChart.failed')} onRetry={() => void refetch()} />
+        ) : !hasData ? (
           <div className="flex items-center justify-center h-48 text-sm text-muted-foreground">
             {t('HealthTrendChart.empty')}
           </div>

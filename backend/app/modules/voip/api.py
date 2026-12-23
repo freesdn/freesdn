@@ -27,7 +27,8 @@ from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from app.core.url_secrets import reply_text
+from app.core.tls_errors import failure_name
+from app.core.url_secrets import exception_text, reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,7 @@ from app.modules.voip.service import (
     CrossTenantError,
     DiscoveryScanNotFoundError,
     DuplicatePhoneMACError,
+    PBXAmiNotConnectedError,
     PBXNotFoundError,
     PBXRefusedError,
     PhoneNotFoundError,
@@ -84,7 +86,19 @@ from app.modules.voip.service import (
     VoIPError,
     VoIPService,
     _sanitize_pbx_settings,
+    merge_settings,
 )
+
+
+class AmiNotConnectedError(HTTPException):
+    """503 with ``type: "ami_not_connected"``: the PBX page tells a PBX without AMI from one
+    that does not answer."""
+
+    error_type = "ami_not_connected"
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=reason)
+
 
 # ---------------------------------------------------------------------------
 # Sub-routers — each maps to a clear domain concept
@@ -151,8 +165,9 @@ def get_scoped_voip_service(
 # keep behaviour identical but route through the same explicit
 # construction path so the org binding is
 # always synchronous and per-request.
-def _set_org(service: VoIPService, user) -> VoIPService:
+def _set_org(service: VoIPService, user, *, record_only: bool = False) -> VoIPService:
     """DEPRECATED: prefer :func:`get_scoped_voip_service`. Kept for transitional callers."""
+    service.record_only = record_only
     service.organization_id = _org_id(user)
     # bind per-user site grant alongside org.
     service.accessible_site_ids = reachable_site_ids(user)
@@ -165,7 +180,14 @@ def _set_org(service: VoIPService, user) -> VoIPService:
 import contextlib
 from datetime import UTC
 
-from sqlalchemy.orm.attributes import flag_modified as _flag_modified
+
+def _phone_answered(result: dict[str, Any]) -> bool:
+    """Whether a connection test reached the phone at all (E188)."""
+    return bool(result.get("authenticated")) or result.get("status") not in (
+        "unreachable",
+        "blocked",
+        "error",
+    )
 
 
 async def _persist_connection_result(
@@ -182,7 +204,22 @@ async def _persist_connection_result(
     Separated so the same logic works for single and bulk connect flows.
     ``credentials_saved``: this test also saved the credentials it logged in
     with, so the phone's stored password is the one just used at ``ip``.
+    A phone that did not answer said nothing: its record stays as it is, instead of
+    being marked online with a new last_seen (E188). So does the record when the test
+    was of another address and the device there did not report this phone's MAC: any
+    device that answered marked this phone online (E440).
     """
+    if not _phone_answered(result):
+        return
+    tested_mac = result.get("mac_address")
+    this_phone = bool(tested_mac) and tested_mac == phone.mac_address
+    if ip != phone.ip_address and not this_phone:
+        return
+    # The settings this test writes. Only these keys are written: ``phone`` was read
+    # before a test that can take many seconds (E181).
+    settings: dict[str, Any] = {}
+    remove: tuple[str, ...] = ()
+
     # Dedicated columns. What a device reports about itself is recorded only
     # after it accepted the operator's login, and a MAC that differs from the
     # recorded one is noted, not applied: the MAC decides which phone's
@@ -193,16 +230,16 @@ async def _persist_connection_result(
         if not phone.mac_address:
             phone.mac_address = reported_mac
         elif reported_mac != phone.mac_address:
-            pending = dict(phone.settings or {})
-            pending["reported_mac"] = reported_mac
-            phone.settings = pending
+            settings["reported_mac"] = reported_mac
     if authenticated and result.get("vendor"):
         phone.vendor = result["vendor"]
     if authenticated and result.get("model"):
         phone.model = result["model"]
     if authenticated and result.get("firmware_version"):
         phone.firmware_version = result["firmware_version"]
-    if result.get("sip_registered") is not None:
+    # Read only after the login: a refused one leaves False in there, which says nothing
+    # about the phone's SIP account (E440).
+    if authenticated and result.get("sip_registered") is not None:
         phone.sip_registered = bool(result["sip_registered"])
     if result.get("sip_registrar"):
         phone.sip_server = result["sip_registrar"]
@@ -223,7 +260,6 @@ async def _persist_connection_result(
     phone.last_seen = datetime.now(UTC)
 
     # ── Merge into settings JSONB (preserve credentials etc.) ───
-    settings = phone.settings or {}
 
     # The operator's confirmation of a new address: discovery never moves a
     # managed phone by itself (VoIPService.upsert_discovered_phone), so a
@@ -236,7 +272,7 @@ async def _persist_connection_result(
     same_mac = bool(reported_mac) and (not phone.mac_address or reported_mac == phone.mac_address)
     if authenticated and credentials_saved and same_mac and ip and phone.ip_address != ip:
         phone.ip_address = ip
-        settings.pop("discovered_address", None)
+        remove = ("discovered_address",)
 
     if result.get("sip_accounts"):
         settings["sip_accounts"] = result["sip_accounts"]
@@ -265,8 +301,7 @@ async def _persist_connection_result(
         settings["authenticated"] = True
         settings["last_authenticated_at"] = datetime.now(UTC).isoformat()
 
-    phone.settings = settings
-    _flag_modified(phone, "settings")
+    await merge_settings(session, phone, settings, remove=remove)
 
     if commit:
         await session.commit()
@@ -295,7 +330,7 @@ async def list_phones(
     offset: int = Query(0, ge=0),
 ):
     """List all phones with advanced fleet filters."""
-    _set_org(service, current_user)
+    _set_org(service, current_user, record_only=True)
     phones, total = await service.list_phones(
         site_id=site_id,
         pbx_id=pbx_id,
@@ -347,7 +382,7 @@ async def get_phone_stats(
     site_id: UUID | None = None,
 ):
     """Get phone statistics."""
-    _set_org(service, current_user)
+    _set_org(service, current_user, record_only=True)
     return await service.get_phone_stats(site_id=site_id)
 
 
@@ -358,7 +393,7 @@ async def get_phone(
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
     """Get a phone by ID."""
-    _set_org(service, current_user)
+    _set_org(service, current_user, record_only=True)
     try:
         phone = await service.get_phone(phone_id)
     except PhoneNotFoundError:
@@ -456,9 +491,7 @@ async def create_phone(
             detail="Referenced site, PBX, extension, or template not found",
         )
     except DuplicatePhoneMACError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=reply_text(str(exc))
-        ) from None
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reply_text(exc)) from None
     from app.services.device_sync import trigger_device_registry_sync
 
     trigger_device_registry_sync("voip")
@@ -488,9 +521,7 @@ async def update_phone(
             detail="Phone not found",
         )
     except DuplicatePhoneMACError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=reply_text(str(exc))
-        ) from None
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reply_text(exc)) from None
 
 
 @phones_router.delete("/{phone_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -500,7 +531,7 @@ async def delete_phone(
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
     """Delete a phone."""
-    _set_org(service, current_user)
+    _set_org(service, current_user, record_only=True)
     try:
         from app.services.device_sync import DeviceSyncService
 
@@ -537,7 +568,8 @@ async def onboard_phone(
             extension_id=data.extension_id,
             config_template_id=data.config_template_id,
             location=data.location,
-            tags=data.tags,
+            # Not named is not "no tags": the phone keeps its own (E197).
+            tags=data.tags if "tags" in data.model_fields_set else None,
         )
     except PhoneNotFoundError:
         raise HTTPException(status_code=404, detail="Phone not found")
@@ -601,6 +633,7 @@ async def migrate_phone_to_site(
         organization_id=_org_id(current_user),
         accessible_site_ids=reachable_site_ids(current_user),
     )
+    scoped.record_only = True
     try:
         # Moving a phone changes both sites: write access to each (26.11.3).
         await scoped.get_phone_for_write(phone_id)
@@ -629,7 +662,7 @@ async def migrate_phone_to_site(
         # incl. auth fragments.
         import re as _re
 
-        safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
+        safe = _re.sub(r"https?://\S+", "<redacted-url>", exception_text(exc))[:500]
         raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
@@ -653,7 +686,7 @@ async def reboot_phone_endpoint(
     except VoIPError as exc:
         import re as _re
 
-        safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
+        safe = _re.sub(r"https?://\S+", "<redacted-url>", exception_text(exc))[:500]
         raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
@@ -685,7 +718,7 @@ async def factory_reset_phone_endpoint(
     except VoIPError as exc:
         import re as _re
 
-        safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
+        safe = _re.sub(r"https?://\S+", "<redacted-url>", exception_text(exc))[:500]
         raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
@@ -711,7 +744,7 @@ async def get_phone_live_status(
     except VoIPError as exc:
         import re as _re
 
-        safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
+        safe = _re.sub(r"https?://\S+", "<redacted-url>", exception_text(exc))[:500]
         raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
@@ -771,7 +804,7 @@ async def push_sip_config_to_phone(
         # error paths include the PBX URL with embedded credentials.
         import re as _re
 
-        safe = _re.sub(r"https?://\S+", "<redacted-url>", str(exc))[:500]
+        safe = _re.sub(r"https?://\S+", "<redacted-url>", exception_text(exc))[:500]
         raise HTTPException(status_code=400, detail=reply_text(safe))
 
 
@@ -843,6 +876,7 @@ async def provision_phone(
 ):
     """Generate and push provisioning config for a phone."""
     from app.modules.voip.provisioning import (
+        EmergencySettingError,
         ProvisioningError,
         ProvisioningService,
         SharedPhoneMACError,
@@ -884,9 +918,9 @@ async def provision_phone(
         return result
     except SharedPhoneMACError as exc:
         # Names the other phone so the operator knows which row to delete.
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=reply_text(str(exc))
-        ) from None
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reply_text(exc)) from None
+    except EmergencySettingError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reply_text(exc)) from None
     except ProvisioningError as exc:
         logger.error("Phone provisioning failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=400, detail="Provisioning failed")
@@ -914,12 +948,18 @@ async def preview_phone_config(
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
     """Preview the generated provisioning config XML for a phone."""
-    from app.modules.voip.provisioning import ProvisioningError, ProvisioningService
+    from app.modules.voip.provisioning import (
+        EmergencySettingError,
+        ProvisioningError,
+        ProvisioningService,
+    )
 
     prov = ProvisioningService(session, organization_id=_org_id(current_user))
     try:
         xml = await prov.generate_config_preview(phone_id)
         return Response(content=xml, media_type="application/xml")
+    except EmergencySettingError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reply_text(exc)) from None
     except ProvisioningError as exc:
         logger.error("Config preview failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=400, detail="Config preview failed")
@@ -994,6 +1034,13 @@ async def test_phone_connection(
             username=data.username,
             password=data.password,
             commit=False,
+        )
+    elif result.get("authenticated") and ip != phone.ip_address and not phone.mac_address:
+        # ``_persist_connection_result`` records nothing either, and nothing said so.
+        result["auth_note"] = (
+            "Signed in, but nothing was saved: FreeSDN has no MAC address for this phone, so it "
+            "cannot tell that this is the device. Enter the phone's MAC address, then test again "
+            "and save the login."
         )
     elif data.save_credentials and result.get("authenticated"):
         result["auth_note"] = (
@@ -1088,6 +1135,13 @@ async def trigger_discovery_scan(
     _set_org(service, current_user)
 
     from app.modules.voip.models import ScanStatus
+
+    if data.auto_onboard and data.config_template_id is None:
+        # The scan ran, onboarded nothing and read "completed" (E444).
+        raise HTTPException(
+            status_code=422,
+            detail="Choose the configuration template to onboard the phones with",
+        )
 
     # Resolve the scan's site, enforcing the caller's per-user site grant.
     site_id = data.site_id
@@ -1215,8 +1269,12 @@ async def trigger_discovery_scan(
             "username": data.credentials.username,
             "password": encrypt_credential(data.credentials.password),
         }
-    run_discovery_scan_task.delay(
-        str(scan.id), creds_dict, try_default_credentials=data.try_default_credentials
+    # Cancelling revokes the task by the scan's id, so that is the task's id too: with
+    # a random one the revoke matched nothing (E196).
+    run_discovery_scan_task.apply_async(
+        args=[str(scan.id), creds_dict],
+        kwargs={"try_default_credentials": data.try_default_credentials},
+        task_id=str(scan.id),
     )
 
     return {
@@ -1287,11 +1345,11 @@ async def get_discovery_scan_status(
         "devices_found": scan.get("devices_found", 0) or 0,
         "started_at": str(scan["started_at"]) if scan.get("started_at") else None,
         "completed_at": str(scan["completed_at"]) if scan.get("completed_at") else None,
-        "error_message": scan.get("error_message"),
+        "error_message": reply_text(scan.get("error_message")),
         "progress": {
             "phase": progress.get("phase", "unknown"),
             "percent": progress.get("percent", 0),
-            "message": progress.get("message", ""),
+            "message": reply_text(progress.get("message", "")),
             "devices_found": progress.get("devices_found", 0),
             "log": progress.get("log", [])[-20:],
             "devices": progress.get("devices", []),
@@ -1672,7 +1730,9 @@ async def bulk_reboot_phones(
     for site_id in {row.site_id for row in rows}:
         assert_site_write_for_request(site_id)
 
-    if len(valid_ids) != len(data.phone_ids):
+    # A phone named twice is one phone: its repeat counted as another org's (E206).
+    phone_ids = list(dict.fromkeys(data.phone_ids))
+    if len(valid_ids) != len(phone_ids):
         # Refuse the whole batch — no partial success when org boundary
         # is being probed.
         raise HTTPException(
@@ -1687,19 +1747,11 @@ async def bulk_reboot_phones(
     from app.core.events import EventPriority
     from app.modules.voip.events import record_phone_action
 
-    for phone_id in data.phone_ids:
+    for phone_id in phone_ids:
         try:
+            # Only queued here: the task records how the reboot went (E206).
             reboot_phone.delay(str(phone_id))
             succeeded += 1
-            await record_phone_action(
-                "reboot",
-                phone_id=phone_id,
-                adapter_id="grandstream",
-                organization_id=current_user.organization_id,
-                outcome="ok",
-                priority=EventPriority.HIGH,
-                bulk=True,
-            )
         except Exception as exc:
             failed += 1
             errors.append(
@@ -1721,7 +1773,7 @@ async def bulk_reboot_phones(
 
     return {
         "operation": "bulk_reboot",
-        "total": len(data.phone_ids),
+        "total": len(phone_ids),
         "succeeded": succeeded,
         "failed": failed,
         "skipped": 0,
@@ -1827,6 +1879,7 @@ async def bulk_provision_phones(
         "failed": result["errors"],
         "skipped": result["total"] - result["generated"] - result["errors"],
         "errors": result.get("error_details", []),
+        "warnings": result["warnings"],
     }
 
 
@@ -1937,27 +1990,41 @@ async def bulk_connect_phones(
             await _persist_connection_result(
                 phone, result, ip, session, credentials_saved=bool(result.get("authenticated"))
             )
-            succeeded += 1
-            results.append(
-                {
-                    "phone_id": str(phone_id),
-                    "name": getattr(phone, "name", None)
-                    or getattr(phone, "mac_address", str(phone_id)),
-                    "ip_address": ip,
-                    "status": result.get("status", "unknown"),
-                    "authenticated": result.get("authenticated", False),
-                    "model": result.get("model"),
-                    "firmware_version": result.get("firmware_version"),
-                    "sip_registered": result.get("sip_registered", False),
-                    "sip_account": result.get("sip_account"),
-                }
-            )
+            row = {
+                "phone_id": str(phone_id),
+                "name": getattr(phone, "name", None)
+                or getattr(phone, "mac_address", str(phone_id)),
+                "ip_address": ip,
+                "status": result.get("status", "unknown"),
+                "authenticated": result.get("authenticated", False),
+                "model": result.get("model"),
+                "firmware_version": result.get("firmware_version"),
+                "sip_registered": result.get("sip_registered", False),
+                "sip_account": result.get("sip_account"),
+            }
+            if result.get("authenticated"):
+                succeeded += 1
+            else:
+                # Connecting is logging in: a phone that answered and refused the login
+                # was counted as connected, and nothing said why it was not (E440).
+                failed += 1
+                row["error"] = (
+                    reply_text(result.get("error"))
+                    or result.get("auth_note")
+                    or (
+                        "The phone did not accept the login"
+                        if _phone_answered(result)
+                        else "The phone did not answer"
+                    )
+                )
+                errors.append({"phone_id": str(phone_id), "error": row["error"]})
+            results.append(row)
         except Exception as exc:
             failed += 1
             errors.append(
                 {
                     "phone_id": str(phone_id),
-                    "error": reply_text(f"Connection failed ({type(exc).__name__})"),
+                    "error": reply_text(f"Connection failed ({failure_name(exc)})"),
                 }
             )
             results.append(
@@ -1967,7 +2034,7 @@ async def bulk_connect_phones(
                     or getattr(phone, "mac_address", str(phone_id)),
                     "ip_address": ip,
                     "status": "error",
-                    "error": reply_text(f"Connection failed ({type(exc).__name__})"),
+                    "error": reply_text(f"Connection failed ({failure_name(exc)})"),
                 }
             )
 
@@ -2155,7 +2222,7 @@ async def list_pbx_systems(
     offset: int = Query(0, ge=0),
 ):
     """List all PBX systems."""
-    _set_org(service, current_user)
+    _set_org(service, current_user, record_only=True)
     pbx_list, total = await service.list_pbx_systems(
         site_id=site_id,
         limit=limit,
@@ -2176,7 +2243,7 @@ async def get_pbx(
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
     """Get a PBX by ID."""
-    _set_org(service, current_user)
+    _set_org(service, current_user, record_only=True)
     try:
         pbx = await service.get_pbx(pbx_id)
         return _sanitize_pbx_response(pbx)
@@ -2208,7 +2275,7 @@ async def create_pbx(
     except VoIPError as exc:
         # Our own message (a stored ciphertext offered as a credential).
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))
+            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(exc)
         ) from None
 
 
@@ -2235,7 +2302,7 @@ async def update_pbx(
     except VoIPError as exc:
         # Our own message (credentials must be re-entered on a new target).
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(str(exc))
+            status_code=status.HTTP_400_BAD_REQUEST, detail=reply_text(exc)
         ) from None
 
 
@@ -2246,7 +2313,7 @@ async def delete_pbx(
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
     """Delete a PBX connection."""
-    _set_org(service, current_user)
+    _set_org(service, current_user, record_only=True)
     try:
         await service.delete_pbx(pbx_id)
     except PBXNotFoundError:
@@ -2636,6 +2703,9 @@ async def get_pbx_active_calls(
         return {"items": redact_list(items), "total": len(items)}
     except PBXNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
+    except PBXAmiNotConnectedError as exc:
+        # Not logged here: the page asks every few seconds.
+        raise AmiNotConnectedError(reply_text(exc)) from None
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
         raise HTTPException(
@@ -2979,17 +3049,17 @@ async def update_pbx_extension(
         )
 
 
-@pbx_router.delete("/{pbx_id}/extensions/{ext_number}", status_code=status.HTTP_204_NO_CONTENT)
+@pbx_router.delete("/{pbx_id}/extensions/{ext_number}")
 async def delete_pbx_extension(
     pbx_id: UUID,
     ext_number: Annotated[str, Path(min_length=1, max_length=20, pattern=r"^\d+$")],
     current_user: Annotated[CurrentUser, Depends(require_permissions("voip.manage_phones"))],
     service: Annotated[VoIPService, Depends(get_voip_service)],
 ):
-    """Delete an extension from the PBX."""
+    """Delete an extension from the PBX. The message names what FreePBX leaves behind."""
     _set_org(service, current_user)
     try:
-        await service.delete_pbx_extension(pbx_id, ext_number)
+        return await service.delete_pbx_extension(pbx_id, ext_number)
     except PBXNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
     except VoIPError as exc:
@@ -3026,7 +3096,8 @@ async def originate_call(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
     except PBXRefusedError as exc:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+            status_code=status.HTTP_409_CONFLICT,
+            detail=reply_text(f"The PBX refused it: {exception_text(exc)}"),
         )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
@@ -3066,7 +3137,8 @@ async def hangup_call(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
     except PBXRefusedError as exc:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+            status_code=status.HTTP_409_CONFLICT,
+            detail=reply_text(f"The PBX refused it: {exception_text(exc)}"),
         )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
@@ -3095,7 +3167,8 @@ async def transfer_call(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
     except PBXRefusedError as exc:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+            status_code=status.HTTP_409_CONFLICT,
+            detail=reply_text(f"The PBX refused it: {exception_text(exc)}"),
         )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
@@ -3164,7 +3237,8 @@ async def queue_add_member(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
     except PBXRefusedError as exc:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+            status_code=status.HTTP_409_CONFLICT,
+            detail=reply_text(f"The PBX refused it: {exception_text(exc)}"),
         )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)
@@ -3188,7 +3262,8 @@ async def queue_remove_member(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PBX not found")
     except PBXRefusedError as exc:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=reply_text(f"The PBX refused it: {exc}")
+            status_code=status.HTTP_409_CONFLICT,
+            detail=reply_text(f"The PBX refused it: {exception_text(exc)}"),
         )
     except VoIPError as exc:
         logger.error("VoIP gateway error: %s", exc, exc_info=True)

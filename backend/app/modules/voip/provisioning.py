@@ -19,12 +19,14 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 from xml.etree.ElementTree import Element, SubElement, tostring
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -38,6 +40,8 @@ from app.adapters.grandstream.constants import (
     P_SIP_USER_ID,
     sip_server_value,
 )
+from app.adapters.grandstream.models import LineKeyMode
+from app.adapters.grandstream.provisioner import LINE_KEY_CONFIG_MODES, line_key_p_values
 from app.core.crypto import decrypt_credential
 from app.core.url_secrets import reply_text
 
@@ -45,6 +49,10 @@ logger = logging.getLogger(__name__)
 
 # Default provisioning directory
 _PROVISION_DIR = Path("/data/provisioning/voip")
+
+# All the SIP passwords of one Provision are read inside its request, which the web
+# server ends after 60 seconds.
+_SIP_SECRETS_TIME_LIMIT = 30.0
 
 # Max config file size (128KB — typical phone config is 2-10KB)
 _MAX_CONFIG_SIZE = 128 * 1024
@@ -60,6 +68,33 @@ class SharedPhoneMACError(ProvisioningError):
     """Another live phone has this phone's MAC; its text is safe to show."""
 
 
+#: Why a phone's settings, a template or a phone's file is refused (E588).
+PHONE_EMERGENCY_REFUSED = (
+    "FreeSDN never changes emergency calling settings: set them on the phone itself and leave "
+    "them out of the phone's settings and its template."
+)
+
+
+class EmergencySettingError(ProvisioningError):
+    """The phone's file would carry an emergency calling setting; its text is safe to show."""
+
+    def __init__(self) -> None:
+        super().__init__(PHONE_EMERGENCY_REFUSED)
+
+
+def _sets_an_emergency_setting(xml: str) -> bool:
+    """Whether a phone's file names an emergency calling setting (E588).
+
+    Read from the finished file, as a template's raw P-values, a phone's own and another
+    vendor's SIP settings all become element names in it. A Grandstream P-value is only a
+    number, and Grandstream publishes no list that says which ones these are: those are not
+    seen here.
+    """
+    from app.adapters.freepbx.rest_client import names_emergency_setting
+
+    return names_emergency_setting(dict.fromkeys(re.findall(r"<([^<>\"]+)>", xml)))
+
+
 class ProvisioningStorageError(ProvisioningError):
     """The config XML was rendered but could not be written to disk.
 
@@ -69,6 +104,42 @@ class ProvisioningStorageError(ProvisioningError):
     broken appliance and must NOT be dressed up as an unknown device — see
     ``get_config_for_mac``.
     """
+
+
+# A template's SIP transport as the phone's P130 holds it.
+_SIP_TRANSPORTS = {"udp": "0", "tcp": "1", "tls": "2"}
+
+
+def _line_key_values(line_keys: Any) -> dict[str, str]:
+    """A template's line keys as the phone's own key settings (E190).
+
+    ``line_key_p_values`` and ``LINE_KEY_CONFIG_MODES`` hold what the lab phone reads;
+    the file used P3231 / P3241 / P3251 and BLF as 1, which set no key. A key the phone
+    does not have, or a mode it does not offer, is left out and logged: an unknown mode
+    used to become "0", which makes the key a line.
+    """
+    values: dict[str, str] = {}
+    for line_key in line_keys or []:
+        try:
+            mode_p, account_p, label_p, value_p = line_key_p_values(int(line_key.get("index", 0)))
+            mode = LineKeyMode(str(line_key["mode"]).lower()) if line_key.get("mode") else None
+            code = LINE_KEY_CONFIG_MODES[mode] if mode else None
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("Template line key left out of the provisioning config: %s", exc)
+            continue
+        if code is not None:
+            values[mode_p] = code
+        # The phone counts accounts from 0. A key that watches or dials uses the first
+        # one unless the template names another: keys 2 to 6 start on accounts 2 to 6.
+        if line_key.get("account") is not None:
+            values[account_p] = str(line_key["account"])
+        elif mode not in (None, LineKeyMode.NONE, LineKeyMode.LINE):
+            values[account_p] = "0"
+        if line_key.get("value"):
+            values[value_p] = str(line_key["value"])
+        if line_key.get("label"):
+            values[label_p] = str(line_key["label"])
+    return values
 
 
 # Template fields whose credentials reads replace with a placeholder.
@@ -101,6 +172,10 @@ class ProvisioningService:
         self.db = db
         self.provision_dir = Path(provision_dir) if provision_dir else _PROVISION_DIR
         self.organization_id = organization_id
+        # (PBX, extension number) -> FreePBX's SIP secret, or None when it was not read,
+        # and why it was not.
+        self._sip_passwords: dict[tuple[UUID, str], str | None] = {}
+        self._sip_unread: dict[tuple[UUID, str], str] = {}
 
     def _sites_for_org(self):
         """Subquery of site IDs for the current organization (∩ per-user site
@@ -118,6 +193,98 @@ class ProvisioningService:
         if ids is not None:
             q = q.where(Site.id.in_(ids))
         return q.subquery()
+
+    async def _read_sip_passwords(self, phones: list[Any]) -> None:
+        """Read the phones' SIP secrets from FreePBX, as the SIP push does (E191).
+
+        FreeSDN stores no SIP secret, so a provisioned phone got its user name without a
+        password and could not register. For an operator's Provision only: the secret goes
+        into the phone's own file, never into a reply, a log line or the preview. Where it
+        cannot be read the file leaves the password out, as before, and the reply says why
+        (``_missing_sip_password``).
+        """
+        from app.modules.voip.models import PBX
+        from app.modules.voip.service import (
+            SIP_SECRETS_OUT_OF_TIME,
+            VoIPError,
+            VoIPService,
+        )
+
+        wanted: dict[UUID, set[str]] = {}
+        for phone in phones:
+            ext = phone.extension
+            overrides = (phone.settings or {}).get("p_values") or {}
+            if (
+                ext is None
+                or (phone.vendor or "grandstream").lower() != "grandstream"
+                or phone.sip_password_enc
+                or P_AUTH_PASSWORD in overrides
+                or (ext.pbx_id, ext.extension_number) in self._sip_passwords
+            ):
+                continue
+            self._sip_passwords[ext.pbx_id, ext.extension_number] = None
+            wanted.setdefault(ext.pbx_id, set()).add(ext.extension_number)
+        if not wanted:
+            return
+
+        def _not_read(pbx_id: UUID, reason: str) -> None:
+            for number in wanted[pbx_id]:
+                self._sip_unread[pbx_id, number] = reason
+
+        # Only FreePBX's API application can read a secret.
+        found = await self.db.scalars(
+            select(PBX.id).where(
+                PBX.id.in_(wanted),
+                PBX.deleted_at.is_(None),
+                PBX.pbx_type == "freepbx",
+                PBX.api_client_id.is_not(None),
+                PBX.api_client_secret_enc.is_not(None),
+            )
+        )
+        readable = set(found)
+        service = VoIPService(self.db, organization_id=self.organization_id)
+        ends = time.monotonic() + _SIP_SECRETS_TIME_LIMIT
+        for pbx_id in wanted:
+            if pbx_id not in readable:
+                _not_read(pbx_id, "FreeSDN reads them only with a FreePBX API application")
+                continue
+            left = ends - time.monotonic()
+            if left <= 0:
+                _not_read(pbx_id, SIP_SECRETS_OUT_OF_TIME)
+                continue
+            try:
+                secrets, unread = await service.read_sip_secrets(
+                    pbx_id, sorted(wanted[pbx_id]), time_limit=left
+                )
+            except (VoIPError, HTTPException) as exc:
+                logger.warning(
+                    "Provisioning: the SIP passwords were not read from PBX %s (%s)",
+                    pbx_id,
+                    type(exc).__name__,
+                )
+                _not_read(pbx_id, reply_text(str(getattr(exc, "detail", None) or exc)))
+                continue
+            for number, secret in secrets.items():
+                self._sip_passwords[pbx_id, number] = secret
+            for number, reason in unread.items():
+                self._sip_unread[pbx_id, number] = reason
+
+    def _missing_sip_password(self, phone: Any, vendor: str, xml_content: str) -> str | None:
+        """Why the file an operator's Provision wrote has no SIP password for the phone's
+        extension, or None when it has one: such a phone does not register, and only the
+        log said so (E191)."""
+        ext = phone.extension
+        if ext is None:
+            return None
+        if vendor != "grandstream":
+            return (
+                "The file has no SIP password: FreeSDN writes one only for Grandstream "
+                "phones. Set it on the phone."
+            )
+        if f"<{P_AUTH_PASSWORD}>" in xml_content:
+            return None
+        reason = self._sip_unread.get((ext.pbx_id, ext.extension_number))
+        return "The file has no SIP password" + (f": {reason}" if reason else "")
 
     # -------------------------------------------------------------------------
     # Template Management
@@ -360,15 +527,24 @@ class ProvisioningService:
             assert_site_write_for_request(phone.site_id)
             if template is not None:
                 assert_site_write_for_request(template.site_id)
+            await self._read_sip_passwords([phone])
 
         # Generate vendor-specific XML
         vendor = (phone.vendor or "grandstream").lower()
         if vendor == "grandstream":
-            xml_content = self._generate_grandstream_xml(phone, template)
+            ext = phone.extension
+            sip_password = (
+                self._sip_passwords.get((ext.pbx_id, ext.extension_number)) if ext else None
+            )
+            xml_content = self._generate_grandstream_xml(phone, template, sip_password)
         elif vendor == "yealink":
             xml_content = self._generate_yealink_xml(phone, template)
         else:
             xml_content = self._generate_generic_xml(phone, template)
+        if _sets_an_emergency_setting(xml_content):
+            # A row saved before the save refused it.
+            logger.warning("Phone %s gets no file. %s", phone.id, PHONE_EMERGENCY_REFUSED)
+            raise EmergencySettingError
 
         # Calculate checksum
         checksum = hashlib.sha256(xml_content.encode("utf-8")).hexdigest()
@@ -403,6 +579,9 @@ class ProvisioningService:
             "phone_id": str(phone_id),
             "mac_address": phone.mac_address,
             "provisioning_open_until": window_until.isoformat() if window_until else None,
+            "sip_password_note": (
+                self._missing_sip_password(phone, vendor, xml_content) if open_window else None
+            ),
         }
 
     async def generate_config_preview(
@@ -431,7 +610,11 @@ class ProvisioningService:
         template = None
         if phone.config_template_id:
             t_result = await self.db.execute(
-                select(ConfigTemplate).where(ConfigTemplate.id == phone.config_template_id)
+                # Not a deleted template: Provision does not use one either (E207).
+                select(ConfigTemplate).where(
+                    ConfigTemplate.id == phone.config_template_id,
+                    ConfigTemplate.deleted_at.is_(None),
+                )
             )
             template = t_result.scalar_one_or_none()
 
@@ -450,6 +633,8 @@ class ProvisioningService:
             xml = self._generate_yealink_xml(phone, template)
         else:
             xml = self._generate_generic_xml(phone, template)
+        if _sets_an_emergency_setting(xml):
+            raise EmergencySettingError
         # The preview is readable with voip.view: show where the passwords
         # go, never what they are (setting_secrets.py).
         from app.modules.voip.setting_secrets import redact_config_xml
@@ -496,13 +681,17 @@ class ProvisioningService:
 
         if self.organization_id:
             phone_q = phone_q.where(Phone.site_id.in_(select(self._sites_for_org().c.id)))
-        result = await self.db.execute(phone_q)
+        result = await self.db.execute(phone_q.options(selectinload(Phone.extension)))
 
         phones = list(result.scalars().all())
+        if open_window:
+            # All at once: one connection to each PBX, not one for each phone.
+            await self._read_sip_passwords(phones)
         generated = 0
         errors = 0
         changed = 0
         error_details: list[dict[str, str]] = []
+        warnings: list[dict[str, str]] = []
 
         for phone in phones:
             try:
@@ -512,13 +701,25 @@ class ProvisioningService:
                 generated += 1
                 if result_data.get("config_changed"):
                     changed += 1
+                if result_data.get("sip_password_note"):
+                    warnings.append(
+                        {
+                            "phone_id": str(phone.id),
+                            "mac": phone.mac_address or "unknown",
+                            "warning": result_data["sip_password_note"],
+                        }
+                    )
             except Exception as exc:
                 errors += 1
                 error_details.append(
                     {
                         "phone_id": str(phone.id),
                         "mac": phone.mac_address or "unknown",
-                        "error": reply_text(f"Config generation failed ({type(exc).__name__})"),
+                        "error": reply_text(
+                            exc
+                            if isinstance(exc, EmergencySettingError)
+                            else f"Config generation failed ({type(exc).__name__})"
+                        ),
                     }
                 )
                 logger.warning("Config generation failed for %s: %s", phone.mac_address, exc)
@@ -529,6 +730,7 @@ class ProvisioningService:
             "changed": changed,
             "errors": errors,
             "error_details": error_details,
+            "warnings": warnings,
         }
 
     # -------------------------------------------------------------------------
@@ -584,6 +786,7 @@ class ProvisioningService:
             if (
                 phone.config_checksum
                 and hashlib.sha256(content.encode("utf-8")).hexdigest() == phone.config_checksum
+                and not _sets_an_emergency_setting(content)  # written before E588
             ):
                 phone.provision_status = ProvisionStatus.APPLIED.value
                 await self.db.commit()
@@ -610,8 +813,14 @@ class ProvisioningService:
     # Vendor-Specific XML Generators
     # -------------------------------------------------------------------------
 
-    def _generate_grandstream_xml(self, phone: Any, template: Any | None) -> str:
-        """Generate Grandstream-style gs_provision XML."""
+    def _generate_grandstream_xml(
+        self, phone: Any, template: Any | None, sip_password: str | None = None
+    ) -> str:
+        """Generate Grandstream-style gs_provision XML.
+
+        ``sip_password`` is FreePBX's secret for the phone's extension, read for this
+        file (``_read_sip_passwords``).
+        """
         p_values: dict[str, str] = {}
 
         # Apply template settings
@@ -623,8 +832,17 @@ class ProvisioningService:
                 # account's outbound proxy, never a port.
                 p_values["P47"] = sip_server_value(sip["server"], sip.get("port"))
             if sip.get("transport"):
-                transport_map = {"udp": "0", "tcp": "1", "tls": "2"}
-                p_values["P130"] = transport_map.get(sip["transport"], "0")
+                # "TLS" in capitals became UDP, and so did an unknown value: that one is
+                # left out now, so the phone keeps its own transport (E205).
+                transport = _SIP_TRANSPORTS.get(str(sip["transport"]).strip().lower())
+                if transport is not None:
+                    p_values["P130"] = transport
+                else:
+                    logger.warning(
+                        "Template %s names an unknown SIP transport; the provisioning "
+                        "config leaves it out",
+                        getattr(template, "id", None),
+                    )
             if sip.get("outbound_proxy"):
                 p_values["P48"] = sip["outbound_proxy"]  # Outbound Proxy (account 1)
             if sip.get("registration_expiry"):
@@ -657,15 +875,7 @@ class ProvisioningService:
                 p_values["P192"] = prov["upgrade_server"]
 
             # Line key settings
-            for lk in template.line_key_settings or []:
-                idx = lk.get("index", 0)
-                if lk.get("mode"):
-                    mode_map = {"blf": "1", "speed_dial": "2", "line": "0"}
-                    p_values[f"P323{idx}"] = mode_map.get(lk["mode"], "0")
-                if lk.get("value"):
-                    p_values[f"P324{idx}"] = lk["value"]
-                if lk.get("label"):
-                    p_values[f"P325{idx}"] = lk["label"]
+            p_values.update(_line_key_values(template.line_key_settings))
 
             # Raw P-value overrides
             for key, val in (template.raw_overrides or {}).items():
@@ -701,6 +911,10 @@ class ProvisioningService:
                         "provisioning config so the failure is visible at registration",
                         phone.id,
                     )
+            elif P_AUTH_PASSWORD in p_values:
+                pass  # the operator's own, from the template's raw P-values
+            elif sip_password:
+                p_values[P_AUTH_PASSWORD] = sip_password
             else:
                 logger.warning(
                     "Phone %s has no stored SIP password; provisioning config omits P34 "

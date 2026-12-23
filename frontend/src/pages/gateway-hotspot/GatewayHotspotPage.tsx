@@ -15,12 +15,8 @@ import {
   MessageSquare,
   KeyRound,
   Clock,
-  RefreshCw,
-  AlertTriangle,
-  CheckCircle,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
   Card,
@@ -46,13 +42,15 @@ import {
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { gatewayHotspotApi } from '@/lib/api/gatewayHotspot';
-import { controllersApi } from '@/lib/api/controllers';
+import { everyController } from '@/lib/api/everyRow';
 import { useControllerCapabilities } from '@/hooks/useControllerCapabilities';
 import { useSiteStore } from '@/stores/siteStore';
 import { useGatewayScope } from '@/hooks/useGatewayScope';
 import { GatewayControllerSitePicker } from '../gateway-firmware/GatewayControllerSitePicker';
+import { GatewayPendingCard } from '../gateway-firmware/GatewayPendingCard';
+import { controllerState } from '../gateway-firmware/controllerValue';
 import { ObjectView } from '@/components/object-view/ObjectView';
-import { humanizeValue } from '@/lib/statusText';
+import { statusText } from '@/lib/statusText';
 
 /** This page's tabs, first is the default (see useGatewayScope). */
 const SCOPE_TABS = ['operators', 'sms', 'free-auth', 'pending'] as const;
@@ -66,7 +64,7 @@ export default function GatewayHotspotPage() {
 
   const { data: controllersResp, isLoading: controllersLoading, error: controllersError, refetch: refetchControllers } = useQuery({
     queryKey: ['controllers-for-hotspot', selectedSiteId],
-    queryFn: () => controllersApi.getAll(selectedSiteId ?? undefined, undefined, 'omada'),
+    queryFn: async () => ({ data: await everyController(selectedSiteId ?? undefined, 'omada') }),
   });
   const controllers =
     (controllersResp?.data as { items?: unknown[] })?.items ?? [];
@@ -148,7 +146,7 @@ export default function GatewayHotspotPage() {
 
       {ready && (
         <Tabs value={tab} onValueChange={setTab} className="w-full">
-          <TabsList className="flex-wrap">
+          <TabsList>
             {showOperators && (
               <TabsTrigger value="operators">
                 <Users className="mr-2 h-4 w-4" /> {t('GatewayHotspotPage.tabs.operators')}
@@ -278,41 +276,13 @@ export default function GatewayHotspotPage() {
           </TabsContent>
 
           <TabsContent value="pending">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <div>
-                  <CardTitle className="text-base">
-                    {t('GatewayHotspotPage.pending.title')}
-                  </CardTitle>
-                  <CardDescription>
-                    {t('GatewayHotspotPage.pending.description')}
-                  </CardDescription>
-                </div>
-                <Button aria-label={t('common:refresh')}
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => pendingQuery.refetch()}
-                >
-                  <RefreshCw className="h-4 w-4" />
-                </Button>
-              </CardHeader>
-              <CardContent>
-                {!pendingQuery.data?.data?.length ? (
-                  <EmptyState
-                    icon={CheckCircle}
-                    title={t('GatewayHotspotPage.pending.empty')}
-                  />
-                ) : (
-                  <PendingTable
-                    items={
-                      pendingQuery.data.data as unknown as Array<
-                        Record<string, unknown>
-                      >
-                    }
-                  />
-                )}
-              </CardContent>
-            </Card>
+            <GatewayPendingCard
+              title={t('GatewayHotspotPage.pending.title')}
+              empty={t('GatewayHotspotPage.pending.empty')}
+              query={pendingQuery}
+              controllerId={controllerId}
+              siteId={siteId}
+            />
           </TabsContent>
         </Tabs>
       )}
@@ -388,8 +358,8 @@ function FreeAuthTable({ items }: { items: Array<Record<string, unknown>> }) {
               {String(it.name ?? '-')}
             </TableCell>
             <TableCell>
-              <Badge variant={it.status === 'enabled' ? 'default' : 'secondary'}>
-                {String(it.status ?? (it.enable ? 'enabled' : 'disabled'))}
+              <Badge variant={controllerState(it) === 'enabled' ? 'default' : 'secondary'}>
+                {statusText(t, controllerState(it))}
               </Badge>
             </TableCell>
             <TableCell className="text-xs text-muted-foreground max-w-md truncate">
@@ -397,59 +367,6 @@ function FreeAuthTable({ items }: { items: Array<Record<string, unknown>> }) {
             </TableCell>
             <TableCell className="font-mono text-xs">
               {String(it.id ?? '-')}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
-}
-
-function PendingTable({ items }: { items: Array<Record<string, unknown>> }) {
-  const { t } = useTranslation('gateway');
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t('GatewayHotspotPage.pending.columns.feature')}</TableHead>
-          <TableHead>{t('GatewayHotspotPage.pending.columns.operation')}</TableHead>
-          <TableHead>{t('GatewayHotspotPage.pending.columns.target')}</TableHead>
-          <TableHead>{t('GatewayHotspotPage.pending.columns.created')}</TableHead>
-          <TableHead>{t('GatewayHotspotPage.pending.columns.status')}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((it, i) => (
-          <TableRow key={i}>
-            <TableCell className="font-mono text-xs">
-              {String(it.feature ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge variant="outline">
-                {it.operation ? humanizeValue(String(it.operation)) : '-'}
-              </Badge>
-            </TableCell>
-            <TableCell className="font-mono text-xs">
-              {String(it.target_id ?? '-')}
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">
-              {String(it.created_at ?? '-')}
-            </TableCell>
-            <TableCell>
-              <Badge
-                variant={
-                  it.status === 'failed'
-                    ? 'destructive'
-                    : it.status === 'applied'
-                      ? 'default'
-                      : 'secondary'
-                }
-              >
-                {it.status === 'pending' ? (
-                  <AlertTriangle className="mr-1 h-3 w-3" />
-                ) : null}
-                {String(it.status ?? '-')}
-              </Badge>
             </TableCell>
           </TableRow>
         ))}

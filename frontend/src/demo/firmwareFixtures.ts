@@ -15,7 +15,7 @@ import { demoIds, demoUser } from './identity';
 
 const iso = (minutesAgo = 0) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 
-/** 24.7.8 -> 24.7.9, 1.0.11.88 -> 1.0.11.89 */
+/** 26.7.10 -> 26.7.11, 1.0.11.88 -> 1.0.11.89 */
 function nextPatch(version: string): string {
   const parts = version.split('.');
   const last = Number(parts[parts.length - 1]);
@@ -127,9 +127,8 @@ const jobDevices = (rows: S['DeviceFirmwareStatusResponse'][], states: string[])
   rows.map((r, i) => ({ device_id: r.device_id, device_name: r.device_name, from_version: r.current_version, to_version: r.latest_version, status: states[i % states.length] }));
 
 const switchesDone = pick((s) => s.vendor === 'mikrotik', 6);
-const apsRunning = pick((s) => s.device_type === 'access_point', 5);
-const gatewaysFailed = pick((s) => s.device_type === 'firewall' || s.device_type === 'gateway', 3);
-const camerasScheduled = pick((s) => s.device_type === 'camera' || s.device_type === 'switch', 4);
+const accessPoints = pick((s) => s.device_type === 'access_point', 5);
+const gateways = pick((s) => s.device_type === 'firewall' || s.device_type === 'gateway', 3);
 
 const job = (
   id: string,
@@ -170,11 +169,15 @@ const job = (
   };
 };
 
+/** What the server writes on every catalog job (services/firmware.py): it fails at once and no device is tried. */
+const NOT_RUN = 'Catalog firmware execution is unavailable: no verified binary deployment driver is connected. Use the controller-specific staged firmware workflow. Catalog jobs do not provide automatic backup or rollback.';
+const failedAtOnce = (minutesAgo: number) => ({ started_at: iso(minutesAgo), completed_at: iso(minutesAgo), created_at: iso(minutesAgo), error_message: NOT_RUN, progress: 0 });
+
 export const firmwareJobs: S['UpgradeJobResponse'][] = [
-  job('fwjob-0004', 'running', apsRunning, ['completed', 'completed', 'running', 'pending', 'pending'], { site_id: demoIds.hq, started_at: iso(18), created_at: iso(25) }),
-  job('fwjob-0003', 'scheduled', camerasScheduled, ['pending'], { site_id: demoIds.branch, scheduled_at: iso(-60 * 14), created_at: iso(60 * 3) }),
-  job('fwjob-0002', 'failed', gatewaysFailed, ['completed', 'failed', 'skipped'], { started_at: iso(60 * 26), completed_at: iso(60 * 25), created_at: iso(60 * 27), error_message: 'DC-FW-01 did not come back within 10 minutes; rolled back to the previous version.' }),
-  job('fwjob-0001', 'completed', switchesDone, ['completed'], { site_id: demoIds.dc, started_at: iso(60 * 24 * 6), completed_at: iso(60 * 24 * 6 - 42), created_at: iso(60 * 24 * 6 + 10) }),
+  job('fwjob-0003', 'failed', accessPoints, ['failed'], { site_id: demoIds.hq, ...failedAtOnce(60 * 24 * 5) }),
+  job('fwjob-0002', 'failed', gateways, ['failed'], failedAtOnce(60 * 24 * 9)),
+  // From a release that still marked a job as done.
+  job('fwjob-0001', 'completed', switchesDone, ['completed'], { site_id: demoIds.dc, started_at: iso(60 * 24 * 90), completed_at: iso(60 * 24 * 90 - 42), created_at: iso(60 * 24 * 90 + 10) }),
 ];
 
 const scheduleBase = {
@@ -201,9 +204,9 @@ const scheduleBase = {
 };
 
 export const firmwareSchedules: S['ScheduleResponse'][] = [
-  { ...scheduleBase, id: 'fwsch-001', name: 'Access points, Sunday night', description: 'All access points, latest stable, one site at a time.', is_enabled: true, site_id: null, device_type: 'access_point', vendor: null, frequency: 'weekly', time_of_day: '02:00', day_of_week: 6, day_of_month: null, maintenance_window_start: '01:00', maintenance_window_end: '05:00', last_run_at: iso(60 * 24 * 5), next_run_at: iso(-60 * 24 * 2), total_runs: 22, last_job_id: 'fwjob-0004' },
-  { ...scheduleBase, id: 'fwsch-002', name: 'Core switches, monthly', description: 'MikroTik core and aggregation, after the change board.', is_enabled: true, site_id: demoIds.dc, device_type: 'switch', vendor: 'mikrotik', frequency: 'monthly', time_of_day: '03:00', day_of_week: null, day_of_month: 2, maintenance_window_start: '02:00', maintenance_window_end: '06:00', last_run_at: iso(60 * 24 * 6), next_run_at: iso(-60 * 24 * 25), total_runs: 7, last_job_id: 'fwjob-0001' },
-  { ...scheduleBase, id: 'fwsch-003', name: 'Branch cameras', description: 'Paused until the NVR replacement.', is_enabled: false, site_id: demoIds.branch, device_type: 'camera', vendor: 'hikvision', auto_latest: false, target_version: '5.7.14', frequency: 'once', time_of_day: '22:00', day_of_week: null, day_of_month: null, maintenance_window_start: null, maintenance_window_end: null, last_run_at: null, next_run_at: null, total_runs: 0, last_job_id: null },
+  { ...scheduleBase, id: 'fwsch-001', name: 'Access points, Sunday night', description: 'All access points, latest stable, one site at a time.', is_enabled: false, site_id: null, device_type: 'access_point', vendor: null, frequency: 'weekly', time_of_day: '02:00', day_of_week: 6, day_of_month: null, maintenance_window_start: '01:00', maintenance_window_end: '05:00', last_run_at: null, next_run_at: null, total_runs: 0, last_job_id: null },
+  { ...scheduleBase, id: 'fwsch-002', name: 'Core switches, monthly', description: 'MikroTik core and aggregation, after the change board.', is_enabled: false, site_id: demoIds.dc, device_type: 'switch', vendor: 'mikrotik', frequency: 'monthly', time_of_day: '03:00', day_of_week: null, day_of_month: 2, maintenance_window_start: '02:00', maintenance_window_end: '06:00', last_run_at: null, next_run_at: null, total_runs: 0, last_job_id: null },
+  { ...scheduleBase, id: 'fwsch-003', name: 'Branch cameras', description: 'Paused until the NVR replacement.', is_enabled: false, site_id: demoIds.branch, device_type: 'camera', vendor: 'hikvision', auto_latest: false, target_version: '5.7.14', frequency: 'monthly', time_of_day: '22:00', day_of_week: null, day_of_month: 1, maintenance_window_start: null, maintenance_window_end: null, last_run_at: null, next_run_at: null, total_runs: 0, last_job_id: null },
 ];
 
 export function firmwareSummary(siteId?: string): S['FirmwareSummaryResponse'] {
@@ -233,7 +236,7 @@ export function firmwareSummary(siteId?: string): S['FirmwareSummaryResponse'] {
       device_name: s.device_name,
       from_version: '7.15.3',
       to_version: s.current_version,
-      upgraded_at: iso(60 * 24 * 6 - 40 + i * 4),
+      upgraded_at: iso(60 * 24 * 90 - 40 + i * 4),
       status: 'completed',
     })),
     repo_stats: { cached_images: firmwareImages.filter((f) => f.is_cached).length, cache_bytes: firmwareImages.reduce((n, f) => n + (f.file_size_bytes ?? 0), 0) },

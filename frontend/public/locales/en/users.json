@@ -85,9 +85,12 @@
       "updateError": "Failed to update user"
     },
     "siteAccess": {
+      "chooseOne": "Choose at least one site. To take away all access, deactivate the account instead.",
+      "deletedSites_one": "{{count}} deleted site is still listed for this user. It gives no access and goes with the next change.",
+      "deletedSites_other": "{{count}} deleted sites are still listed for this user. They give no access and go with the next change.",
       "title": "Site access · {{name}}",
-      "adminDescription": "Admins have implicit access to all sites. These selections are informational only.",
-      "userDescription": "Select which sites this user can access. If no sites are selected, the user has no site-level restrictions (legacy open access).",
+      "adminDescription": "An administrator can use every site, whatever is chosen here. The choice counts once the role is changed.",
+      "userDescription": "Choose which sites this user can use.",
       "noSites": "No sites available.",
       "selectedCount": "{{selected}} of {{total}} selected",
       "selectAll": "Select all",
@@ -96,11 +99,49 @@
       "saving": "Saving…",
       "save": "Save access",
       "saveError": "Failed to save site access",
-      "loadError": "Failed to load sites. Please try again."
+      "loadError": "Failed to load sites. Please try again.",
+      "noOrganization": "This user belongs to no organization, so there are no sites to choose from.",
+      "notListed_one": "{{count}} granted site is not in this list",
+      "notListed_other": "{{count}} granted sites are not in this list",
+      "notListedHint": "Usually deleted sites. The save may be refused while this stays ticked; untick it to remove the access.",
+      "level": {
+        "read": "Read only",
+        "write": "Read and write",
+        "full": "Full access",
+        "role": "Role's full rights"
+      },
+      "now": {
+        "label": "Now:",
+        "all": "every site.",
+        "some_one": "limited to {{count}} site.",
+        "some_other": "limited to {{count}} sites.",
+        "none": "no site. The user is limited, and every site they could use was deleted."
+      },
+      "choice": {
+        "label": "Which sites this user can use",
+        "all": {
+          "title": "All sites",
+          "description": "Every site of the organization, also sites added later, with the rights of their role."
+        },
+        "only": {
+          "title": "Only the sites ticked below",
+          "description": "No other site, and none that is added later."
+        }
+      },
+      "confirmAll": {
+        "title": "Give {{name}} every site?",
+        "description": "The site limit goes away. This user can then use every site of the organization, also sites added later, with the rights of their role.",
+        "confirm": "Give every site"
+      },
+      "confirmLevels": {
+        "title": "Reset the access levels?",
+        "description": "Saving replaces all site access. These sites stay granted but lose their level: there, the user gets the full rights of their role.",
+        "confirm": "Save and reset levels"
+      }
     },
     "addUser": {
       "title": "Add new user",
-      "description": "Create a new user account. They will receive an email to set their password.",
+      "description": "Create a user account. No email is sent: give the user their password yourself.",
       "submit": "Create user",
       "fields": {
         "email": "Email",
@@ -109,19 +150,24 @@
         "password": "Password",
         "passwordPlaceholder": "Min 12 characters",
         "role": "Role",
-        "rolePlaceholder": "Select role"
+        "rolePlaceholder": "Select role",
+        "organization": "Organization",
+        "passwordHint": "By default at least 12 characters, with an uppercase and a lowercase letter, a number and a special character."
       },
       "roleOptions": {
-        "super_admin": "Super Admin - Full access",
-        "org_admin": "Org Admin - Organization management",
+        "super_admin": "Super admin - Full access",
+        "org_admin": "Org admin - Organization management",
         "operator": "Operator - Manage devices",
-        "viewer": "Viewer - Read only"
+        "viewer": "Viewer - Read only",
+        "site_admin": "Site admin - Manage devices and controllers"
       },
       "validation": {
         "email": "Valid email required",
-        "username": "Username is required",
-        "password": "Password must be at least 12 characters"
-      }
+        "username": "Username must be at least 3 characters",
+        "password": "Password must be at least 12 characters",
+        "organization": "Choose an organization"
+      },
+      "siteAdminHint": "Manages devices and controllers of the sites granted to them, or of every site if none is granted."
     },
     "deleteDialog": {
       "titleOne": "Delete user?",
@@ -130,6 +176,10 @@
       "more": "and {{count}} more",
       "confirmMany": "Delete {{count}} users",
       "cancel": "Cancel"
+    },
+    "ownAccount": {
+      "skippedTitle": "Your own account was left out",
+      "reason": "You cannot disable or delete your own account."
     }
   }
 }

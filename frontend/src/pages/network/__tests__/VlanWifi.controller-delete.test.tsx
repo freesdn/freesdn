@@ -6,7 +6,9 @@
  * ``controller_synced: false`` with a warning when it did not confirm; the
  * pages ignored that and closed the dialog as if all went well. Both the
  * current answer (record removed anyway) and the documented one (record kept,
- * ``success: false``) are covered.
+ * ``success: false``) are covered. A kept record can be removed alone
+ * (``local_only``): for a controller that is gone for good nothing else
+ * would ever remove it.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
@@ -63,7 +65,7 @@ describe('VLAN delete the controller did not confirm', () => {
     await deleteVlan(user);
     expect(await screen.findByText('The controller did not confirm the deletion')).toBeInTheDocument();
     expect(screen.getByText(new RegExp(`VLAN 20 voice was removed from FreeSDN.*may still exist there.*${WARNING}`))).toBeInTheDocument();
-    expect(networkApi.vlans.delete).toHaveBeenCalledWith('v-20');
+    expect(networkApi.vlans.delete).toHaveBeenCalledWith('v-20', { confirmed: false });
   });
 
   it('says FreeSDN kept the VLAN (documented answer)', async () => {
@@ -71,7 +73,23 @@ describe('VLAN delete the controller did not confirm', () => {
     const user = userEvent.setup();
     renderWithProviders(<VlansPage />, { initialPath: '/vlans' });
     await deleteVlan(user);
-    expect(await screen.findByText(new RegExp(`FreeSDN kept VLAN 20 voice.*${WARNING}`))).toBeInTheDocument();
+    const dialog = await screen.findByRole('alertdialog', { name: /Not deleted/ });
+    expect(dialog).toHaveTextContent(new RegExp(`FreeSDN kept VLAN 20 voice.*${WARNING}\\. You can remove only FreeSDN's record`));
+    vi.mocked(networkApi.vlans.delete).mockResolvedValue({ data: { success: true, controller_synced: false, controller_warning: 'Removed from FreeSDN only' } } as never);
+    await user.click(within(dialog).getByRole('button', { name: 'Remove only the record' }));
+    await waitFor(() => expect(networkApi.vlans.delete).toHaveBeenLastCalledWith('v-20', { localOnly: true }));
+    expect(await screen.findByText("Only FreeSDN's record was removed")).toBeInTheDocument();
+  });
+
+  it('keeps the record when the operator says so', async () => {
+    vi.mocked(networkApi.vlans.delete).mockResolvedValue({ data: { success: false, controller_synced: false, controller_warning: WARNING } } as never);
+    const user = userEvent.setup();
+    renderWithProviders(<VlansPage />, { initialPath: '/vlans' });
+    await deleteVlan(user);
+    const dialog = await screen.findByRole('alertdialog', { name: /Not deleted/ });
+    await user.click(within(dialog).getByRole('button', { name: 'Keep it' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(networkApi.vlans.delete).toHaveBeenCalledTimes(1);
   });
 
   it('says nothing extra when the controller confirmed', async () => {
@@ -100,6 +118,9 @@ describe('WiFi delete the controller did not confirm', () => {
     const user = userEvent.setup();
     renderWithProviders(<WifiNetworksPage />, { initialPath: '/wifi' });
     await deleteWifi(user);
-    expect(await screen.findByText(new RegExp(`FreeSDN kept Guest.*${WARNING}`))).toBeInTheDocument();
+    const dialog = await screen.findByRole('alertdialog', { name: /Not deleted/ });
+    expect(dialog).toHaveTextContent(new RegExp(`FreeSDN kept Guest.*${WARNING}`));
+    await user.click(within(dialog).getByRole('button', { name: 'Remove only the record' }));
+    await waitFor(() => expect(networkApi.wifi.delete).toHaveBeenLastCalledWith('w-1', { localOnly: true }));
   });
 });

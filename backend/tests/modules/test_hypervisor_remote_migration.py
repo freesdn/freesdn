@@ -19,9 +19,12 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.adapters.base import AdapterResult
-from app.modules.hypervisor.service import _remote_endpoint
+from app.adapters.proxmox.adapter import ProxmoxAdapter
+from app.modules.hypervisor.schemas import RemoteMigrateRequest
+from app.modules.hypervisor.service import HypervisorService, _remote_endpoint
 from app.services.adapter_proxmox_container import GatewayProxmoxContainerService
 from app.services.adapter_proxmox_vm import GatewayProxmoxVmService
 
@@ -129,3 +132,99 @@ async def test_the_staged_path_requires_a_bridge(kind: str) -> None:
     assert refused.value.status_code == 400
     assert "target_bridge" in str(refused.value.detail)
     getattr(adapter, method).assert_not_awaited()
+
+
+def _asked(host: str) -> RemoteMigrateRequest:
+    fields = vars(_request(target_host=host))
+    return RemoteMigrateRequest(**fields, target_storage="local-lvm")
+
+
+@pytest.mark.parametrize(
+    ("host", "sent"),
+    [
+        ("192.168.10.20", "192.168.10.20"),
+        ("10.1.2.3", "10.1.2.3"),
+        ("fd12:3456::20", "fd12:3456::20"),
+        ("8.8.8.8", "8.8.8.8"),
+        (" PVE-B.example.net ", "pve-b.example.net"),
+    ],
+)
+def test_the_target_may_be_on_the_private_network(
+    monkeypatch: pytest.MonkeyPatch, host: str, sent: str
+) -> None:
+    """E150: a private address was refused, and that is where the other cluster is."""
+    monkeypatch.setattr("app.core.security_utils._resolve_hostname", lambda _n: ["10.1.2.3"])
+    assert f",host={sent},port=8006" in _remote_endpoint(_asked(host))
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1",
+        "::1",
+        "::ffff:127.0.0.1",
+        "169.254.169.254",
+        "fe80::1",
+        "0.0.0.0",
+        "metadata.google.internal",
+        "loops-back.example.net",
+        # not a host alone: Proxmox would misread its endpoint
+        "https://192.168.10.20",
+        "192.168.10.20:8006",
+        "[fd12:3456::20]",
+        "192.168.10.20,port=1",
+        "root@192.168.10.20",
+        "",
+    ],
+)
+def test_an_unsafe_or_malformed_target_stays_refused(
+    monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    """E150: loopback, link-local and metadata addresses are refused as everywhere else."""
+    monkeypatch.setattr("app.core.security_utils._resolve_hostname", lambda _n: ["127.0.0.1"])
+    with pytest.raises(ValidationError):
+        _asked(host)
+
+
+@pytest.mark.parametrize("path", ["direct", "staged"])
+@pytest.mark.parametrize("restart", [False, True])
+async def test_a_container_is_never_asked_to_move_live(
+    monkeypatch: pytest.MonkeyPatch, path: str, restart: bool
+) -> None:
+    """E151: both paths asked for a live migration unless told otherwise. Proxmox has none for
+    a container, so a running one could not be moved, and the direct route had no ``restart``."""
+    adapter = ProxmoxAdapter(host="pve-a.example.net", username="u@pam!t", password="x")
+    adapter._client = client = MagicMock()
+    client.post = AsyncMock(return_value="UPID:pve1:1")
+    monkeypatch.setattr(adapter, "_ensure_connected", lambda: None)
+
+    if path == "staged":
+        svc, _, _ = _staged("container")
+        svc._get_proxmox_adapter = AsyncMock(return_value=adapter)
+        monkeypatch.setattr(adapter, "disconnect", AsyncMock())
+        asked = {"target_endpoint": ENDPOINT, "target_storage": "local-lvm", "target_bridge": "1"}
+        change = _change("container", asked | ({"restart": True} if restart else {}))
+        await svc.build_applier(change)(change)
+    else:
+        from app.modules.hypervisor.schemas import RemoteMigrateContainerRequest
+
+        kept: dict[str, Any] = {}
+
+        async def _write(*_a: Any, perform: Any, payload: dict[str, Any], **_kw: Any) -> Any:
+            kept.update(payload)
+            return await perform()
+
+        monkeypatch.setattr("app.services.device_writes.write_controller_config", _write)
+        monkeypatch.setattr(ProxmoxAdapter, "__aenter__", AsyncMock(return_value=adapter))
+        monkeypatch.setattr(ProxmoxAdapter, "__aexit__", AsyncMock(return_value=None))
+        direct = HypervisorService(MagicMock())
+        monkeypatch.setattr(direct, "_get_adapter", AsyncMock(return_value=adapter))
+        fields = vars(_request()) | ({"restart": True} if restart else {})
+        body = RemoteMigrateContainerRequest.model_construct(**fields, target_storage="local-lvm")
+        result = await direct.remote_migrate_container(MagicMock(), "pve1", 101, body)
+        assert result.success
+        assert (kept["restart"], "online" in kept) == (restart, False)
+
+    sent = client.post.await_args.kwargs["data"]
+    assert "online" not in sent
+    assert sent.get("restart") == (1 if restart else None)

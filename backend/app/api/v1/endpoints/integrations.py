@@ -19,7 +19,7 @@ Design:
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -397,20 +397,74 @@ def _org_id(user: Any) -> UUID:
     return oid
 
 
-def _integration_to_response(i: Any) -> dict[str, Any]:
+async def _delivery_stats(session: AsyncSession, webhook_ids: list[UUID]) -> dict[UUID, Any]:
+    """What each webhook's delivery log says: the newest attempt, and the last seven
+    days counted. Read from the log itself: the integration's own columns for this are
+    written by nobody, so the page showed "never delivered" beside a full log (E136)."""
+    from app.models.webhooks import DeliveryStatus, Webhook, WebhookDelivery
+
+    if not webhook_ids:
+        return {}
+    newest = await session.execute(
+        select(WebhookDelivery.webhook_id, WebhookDelivery.sent_at, WebhookDelivery.status)
+        .where(WebhookDelivery.webhook_id.in_(webhook_ids), WebhookDelivery.sent_at.is_not(None))
+        .distinct(WebhookDelivery.webhook_id)
+        .order_by(WebhookDelivery.webhook_id, WebhookDelivery.sent_at.desc())
+    )
+    stats: dict[UUID, Any] = {
+        row.webhook_id: {
+            "last_delivery_at": row.sent_at.isoformat(),
+            "last_delivery_status": str(row.status),
+        }
+        for row in newest
+    }
+    # One row per event, whatever number of attempts it took. One whose first attempt is
+    # still under way is neither a success nor a failure yet.
+    counted = await session.execute(
+        select(
+            WebhookDelivery.webhook_id,
+            func.count().label("total"),
+            func.count()
+            .filter(WebhookDelivery.status == DeliveryStatus.DELIVERED)
+            .label("delivered"),
+        )
+        .where(
+            WebhookDelivery.webhook_id.in_(webhook_ids),
+            WebhookDelivery.status != DeliveryStatus.PENDING,
+            WebhookDelivery.created_at >= datetime.now(UTC) - timedelta(days=7),
+        )
+        .group_by(WebhookDelivery.webhook_id)
+    )
+    for row in counted:
+        stats.setdefault(row.webhook_id, {}).update(
+            delivery_count_7d=row.total, success_count_7d=row.delivered
+        )
+    # The webhook alone decides whether anything is sent, and it has a page of its own
+    # to switch it off: the integration still said that it was on (E494).
+    sending = await session.execute(
+        select(Webhook.id, Webhook.enabled).where(Webhook.id.in_(webhook_ids))
+    )
+    for row in sending:
+        stats.setdefault(row.id, {})["is_enabled"] = row.enabled
+    return stats
+
+
+def _integration_to_response(i: Any, stats: dict[UUID, Any] | None = None) -> dict[str, Any]:
+    """``stats``: :func:`_delivery_stats` of its webhook; none for one just created."""
+    delivered = (stats or {}).get(i.webhook_id, {})
     return {
         "id": str(i.id),
         "name": i.name,
         "description": i.description,
         "integration_type": i.integration_type,
         "webhook_id": str(i.webhook_id),
-        "is_enabled": i.is_enabled,
+        "is_enabled": delivered.get("is_enabled", i.is_enabled),
         "event_subscriptions": i.event_subscriptions or [],
         "config": i.config or {},
-        "last_delivery_at": i.last_delivery_at.isoformat() if i.last_delivery_at else None,
-        "last_delivery_status": i.last_delivery_status,
-        "delivery_count_7d": i.delivery_count_7d,
-        "success_count_7d": i.success_count_7d,
+        "last_delivery_at": delivered.get("last_delivery_at"),
+        "last_delivery_status": delivered.get("last_delivery_status"),
+        "delivery_count_7d": delivered.get("delivery_count_7d", 0),
+        "success_count_7d": delivered.get("success_count_7d", 0),
         "created_at": i.created_at.isoformat() if i.created_at else "",
         "updated_at": i.updated_at.isoformat() if i.updated_at else None,
     }
@@ -442,6 +496,9 @@ async def list_event_categories(user: Any = Depends(get_current_active_user)) ->
 @router.get("/templates")
 async def list_integration_templates(user: Any = Depends(get_current_active_user)) -> Any:
     """List pre-configured integration templates (aliases for common type defaults)."""
+    # Only what the raw event body can do. Slack refuses it and PagerDuty needs its
+    # routing key (see INTEGRATION_TYPES), and no event says that a backup succeeded, so
+    # the templates for those three failed on every delivery (E492).
     templates = [
         {
             "id": "n8n-device-monitor",
@@ -451,31 +508,13 @@ async def list_integration_templates(user: Any = Depends(get_current_active_user
             "default_events": ["device.status.changed"],
         },
         {
-            "id": "slack-critical-alerts",
-            "name": "Slack Critical Alerts",
-            "integration_type": "slack",
-            "description": "Post critical and escalated alerts to a Slack channel",
-            "default_events": ["alert.fired"],
-        },
-        {
-            "id": "pagerduty-incidents",
-            "name": "PagerDuty Incident Bridge",
-            "integration_type": "pagerduty",
-            "description": "Create and auto-resolve PagerDuty incidents from FreeSDN alerts",
-            "default_events": ["alert.fired", "alert.resolved"],
-        },
-        {
             "id": "security-event-stream",
-            "name": "Security Event Stream",
+            "name": "All events",
             "integration_type": "webhook",
-            "description": "Stream all security events to a SIEM or log aggregator",
-            "default_events": [],
-        },
-        {
-            "id": "backup-status",
-            "name": "Backup Status Notifications",
-            "integration_type": "slack",
-            "description": "Get notified on backup success and failure",
+            "description": (
+                "Send every event of the organization, not only security events, to a "
+                "SIEM or log aggregator"
+            ),
             "default_events": [],
         },
     ]
@@ -523,8 +562,9 @@ async def list_integrations(
         .all()
     )
 
+    stats = await _delivery_stats(session, [r.webhook_id for r in rows])
     return {
-        "items": [_integration_to_response(r) for r in rows],
+        "items": [_integration_to_response(r, stats) for r in rows],
         "total": total,
         "page": page,
         "per_page": per_page,
@@ -570,7 +610,7 @@ async def create_integration(
         # returned 500 with a stack trace in the log instead of a
         # clean 422 for ``https://169.254.169.254/...`` etc.
         logger.info("Integration create rejected: %s", exc)
-        raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(str(exc)))
+        raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(exc))
 
     integration = Integration(
         organization_id=org_id,
@@ -610,7 +650,7 @@ async def get_integration(
     ).scalar_one_or_none()
     if not row:
         raise HTTPException(http_status.HTTP_404_NOT_FOUND, detail="Integration not found")
-    return _integration_to_response(row)
+    return _integration_to_response(row, await _delivery_stats(session, [row.webhook_id]))
 
 
 @router.patch("/{integration_id}")
@@ -662,15 +702,14 @@ async def update_integration(
             )
         except ValueError as exc:
             logger.info("Integration update rejected: %s", exc)
-            raise HTTPException(
-                http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(str(exc))
-            )
+            raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=reply_text(exc))
 
     row.updated_at = datetime.now(UTC)
     await session.flush()
     await session.refresh(row)
+    stats = await _delivery_stats(session, [row.webhook_id])
     await session.commit()
-    return _integration_to_response(row)
+    return _integration_to_response(row, stats)
 
 
 @router.delete("/{integration_id}", status_code=http_status.HTTP_204_NO_CONTENT)
@@ -818,7 +857,7 @@ async def test_integration(
         # to the caller rather than surfacing an opaque 500 stack trace.
         await session.rollback()
         logger.warning("Integration test dispatch failed (webhook=%s): %s", row.webhook_id, exc)
-        return {"status": "error", "error": reply_text(str(exc))}
+        return {"status": "error", "error": reply_text(exc)}
     await session.commit()
 
     if not result:
@@ -829,7 +868,7 @@ async def test_integration(
         "delivery_id": str(result.id),
         "response_code": result.response_code,
         "response_time_ms": result.response_time_ms,
-        "error": result.error_message,
+        "error": reply_text(result.error_message),
     }
 
 

@@ -9,7 +9,7 @@
  * not shown claiming zero clients.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 
@@ -17,6 +17,8 @@ import NetworkClientsPage from '../NetworkClientsPage';
 import { networkApi } from '@/lib/api';
 import { useSiteStore } from '@/stores/siteStore';
 import { renderWithProviders } from '@/test-utils';
+import { makeUser } from '@/test-utils/factories';
+import { useAuthStore } from '@/stores/authStore';
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api');
@@ -93,4 +95,21 @@ describe('Clients page', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: /try again|retry/i }));
     expect(await screen.findByText('Lobby kiosk')).toBeInTheDocument();
   });
+});
+
+it('offers no change to an account that may only look', async () => {
+  const before = useAuthStore.getState().user;
+  const user = userEvent.setup();
+  useAuthStore.setState({ user: makeUser({ role: 'viewer', is_org_admin: false, permissions: ['network:read', 'device:read'] }) });
+  try {
+    renderWithProviders(<NetworkClientsPage />);
+    expect(await screen.findByText('Lobby kiosk')).toBeInTheDocument();
+    expect(screen.getByText('Your access lets you view this page, but not change anything on it.')).toBeInTheDocument();
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    await user.click(screen.getAllByRole('button', { name: 'More actions' })[0]);
+    expect(await screen.findByRole('menuitem', { name: 'Block' })).toHaveAttribute('data-disabled');
+    expect(screen.getByRole('menuitem', { name: 'View details' })).not.toHaveAttribute('data-disabled');
+  } finally {
+    act(() => useAuthStore.setState({ user: before }));
+  }
 });

@@ -26,7 +26,7 @@
 import { AxiosError } from 'axios';
 
 import { api } from './client';
-import { isReadOnlyRefusal, parseApiError } from './errors';
+import { isReadOnlyRefusal, parseApiError, questionText } from './errors';
 import type {
   ChangeStatus,
   PendingChangeResponse,
@@ -236,13 +236,24 @@ export interface ListChangesParams {
 }
 
 /**
+ * The device's whole queue in one request, a failure included. For a caller that must tell "nothing waits" from "could
+ * not be read"; ``listChangesForGateway`` falls back to the per-domain lists instead.
+ */
+export function listDeviceChanges(vendor: GatewayVendor, deviceId: string, params: ListChangesParams = {}) {
+  return api.get<PendingChangeResponse[]>(`/gateway-vpn/changes/by-gateway/${enc(deviceId)}`, {
+    params: { vendor, ...params },
+  });
+}
+
+/**
  * Fetch all pending/applied/failed changes for a gateway across every
  * known feature domain for its vendor.
  *
  * Resilient: a failing domain endpoint (404, 403, 500) does not abort
  * the whole list, its rows are simply absent. This matches operator
  * expectation: "show me what I've staged on this box" must work even
- * if one module is broken.
+ * if one module is broken. When every one of them fails it throws: an
+ * empty list would say that nothing waits.
  */
 export async function listChangesForGateway(
   vendor: GatewayVendor,
@@ -310,6 +321,9 @@ async function _listChangesByDomainFanout(
     ),
   );
 
+  const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed.length === results.length) throw failed[0].reason;
+
   const merged: PendingChangeResponse[] = [];
   const seen = new Set<string>();
   for (const r of results) {
@@ -331,9 +345,9 @@ async function _listChangesByDomainFanout(
 /**
  * Push a staged change to the live device.
  *
- * Forces ``{force: true}`` server-side, there is no UI opt-out for the
- * force flag because the drawer is the ONLY apply path. The other half
- * of the dual-gate (``OMADA_READ_ONLY=false``) is environment-only.
+ * Always sends ``{force: true}``: applying is the explicit act the flag
+ * stands for. It does not lift read-only mode, which is switched in Settings
+ * and which ``ADAPTER_READ_ONLY=true`` in the server environment always keeps on.
  *
  * ``confirmed`` is the operator's deliberate sign-off for a CATASTROPHIC or
  * destructive change (any delete, plus device restart/disable/upgrade and
@@ -439,12 +453,25 @@ export interface ApplyErrorInfo {
   status: number | null;
   /** Best-effort human message extracted from the response body. */
   message: string;
-  /** True if the backend rejected because ``OMADA_READ_ONLY=true``. */
+  /** True if the backend refused because read-only mode is on. */
   isReadOnly: boolean;
   /** True if the operator lacks the role/permission for this feature. */
   isForbidden: boolean;
   /** RouterOS / vendor adapter's own response, if surfaced. */
   vendorError?: string;
+  /**
+   * What the server asks before it applies the change: it was not applied, it still waits, and the same request with
+   * ``confirmed`` goes through. Some of these are known only after the server read the device, so nothing on the
+   * change says so beforehand.
+   */
+  asks?: string;
+}
+
+/** The question of a 409 that wants ``confirmed``, or undefined for every other refusal. */
+function confirmationAsked(status: number | null, type: string | null, message: string): string | undefined {
+  if (status !== 409) return undefined;
+  if (type?.toLowerCase() !== 'confirmation_required' && !/\bconfirmed=true\b/i.test(message)) return undefined;
+  return questionText(message);
 }
 
 /**
@@ -472,6 +499,7 @@ export function describeApplyError(err: unknown): ApplyErrorInfo {
   const parsed = parseApiError(err, info.message);
   info.status = parsed.status;
   info.message = parsed.message;
+  info.asks = confirmationAsked(parsed.status, parsed.type, parsed.message);
   const data = err.response?.data as
     | { applied_response?: { error?: string } }
     | undefined;

@@ -12,8 +12,7 @@
 import * as React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useToast } from '@/hooks/use-toast';
-import { controllersApi } from '@/lib/api/controllers';
+import { useSyncAllControllers } from '@/hooks/useSyncAllControllers';
 import {
   CommandDialog,
   CommandEmpty,
@@ -45,8 +44,7 @@ import {
 import { useAuthStore } from '@/stores/authStore';
 import { useModuleStore } from '@/stores/moduleStore';
 import { useSiteStore } from '@/stores/siteStore';
-import { buildSections, flattenItems, type NavItem } from '@/lib/nav-data';
-import { getApiErrorMessage } from '@/lib/api/errors';
+import { buildSections, flattenItems, mayOpenNavItem, withCurrentNames, type NavItem } from '@/lib/nav-data';
 
 interface PaletteCommand {
   id: string;
@@ -70,31 +68,19 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const [search, setSearch] = React.useState('');
   const navigate = useNavigate();
   const location = useLocation();
-  const { toast } = useToast();
   const { t } = useTranslation('common');
 
   const isOpen = open ?? internalOpen;
   const setIsOpen = onOpenChange ?? setInternalOpen;
 
   const setTheme = useUIStore((s) => s.setTheme);
-  const { logout } = useAuthStore();
+  const { logout, user, hasPermission } = useAuthStore();
   const { isModuleEnabled } = useModuleStore();
   const selectedSiteId = useSiteStore((s) => s.selectedSiteId);
   const isInSite = selectedSiteId !== null;
   const recentRoutes = useRecentRoutes();
 
-  // Global keyboard shortcut (⌘K / Ctrl+K)
-  React.useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        setIsOpen(!isOpen);
-      }
-    };
-
-    document.addEventListener('keydown', down);
-    return () => document.removeEventListener('keydown', down);
-  }, [isOpen, setIsOpen]);
+  // Ctrl+K / ⌘K is handled in useGlobalShortcuts (App). A second listener here opened and closed on one press.
 
   const runCommand = React.useCallback(
     (command: () => void | Promise<void>) => {
@@ -105,66 +91,10 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     [setIsOpen],
   );
 
+  const syncAll = useSyncAllControllers();
   const syncAllControllers = React.useCallback(async () => {
-    try {
-      const response = await controllersApi.getAll();
-      const controllers = Array.isArray(response.data)
-        ? response.data.filter(
-            (controller): controller is { id: string } =>
-              typeof controller === 'object' &&
-              controller !== null &&
-              'id' in controller &&
-              typeof controller.id === 'string',
-          )
-        : [];
-
-      if (controllers.length === 0) {
-        toast({
-          title: t('CommandPalette.sync.none.title'),
-          description: t('CommandPalette.sync.none.description'),
-        });
-        navigate('/controllers');
-        return;
-      }
-
-      const results = await Promise.allSettled(
-        controllers.map((controller) => controllersApi.sync(controller.id)),
-      );
-      const succeeded = results.filter((r) => r.status === 'fulfilled').length;
-      const failed = results.length - succeeded;
-
-      if (failed === 0) {
-        toast({
-          title: t('CommandPalette.sync.started.title'),
-          description: t('CommandPalette.sync.started.description', { count: succeeded }),
-        });
-      } else if (succeeded === 0) {
-        toast({
-          title: t('CommandPalette.sync.failed.title'),
-          description: t('CommandPalette.sync.failed.description'),
-          variant: 'destructive',
-        });
-      } else {
-        toast({
-          title: t('CommandPalette.sync.partial.title'),
-          description: t('CommandPalette.sync.partial.description', {
-            count: succeeded,
-            failed,
-          }),
-          variant: 'destructive',
-        });
-      }
-
-      navigate('/controllers');
-    } catch (error) {
-      toast({
-        title: t('CommandPalette.sync.failed.title'),
-        description:
-          getApiErrorMessage(error, t('CommandPalette.sync.error')),
-        variant: 'destructive',
-      });
-    }
-  }, [navigate, toast, t]);
+    if ((await syncAll()) !== null) navigate('/controllers');
+  }, [navigate, syncAll]);
 
   // ── Auto-generate navigation commands from nav-data ──
   const navigationCommands: PaletteCommand[] = React.useMemo(() => {
@@ -175,6 +105,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       .filter((item: NavItem) => {
         // Apply module gating
         if (item.moduleId && !isModuleEnabled(item.moduleId)) return false;
+        if (!mayOpenNavItem(item, { user, hasPermission })) return false;
         // Apply site visibility filtering
         if (item.siteVisibility === 'global' && isInSite) return false;
         if (item.siteVisibility === 'site' && !isInSite) return false;
@@ -188,7 +119,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         group: item.sectionTitle ?? 'Navigation',
         action: () => navigate(item.href),
       }));
-  }, [navigate, isModuleEnabled, isInSite, t]);
+  }, [navigate, isModuleEnabled, isInSite, user, hasPermission, t]);
 
   // ── Action commands (real handlers only) ──
   const actionCommands: PaletteCommand[] = React.useMemo(
@@ -205,13 +136,13 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         id: 'action-sync',
         label: t('CommandPalette.actions.syncAll'),
         icon: RefreshCw,
-        shortcut: '⌘ R',
         action: syncAllControllers,
         keywords: ['refresh', 'update'],
         group: 'Actions',
       },
-    ],
-    [navigate, syncAllControllers, t],
+      // What the server asks for them: discovery.py, controllers.py.
+    ].filter(({ id }) => !user || hasPermission(id === 'action-sync' ? 'controller:update' : 'discovery:run')),
+    [navigate, syncAllControllers, user, hasPermission, t],
   );
 
   // ── Theme commands (use UIStore, not localStorage hack) ──
@@ -253,7 +184,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         label: t('CommandPalette.help.docs'),
         icon: FileText,
         action: () => {
-          window.open('/docs', '_blank', 'noopener,noreferrer');
+          window.open('https://docs.freesdn.org', '_blank', 'noopener,noreferrer');
         },
         keywords: ['guide', 'manual'],
         group: 'Help',
@@ -295,7 +226,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   // ── Recent commands (only when search is empty) ──
   const recentCommands: PaletteCommand[] = React.useMemo(() => {
     if (search.trim()) return [];
-    return recentRoutes
+    return withCurrentNames(recentRoutes, t)
       .filter((r) => r.path !== location.pathname)
       .slice(0, 5)
       .map((r) => ({
@@ -306,7 +237,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         group: 'Recent',
         keywords: ['recent', 'recently visited'],
       }));
-  }, [recentRoutes, location.pathname, search, navigate]);
+  }, [recentRoutes, location.pathname, search, navigate, t]);
 
   // ── Group navigation commands by section title ──
   const groupedNav = React.useMemo(() => {

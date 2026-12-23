@@ -21,7 +21,10 @@ export type ChangeOperation =
   ApiSchemas['PendingChangeResponse']['operation'];
 export type ChangeStatus = ApiSchemas['PendingChangeResponse']['status'];
 export type PendingChangeRequest = ApiSchemas['PendingChangeRequest'];
-export type PendingChangeResponse = ApiSchemas['PendingChangeResponse'];
+export type PendingChangeResponse = ApiSchemas['PendingChangeResponse'] & {
+  /** The server refuses the apply unless it is confirmed. Not sent by every server version yet. */
+  requires_confirmation?: boolean;
+};
 
 export interface GatewayCollectionResponse<T = Record<string, unknown>> {
   controller_id: string;

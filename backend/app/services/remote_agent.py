@@ -40,6 +40,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.url_secrets import reply_text
+from app.services.release_signing import parse_agent_version
 
 if TYPE_CHECKING:
     from app.models.agents import AgentHeartbeat, AgentTask, RemoteAgent
@@ -97,6 +98,36 @@ DEVICE_WRITE_TASK_TYPES: frozenset[str] = frozenset(
 #: ``task_data`` key naming the user who asked for a task, so a task handed out
 #: later (scheduled, or queued for an offline agent) is re-authorized then.
 REQUESTED_BY_KEY = "_requested_by"
+
+#: Up to this version an agent ends every command after ten minutes, and a scan ended that
+#: way reports no host at all. A full scan of more than a small network needs longer.
+_LAST_AGENT_WITHOUT_LONG_SCANS = parse_agent_version("1.0.4")
+
+
+def log_agent_update(agent_id: str | None, news: dict[str, Any]) -> None:
+    """What an agent says of its own update: refused, failed or restarting. No command
+    asked for it, so the log is where it can be seen."""
+    logger.log(
+        logging.INFO if news.get("success") else logging.WARNING,
+        "Agent %s, update to %.60r: %.200r",
+        agent_id,
+        news.get("version"),
+        news.get("detail"),
+    )
+
+
+def scan_for_agent(agent: "RemoteAgent", scan_type: str) -> tuple[str, str | None]:
+    """The scan type to send to ``agent``, and what to tell the user when it is not the one
+    they asked for."""
+    if (
+        scan_type != "full"
+        or parse_agent_version(agent.version or "") > _LAST_AGENT_WITHOUT_LONG_SCANS
+    ):
+        return scan_type, None
+    return "quick", (
+        f"Agent version {agent.version or 'unknown'} may lose all it found in a full scan, "
+        "so this is a quick scan. Update the agent to run full scans."
+    )
 
 
 async def record_device_task_handout(
@@ -353,11 +384,14 @@ class ReportNotSaved(Exception):  # noqa: N818 - says what happened, as the othe
 
 def _save_may_succeed_later(exc: BaseException) -> bool:
     """Whether a failed save may succeed when tried again: the database or its pool
-    could not be reached, not a report that can never be saved. Such a report is
-    still acknowledged, so the agent does not send it on every connection."""
+    could not be reached, or it ended this save for another one that waited for it, not a
+    report that can never be saved. Such a report is still acknowledged, so the agent does
+    not send it on every connection."""
     from sqlalchemy import exc as sa_exc
 
-    if isinstance(exc, sa_exc.DBAPIError) and exc.connection_invalidated:
+    from app.services.discovered_hosts import no_host_s_fault
+
+    if no_host_s_fault(exc):
         return True
     return isinstance(
         exc,
@@ -530,7 +564,7 @@ class AgentConnection:
     def add_report_handler(
         self,
         report_type: AgentReportType,
-        handler: Callable[[AgentReport], None],
+        handler: Callable[[AgentReport], Any],
     ) -> None:
         """Register handler for specific report type."""
         if report_type not in self._report_handlers:
@@ -675,8 +709,11 @@ class AgentConnection:
             self.info.last_heartbeat = datetime.now(UTC)
             self.info.status = AgentStatus.ONLINE
 
-            # Update agent stats from heartbeat
-            payload = report.payload
+            from app.services.discovered_hosts import plain_from_agent
+
+            # Update agent stats from heartbeat. One character the database cannot hold
+            # cost all of it, the agent's sign of life too.
+            payload = plain_from_agent(report.payload)
             self.info.uptime_seconds = _as_int(payload.get("uptime_seconds"))
             self.info.cpu_percent = _as_float(payload.get("cpu_percent"))
             self.info.memory_percent = _as_float(payload.get("memory_percent"))
@@ -766,7 +803,8 @@ class AgentConnection:
                     command_id=report.command_id,
                     success=report.type != AgentReportType.ERROR,
                     result=report.payload,
-                    error=report.payload.get("error")
+                    # The agent's error reports say why under "message" (E371).
+                    error=report.payload.get("error") or report.payload.get("message")
                     if report.type == AgentReportType.ERROR
                     else None,
                 )
@@ -903,6 +941,8 @@ async def _maybe_notify_schedule_run(
             title=title,
             body="\n".join(body_lines),
             organization_id=schedule.organization_id,
+            site_id=schedule.site_id,
+            severity="warning" if run_status == "failed" else "info",
         )
         logger.info(
             "Dispatched notifications for schedule %s (status=%s, new=%d)",
@@ -915,6 +955,18 @@ async def _maybe_notify_schedule_run(
             "dispatch_notifications failed for schedule %s",
             schedule.name,
         )
+
+
+async def _notify_of_run(db: AsyncSession, **run: Any) -> None:
+    """:func:`_maybe_notify_schedule_run` for a run that is stored: a delivery that fails
+    takes nothing back."""
+    try:
+        await _maybe_notify_schedule_run(db, **run)
+        await db.commit()
+    except Exception:
+        with contextlib.suppress(Exception):
+            await db.rollback()
+        logger.warning("Scheduled scan notification persistence failed")
 
 
 # =============================================================================
@@ -975,9 +1027,14 @@ _REPORT_ID_MAX = 64
 def report_ack(data: dict[str, Any], report: AgentReport) -> dict[str, Any] | None:
     """The acknowledgement of a handled report the agent keeps until it gets one, or
     None: another report, or one naming no id (an agent from before 27.01) or an id
-    that is not letters, digits, ``-`` and ``_``."""
+    that is not letters, digits, ``-`` and ``_``.
+
+    An agent also repeats that it refuses an update until the server knows of it."""
     report_id = data.get("report_id")
-    if report.type not in ACKNOWLEDGED_REPORTS or not isinstance(report_id, str):
+    awaited = report.type in ACKNOWLEDGED_REPORTS or (
+        isinstance(report.payload, dict) and report.payload.get("event_type") == "agent_update"
+    )
+    if not awaited or not isinstance(report_id, str):
         return None
     bare = report_id.replace("-", "").replace("_", "")
     if not (0 < len(report_id) <= _REPORT_ID_MAX and bare.isascii() and bare.isalnum()):
@@ -1064,10 +1121,12 @@ LATE_RESULT_SAVED = "late_result_saved_at"
 
 
 def _result_recorded(task: Any) -> bool:
-    """Whether ``task`` has its scan result recorded: completed, or cancelled with its
-    late result's hosts saved."""
+    """Whether ``task`` has its scan result recorded: completed, failed with the hosts
+    found until then, or cancelled with its late result's hosts saved."""
     if task.status == "completed":
         return True
+    if task.status == "failed":
+        return "devices" in (task.result or {})
     return task.status == "cancelled" and LATE_RESULT_SAVED in (task.result or {})
 
 
@@ -1160,9 +1219,7 @@ class AgentRegistryService:
             try:
                 result = await connection.send_command(command, wait_result=True)
             except Exception as exc:
-                result = CommandResult(
-                    command_id=command.id, success=False, error=reply_text(str(exc))
-                )
+                result = CommandResult(command_id=command.id, success=False, error=reply_text(exc))
             payload = None
             if result is not None:
                 payload = {
@@ -1272,7 +1329,14 @@ class AgentRegistryService:
 
         return connection
 
-    async def _persist_scan_result(self, report: AgentReport) -> None:
+    async def _persist_scan_result(
+        self,
+        report: AgentReport,
+        *,
+        again: UUID | None = None,
+        found: dict[Any, Any] | None = None,
+        saved: int | None = None,
+    ) -> None:
         """Persist a scan_result WS report into devices.discovered_hosts.
 
         Called by AgentConnection._handle_report whenever the agent emits
@@ -1290,9 +1354,24 @@ class AgentRegistryService:
         Uses a fresh DB session because the registry's ``self.db`` may
         be stale (it was bound at registry-construct time and the WS
         connection is long-lived).
+
+        ``again`` is the run id of a save that is done once more after the database was
+        lost. Whether that one was stored is not known; its run has this id then. Nothing
+        has announced the devices it found again (``found``, its session's notes): when it
+        was stored, this one finds them online. ``saved`` is the
+        number of new hosts it had when its commit was lost: if it was stored, nobody was
+        notified of the run.
         """
+        from app.services.discovered_hosts import (
+            no_host_s_fault,
+            plain_from_agent,
+            was_rolled_back,
+        )
+
+        own_run_id = again or uuid4()
+        saving: int | None = None
         try:
-            payload = report.payload or {}
+            payload = plain_from_agent(report.payload or {})
             raw_hosts = payload.get("devices") or payload.get("results") or []
             # Bound the batch to the SAME cap the HTTP ingestion enforces
             # (DiscoveryResultsRequest max_length=5000) so the WS path can't be a
@@ -1326,7 +1405,8 @@ class AgentRegistryService:
                     type(raw_hosts).__name__,
                 )
                 raw_hosts = []
-            if len(raw_hosts) > _MAX_HOSTS:
+            cut = len(raw_hosts) > _MAX_HOSTS
+            if cut:
                 logger.warning(
                     "Agent %s scan_result has %d hosts > cap %d — truncating",
                     report.agent_id,
@@ -1353,7 +1433,7 @@ class AgentRegistryService:
             # name cannot move it, and a report sent again after a reconnect is
             # recorded once. An older agent sends the name only.
             schedule_id = _wire_uuid(payload.get("schedule_id"))
-            run_id = _wire_uuid(payload.get("run_id"))
+            run_id = _wire_uuid(payload.get("run_id")) or again
             reported_start = _wire_time(payload.get("started_at"))
             reported_end = _wire_time(payload.get("timestamp"))
             # These land in typed columns on agent_schedule_runs, and the INSERT
@@ -1377,6 +1457,8 @@ class AgentRegistryService:
                 # Text column, so no hard limit — bound it anyway so one agent
                 # cannot write an unbounded blob per scheduled run.
                 error_message = str(error_message)[:4000]
+            if cut and not error_message:
+                error_message = f"The report was cut at {_MAX_HOSTS} hosts"
 
             # Need the agent's site_id + organization_id: the site of the connection
             # that received the report. Looked up in the registry, a result handled
@@ -1398,9 +1480,12 @@ class AgentRegistryService:
             from app.db import async_session_factory
             from app.models.agents import AgentSchedule, AgentScheduleRun
             from app.models.core import Site
-            from app.services.discovered_hosts import upsert_batch
+            from app.services.discovered_hosts import announce_found_again, upsert_batch
+            from app.services.scan_sightings import count_misses
 
             async with async_session_factory() as bg_session:
+                if found:
+                    bg_session.info.update(found)
                 site_q = await bg_session.execute(
                     _sel(Site).where(Site.id == site_id, Site.deleted_at.is_(None))
                 )
@@ -1430,6 +1515,7 @@ class AgentRegistryService:
                             interactive_task.id,
                             report.agent_id,
                         )
+                        await announce_found_again(bg_session)
                         return
 
                 # The schedule the run belongs to, and whether this report was recorded
@@ -1461,6 +1547,17 @@ class AgentRegistryService:
                                 run_id,
                                 report.agent_id,
                             )
+                            await announce_found_again(bg_session)
+                            if saved is not None:
+                                await _notify_of_run(
+                                    bg_session,
+                                    schedule=schedule,
+                                    run_status=run_status,
+                                    new_host_count=saved,
+                                    total_device_count=len(hosts),
+                                    duration_seconds=duration,
+                                    error_message=error_message,
+                                )
                             return
                         if holder is not None:
                             run_id = None  # another schedule's run: not this one's id
@@ -1470,6 +1567,9 @@ class AgentRegistryService:
                 # transaction that records the run: a replay that two workers handle at
                 # once fails on the run's id and takes its hosts back with it.
                 summary: dict[str, Any] = {"created": 0, "updated": 0, "skipped": 0, "routed": {}}
+                # Seen when the scan ran, not when a report that the agent held arrived.
+                received = _dt.now(_UTC)
+                started, ended = _run_times(reported_start, reported_end, duration, received)
                 if hosts:
                     summary = await upsert_batch(
                         bg_session,
@@ -1477,6 +1577,8 @@ class AgentRegistryService:
                         organization_id=site.organization_id,
                         discovered_by_agent_id=UUID(report.agent_id),
                         hosts=hosts,
+                        schedule_id=schedule.id if schedule else None,
+                        seen_at=min(ended, received).astimezone(_UTC),
                     )
                     logger.info(
                         "Persisted scan_result from agent %s: %s",
@@ -1490,9 +1592,6 @@ class AgentRegistryService:
                 new_host_count = 0
                 if schedule_name or schedule_id is not None:
                     if schedule:
-                        started, ended = _run_times(
-                            reported_start, reported_end, duration, _dt.now(_UTC)
-                        )
                         run = AgentScheduleRun(
                             schedule_id=schedule.id,
                             agent_id=UUID(report.agent_id),
@@ -1502,9 +1601,10 @@ class AgentRegistryService:
                             error_message=error_message,
                             started_at=started,
                             completed_at=ended,
-                            **({"id": run_id} if run_id is not None else {}),
+                            id=run_id or own_run_id,
                         )
                         bg_session.add(run)
+                        await count_misses(bg_session, run, schedule, hosts)
                         # An older run reported late does not move it back.
                         if schedule.last_fired_at is None or started > schedule.last_fired_at:
                             schedule.last_fired_at = started
@@ -1536,28 +1636,34 @@ class AgentRegistryService:
                     # that runs next finds it completed and changes nothing.
                     await self._apply_interactive_report(bg_session, interactive_task.id, report)
 
+                saving = new_host_count
                 await bg_session.commit()
+                saving = None
+                await announce_found_again(bg_session)
 
                 # Dispatch notifications AFTER commit so a delivery
                 # failure can't roll back the run record. Same site
                 # (multi-tenant scope) inherits its org from the schedule.
                 if schedule_to_notify is not None:
-                    try:
-                        await _maybe_notify_schedule_run(
-                            bg_session,
-                            schedule=schedule_to_notify,
-                            run_status=run_status,
-                            new_host_count=new_host_count,
-                            total_device_count=len(hosts),
-                            duration_seconds=duration,
-                            error_message=error_message,
-                        )
-                        await bg_session.commit()
-                    except Exception:
-                        with contextlib.suppress(Exception):
-                            await bg_session.rollback()
-                        logger.warning("Scheduled scan notification persistence failed")
+                    await _notify_of_run(
+                        bg_session,
+                        schedule=schedule_to_notify,
+                        run_status=run_status,
+                        new_host_count=new_host_count,
+                        total_device_count=len(hosts),
+                        duration_seconds=duration,
+                        error_message=error_message,
+                    )
         except Exception as exc:
+            if again is None and no_host_s_fault(exc):
+                # Once more by itself: agents up to 1.0.4 do not send a report again.
+                logger.warning(
+                    "The database ended the save of a scan_result from agent %s, it is done again",
+                    report.agent_id,
+                )
+                notes = None if was_rolled_back(exc) else dict(bg_session.info)
+                await self._persist_scan_result(report, again=own_run_id, found=notes, saved=saving)
+                return
             logger.exception(
                 "Failed to persist scan_result from agent %s",
                 report.agent_id,
@@ -1573,7 +1679,9 @@ class AgentRegistryService:
         scan_result persister.
         """
         try:
-            payload = report.payload or {}
+            from app.services.discovered_hosts import plain_from_agent
+
+            payload = plain_from_agent(report.payload or {})  # A neighbour wrote the names
             site_id = _site_of(report, self._connections)
             if site_id is None:
                 logger.warning(
@@ -1621,7 +1729,7 @@ class AgentRegistryService:
                 )
                 await bg_session.commit()
                 logger.info(
-                    "Persisted topology edge from agent %s: %s/%s → %s/%s",
+                    "Persisted topology edge from agent %s: %r/%s → %r/%r",
                     report.agent_id,
                     kwargs.get("local_interface"),
                     site_id,
@@ -1656,6 +1764,9 @@ class AgentRegistryService:
         """
         cmd_id = report.command_id
         if not cmd_id:
+            news = report.payload or {}
+            if news.get("action") == "auto_update":
+                log_agent_update(report.agent_id, news)
             return
         if cmd_id not in self._interactive_tasks and report.type not in _TERMINAL_REPORTS:
             return
@@ -1714,8 +1825,11 @@ class AgentRegistryService:
         the task's own is ignored.
         """
         from app.models.agents import AgentTask
+        from app.services.discovered_hosts import plain_from_agent
 
-        payload = report.payload or {}
+        # The result is kept as it came, raw banners and all: one NUL in them failed the
+        # commit, and with it the hosts that are saved in the same transaction.
+        payload = plain_from_agent(report.payload or {})
         report_type = report.type
 
         row_q = await session.execute(select(AgentTask).where(AgentTask.id == task_uuid))
@@ -1774,23 +1888,39 @@ class AgentRegistryService:
             if task.status == "completed":
                 return True
             devices = payload.get("devices") or []
-            task.status = "completed"
+            # A scan that did not finish (its time ran out, a scanner failed) reports the
+            # hosts it found with the reason, as a scheduled run does (E355, E371).
+            unfinished = payload.get("status") == "failed"
+            if not terminal_already:
+                await self._count_finished_task(session, task, failed=unfinished)
+            task.status = "failed" if unfinished else "completed"
+            if unfinished:
+                task.error_message = str(payload.get("error") or "The scan did not finish")
             task.progress = 100
             task.completed_at = datetime.now(UTC)
+            note = (task.result or {}).get("note")  # The server's own, from the dispatch
             task.result = {
                 "devices": devices,
                 "total": payload.get("total", len(devices)),
+                **({"note": note} if note else {}),
             }
             return True
 
         elif report_type == AgentReportType.ACTION_RESULT:
             if not terminal_already:
-                task.status = "completed"
-                task.progress = 100
-                task.completed_at = datetime.now(UTC)
                 inner = payload.get("result")
+                # How a handler of the agent says that it could not do it.
+                error = inner.get("error") if isinstance(inner, dict) else None
+                if error:
+                    task.status = "failed"
+                    task.error_message = str(error)
+                else:
+                    task.status = "completed"
+                    task.progress = 100
+                task.completed_at = datetime.now(UTC)
                 if inner is not None and not task.result:
                     task.result = inner if isinstance(inner, dict) else {"data": inner}
+                await self._count_finished_task(session, task, failed=bool(error))
             return True
 
         elif report_type == AgentReportType.ERROR:
@@ -1798,8 +1928,24 @@ class AgentRegistryService:
                 task.status = "failed"
                 task.completed_at = datetime.now(UTC)
                 task.error_message = str(payload.get("message", "Agent reported error"))
+                await self._count_finished_task(session, task, failed=True)
             return True
         return False
+
+    @staticmethod
+    async def _count_finished_task(session: AsyncSession, task: Any, *, failed: bool) -> None:
+        """The agent's task counters, which only ``PersistentAgentService.update_task``
+        (an agent that reports over HTTP) moved."""
+        from app.models.agents import RemoteAgent
+
+        await session.execute(
+            update(RemoteAgent)
+            .where(RemoteAgent.id == task.agent_id, RemoteAgent.deleted_at.is_(None))
+            .values(
+                total_tasks_executed=RemoteAgent.total_tasks_executed + 1,
+                failed_tasks=RemoteAgent.failed_tasks + int(failed),
+            )
+        )
 
     async def unregister_connection(
         self, agent_id: str, connection: AgentConnection | None = None
@@ -1990,7 +2136,7 @@ class AgentRegistryService:
                     results[agent_id] = CommandResult(
                         command_id=command.id,
                         success=False,
-                        error=reply_text(str(e)),
+                        error=reply_text(e),
                     )
 
         return results

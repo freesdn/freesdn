@@ -113,14 +113,22 @@ class _PhoneClient:
         return True
 
 
-async def _push(monkeypatch: pytest.MonkeyPatch, p48: str) -> tuple[dict[str, Any], _PhoneClient]:
+async def _push(
+    monkeypatch: pytest.MonkeyPatch, p48: str, sip_port: int | None = 5060
+) -> tuple[dict[str, Any], _PhoneClient]:
     from app.modules.voip import service as voip_service
 
     phone = SimpleNamespace(
         id=uuid4(), ip_address="10.250.20.31", extension_id=uuid4(), pbx_id=uuid4(), site_id=None
     )
     ext = SimpleNamespace(extension_number="7920", display_name="fsdn phone 7920")
-    pbx = SimpleNamespace(id=phone.pbx_id, ip_address="10.250.0.16", pbx_type="freepbx", name="lab")
+    pbx = SimpleNamespace(
+        id=phone.pbx_id,
+        ip_address="10.250.0.16",
+        sip_port=sip_port,
+        pbx_type="freepbx",
+        name="lab",
+    )
     client = _PhoneClient(p48)
 
     class _Result:
@@ -152,8 +160,8 @@ async def _push(monkeypatch: pytest.MonkeyPatch, p48: str) -> tuple[dict[str, An
     async def _client(*_a: Any) -> _PhoneClient:
         return client
 
-    async def _secret(*_a: Any, **_k: Any) -> str:
-        return "sip-secret"
+    async def _secret(*_a: Any, **_k: Any) -> tuple[dict[str, str], dict[str, str]]:
+        return {"7920": "sip-secret"}, {}
 
     async def _through_staging(*_a: Any, perform: Any, **_k: Any) -> dict[str, Any]:
         return await perform()
@@ -173,6 +181,19 @@ async def _push(monkeypatch: pytest.MonkeyPatch, p48: str) -> tuple[dict[str, An
     monkeypatch.setattr("app.services.device_writes.device_scope", _scope)
     result = await svc.push_sip_config_to_phone(phone.id)
     return result, client
+
+
+@pytest.mark.parametrize(
+    ("sip_port", "server"),
+    [(5160, "10.250.0.16:5160"), (5060, "10.250.0.16"), (None, "10.250.0.16")],
+)
+async def test_the_push_names_the_pbxs_sip_port(
+    monkeypatch: pytest.MonkeyPatch, sip_port: int | None, server: str
+) -> None:
+    """E192: the push wrote the address alone, so a phone of a PBX on another SIP port
+    was sent to 5060 and lost its registration."""
+    result, client = await _push(monkeypatch, "", sip_port)
+    assert client.written["P47"] == server and result["plan"]["P47"] == server
 
 
 async def test_the_push_plan_has_no_p48(monkeypatch: pytest.MonkeyPatch) -> None:

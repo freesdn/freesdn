@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import {
   Card,
   CardContent,
@@ -73,11 +74,13 @@ export interface PortsTabPort {
   enabled: boolean;
   link_status: string;
   link_speed?: number;
-  vlan_mode: string;
-  native_vlan: number;
+  /** Null: the server did not read this port's VLANs. */
+  vlan_mode: string | null;
+  native_vlan: number | null;
   tagged_vlans: number[];
   voice_vlan?: number;
-  poe_enabled: boolean;
+  /** Null: the server sent no PoE part (no PoE, or not known to have it). */
+  poe_enabled: boolean | null;
   poe_status?: string;
   poe_power_draw?: number;
   poe_class?: number;
@@ -99,6 +102,12 @@ export interface PortsTabPort {
   tx_utilization: number;
   rx_utilization: number;
 }
+
+/** The state a row shows: a port that is switched off is "disabled", whatever its link says. */
+const portState = (port: PortsTabPort) => (port.enabled ? port.link_status : 'disabled');
+
+/** An SFP slot without a PoE part has no PoE. A copper port without one may just not have reported it. */
+const hasNoPoe = (port: PortsTabPort) => port.poe_enabled === null && port.port_type === 'sfp';
 
 // Mutation handle interface · only the bits the tab actually reads.
 export interface PortMutationHandle {
@@ -174,6 +183,8 @@ export function PortsTab({
   onRetry,
 }: PortsTabProps) {
   const { t } = useTranslation('switches');
+  // The server's own rule for every change here (switches.py).
+  const mayWrite = useMayWrite('network:write');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPorts, setSelectedPorts] = useState<string[]>([]);
 
@@ -253,11 +264,11 @@ export function PortsTab({
     {
       id: 'status',
       header: t('PortsTab.table.status'),
-      accessorFn: (port) => port.link_status,
+      accessorFn: portState,
       cell: (port) => (
         <div className="flex items-center gap-2 whitespace-nowrap">
-          <div className={`h-2 w-2 rounded-full ${getStatusColor(port.link_status)}`} aria-hidden="true" />
-          <span>{statusText(t, port.link_status)}</span>
+          <div className={`h-2 w-2 rounded-full ${getStatusColor(portState(port))}`} aria-hidden="true" />
+          <span>{statusText(t, portState(port))}</span>
         </div>
       ),
     },
@@ -288,9 +299,9 @@ export function PortsTab({
     {
       id: 'type',
       header: t('PortsTab.table.type'),
-      accessorFn: (port) => port.vlan_mode,
+      accessorFn: (port) => port.vlan_mode ?? '',
       sortable: false,
-      cell: (port) => (
+      cell: (port) => port.vlan_mode === null ? <span className="text-muted-foreground">-</span> : (
         <Badge variant="outline" className="text-xs">
           {port.vlan_mode === 'trunk' ? t('PortsTab.table.trunk') : t('PortsTab.table.access')}
         </Badge>
@@ -299,11 +310,13 @@ export function PortsTab({
     {
       id: 'vlan',
       header: 'VLAN',
-      accessorFn: (port) => port.native_vlan,
+      accessorFn: (port) => port.native_vlan ?? 0,
       align: 'right',
       cell: (port) => (
         <div className="flex items-center justify-end gap-1">
-          <Badge variant="outline" className="text-xs">{port.native_vlan}</Badge>
+          {port.native_vlan === null
+            ? <span className="text-muted-foreground">-</span>
+            : <Badge variant="outline" className="text-xs">{port.native_vlan}</Badge>}
           {port.vlan_mode === 'trunk' && port.tagged_vlans.length > 0 && (
             <span className="text-xs text-muted-foreground">+{port.tagged_vlans.length}</span>
           )}
@@ -318,7 +331,7 @@ export function PortsTab({
       header: 'PoE',
       accessorFn: (port) => (port.poe_enabled ? port.poe_power_draw ?? 0 : -1),
       align: 'right',
-      cell: (port) => port.poe_enabled ? (
+      cell: (port) => port.poe_enabled === null ? <span className="text-muted-foreground">-</span> : port.poe_enabled ? (
         <div className="flex items-center justify-end gap-1.5">
           <Zap className={`h-4 w-4 ${port.poe_status === 'delivering' ? 'text-amber-500 fill-amber-500' : 'text-muted-foreground'}`} aria-hidden="true" />
           {port.poe_power_draw !== undefined && port.poe_power_draw > 0 ? (
@@ -359,21 +372,21 @@ export function PortsTab({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => onPortEdit(port)}>
+            <DropdownMenuItem disabled={!mayWrite} onClick={() => onPortEdit(port)}>
               <Settings className="mr-2 h-4 w-4" />
               {t('PortsTab.actions.configure')}
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() => selectedSwitchId && portBounceMutation.mutate({ switchId: selectedSwitchId, portIndex: port.port_index })}
-              disabled={portBounceMutation.isPending}
+              disabled={!mayWrite || portBounceMutation.isPending}
             >
               <RefreshCw className="mr-2 h-4 w-4" />
               {t('PortsTab.actions.bouncePort')}
             </DropdownMenuItem>
-            {port.poe_enabled !== undefined && showPoeControls && (
+            {!hasNoPoe(port) && showPoeControls && (
               <DropdownMenuItem
                 onClick={() => selectedSwitchId && poeCycleMutation.mutate({ switchId: selectedSwitchId, portIndex: port.port_index })}
-                disabled={poeCycleMutation.isPending}
+                disabled={!mayWrite || poeCycleMutation.isPending}
               >
                 <Power className="mr-2 h-4 w-4" />
                 {t('PortsTab.actions.poePowerCycle')}
@@ -382,7 +395,7 @@ export function PortsTab({
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() => selectedSwitchId && portToggleMutation.mutate({ switchId: selectedSwitchId, portIndex: port.port_index, enabled: !port.enabled })}
-              disabled={portToggleMutation.isPending}
+              disabled={!mayWrite || portToggleMutation.isPending}
             >
               {port.enabled ? (
                 <>
@@ -397,12 +410,12 @@ export function PortsTab({
               )}
             </DropdownMenuItem>
             {/* PoE toggle only if PoE capable port and control is supported */}
-            {port.poe_enabled !== undefined && showPoeControls && (
+            {!hasNoPoe(port) && showPoeControls && (
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   onClick={() => selectedSwitchId && poeToggleMutation.mutate({ switchId: selectedSwitchId, portIndex: port.port_index, enabled: !port.poe_enabled })}
-                  disabled={poeToggleMutation.isPending}
+                  disabled={!mayWrite || poeToggleMutation.isPending}
                 >
                   <Zap className="mr-2 h-4 w-4" />
                   {port.poe_enabled ? t('PortsTab.actions.disablePoe') : t('PortsTab.actions.enablePoe')}
@@ -439,7 +452,7 @@ export function PortsTab({
         <div className="flex items-center gap-2">
           {selectedPorts.length > 0 && (
             <>
-              <Button variant="outline" size="sm" onClick={() => onApplyProfile(selectedPorts)}>
+              <Button variant="outline" size="sm" disabled={!mayWrite} onClick={() => onApplyProfile(selectedPorts)}>
                 <Copy className="mr-2 h-4 w-4" />
                 {t('PortsTab.toolbar.applyProfile', { count: selectedPorts.length })}
               </Button>
@@ -504,9 +517,9 @@ export function PortsTab({
                         <TooltipContent side="bottom" className="max-w-xs">
                           <div className="space-y-1">
                             <div className="font-medium">{port.port_name}{port.port_type === 'sfp' ? ' (SFP+)' : ''}</div>
-                            <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, port.link_status)}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
-                            <div className="text-xs">VLAN: {port.native_vlan} ({port.vlan_mode})</div>
-                            <div className="text-xs">PoE: {port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
+                            <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, portState(port))}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
+                            <div className="text-xs">VLAN: {port.native_vlan ?? '-'}{port.vlan_mode && ` (${port.vlan_mode})`}</div>
+                            <div className="text-xs">PoE: {port.poe_enabled === null ? '-' : port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
                             {port.neighbor_device && <div className="text-xs">→ {port.neighbor_device}{port.neighbor_port ? ` (${port.neighbor_port})` : ''}</div>}
                             {port.port_type === 'sfp' && (port.sfp_vendor || port.sfp_type) && (
                               <div className="text-xs border-t pt-1 mt-1 space-y-0.5">
@@ -566,9 +579,9 @@ export function PortsTab({
                         <TooltipContent side="bottom" className="max-w-xs">
                           <div className="space-y-1">
                             <div className="font-medium">{port.port_name}{port.port_type === 'sfp' ? ' (SFP+)' : ''}</div>
-                            <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, port.link_status)}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
-                            <div className="text-xs">VLAN: {port.native_vlan} ({port.vlan_mode})</div>
-                            <div className="text-xs">PoE: {port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
+                            <div className="text-xs">{t('PortsTab.tooltip.status')}: <span>{statusText(t, portState(port))}</span> {port.link_speed ? `• ${formatSpeed(port.link_speed)}` : ''}</div>
+                            <div className="text-xs">VLAN: {port.native_vlan ?? '-'}{port.vlan_mode && ` (${port.vlan_mode})`}</div>
+                            <div className="text-xs">PoE: {port.poe_enabled === null ? '-' : port.poe_enabled ? (port.poe_status === 'delivering' ? `${formatDecimal((port.poe_power_draw || 0), 1)}W` : t('PortsTab.tooltip.enabledIdle')) : t('PortsTab.tooltip.off')}{port.poe_status === 'delivering' && getPoeClassLabel(port.poe_class) ? ` (${getPoeClassLabel(port.poe_class)})` : ''}</div>
                             {port.neighbor_device && <div className="text-xs">→ {port.neighbor_device}{port.neighbor_port ? ` (${port.neighbor_port})` : ''}</div>}
                             {port.port_type === 'sfp' && (port.sfp_vendor || port.sfp_type) && (
                               <div className="text-xs border-t pt-1 mt-1 space-y-0.5">
@@ -623,7 +636,7 @@ export function PortsTab({
         onRetry={onRetry}
         searchable={false}
         density="compact"
-        selectable
+        selectable={mayWrite}
         selectedRows={ports.filter((port) => selectedPorts.includes(port.id))}
         onSelectionChange={(rows) => setSelectedPorts(rows.map((row) => row.id))}
         getRowLabel={(port) => port.port_name}

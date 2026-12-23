@@ -24,16 +24,16 @@
       "eventTypes": {
         "label": "Tipos de evento",
         "add": "Agregar",
-        "description": "Déjelo vacío para recibir todos los eventos excepto las actualizaciones de progreso. device.* coincide con todos los eventos de dispositivo."
+        "description": "Déjalo vacío para recibir todos los eventos excepto las actualizaciones de progreso. device.* coincide con todos los eventos de dispositivo."
       },
       "enabled": "Habilitado",
       "verifySsl": "Verificar TLS"
     },
     "deliveries": {
-      "title": "Historial de entregas",
       "empty": "Aún no hay entregas",
       "attempt": "Intento {{n}}",
-      "response": "Respuesta: {{code}}"
+      "response": "Respuesta: {{code}}",
+      "titleNamed": "Historial de entregas: {{name}}"
     },
     "toast": {
       "error": "Error",
@@ -69,7 +69,7 @@
       "menuLabel": "Acciones para {{name}}",
       "test": "Probar webhook",
       "viewDeliveries": "Ver entregas",
-      "deleteConfirm": "¿Está seguro de que desea eliminar este webhook?",
+      "deleteConfirm": "¿Seguro que quieres eliminar este webhook?",
       "delete": "Eliminar",
       "deleteTitle": "¿Eliminar el webhook \"{{name}}\"?",
       "deleteBody": "FreeSDN deja de enviarle eventos y se elimina su historial de entregas. Esta acción no se puede deshacer.",
@@ -77,7 +77,7 @@
     },
     "header": {
       "title": "Webhooks",
-      "description": "Administre las suscripciones de webhooks salientes para los eventos de FreeSDN.",
+      "description": "Gestiona las suscripciones de webhooks salientes para los eventos de FreeSDN.",
       "export": "Exportar",
       "addWebhook": "Agregar webhook"
     },
@@ -125,12 +125,23 @@
       "delete": {
         "label": "Eliminar",
         "title": "Eliminación masiva",
-        "description": "Por seguridad, elimine los webhooks de forma individual.",
+        "description": "Por seguridad, elimina los webhooks de forma individual.",
         "confirmTitle_one": "¿Eliminar {{count}} webhook?",
         "confirmTitle_other": "¿Eliminar {{count}} webhooks?",
         "confirmBody": "FreeSDN deja de enviarles eventos y se elimina su historial de entregas. Esta acción no se puede deshacer.",
         "confirmAction": "Eliminar webhooks"
-      }
+      },
+      "allDone": "{{total}} de {{total}} completados",
+      "someFailed": "{{failed}} de {{total}} fallaron",
+      "noneEnabled": "Ninguno de los webhooks seleccionados está habilitado."
+    },
+    "integration": {
+      "label": "Integración: {{name}}",
+      "ownedTitle": "El webhook \"{{name}}\" pertenece a una integración",
+      "ownedBody": "La integración \"{{name}}\" usa este webhook. Elimina en su lugar la integración: su webhook se elimina con ella.",
+      "open": "Abrir integraciones",
+      "leftOut": "Se omiten porque los usa una integración: {{names}}. Elimina en su lugar la integración.",
+      "notChecked": "No se pudo comprobar si alguna integración lo usa. Si es así, también podría eliminarse."
     }
   }
 }

@@ -56,7 +56,7 @@ export function installPageFixture() {
     if (path.startsWith('/backups/stats?')) return reply(config, { total_backups: state.backups.length, completed_backups: state.backups.length });
     if (path === '/backups/database-status') return reply(config, { state: 'healthy', severity: 'ok', enabled: true, encrypted: true, reason: 'encrypted', last_success_at: null, max_age_seconds: 93600, checked_at: '2026-09-01T00:00:00Z', setup_command: null });
     if (path === '/config-backups/') return reply(config, []);
-    if (path === '/sites') return reply(config, { items: [] });
+    if (path === '/sites' || path === '/sites/') return reply(config, { items: [] });
     if (path.startsWith('/backups/schedules?') || path === '/backups/storage-locations' || path.includes('/storage-locations/types/')) return reply(config, []);
     if (path.startsWith('/auth/vault-export/requirements?')) return reply(config, { method: state.method, mfa_required: state.mfaRequired, oidc_redirect_uri: null });
     if (path === '/auth/vault-export/identity/ldap') return reply(config, { identity_token: 'synthetic-page-identity', expires_at: Math.floor(Date.now() / 1000) + 100 });

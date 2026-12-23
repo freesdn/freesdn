@@ -24,11 +24,13 @@ import time
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.url_secrets import exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +139,15 @@ class LLMProviderNotAllowedError(Exception):
 
 class LLMBudgetExceededError(Exception):
     """Monthly token budget exceeded."""
+
+
+#: Every "no" of the gate, for a caller that tells a refusal from a failed call.
+LLM_REFUSALS = (
+    LLMGloballyDisabledError,
+    LLMOrgDisabledError,
+    LLMProviderNotAllowedError,
+    LLMBudgetExceededError,
+)
 
 
 # =============================================================================
@@ -262,14 +273,30 @@ class LLMGovernanceService:
             return
 
         raw_budget = getattr(policy_row, "monthly_token_budget", None)
-        budget = raw_budget if raw_budget is not None and raw_budget > 0 else 100_000
+        budget = raw_budget if raw_budget is not None else 100_000
         used = getattr(policy_row, "tokens_used_this_month", 0) or 0
+        counted_from = getattr(policy_row, "budget_reset_at", None)
+        now = datetime.now(UTC)
+        if counted_from and (counted_from.year, counted_from.month) != (now.year, now.month):
+            used = 0  # last month's: the nightly task has not started the new count yet
+        if budget <= 0:
+            # 0 is accepted and shown, and means no tokens: 100,000 applied (E428).
+            raise LLMBudgetExceededError(
+                "The monthly token budget of this organization is 0, so no AI call is made. "
+                "An admin can raise it in AI Settings."
+            )
 
         # Try Redis first for atomic budget check
         try:
             redis_used = await self._redis_budget_check(org_id, budget, estimated_tokens)
             if redis_used is not None:
+                # The counter is the API's own: a worker has no connection for it, so what
+                # its scene labels use is in the database only, and was not counted here.
+                redis_used = max(redis_used, used + estimated_tokens)
                 if redis_used > budget:
+                    # Refused, so nothing is spent: give the reservation back. Each
+                    # refusal added to the month's count (E411).
+                    await self._redis_budget_rollback(org_id, estimated_tokens)
                     raise LLMBudgetExceededError(
                         f"Monthly token budget exceeded ({redis_used}/{budget}). "
                         f"Budget resets at the start of next month."
@@ -361,10 +388,10 @@ class LLMGovernanceService:
 
         raw_budget = row[1]
         used = row[0]
-        budget = raw_budget if raw_budget is not None and raw_budget > 0 else 100_000
+        budget = raw_budget if raw_budget is not None else 100_000
 
-        # Check 80% alert threshold
-        if used >= budget * 0.8:
+        # Warn at the call that crosses 80 %, once: every later call warned again (E428).
+        if budget > 0 and used - tokens_used < budget * 0.8 <= used:
             try:
                 from app.core.events import Event, event_bus
 
@@ -400,15 +427,18 @@ class LLMGovernanceService:
         latency_ms: float = 0.0,
         rule_id: UUID | None = None,
         execution_id: UUID | None = None,
+        call_id: UUID | None = None,
     ) -> None:
         """
         Write a privacy-preserving audit log entry.
 
-        Stores field NAMES (not values) and token counts.
+        Stores field NAMES (not values) and token counts. ``call_id``: the entry's own id,
+        for a caller that has to find out later whether it was stored.
         """
         from app.modules.ai.models import LLMCallLog
 
         log = LLMCallLog(
+            id=call_id or uuid4(),
             organization_id=organization_id,
             rule_id=rule_id,
             execution_id=execution_id,
@@ -423,6 +453,24 @@ class LLMGovernanceService:
             latency_ms=latency_ms,
         )
         db.add(log)
+
+    async def _enabled_provider(self, db: AsyncSession, org_id: UUID, policy: LLMOrgPolicy) -> str:
+        """The provider of an action that names none: one the organization enabled and its
+        policy allows. "openai" was taken even where only another one is set up (E409)."""
+        from app.modules.ai.models import AIProviderConfig
+
+        usual = "ollama" if policy == LLMOrgPolicy.LOCAL_ONLY else "openai"
+        allowed = LOCAL_PROVIDERS if policy == LLMOrgPolicy.LOCAL_ONLY else None
+        result = await db.execute(
+            select(AIProviderConfig.provider)
+            .where(
+                AIProviderConfig.organization_id == org_id,
+                AIProviderConfig.is_enabled.is_(True),
+            )
+            .order_by(AIProviderConfig.created_at)
+        )
+        enabled = [p for p in result.scalars().all() if allowed is None or p in allowed]
+        return usual if usual in enabled or not enabled else enabled[0]
 
     async def execute_structured(
         self,
@@ -464,7 +512,7 @@ class LLMGovernanceService:
 
         # Determine provider
         if not provider_id:
-            provider_id = "ollama" if policy == LLMOrgPolicy.LOCAL_ONLY else "openai"
+            provider_id = await self._enabled_provider(db, org_id, policy)
         self.check_provider_allowed(policy, provider_id)
 
         # Layer 3: Budget check (estimate tokens from input size)
@@ -479,7 +527,12 @@ class LLMGovernanceService:
         from app.modules.ai.service import AIChatService
 
         service = AIChatService()
-        provider = await service._get_provider(db, org_id, provider_id)
+        try:
+            provider = await service._get_provider(db, org_id, provider_id)
+        except Exception:
+            # No call is made: give the reservation back, as the chat does (E411).
+            await self._redis_budget_rollback(org_id, estimated)
+            raise
         try:
             messages = [
                 {
@@ -503,7 +556,7 @@ class LLMGovernanceService:
                 total_tokens = prompt_tokens + completion_tokens
             except Exception as exc:
                 success = False
-                error = str(exc)
+                error = exception_text(exc)
                 result_text = ""
                 prompt_tokens = 0
                 completion_tokens = 0
@@ -542,6 +595,9 @@ class LLMGovernanceService:
                 # Roll back the full Redis reservation since the LLM call failed
                 if estimated > 0:
                     await self._redis_budget_rollback(org_id, estimated)
+                # The caller's session holds nothing but this call's record, and ends
+                # without a commit when this raises: the failed call was in no list (E565).
+                await db.commit()
                 raise RuntimeError(f"LLM call failed: {error}")
 
             return {

@@ -14,10 +14,12 @@ Background tasks for data import/export:
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
+
+from sqlalchemy.engine import CursorResult
 
 from app.core.celery_app import celery_app
-from app.core.url_secrets import reply_text
+from app.core.url_secrets import exception_text, reply_text
 from app.db.session import CelerySessionLocal as AsyncSessionLocal
 from app.tasks.base import FreeSDNTask
 
@@ -67,7 +69,8 @@ async def _record_job_failure(model_name: str, job_id: str, error: str) -> None:
                 )
                 .values(
                     status=JobStatus.FAILED,
-                    error_message=(error or "job failed")[:2000],
+                    error_message=reply_text(error or "job failed")[:2000],
+                    completed_at=datetime.now(UTC),
                 )
             )
             await session.commit()
@@ -76,8 +79,46 @@ async def _record_job_failure(model_name: str, job_id: str, error: str) -> None:
         logger.warning("Could not record failure for %s job %s", model_name, job_id, exc_info=True)
 
 
+#: A worker that takes a job is stopped after this long (both tasks' hard limit).
+JOB_TIME_LIMIT = 720
+
+
+async def _start_job(model_name: str, job_id: str) -> bool:
+    """Commit that a worker has taken the job. False when the job ended already.
+
+    The run commits once, at its end, so until then the row read "pending", also after
+    its worker was killed: nothing told it from a job still waiting in the queue (E536).
+    A message the broker delivers again starts a killed worker's job over (nothing of it
+    was saved), unless the sweep has closed it (``maintenance``)."""
+    from uuid import UUID as _UUID
+
+    from sqlalchemy import update as _update
+
+    from app.models.import_export import ExportJob, ImportJob, JobStatus
+
+    model: Any = ExportJob if model_name == "export" else ImportJob
+    async with AsyncSessionLocal() as session:
+        started = await session.execute(
+            _update(model)
+            .where(
+                model.id == _UUID(job_id),
+                model.status.in_([JobStatus.PENDING, JobStatus.VALIDATING, JobStatus.IN_PROGRESS]),
+            )
+            .values(status=JobStatus.IN_PROGRESS, updated_at=datetime.now(UTC))
+        )
+        await session.commit()
+    taken = bool(cast(CursorResult[Any], started).rowcount)
+    if not taken:
+        logger.warning("The %s job %s ended already; it is not run again", model_name, job_id)
+    return taken
+
+
 @celery_app.task(
-    bind=True, base=FreeSDNTask, name="data.run_export_job", soft_time_limit=600, time_limit=720
+    bind=True,
+    base=FreeSDNTask,
+    name="data.run_export_job",
+    soft_time_limit=600,
+    time_limit=JOB_TIME_LIMIT,
 )
 def run_export_job(self, job_id: str) -> dict[str, Any]:
     """
@@ -91,6 +132,8 @@ def run_export_job(self, job_id: str) -> dict[str, Any]:
 
         async with AsyncSessionLocal() as session:
             try:
+                if not await _start_job("export", job_id):
+                    return {"success": False, "error": "The job ended already"}
                 result = await svc.run_export(session, UUID(job_id))
                 await session.commit()
                 logger.info("Export job %s completed: %s", job_id, result)
@@ -99,15 +142,19 @@ def run_export_job(self, job_id: str) -> dict[str, Any]:
                 await session.rollback()
                 # Rolled back the partial work; now record the verdict so the
                 # job leaves PENDING instead of hanging there forever.
-                await _record_job_failure("export", job_id, str(e))
+                await _record_job_failure("export", job_id, exception_text(e))
                 logger.error("Export job %s failed: %s", job_id, e)
-                return {"success": False, "error": reply_text(str(e))}
+                return {"success": False, "error": reply_text(e)}
 
     return asyncio.run(_run())
 
 
 @celery_app.task(
-    bind=True, base=FreeSDNTask, name="data.run_import_job", soft_time_limit=600, time_limit=720
+    bind=True,
+    base=FreeSDNTask,
+    name="data.run_import_job",
+    soft_time_limit=600,
+    time_limit=JOB_TIME_LIMIT,
 )
 def run_import_job(self, job_id: str) -> dict[str, Any]:
     """
@@ -121,6 +168,8 @@ def run_import_job(self, job_id: str) -> dict[str, Any]:
 
         async with AsyncSessionLocal() as session:
             try:
+                if not await _start_job("import", job_id):
+                    return {"success": False, "error": "The job ended already"}
                 result = await svc.run_import(session, UUID(job_id))
                 await session.commit()
                 logger.info("Import job %s completed: %s", job_id, result)
@@ -140,9 +189,9 @@ def run_import_job(self, job_id: str) -> dict[str, Any]:
                 await session.rollback()
                 # Rolled back the partial work; now record the verdict so the
                 # job leaves PENDING instead of hanging there forever.
-                await _record_job_failure("import", job_id, str(e))
+                await _record_job_failure("import", job_id, exception_text(e))
                 logger.error("Import job %s failed: %s", job_id, e)
-                return {"success": False, "error": reply_text(str(e))}
+                return {"success": False, "error": reply_text(e)}
 
     return asyncio.run(_run())
 

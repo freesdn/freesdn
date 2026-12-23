@@ -24,6 +24,7 @@ from app.modules.firewall.adapter_settings import (
     GATEWAY_ADAPTER_SETTINGS,
     gateway_adapter_settings,
 )
+from app.modules.firewall.schemas import GatewayConnectionCreate, GatewayConnectionUpdate
 from app.modules.gateway.adapter_helpers import build_adapter
 
 VENDORS = sorted(GATEWAY_ADAPTER_SETTINGS)
@@ -140,3 +141,21 @@ def test_a_parent_interface_reaches_every_gateway_that_makes_vlans(vendor):
         "parent_interface": "igb2"
     }
     assert gateway_adapter_settings(vendor, {"parent_interface": "igb2; reboot"}) == {}
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_parent_interface_freesdn_cannot_use_is_refused_on_save(vendor):
+    """E637: it was saved and dropped with a log line, and the VLANs went on another port."""
+    new = {"name": "edge", "vendor": vendor, "host": "192.168.77.77", "username": "u"}
+    new |= {"password": "p"}
+    for bad in ("bridge LAN", "igc2; reboot", "x" * 65, 7):
+        with pytest.raises(ValueError, match="parent_interface is not a name FreeSDN can use"):
+            GatewayConnectionCreate(**new, settings={"parent_interface": bad})
+        with pytest.raises(ValueError, match="parent_interface is not a name FreeSDN can use"):
+            GatewayConnectionUpdate(settings={"timeout": 20, "parent_interface": bad})
+
+    for good in ("br-lan.30", "igc2", "", None):  # none: the adapter picks the port
+        settings = {"parent_interface": good}
+        assert GatewayConnectionCreate(**new, settings=settings).settings == settings
+        assert GatewayConnectionUpdate(settings=settings).settings == settings
+    assert GatewayConnectionUpdate(name="edge 2").settings is None

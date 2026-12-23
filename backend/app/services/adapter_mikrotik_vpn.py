@@ -45,8 +45,13 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.adapters.mikrotik.adapter import _id_key
 from app.services.adapter_base import GatewayServiceBase
-from app.services.adapter_mikrotik_interfaces import management_address
+from app.services.adapter_mikrotik_interfaces import (
+    listed_row,
+    management_address,
+    refuse_cutting_off,
+)
 from app.services.adapter_redaction import redact_secrets
 
 # the shared ``redact_secrets`` helper now
@@ -295,19 +300,18 @@ def _policy_table_after(
     operation: str,
     target_id: str | None,
     payload: dict[str, Any],
-) -> list[dict[str, Any]] | None:
-    """The policy table as the router would hold it after the change; None when the
-    change names a policy the router does not have (the router refuses it itself)."""
+) -> list[dict[str, Any]]:
+    """The policy table as the router would hold it after the change; refused when the
+    change names a policy the router does not list."""
     rows = [dict(r) for r in table if isinstance(r, dict)]
     fields = {k: v for k, v in payload.items() if k != "place-before"}
     if operation == "create":
         row = {**fields, ".id": "(new)"}
         index = len(rows)
     else:
-        index = next((i for i, r in enumerate(rows) if r.get(".id") == target_id), -1)
-        if index < 0:
-            return None
-        row = rows.pop(index)
+        row = listed_row(rows, target_id, "IPsec policy")
+        index = rows.index(row)
+        rows.pop(index)
         if operation == "delete":
             return rows
         # A changed policy is judged as if the router installs it: its old ``invalid``
@@ -315,7 +319,8 @@ def _policy_table_after(
         row = {**{k: v for k, v in row.items() if k != "invalid"}, **fields}
     before = payload.get("place-before")
     if before is not None:
-        index = next((i for i, r in enumerate(rows) if r.get(".id") == str(before)), index)
+        place = _id_key(str(before))
+        index = next((i for i, r in enumerate(rows) if _id_key(str(r.get(".id"))) == place), index)
     rows.insert(min(index, len(rows)), row)
     return rows
 
@@ -355,8 +360,6 @@ async def refuse_ipsec_lockout(
         return  # a new policy that passes traffic or is off changes nothing for FreeSDN
     table = [r for r in await client.get_ipsec_policies() if isinstance(r, dict)]
     after_table = _policy_table_after(table, operation, target_id, payload)
-    if after_table is None:
-        return
     freesdn = await freesdn_addresses()
     port = getattr(client, "port", None)
     port = port if isinstance(port, int) else None
@@ -655,6 +658,19 @@ class GatewayMikrotikVpnService(GatewayServiceBase):
                     target_id=target_id,
                     payload=payload,
                 )
+
+            # A tunnel interface FreeSDN comes in through, as any other interface.
+            if c.feature == "mikrotik.vpn.wireguard.interface" and target_id:
+                router = await self._management_address(client)
+                if router:
+                    await refuse_cutting_off(
+                        client,
+                        await client.get_wireguard_interfaces(),
+                        target_id,
+                        router,
+                        operation=c.operation,
+                        payload=payload,
+                    )
 
             # Row-scoped features: create(payload), update(id, payload),
             # delete(id).

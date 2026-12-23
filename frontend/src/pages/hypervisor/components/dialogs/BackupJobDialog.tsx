@@ -80,9 +80,9 @@ function ReviewedBackupJob({ controllerId, nodes, editJob, deleteJob, onClose, o
   };
   return <Dialog open onOpenChange={(open) => { if (!open && !pending) onClose(); }}>
     <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
-      <DialogHeader><DialogTitle>{t(`ReviewedBackupJob.${action}`)}</DialogTitle><DialogDescription>{t('ReviewedBackupJob.warning')}</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{t(`ReviewedBackupJob.${action}`)}</DialogTitle><DialogDescription>{t(action === 'delete' ? 'ReviewedBackupJob.deleteWarning' : 'ReviewedBackupJob.warning')}</DialogDescription></DialogHeader>
       <p className="break-all font-mono text-sm">{target.job_id}</p>
-      <p className="text-sm">{t('ReviewedBackupJob.limits')}</p>
+      {action !== 'delete' && <p className="text-sm">{t('ReviewedBackupJob.limits')}</p>}
       {action !== 'delete' && <fieldset disabled={frozen || pending || changed} className="space-y-3">
         {(['node', 'storage', 'schedule', 'vmid'] as const).map((key) => <div key={key}>
           <Label htmlFor={`backup-${key}`}>{t(`ReviewedBackupJob.${key}`)}</Label>

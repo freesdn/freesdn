@@ -29,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.site_access import site_scope_filter
@@ -143,7 +143,6 @@ async def _get_site_health(
             )
         )
     ).all()
-    device_site = {row.id: row.site_id for row in device_rows}
     for row in device_rows:
         entry = by_site[row.site_id]
         entry["total_devices"] += 1
@@ -154,10 +153,15 @@ async def _get_site_health(
 
     # An alert with no site is routed via its device. One with neither belongs
     # to no site and is reported separately rather than dropped -- dropping it
-    # would let an org-wide problem vanish from a health report entirely.
+    # would let an org-wide problem vanish from a health report entirely. One of a
+    # site that is not in this report (another site, or one the caller has no grant
+    # for) is neither: it was counted as attached to no site (E428).
+    alert_site = func.coalesce(Alert.site_id, Device.site_id).label("alert_site")
     alert_rows = (
         await db.execute(
-            select(Alert.severity, Alert.site_id, Alert.device_id).where(
+            select(Alert.severity, alert_site)
+            .outerjoin(Device, Device.id == Alert.device_id)
+            .where(
                 Alert.organization_id == user.organization_id,
                 Alert.status == "firing",
             )
@@ -166,10 +170,11 @@ async def _get_site_health(
     rank = {"info": 0, "warning": 1, "error": 2, "critical": 3}
     unattached = 0
     for alert in alert_rows:
-        target = alert.site_id or device_site.get(alert.device_id)
-        entry = by_site.get(target) if target else None
-        if entry is None:
+        if alert.alert_site is None:
             unattached += 1
+            continue
+        entry = by_site.get(alert.alert_site)
+        if entry is None:
             continue
         entry["open_alerts"] += 1
         current = entry["worst_alert_severity"]
@@ -249,10 +254,18 @@ async def _get_estate_summary(user: Any, db: AsyncSession, **kwargs: Any) -> dic
         )
     ).all()
 
+    # The caller's sites, and the alerts of no site, as in the alert list: a site-limited
+    # caller was told the whole organization's count (E428).
+    alert_site = func.coalesce(Alert.site_id, Device.site_id)
     by_severity = (
         await db.execute(
             select(Alert.severity, func.count(Alert.id))
-            .where(Alert.organization_id == user.organization_id, Alert.status == "firing")
+            .outerjoin(Device, Device.id == Alert.device_id)
+            .where(
+                Alert.organization_id == user.organization_id,
+                Alert.status == "firing",
+                or_(alert_site.is_(None), alert_site.in_(site_ids)),
+            )
             .group_by(Alert.severity)
         )
     ).all()

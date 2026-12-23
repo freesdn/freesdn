@@ -10,6 +10,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useTranslation } from 'react-i18next';
 import { CheckCircle, Pencil, Plus, Trash2, XCircle } from 'lucide-react';
+import { useMayWrite } from '@/components/auth/writeAccess';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -45,6 +46,8 @@ export function GatewayRoutingTab({
   onDeleteRoute,
 }: GatewayRoutingTabProps) {
   const { t } = useTranslation('firewall');
+  // The server's own rule for a change here (modules/firewall/gateway_api.py).
+  const mayWrite = useMayWrite('firewall.manage_rules');
   const tableEmpty = useGatewayTableEmpty();
 
   const staticRouteColumns: DataTableColumn<any>[] = [
@@ -59,8 +62,8 @@ export function GatewayRoutingTab({
       const vid = rowWriteId(r);
       return vid ? (
         <div className="flex justify-end">
-          {onEditRoute && <Button aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditRoute(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
-          <Button aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteRoute(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
+          {onEditRoute && <Button disabled={!mayWrite} aria-label={t('common:edit')} title={t('common:edit')} variant="ghost" size="sm" onClick={() => onEditRoute(r)}><Pencil className="h-3.5 w-3.5" /></Button>}
+          <Button disabled={!mayWrite} aria-label={t('common:delete')} title={t('common:delete')} variant="ghost" size="sm" onClick={() => onDeleteRoute(r, vid)}><Trash2 className="h-3.5 w-3.5 text-destructive" /></Button>
         </div>
       ) : null;
     }},
@@ -92,7 +95,7 @@ export function GatewayRoutingTab({
               <CardTitle>{t('GatewayRoutingTab.staticRoutes.title')}</CardTitle>
               <CardDescription>{t('GatewayRoutingTab.staticRoutes.description')}</CardDescription>
             </div>
-            <Button size="sm" onClick={onAddRoute}>
+            <Button disabled={!mayWrite} size="sm" onClick={onAddRoute}>
               <Plus className="h-4 w-4 mr-1" /> {t('GatewayRoutingTab.staticRoutes.addRoute')}
             </Button>
           </div>

@@ -84,6 +84,21 @@ describe('first-install recovery in the actual welcome screen', () => {
     },
   );
 
+  it('shows what a finished restore left to do before it goes to the sign-in', async () => {
+    const response = completeRecovery();
+    const note = '2 controllers were restored without their login: enter it again.';
+    response.result.contributors[0].warnings = [note, note] as never[];
+    vi.mocked(setupApi.restoreFromVault).mockResolvedValue(response);
+    const form = await openRecovery();
+    fireEvent.click(form.submit);
+    expect(await screen.findAllByText(note)).toHaveLength(1);
+    expect(screen.getByLabelText('Current route')).toHaveTextContent('/setup');
+    // The restored instance is complete: the wizard must not go on from here.
+    expect(screen.queryByRole('button', { name: /continue/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Go to sign-in' }));
+    expect(screen.getByLabelText('Current route')).toHaveTextContent('/login');
+  });
+
   it.each([
     { name: 'standard envelope', data: { error: { message: 'Vault module compatibility needs review.' } }, expected: 'Vault module compatibility needs review.' },
     { name: 'legacy detail', data: { detail: 'The archive passphrase could not be verified.' }, expected: 'The archive passphrase could not be verified.' },

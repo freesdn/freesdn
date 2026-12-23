@@ -10,8 +10,11 @@ harness records and replays (WS-Security headers are never stored). Scenarios:
 * ``reads``: connect, then every read a camera page uses: device status and system
   info, time, network, the main and sub stream addresses (the camera's own, found
   broken in 73351548e), image levels, channels and codec capabilities, OSD overlays
-  (73351548e), presets, recordings and tracks (no SD card yet) and event state. Not the
+  (73351548e), presets, where its recording services are and event state. Not the
   snapshot: a recording would store a picture of the room the camera looks at.
+* ``recordings`` (2026-12-22): the recordings the camera names and their search, through
+  its Recording and Search services (E533, E633). The camera has no storage: it names one
+  recording that begins and ends now, which the search leaves out.
 * ``motion``: motion detection through the rule engine (the cell motion rule and its
   module's sensitivity; it read "not supported" on every ONVIF camera before).
 * ``motion_sensitivity``: motion detection's sensitivity changed through the cell motion
@@ -75,8 +78,18 @@ async def reads(cam: ONVIFAdapter, camera: str) -> None:
     osd = await cam.get_osd_settings()
     assert [o["text_type"] for o in osd["osds"]] == ["DateAndTime", "Plain"], osd
     assert await cam.get_presets() == []
-    assert await cam.get_recording_tracks() == [] and await cam.search_recordings() == []
+    # Its recording and search services are found where it names them (E533). What they
+    # answer is not in this recording: the adapter never asked them when it was made.
+    paths = {urlsplit(address).path for address in cam._cam.xaddrs.values()}
+    assert {"/onvif/Recording", "/onvif/SearchRecording"} <= paths, paths
     assert "events" in await cam.get_event_state()
+
+
+async def recordings(cam: ONVIFAdapter, camera: str) -> None:
+    (track,) = await cam.get_recording_tracks()
+    assert track["recording_token"] == "OnvifRecordingToken_1", track
+    assert [t["track_type"] for t in track["tracks"]] == ["Video", "Audio", "Metadata"], track
+    assert await cam.search_recordings() == []
 
 
 async def motion(cam: ONVIFAdapter, camera: str) -> None:
@@ -112,6 +125,7 @@ async def reboot(cam: ONVIFAdapter, camera: str) -> None:
 
 SCENARIOS: list[tuple[str, Scenario, bool]] = [
     ("reads", reads, False),
+    ("recordings", recordings, False),
     ("motion", motion, False),
     ("motion_sensitivity", motion_sensitivity, True),
     ("image_brightness", image_brightness, True),

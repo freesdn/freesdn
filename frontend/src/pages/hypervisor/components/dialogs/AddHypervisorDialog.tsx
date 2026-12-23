@@ -12,6 +12,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { useWritableSites } from '@/components/auth/writeAccess';
 import { useSiteStore } from '@/stores/siteStore';
 import type { TFunction } from 'i18next';
 import { Loader2, Server, Eye, EyeOff, XCircle, CheckCircle, TestTube, Zap, Info } from 'lucide-react';
@@ -26,6 +27,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { controllersApi, sitePickerQuery } from '@/lib/api';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { CONTROLLER_SYNC_FLOOR } from '@/lib/syncFloor';
+import { FailedRead } from '@/components/ui/empty-state';
+import { useAskedRequest } from '@/hooks/useAskedRequest';
 
 interface AddHypervisorDialogProps {
   open: boolean;
@@ -101,7 +105,7 @@ const defaultValues: HypervisorFormValues = {
   use_ssl: true,
   verify_ssl: true,
   sync_enabled: true,
-  sync_interval_seconds: 300,
+  sync_interval_seconds: CONTROLLER_SYNC_FLOOR,
   auth_mode: 'token',
   token_id: '',
   token_secret: '',
@@ -122,7 +126,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
 
   const schema = buildSchema(t);
 
-  const { data: sitesData } = useQuery({
+  const sitesQuery = useQuery({
     ...sitePickerQuery,
     // Load-bearing: the dialog stays MOUNTED between opens, so
     // refetchOnMount never fires. Toggling enabled on open is what
@@ -130,8 +134,9 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
     enabled: open,
   });
 
-  const sites = sitesData?.items || [];
+  const sites = useWritableSites<{ id: string; name: string }>(sitesQuery.data?.items || []);
 
+  const ask = useAskedRequest();
   const createMutation = useMutation({
     mutationFn: async (data: HypervisorFormValues) => {
       const config: Record<string, string> = { realm: data.realm || 'pam' };
@@ -139,7 +144,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
         config.token_id = data.token_id;
         config.token_secret = data.token_secret;
       }
-      return controllersApi.create({
+      return ask((confirmed) => controllersApi.create({
         name: data.name,
         site_id: data.site_id,
         controller_type: 'proxmox',
@@ -152,9 +157,11 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
         sync_enabled: data.sync_enabled,
         sync_interval_seconds: data.sync_interval_seconds,
         config,
-      });
+      }, confirmed));
     },
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      // Asked about a public address, and the answer was no: the dialog keeps what was filled in.
+      if (!saved) return;
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
       onOpenChange(false);
     },
@@ -298,6 +305,7 @@ export function AddHypervisorDialog({ open, onOpenChange }: AddHypervisorDialogP
                       ))}
                     </SelectContent>
                   </Select>
+                  <FailedRead read={sitesQuery} />
                   <FormMessage />
                 </FormItem>
               )}

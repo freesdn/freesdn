@@ -12,7 +12,7 @@
 # on an otherwise fully-capless stack.
 #
 # Usage:
-#   1) Create a Tailscale (or Headscale) auth key; put it in .env as TS_AUTHKEY.
+#   1) Create a Tailscale (or Headscale) auth key; put it in .env.<tier> as TS_AUTHKEY.
 #   2) Set the edge to serve plain HTTP internally (the tailnet itself is encrypted):
 #        CADDY_SITE_ADDRESS=:80
 #   3) Bring it up layered on the base:

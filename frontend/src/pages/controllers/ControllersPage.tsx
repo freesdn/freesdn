@@ -71,10 +71,11 @@ import {
 } from '@/components/ui/select';
 import { StatsGrid } from '@/components/ui/stats-grid';
 import { StatusBadge, type StatusVariant } from '@/components/ui/status-indicator';
-import { TypeBadge } from '@/components/ui/type-badge';
+import { TypeBadge, typeLabel } from '@/components/ui/type-badge';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
 import { ErrorState } from '@/components/ui/empty-state';
 import { PageHeader, PageToolbar } from '@/components/layout';
+import { useMayWrite, useMayWriteAt, ViewOnlyNote } from '@/components/auth/writeAccess';
 import { controllersApi } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import {
@@ -84,6 +85,7 @@ import {
 } from '@/components/controllers';
 import { useToast } from '@/hooks/use-toast';
 import { getApiErrorMessage } from '@/lib/api/errors';
+import { everyController } from '@/lib/api/everyRow';
 import { formatUnit } from '@/lib/duration';
 import { downloadCsv, escapeCell } from '@/lib/csv';
 import { useMinuteTick } from '@/hooks/useMinuteTick';
@@ -138,6 +140,12 @@ export default function ControllersPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { toast } = useToast();
+  // The server's own rules (controllers.py); a sync and a test also take controller:update.
+  const mayCreate = useMayWrite('controller:create');
+  const mayUpdate = useMayWrite('controller:update');
+  const mayDelete = useMayWrite('controller:delete');
+  // A row goes by its own site.
+  const mayWriteAt = useMayWriteAt();
 
   // Modal/Dialog state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -155,10 +163,7 @@ export default function ControllersPage() {
   // ── Fetch ──
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['controllers', { siteId: selectedSiteId }],
-    queryFn: async () => {
-      const response = await controllersApi.getAll(selectedSiteId ?? undefined, 100);
-      return response.data;
-    },
+    queryFn: () => everyController<Controller>(selectedSiteId ?? undefined),
     refetchInterval: 30000,
   });
 
@@ -181,14 +186,21 @@ export default function ControllersPage() {
     return true;
   });
 
+  // The types to filter by: those in the list (a fixed list lacked five that can be added), and a remembered choice
+  // that is no longer in it.
+  const typeOptions = [
+    ...new Set([...allControllers.map((c) => c.controller_type), ...(typeFilter === 'all' ? [] : [typeFilter])]),
+  ].sort((a, b) => typeLabel(a).localeCompare(typeLabel(b)));
+
   // ── Stats from full (unfiltered) list ──
   // `total` reflects the server-side count (may exceed the fetched page), the
   // rest are derived from the loaded controllers.
   const stats = {
     total: data?.total ?? allControllers.length,
     connected: allControllers.filter((c) => c.status === 'connected').length,
+    // `unreachable` is what the heartbeat writes for a controller that stopped answering.
     disconnected: allControllers.filter(
-      (c) => c.status === 'disconnected' || c.status === 'error',
+      (c) => c.status === 'disconnected' || c.status === 'error' || c.status === 'unreachable',
     ).length,
     devices: allControllers.reduce((sum, c) => sum + (c.device_count || 0), 0),
   };
@@ -259,28 +271,39 @@ export default function ControllersPage() {
   });
 
   const bulkSyncMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
+    mutationFn: async ({ ids, skipped }: { ids: string[]; skipped: number }) => {
+      // allSettled never rejects: the results are read, or a run in which every request failed reads as started.
       const results = await Promise.allSettled(
         ids.map((id) => controllersApi.sync(id)),
       );
-      return results;
+      const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      return {
+        succeeded: results.length - failures.length,
+        failedIds: ids.filter((_, i) => results[i].status === 'rejected'),
+        reason: failures.length > 0 ? getApiErrorMessage(failures[0].reason, '') : '',
+        skipped,
+      };
     },
-    onSuccess: () => {
-      toast({
-        title: t('ControllersPage.toast.bulkSyncStarted.title'),
-        description: t('ControllersPage.toast.bulkSyncStarted.description', {
-          count: selectedControllers.length,
-        }),
-      });
+    onSuccess: ({ succeeded, failedIds, reason, skipped }) => {
+      const failed = failedIds.length;
+      const leftOut = skipped > 0 ? t('ControllersPage.toast.bulkSyncLeftOut', { skipped }) : '';
+      if (failed === 0) {
+        toast({
+          title: t('ControllersPage.toast.bulkSyncStarted.title'),
+          description: `${t('ControllersPage.toast.bulkSyncStarted.description', { count: succeeded })} ${leftOut}`.trim(),
+        });
+      } else {
+        toast({
+          title: t(succeeded === 0
+            ? 'ControllersPage.toast.bulkSyncFailed.title'
+            : 'ControllersPage.toast.bulkSyncPartial.title'),
+          description: [t('ControllersPage.toast.bulkSyncPartial.description', { succeeded, failed }), leftOut, reason].filter(Boolean).join(' '),
+          variant: 'destructive',
+        });
+      }
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
-      setSelectedControllers([]);
-    },
-    onError: () => {
-      toast({
-        title: t('ControllersPage.toast.bulkSyncFailed.title'),
-        description: t('ControllersPage.toast.bulkSyncFailed.description'),
-        variant: 'destructive',
-      });
+      // What did not start stays selected, to try again.
+      setSelectedControllers((prev) => prev.filter((c) => failedIds.includes(c.id)));
     },
   });
 
@@ -289,34 +312,28 @@ export default function ControllersPage() {
       const results = await Promise.allSettled(
         ids.map((id) => controllersApi.delete(id)),
       );
-      const succeeded = results.filter((r) => r.status === 'fulfilled').length;
-      const failed = results.length - succeeded;
-      return { succeeded, failed };
+      const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      return {
+        succeeded: results.length - failures.length,
+        failedIds: ids.filter((_, i) => results[i].status === 'rejected'),
+        reason: failures.length > 0 ? getApiErrorMessage(failures[0].reason, '') : '',
+      };
     },
-    onSuccess: ({ succeeded, failed }) => {
+    onSuccess: ({ succeeded, failedIds, reason }) => {
+      const failed = failedIds.length;
       queryClient.invalidateQueries({ queryKey: ['controllers'] });
-      setSelectedControllers([]);
+      setSelectedControllers((prev) => prev.filter((c) => failedIds.includes(c.id)));
       if (failed > 0) {
         toast({
-          title: t('error', { ns: 'common' }),
-          description: t('ControllersPage.toast.controllerDeleted.description') +
-            ` (${succeeded} OK / ${failed} ✗)`,
+          title: t(succeeded === 0
+            ? 'ControllersPage.toast.bulkDelete.failedTitle'
+            : 'ControllersPage.toast.bulkDelete.partialTitle'),
+          description: `${t('ControllersPage.toast.bulkDelete.counts', { succeeded, failed })} ${reason}`.trim(),
           variant: 'destructive',
         });
       } else {
-        toast({
-          title: t('ControllersPage.toast.controllerDeleted.title'),
-          description: t('ControllersPage.toast.controllerDeleted.description') +
-            ` (${succeeded})`,
-        });
+        toast({ title: t('ControllersPage.toast.bulkDelete.done', { count: succeeded }) });
       }
-    },
-    onError: () => {
-      toast({
-        title: t('error', { ns: 'common' }),
-        description: t('internalServer', { ns: 'errors' }),
-        variant: 'destructive',
-      });
     },
   });
 
@@ -332,7 +349,9 @@ export default function ControllersPage() {
     [navigate],
   );
   const handleBulkSync = useCallback(() => {
-    bulkSyncMutation.mutate(selectedControllers.map((c) => c.id));
+    // The server refuses to sync a disabled one, so it is left out, and said, as in useSyncAllControllers.
+    const ids = selectedControllers.filter((c) => c.is_active).map((c) => c.id);
+    bulkSyncMutation.mutate({ ids, skipped: selectedControllers.length - ids.length });
   }, [selectedControllers, bulkSyncMutation]);
   const handleConfirmBulkDelete = useCallback(() => {
     bulkDeleteMutation.mutate(selectedControllers.map((c) => c.id));
@@ -450,23 +469,26 @@ export default function ControllersPage() {
       cell: (row) => {
         const total = row.device_count || 0;
         const online = row.online_device_count || 0;
-        const offline = total - online;
+        // Degraded, adopting and unknown devices are in here too: the reply has only a total and an online count.
+        const notOnline = total - online;
         return (
           <div className="flex items-center gap-1.5">
             <span className="inline-flex h-7 min-w-[28px] items-center justify-center rounded-md bg-muted px-1.5 text-sm font-medium">
               {total}
             </span>
             {total > 0 && (
-              <div className="flex gap-1 text-xs">
-                <span className="text-success font-medium">{online}</span>
-                <span className="text-muted-foreground">/</span>
+              <div className="flex gap-1 text-xs" title={t('ControllersPage.onlineSplit', { online, notOnline })}>
+                <span className="sr-only">{t('ControllersPage.onlineSplit', { online, notOnline })}</span>
+                <span aria-hidden="true" className="text-success font-medium">{online}</span>
+                <span aria-hidden="true" className="text-muted-foreground">/</span>
                 <span
+                  aria-hidden="true"
                   className={cn(
                     'font-medium',
-                    offline > 0 ? 'text-destructive' : 'text-muted-foreground',
+                    notOnline > 0 ? 'text-warning' : 'text-muted-foreground',
                   )}
                 >
-                  {offline}
+                  {notOnline}
                 </span>
               </div>
             )}
@@ -538,7 +560,7 @@ export default function ControllersPage() {
                   size="icon"
                   className="h-8 w-8"
                   onClick={() => handleSync(row)}
-                  disabled={syncingIds.has(row.id)}
+                  disabled={!mayWriteAt('controller:update', row.site_id) || syncingIds.has(row.id)}
                   aria-label={t('ControllersPage.actions.syncAria', { name: row.name })}
                 >
                   <RefreshCw
@@ -568,20 +590,21 @@ export default function ControllersPage() {
                 <Eye className="mr-2 h-4 w-4" />
                 {t('ControllersPage.actions.viewDetails')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => handleEdit(row)}>
+              <DropdownMenuItem disabled={!mayWriteAt('controller:update', row.site_id)} onClick={() => handleEdit(row)}>
                 <Settings className="mr-2 h-4 w-4" />
                 {t('ControllersPage.actions.editSettings')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => handleSync(row)}>
+              <DropdownMenuItem disabled={!mayWriteAt('controller:update', row.site_id)} onClick={() => handleSync(row)}>
                 <RefreshCw className="mr-2 h-4 w-4" />
                 {t('ControllersPage.actions.syncNow')}
               </DropdownMenuItem>
-              <DropdownMenuItem disabled={testMutation.isPending} onClick={() => testMutation.mutate(row.id)}>
+              <DropdownMenuItem disabled={!mayWriteAt('controller:update', row.site_id) || testMutation.isPending} onClick={() => testMutation.mutate(row.id)}>
                 <TestTube className="mr-2 h-4 w-4" />
                 {t('ControllersPage.actions.testConnection')}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
+                disabled={!mayWriteAt('controller:delete', row.site_id)}
                 onClick={() => handleDelete(row)}
                 className="text-destructive focus:text-destructive"
               >
@@ -627,8 +650,11 @@ export default function ControllersPage() {
           label: t('ControllersPage.actions.addController'),
           icon: Plus,
           onClick: () => setIsAddModalOpen(true),
+          disabled: !mayCreate,
         }}
       />
+
+      <ViewOnlyNote show={!mayCreate && !mayUpdate && !mayDelete} />
 
       {/* Stats */}
       <StatsGrid
@@ -659,7 +685,7 @@ export default function ControllersPage() {
             value: stats.disconnected,
             icon: WifiOff,
             variant: 'destructive',
-            description: t('ControllersPage.stats.disconnected.description'),
+            description: stats.disconnected > 0 ? t('ControllersPage.stats.disconnected.description') : undefined,
           },
           {
             title: t('ControllersPage.stats.totalDevices.title'),
@@ -686,14 +712,9 @@ export default function ControllersPage() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{t('ControllersPage.filters.allTypes')}</SelectItem>
-            <SelectItem value="omada">TP-Link Omada</SelectItem>
-            <SelectItem value="unifi">Ubiquiti UniFi</SelectItem>
-            <SelectItem value="opnsense">OPNsense</SelectItem>
-            <SelectItem value="proxmox">Proxmox VE</SelectItem>
-            <SelectItem value="truenas">TrueNAS</SelectItem>
-            <SelectItem value="hikvision">HikVision</SelectItem>
-            <SelectItem value="axis">Axis</SelectItem>
-            <SelectItem value="generic_onvif">ONVIF</SelectItem>
+            {typeOptions.map((type) => (
+              <SelectItem key={type} value={type}>{typeLabel(type)}</SelectItem>
+            ))}
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
@@ -707,6 +728,7 @@ export default function ControllersPage() {
             <SelectItem value="error">{t('ControllersPage.statusLabels.error')}</SelectItem>
             <SelectItem value="syncing">{t('ControllersPage.statusLabels.syncing')}</SelectItem>
             <SelectItem value="unreachable">{t('ControllersPage.statusLabels.unreachable')}</SelectItem>
+            <SelectItem value="unknown">{t('ControllerDetailPage.status.unknown')}</SelectItem>
           </SelectContent>
         </Select>
         {hasActiveFilters && (
@@ -721,7 +743,7 @@ export default function ControllersPage() {
         data={controllers} searchQuery={searchQuery}
         columns={columns}
         isLoading={isLoading}
-        selectable
+        selectable={mayUpdate || mayDelete}
         onSelectionChange={setSelectedControllers}
         selectedRows={selectedControllers}
         searchable={false}
@@ -738,13 +760,17 @@ export default function ControllersPage() {
           {
             label: t('ControllersPage.bulkActions.syncAll'),
             icon: RefreshCw,
+            disabled:
+              !selectedControllers.every((c) => mayWriteAt('controller:update', c.site_id))
+              || !selectedControllers.some((c) => c.is_active)
+              || bulkSyncMutation.isPending,
             onClick: handleBulkSync,
           },
           {
             label: t('ControllersPage.bulkActions.delete'),
             icon: Trash2,
             variant: 'destructive',
-            disabled: bulkDeleteMutation.isPending,
+            disabled: !selectedControllers.every((c) => mayWriteAt('controller:delete', c.site_id)) || bulkDeleteMutation.isPending,
             onClick: () => setBulkDeleteOpen(true),
           },
         ]}
@@ -773,11 +799,10 @@ export default function ControllersPage() {
       <AlertDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('ControllersPage.bulkActions.delete')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('ControllersPage.itemNamePlural')}: {selectedControllers.length}
-              {t('DeleteControllerDialog.confirmPrompt.after', { ns: 'common' })}
-            </AlertDialogDescription>
+            <AlertDialogTitle>
+              {t('ControllersPage.bulkDeleteDialog.title', { count: selectedControllers.length })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t('ControllersPage.bulkDeleteDialog.body')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('cancel', { ns: 'common' })}</AlertDialogCancel>

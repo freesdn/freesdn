@@ -19,6 +19,7 @@ to a recording fake adapter.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -27,6 +28,8 @@ from app.adapters.apply_context import apply_window
 from app.adapters.base import AdapterResult
 from app.adapters.freepbx.adapter import FreePBXAdapter
 from app.services.adapter_freepbx_extensions import FreePBXExtensionsService
+
+DESK = "from-did-direct,201,1"
 
 # ── Adapter dual-gate ───────────────────────────────────────────────────
 
@@ -402,6 +405,187 @@ async def test_inbound_route_delete_rebuilds_composite_with_cidnum():
     assert kwargs.get("force") is True
 
 
+class _RoutesPbx(_GenericRecorder):
+    """Lists the route for any number next to one that has the caller's number."""
+
+    async def list_dids(self) -> AdapterResult:
+        return AdapterResult.ok(
+            [
+                {"id": "5550107911/", "extension": "5550107911", "cidnum": ""},
+                {"id": "any-with-cid", "extension": "", "cidnum": "5551"},
+                {"id": "any-any", "extension": "", "cidnum": ""},
+            ]
+        )
+
+
+def _routes_service(rec) -> FreePBXInboundRoutesService:
+    svc = FreePBXInboundRoutesService(db=None)
+    svc._get_controller = _const_async(SimpleNamespace(id="x", controller_type="freepbx"))
+    svc._get_client = _const_async(rec)
+    return svc
+
+
+@pytest.mark.parametrize(
+    ("payload", "deleted"),
+    [
+        ({"extension": "", "cidnum": ""}, "any-any"),
+        ({"extension": ""}, "any-any"),
+        ({"extension": "", "cidnum": "5551"}, "any-with-cid"),
+    ],
+)
+async def test_the_route_without_a_did_is_deleted_by_the_pbx_own_id(payload, deleted):
+    """E441: it was staged and always refused at apply. The id comes from FreePBX's list."""
+    rec = _RoutesPbx()
+    svc = _routes_service(rec)
+    kept, target = svc.prepare_staged_change(
+        feature="pbx.inbound_route.delete", operation="delete", payload=payload, target_id=None
+    )
+    change = _change("pbx.inbound_route.delete", target_id=target, payload=kept)
+
+    await svc.build_applier(change)(change)
+
+    assert rec.calls == [("delete_did", (deleted,), {"force": True})]
+
+
+async def test_a_route_the_pbx_does_not_list_deletes_nothing():
+    rec = _RoutesPbx()
+    svc = _routes_service(rec)
+    change = _change("pbx.inbound_route.delete", payload={"extension": "", "cidnum": "9999"})
+    with pytest.raises(HTTPException) as refused:
+        await svc.build_applier(change)(change)
+    assert refused.value.status_code == 404 and rec.calls == []
+
+
+@pytest.mark.parametrize(
+    ("operation", "payload"),
+    [
+        ("delete", {}),
+        ("delete", {"cidnum": ""}),
+        ("delete", {"extension": None}),
+        ("update", {"description": "x", "destination": DESK}),
+        ("update", {"extension": None, "destination": DESK}),
+    ],
+)
+async def test_a_route_change_that_names_no_route_is_refused_when_staged(operation, payload):
+    """E441: it was recorded and reviewed, then always failed at apply. A change that only
+    lacks its target never becomes the route for any number."""
+    svc = _routes_service(rec := _RoutesPbx())
+    with pytest.raises(HTTPException) as refused:
+        await svc.stage_change(
+            feature=f"pbx.inbound_route.{operation}",
+            operation=operation,
+            payload=payload,
+            controller_id="11111111-1111-1111-1111-111111111111",
+            organization_id="22222222-2222-2222-2222-222222222222",
+        )
+    assert refused.value.status_code == 400
+    assert "nothing was staged" in refused.value.detail.lower()
+    change = _change(f"pbx.inbound_route.{operation}", payload=payload)
+    with pytest.raises(HTTPException) as refused:
+        await svc.build_applier(change)(change)
+    assert refused.value.status_code == 400
+    assert rec.calls == []
+
+
+DESK_ROUTE = {"destination": DESK, "description": "Night"}
+
+
+@pytest.mark.parametrize(
+    ("payload", "route"),
+    [
+        ({"extension": "", **DESK_ROUTE}, "/"),
+        ({"extension": "", "old_cidnum": "5551", **DESK_ROUTE}, "/5551"),
+    ],
+)
+async def test_the_route_without_a_did_can_be_changed(payload, route):
+    """E441: FreePBX's id of it is "/" and its caller ID. It was refused."""
+    svc = _routes_service(rec := _RoutesPbx())
+    kept, target = svc.prepare_staged_change(
+        feature="pbx.inbound_route.update", operation="update", payload=payload, target_id=None
+    )
+    change = _change("pbx.inbound_route.update", target_id=target, payload=kept)
+    await svc.build_applier(change)(change)
+    assert rec.calls == [("update_did", (route, payload), {"force": True})]
+
+
+async def test_a_route_change_without_its_destination_is_refused_when_staged():
+    """E580: FreePBX's API does not show the destination as it takes it, so it cannot be
+    kept: the change was recorded, reviewed and could only fail."""
+    svc = _routes_service(_RoutesPbx())
+    with pytest.raises(HTTPException) as refused:
+        svc.prepare_staged_change(
+            feature="pbx.inbound_route.update",
+            operation="update",
+            payload={"description": "x"},
+            target_id="5550107911",
+        )
+    assert refused.value.status_code == 400 and "destination" in refused.value.detail
+
+
+@pytest.mark.parametrize("notes", [None, "Asked for by the desk."])
+async def test_a_route_change_says_what_it_cannot_keep(notes):
+    """E580: the indication zone is neither shown nor taken by FreePBX's API."""
+    svc = _routes_service(_RoutesPbx())
+    svc._stage = AsyncMock()  # type: ignore[method-assign]
+    for operation in ("update", "delete"):
+        await svc.stage_change(
+            feature=f"pbx.inbound_route.{operation}",
+            operation=operation,
+            payload=DESK_ROUTE,
+            controller_id="11111111-1111-1111-1111-111111111111",
+            organization_id="22222222-2222-2222-2222-222222222222",
+            target_id="5550107911",
+            notes=notes,
+        )
+    update, delete = (call.kwargs["notes"] for call in svc._stage.await_args_list)
+    assert "indication zone" in update and update.startswith(notes or "FreePBX")
+    assert delete == notes
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("INVALID_CONFIG", 422), ("NOT_FOUND", 404), ("CONFLICT", 409), (None, 502)],
+)
+@pytest.mark.parametrize(
+    ("kind", "feature", "target"),
+    [
+        ("inbound_route", "pbx.inbound_route.update", "5550107911"),
+        ("extension", "pbx.extension.update", "7921"),
+    ],
+)
+async def test_a_change_freesdn_refused_is_no_pbx_failure(kind, feature, target, code, status):
+    """E580, E587: a taken route or an extension FreeSDN does not touch was a 502."""
+
+    class _Refuses:
+        async def update_did(self, *_a, **_k) -> AdapterResult:
+            return AdapterResult.fail("the reason", error_code=code)
+
+        update_extension = update_did
+
+    svc = _pbx_service(kind, _Refuses())
+    change = _change(feature, target_id=target, payload=dict(DESK_ROUTE))
+    with pytest.raises(HTTPException) as refused:
+        await svc.build_applier(change)(change)
+    assert (refused.value.status_code, refused.value.detail) == (status, "the reason")
+
+
+@pytest.mark.parametrize("field", ["tech", "email", "maxcontacts", "callerid", "umenable"])
+async def test_an_extension_field_that_would_reset_it_is_refused_when_staged(field):
+    """E587: only the FreePBX call that makes the extension again sets it."""
+    with pytest.raises(HTTPException) as refused:
+        # db=None: anything recorded would crash, so the refusal comes first.
+        await FreePBXExtensionsService(db=None).stage_change(
+            feature="pbx.extension.update",
+            operation="update",
+            payload={"name": "Lobby", field: "1"},
+            controller_id="11111111-1111-1111-1111-111111111111",
+            organization_id="22222222-2222-2222-2222-222222222222",
+            target_id="7921",
+        )
+    assert refused.value.status_code == 400
+    assert "Nothing was sent" in refused.value.detail
+
+
 @pytest.mark.parametrize(
     "module,cls_name,entity,what",
     [
@@ -432,6 +616,119 @@ async def test_a_change_freepbx_cannot_make_is_refused_when_staged(
         )
     assert ei.value.status_code == 400
     assert f"FreePBX's API has no way to change {what}" in ei.value.detail
+
+
+# ── E567: emergency calling settings ─────────────────────────────────────────
+
+
+def _pbx_service(entity: str, rec) -> object:
+    from app.services.adapter_freepbx_ring_groups import FreePBXRingGroupsService
+
+    svc = {
+        "extension": FreePBXExtensionsService,
+        "ring_group": FreePBXRingGroupsService,
+        "inbound_route": FreePBXInboundRoutesService,
+    }[entity](db=None)
+    svc._get_controller = _const_async(SimpleNamespace(id="x", controller_type="freepbx"))
+    svc._get_client = _const_async(rec)
+    return svc
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize("entity", ["extension", "ring_group", "inbound_route"])
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"emergencycid": "5550100"},
+        {"emergencyCid": ""},
+        {"emergency_cid": None},
+        {"Emergency-CID": "5550100"},
+        {"settings": {"emergency_cid": "5550100"}},
+        {"rows": [{"e911_number": "5550100"}]},
+    ],
+)
+async def test_a_change_naming_an_emergency_setting_is_refused(entity, operation, named):
+    """E567: it was staged, and at apply FreePBX got the emergency caller ID. Refused when
+    staged (``db=None``: a recording would crash), and at apply for a change staged before,
+    whole: the PBX is not contacted."""
+    rec = _GenericRecorder()
+    svc = _pbx_service(entity, rec)
+    change = _change(
+        f"pbx.{entity}.{operation}", target_id="600", payload={"name": "Lobby", **named}
+    )
+
+    with pytest.raises(HTTPException) as staged:
+        await svc.stage_change(
+            feature=change.feature,
+            operation=operation,
+            payload=change.payload,
+            controller_id=change.controller_id,
+            organization_id=change.organization_id,
+            target_id="600",
+        )
+    with pytest.raises(HTTPException) as applied:
+        await svc.build_applier(change)(change)
+
+    for refused in (staged, applied):
+        assert refused.value.status_code == 422
+        assert "never changes emergency calling settings" in refused.value.detail
+    assert rec.calls == []
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+async def test_switching_an_extension_off_is_refused(operation):
+    """E204: FreePBX has no such switch. The staged change left the field out and read
+    applied; the extension route refuses it already."""
+    rec = _GenericRecorder()
+    svc = _pbx_service("extension", rec)
+    change = _change(
+        f"pbx.extension.{operation}", target_id="201", payload={"name": "x", "is_active": False}
+    )
+    with pytest.raises(HTTPException) as staged:
+        await svc.stage_change(
+            feature=change.feature,
+            operation=operation,
+            payload=change.payload,
+            controller_id=change.controller_id,
+            organization_id=change.organization_id,
+            target_id="201",
+        )
+    with pytest.raises(HTTPException) as applied:
+        await svc.build_applier(change)(change)
+    assert (staged.value.status_code, applied.value.status_code) == (400, 400)
+    assert "cannot switch an extension off" in staged.value.detail
+    assert rec.calls == []
+
+
+async def test_a_routes_new_caller_id_needs_the_one_it_has():
+    """E203: without it the change went to the DID's route without a caller ID."""
+    rec = _GenericRecorder()
+    svc = _pbx_service("inbound_route", rec)
+    change = _change("pbx.inbound_route.update", target_id="5550107911", payload={"cidnum": "5551"})
+    with pytest.raises(HTTPException) as staged:
+        svc.prepare_staged_change(
+            feature=change.feature,
+            operation="update",
+            payload=change.payload,
+            target_id="5550107911",
+        )
+    with pytest.raises(HTTPException) as applied:
+        await svc.build_applier(change)(change)
+    assert (staged.value.status_code, applied.value.status_code) == (400, 400)
+    assert "old_cidnum" in staged.value.detail and rec.calls == []
+
+    for target, old, route in (
+        ("5550107911", {"old_cidnum": ""}, "5550107911/"),
+        ("5550107911", {"old_cidnum": "5550"}, "5550107911/5550"),
+        ("5550107911/5550", {}, "5550107911/5550"),
+    ):
+        change = _change(
+            "pbx.inbound_route.update",
+            target_id=target,
+            payload={"cidnum": "5551", "destination": DESK, **old},
+        )
+        await svc.build_applier(change)(change)
+        assert rec.calls[-1][1][0] == route
 
 
 async def test_the_controller_paired_with_a_pbx_is_never_polled():

@@ -3,6 +3,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useAuthStore } from '@/stores/authStore';
+import { makeUser } from '@/test-utils';
 import { renderWithProviders } from '@/test-utils/render';
 import { AgentSchedulesPanel } from '../AgentSchedulesPanel';
 
@@ -49,4 +51,18 @@ describe('AgentSchedulesPanel delete confirmation', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Delete schedule' }));
     await waitFor(() => expect(agentSchedulesApi.remove).toHaveBeenCalledWith('sched-1'));
   });
+});
+
+it('offers no change of a schedule to an account without discovery:write', async () => {
+  const before = useAuthStore.getState().user;
+  useAuthStore.setState({ user: makeUser({ is_org_admin: false, permissions: ['agent:read'] }) });
+  try {
+    vi.mocked(agentSchedulesApi.list).mockResolvedValue({ data: [schedule] } as never);
+    renderWithProviders(<AgentSchedulesPanel siteId="site-1" />);
+    await screen.findByText('nightly');
+    for (const name of ['New schedule', 'Disable', 'Delete schedule']) expect(screen.getByRole('button', { name })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'View run history' })).toBeEnabled();
+  } finally {
+    useAuthStore.setState({ user: before });
+  }
 });

@@ -39,3 +39,17 @@ it('shows nothing when every section read, or the reply has no section_errors', 
   renderWithProviders(<PBXConfigTab fullConfig={base} configLoading={false} isSyncing={false} onSync={() => undefined} />);
   expect(screen.queryByRole('region', { name: /could not be read/ })).toBeNull();
 });
+
+it('says 0 only for a list that a sync read and found empty', () => {
+  const props = { configLoading: false, isSyncing: false, onSync: () => undefined };
+  const lists = { ...base, contacts: [], time_conditions: [] };
+  const tile = (label: string) => screen.getAllByText(label).map((el) => el.previousElementSibling?.textContent).find(Boolean);
+  const { unmount } = renderWithProviders(<PBXConfigTab {...props} fullConfig={{ ...lists, section_errors: { time_conditions: 'HTTP 502' } }} />);
+  expect(tile('Contacts')).toBe('0');
+  expect(tile('Trunks')).toBe('2');
+  expect(tile('Time conditions')).toBe('-');
+  expect(tile('Modules')).toBe('-');
+  unmount();
+  renderWithProviders(<PBXConfigTab {...props} fullConfig={{ ...lists, synced_at: null }} />);
+  expect(tile('Contacts')).toBe('-');
+});

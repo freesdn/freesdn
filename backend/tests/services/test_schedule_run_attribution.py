@@ -39,6 +39,7 @@ class _Db:
         self.site = site
         self.schedules = schedules
         self.runs: list = []
+        self.info: dict = {}
         self._pending: list = []
 
     async def execute(self, stmt):
@@ -89,6 +90,8 @@ def world(monkeypatch):
     notify = AsyncMock()
     monkeypatch.setattr("app.db.async_session_factory", lambda: db)
     monkeypatch.setattr(ra, "_maybe_notify_schedule_run", notify)
+    # The devices a run missed are counted in tests/tasks/test_stale_sweep_and_agent_scans.py.
+    monkeypatch.setattr("app.services.scan_sightings.count_misses", AsyncMock())
     registry = ra.AgentRegistryService.__new__(ra.AgentRegistryService)
     registry._connections = {AGENT_ID: SimpleNamespace(info=SimpleNamespace(site_id=site.id))}
     return SimpleNamespace(

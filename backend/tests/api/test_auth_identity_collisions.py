@@ -194,7 +194,8 @@ def test_the_user_endpoints_check_cross_field(fn, marker: str) -> None:
     """
     block = _uniqueness_predicate(fn, marker)
     assert "or_(" in block
-    assert "User.email ==" in block and "User.username ==" in block
+    # The email without case, as sign-in compares it (tests/api/test_account_changes.py).
+    assert "func.lower(User.email) ==" in block and "User.username ==" in block
 
 
 def test_register_checks_cross_field_without_adding_an_enumeration_oracle() -> None:
